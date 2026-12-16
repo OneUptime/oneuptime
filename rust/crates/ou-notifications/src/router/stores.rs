@@ -515,6 +515,16 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
     async fn load_or_create_vapid_keys(&self) -> Result<Option<VapidKeyPair>, DbError> {
         Ok(None)
     }
+
+    /// Returns the backing PostgreSQL pool when this store is PostgreSQL-backed.
+    fn pg_pool(&self) -> Option<&PgPool> {
+        None
+    }
+
+    /// Returns the backing [`PgService`] when this store is PostgreSQL-backed.
+    fn pg_service(&self) -> Option<&Arc<PgService>> {
+        None
+    }
 }
 
 /// PostgreSQL-backed [`NotificationDataStore`] using [`PgPool`] and [`PgService`].
@@ -578,6 +588,14 @@ fn parse_opt_uuid(raw: Option<&String>) -> Option<Uuid> {
 
 #[async_trait]
 impl NotificationDataStore for PgNotificationDataStore {
+    fn pg_pool(&self) -> Option<&PgPool> {
+        Some(&self.pool)
+    }
+
+    fn pg_service(&self) -> Option<&Arc<PgService>> {
+        Some(&self.service)
+    }
+
     async fn find_call_sms_config(
         &self,
         config_id: &str,

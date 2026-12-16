@@ -42,6 +42,13 @@ use ou_crypto::{
 };
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::custom_channel::{
+    build_custom_channel_test_payload, record_custom_channel_health, send_custom_channel,
+    webhook_ssrf_policy_from_process_env, CustomChannelConfig, CustomChannelPerson,
+    CustomChannelReference, CustomChannelTestInput, MqttChannelConfig,
+    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
+};
+use ou_notifications::email_senders::{send_account_security_email, AccountSecurityEmail};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
     read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
@@ -695,6 +702,55 @@ fn judge_attempt(attempt: u32, max_attempts: u32, code_matches: bool) -> Result<
 }
 
 /// Builds a live `ChannelDispatcher` backed by `pool` and this state's secrets/config.
+fn public_base_url_of(state: &CoreDomainState) -> String {
+    let scheme = match state.config.http_protocol {
+        HttpProtocol::Https => "https",
+        HttpProtocol::Http => "http",
+    };
+    format!("{scheme}://{}", state.config.host.trim_end_matches('/'))
+}
+
+fn build_live_mail_service(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    env: &EnvSource,
+    block_private: bool,
+    base_url: &str,
+) -> Arc<MailService> {
+    let pg_cfg = PgServiceConfig {
+        encryption_secret: state.config.encryption_secret.clone(),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+        ..PgServiceConfig::default()
+    };
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        pg_cfg,
+    ));
+    let store = Arc::new(PgEmailStore::new(pg_service));
+    let transports = Arc::new(ProviderMailTransports::new(
+        Arc::new(LocalCacheBackend::new(16)),
+        EgressPolicy::new(block_private),
+    ));
+    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+        .iter()
+        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+        .collect();
+    let env_reading = read_server_email_environment(&values);
+    let render_settings = EmailRenderSettings {
+        branding: None,
+        is_billing_enabled: state.config.billing_enabled,
+        server_support_email: None,
+        year: None,
+    };
+    Arc::new(MailService::new(
+        store,
+        transports,
+        env_reading,
+        render_settings,
+        format!("{base_url}/admin"),
+    ))
+}
+
 fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> ChannelDispatcher {
     let mut env = EnvSource::from_process_env().unwrap_or_default();
     if !state.config.encryption_secret.is_empty()
@@ -714,45 +770,8 @@ fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> Chan
         false,
         &mut warnings,
     );
-    let scheme = match state.config.http_protocol {
-        HttpProtocol::Https => "https",
-        HttpProtocol::Http => "http",
-    };
-    let base_url = format!("{scheme}://{}", state.config.host.trim_end_matches('/'));
-    let mail_service = {
-        let pg_cfg = PgServiceConfig {
-            encryption_secret: state.config.encryption_secret.clone(),
-            previous_encryption_secret: state.config.previous_encryption_secret.clone(),
-            ..PgServiceConfig::default()
-        };
-        let pg_service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            pg_cfg,
-        ));
-        let store = Arc::new(PgEmailStore::new(pg_service));
-        let transports = Arc::new(ProviderMailTransports::new(
-            Arc::new(LocalCacheBackend::new(16)),
-            EgressPolicy::new(block_private),
-        ));
-        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-            .collect();
-        let env_reading = read_server_email_environment(&values);
-        let render_settings = EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: state.config.billing_enabled,
-            server_support_email: None,
-            year: None,
-        };
-        Arc::new(MailService::new(
-            store,
-            transports,
-            env_reading,
-            render_settings,
-            format!("{base_url}/admin"),
-        ))
-    };
+    let base_url = public_base_url_of(state);
+    let mail_service = build_live_mail_service(state, pool, &env, block_private, &base_url);
     let mut dispatcher = ChannelDispatcher::new(
         pool.clone(),
         Some(mail_service),
@@ -2126,11 +2145,34 @@ async fn admin_set_password(
     user.has_local_sign_in = true;
     user.reset_password_token_hash = None;
     user.reset_password_expires_at_ms = None;
+    let user_email = user.email.clone();
     state.store.upsert_user(user).await?;
     state
         .store
         .revoke_all_user_sessions(&target_uid, "Password changed by admin")
         .await?;
+    if !user_email.trim().is_empty() {
+        if let Some(pool) = state.store.pg_pool() {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let home = public_base_url_of(&state);
+            let mail =
+                build_live_mail_service(&state, pool, &env, state.config.billing_enabled, &home);
+            let _ = send_account_security_email(
+                &mail,
+                "PasswordChanged.hbs",
+                "Your password has been changed",
+                &AccountSecurityEmail {
+                    to_email: &user_email,
+                    home_url: &home,
+                    action_url: None,
+                    new_email: None,
+                    old_email: None,
+                    remaining_codes: None,
+                },
+            )
+            .await;
+        }
+    }
     Ok(Json(json!({})))
 }
 
@@ -2592,7 +2634,42 @@ async fn generate_user_backup_codes(
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
     user.backup_codes_total_count = user.backup_code_hashes.len();
     user.backup_codes_generated_at_ms = Some(state.now_ms());
+    let user_email = user.email.clone();
+    let code_count = user.backup_code_hashes.len();
     state.store.upsert_user(user).await?;
+    if !user_email.trim().is_empty() {
+        if let Some(pool) = state.store.pg_pool() {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let home = public_base_url_of(&state);
+            let mail =
+                build_live_mail_service(&state, pool, &env, state.config.billing_enabled, &home);
+            let (template, subject) = if replaced_code_count > 0 {
+                (
+                    "TwoFactorBackupCodesRegenerated.hbs",
+                    "Your two-factor backup codes were regenerated",
+                )
+            } else {
+                (
+                    "TwoFactorBackupCodesCreated.hbs",
+                    "Your two-factor backup codes were created",
+                )
+            };
+            let _ = send_account_security_email(
+                &mail,
+                template,
+                subject,
+                &AccountSecurityEmail {
+                    to_email: &user_email,
+                    home_url: &home,
+                    action_url: None,
+                    new_email: None,
+                    old_email: None,
+                    remaining_codes: Some(code_count),
+                },
+            )
+            .await;
+        }
+    }
     Ok(no_store_json(
         StatusCode::OK,
         json!({
@@ -3210,7 +3287,10 @@ async fn custom_channel_test(
             DomainError::NotFound("Custom notification channel not found.".to_string())
         })?;
         let row = sqlx::query(
-            r#"SELECT "name", "webhookUrl", "secret", "transport"
+            r#"SELECT "name", "webhookUrl", "secret", "transport", "deliveryHealth",
+                      "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
+                      "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
+                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
                FROM "CustomNotificationChannel"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -3223,42 +3303,51 @@ async fn custom_channel_test(
                 "Custom notification channel not found.".to_string(),
             ));
         };
-        let name: String = row.try_get("name").unwrap_or_default();
-        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
-        let secret_raw: Option<String> = row.try_get("secret").unwrap_or(None);
-        let secret = secret_raw
-            .as_deref()
-            .and_then(|s| decrypt_config_secret(&state, s));
-        let Some(url) = webhook_url.filter(|u| !u.trim().is_empty()) else {
-            return Err(DomainError::BadData(
-                "Custom notification channel has no webhook URL configured.".to_string(),
-            ));
+        let channel_cfg = custom_channel_config_from_row(&state, cid, &row);
+        let project_label = if let Ok(pid) = Uuid::parse_str(&project_id) {
+            sqlx::query_scalar::<_, String>(
+                r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+        } else {
+            String::new()
         };
-        let dispatcher = build_live_channel_dispatcher(&state, pool);
-        let about = NotificationAbout {
-            project_id: Uuid::parse_str(&project_id).ok(),
-            user_id: props
-                .user_id
-                .as_deref()
-                .and_then(|u| Uuid::parse_str(u).ok()),
-            ..NotificationAbout::default()
-        };
-        let test_payload = json!({
-            "event": "test",
-            "channelId": channel_id,
-            "channelName": name,
-            "projectId": project_id,
-            "message": "This is a test notification from OneUptime.",
+        let person = load_custom_channel_person(pool, props.user_id.as_deref()).await;
+        let test_payload = build_custom_channel_test_payload(&CustomChannelTestInput {
+            sent_at: Utc::now(),
+            channel: CustomChannelReference {
+                id: cid.to_string(),
+                name: channel_cfg.name.clone(),
+            },
+            project: Some(CustomChannelReference {
+                id: project_id.clone(),
+                name: project_label,
+            }),
+            user: person,
         });
-        let outcome = dispatcher
-            .send_webhook(&url, secret.as_deref(), Some("test"), &test_payload, &about)
-            .await;
+        let policy = webhook_ssrf_policy_from_process_env();
+        let outcome = send_custom_channel(&policy, &channel_cfg, "test", &test_payload, None).await;
+        record_custom_channel_health(
+            pool,
+            cid,
+            channel_cfg.delivery_health.as_ref(),
+            &outcome,
+            Utc::now(),
+        )
+        .await;
         return Ok(Json(json!({
-            "ok": outcome.sent,
-            "delivered": outcome.sent,
+            "ok": outcome.delivered,
+            "delivered": outcome.delivered,
             "projectId": project_id,
             "channelId": channel_id,
             "statusMessage": outcome.status_message,
+            "attempts": outcome.attempts,
+            "statusCode": outcome.status_code,
         })));
     }
 
@@ -3292,20 +3381,15 @@ async fn custom_channel_instance_test(
         .filter(|s| !s.is_empty());
 
     if let Some(pool) = state.store.pg_pool() {
-        let (target_url, secret, target_label) = if let Some(url) = explicit_url {
-            let sec = payload
-                .get("secret")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            (url.to_string(), sec, url.to_string())
-        } else if let Some(cid_str) = channel_id {
+        let (channel_cfg, channel_uuid, target_label) = if let Some(cid_str) = channel_id {
             let cid = Uuid::parse_str(cid_str).map_err(|_| {
                 DomainError::NotFound("Custom notification channel not found.".to_string())
             })?;
             let row = sqlx::query(
-                r#"SELECT "webhookUrl", "secret"
+                r#"SELECT "name", "webhookUrl", "secret", "transport", "deliveryHealth",
+                          "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
+                          "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
+                          "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
                    FROM "CustomNotificationChannel"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
@@ -3318,52 +3402,131 @@ async fn custom_channel_instance_test(
                     "Custom notification channel not found.".to_string(),
                 ));
             };
-            let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
-            let secret_raw: Option<String> = row.try_get("secret").unwrap_or(None);
-            let Some(url) = webhook_url.filter(|u| !u.trim().is_empty()) else {
-                return Err(DomainError::BadData(
-                    "Custom notification channel has no webhook URL configured.".to_string(),
-                ));
+            let cfg = custom_channel_config_from_row(&state, cid, &row);
+            (cfg, Some(cid), cid_str.to_string())
+        } else if let Some(url) = explicit_url {
+            let sec = payload
+                .get("secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let cfg = CustomChannelConfig {
+                id: None,
+                name: payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Custom Channel")
+                    .to_string(),
+                transport: "http".to_string(),
+                webhook_url: Some(url.to_string()),
+                secret: sec,
+                delivery_health: None,
+                mqtt: None,
             };
-            let sec = secret_raw
-                .as_deref()
-                .and_then(|s| decrypt_config_secret(&state, s));
-            (url, sec, cid_str.to_string())
+            (cfg, None, url.to_string())
+        } else if let Some(broker_url) = payload
+            .get("mqttBrokerUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let cfg = CustomChannelConfig {
+                id: None,
+                name: payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Custom Channel")
+                    .to_string(),
+                transport: "mqtt".to_string(),
+                webhook_url: None,
+                secret: payload
+                    .get("secret")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                delivery_health: None,
+                mqtt: Some(MqttChannelConfig {
+                    broker_url: broker_url.to_string(),
+                    topic_template: payload
+                        .get("mqttTopicTemplate")
+                        .and_then(Value::as_str)
+                        .unwrap_or(DEFAULT_MQTT_TOPIC_TEMPLATE)
+                        .to_string(),
+                    qos: payload
+                        .get("mqttQos")
+                        .and_then(Value::as_u64)
+                        .and_then(|q| u8::try_from(q).ok())
+                        .unwrap_or(DEFAULT_MQTT_QOS),
+                    retain: payload
+                        .get("mqttRetain")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    client_id_prefix: payload
+                        .get("mqttClientIdPrefix")
+                        .and_then(Value::as_str)
+                        .unwrap_or(DEFAULT_MQTT_CLIENT_ID_PREFIX)
+                        .to_string(),
+                    username: payload
+                        .get("mqttUsername")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    password: payload
+                        .get("mqttPassword")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    ca_cert_pem: payload
+                        .get("mqttCaCertPem")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    client_cert_pem: payload
+                        .get("mqttClientCertPem")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    client_key_pem: payload
+                        .get("mqttClientKeyPem")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                }),
+            };
+            (cfg, None, "mqtt".to_string())
         } else {
             return Err(DomainError::BadData(
                 "Custom notification channel URL or ID is required.".to_string(),
             ));
         };
 
-        let dispatcher = build_live_channel_dispatcher(&state, pool);
-        let about = NotificationAbout {
-            user_id: props
-                .user_id
-                .as_deref()
-                .and_then(|u| Uuid::parse_str(u).ok()),
-            ..NotificationAbout::default()
-        };
-        let test_payload = json!({
-            "event": "test",
-            "scope": "instance",
-            "target": target_label,
-            "message": "This is an instance test notification from OneUptime.",
+        let person = load_custom_channel_person(pool, props.user_id.as_deref()).await;
+        let test_payload = build_custom_channel_test_payload(&CustomChannelTestInput {
+            sent_at: Utc::now(),
+            channel: CustomChannelReference {
+                id: channel_uuid
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "instance-test".to_string()),
+                name: channel_cfg.name.clone(),
+            },
+            project: None,
+            user: person,
         });
-        let outcome = dispatcher
-            .send_webhook(
-                &target_url,
-                secret.as_deref(),
-                Some("test"),
-                &test_payload,
-                &about,
+        let policy = webhook_ssrf_policy_from_process_env();
+        let outcome = send_custom_channel(&policy, &channel_cfg, "test", &test_payload, None).await;
+        if let Some(cid) = channel_uuid {
+            record_custom_channel_health(
+                pool,
+                cid,
+                channel_cfg.delivery_health.as_ref(),
+                &outcome,
+                Utc::now(),
             )
             .await;
+        }
         return Ok(Json(json!({
-            "ok": outcome.sent,
-            "delivered": outcome.sent,
+            "ok": outcome.delivered,
+            "delivered": outcome.delivered,
             "scope": "instance",
             "target": target_label,
             "statusMessage": outcome.status_message,
+            "attempts": outcome.attempts,
+            "statusCode": outcome.status_code,
         })));
     }
 
@@ -3375,6 +3538,118 @@ async fn custom_channel_instance_test(
     })))
 }
 
+fn custom_channel_config_from_row(
+    state: &CoreDomainState,
+    id: Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> CustomChannelConfig {
+    let name: String = row.try_get("name").unwrap_or_default();
+    let transport: String = row
+        .try_get::<Option<String>, _>("transport")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "http".to_string());
+    let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
+    let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
+    let secret = secret_raw
+        .as_deref()
+        .and_then(|s| decrypt_config_secret(state, s));
+    let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
+    let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
+        let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
+        broker_url
+            .filter(|u| !u.trim().is_empty())
+            .map(|broker_url| {
+                let topic_template = row
+                    .try_get::<Option<String>, _>("mqttTopicTemplate")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| DEFAULT_MQTT_TOPIC_TEMPLATE.to_string());
+                let qos = row
+                    .try_get::<Option<i32>, _>("mqttQos")
+                    .ok()
+                    .flatten()
+                    .and_then(|q| u8::try_from(q).ok())
+                    .unwrap_or(DEFAULT_MQTT_QOS);
+                let retain = row
+                    .try_get::<Option<bool>, _>("mqttRetain")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+                let client_id_prefix = row
+                    .try_get::<Option<String>, _>("mqttClientIdPrefix")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
+                let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
+                let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
+                let password = password_raw
+                    .as_deref()
+                    .and_then(|s| decrypt_config_secret(state, s));
+                let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
+                let client_cert_pem: Option<String> =
+                    row.try_get("mqttClientCertPem").ok().flatten();
+                let client_key_raw: Option<String> = row.try_get("mqttClientKeyPem").ok().flatten();
+                let client_key_pem = client_key_raw
+                    .as_deref()
+                    .and_then(|s| decrypt_config_secret(state, s));
+                MqttChannelConfig {
+                    broker_url,
+                    topic_template,
+                    qos,
+                    retain,
+                    client_id_prefix,
+                    username,
+                    password,
+                    ca_cert_pem,
+                    client_cert_pem,
+                    client_key_pem,
+                }
+            })
+    } else {
+        None
+    };
+    CustomChannelConfig {
+        id: Some(id),
+        name,
+        transport,
+        webhook_url,
+        secret,
+        delivery_health,
+        mqtt,
+    }
+}
+
+async fn load_custom_channel_person(
+    pool: &sqlx::PgPool,
+    user_id: Option<&str>,
+) -> CustomChannelPerson {
+    if let Some(uid_str) = user_id {
+        if let Ok(uid) = Uuid::parse_str(uid_str) {
+            if let Ok(Some((name, email))) = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(uid)
+            .fetch_optional(pool)
+            .await
+            {
+                return CustomChannelPerson {
+                    id: uid.to_string(),
+                    name: name.unwrap_or_default(),
+                    email: email.unwrap_or_default(),
+                };
+            }
+        }
+    }
+    CustomChannelPerson {
+        id: user_id.unwrap_or_default().to_string(),
+        name: String::new(),
+        email: String::new(),
+    }
+}
+
 async fn custom_channel_page_action(
     State(state): State<Arc<CoreDomainState>>,
     Path((notification_id, action)): Path<(String, String)>,
@@ -3383,7 +3658,10 @@ async fn custom_channel_page_action(
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notification_id, "Invalid notificationId.")?;
     let normalized = action.trim().to_ascii_lowercase();
-    if !matches!(normalized.as_str(), "acknowledge" | "escalate" | "seen") {
+    if !matches!(
+        normalized.as_str(),
+        "acknowledge" | "escalate" | "resolve" | "seen"
+    ) {
         return Err(DomainError::BadData(format!(
             "Unsupported custom notification page action '{action}'."
         )));
@@ -3462,8 +3740,36 @@ async fn custom_channel_page_action(
             .and_then(|u| Uuid::parse_str(u).ok())
             .or(owner_user_id);
 
+        let mut action_result = match normalized.as_str() {
+            "acknowledge" => "acknowledged",
+            "escalate" => "escalated",
+            "resolve" => "resolved",
+            _ => "seen",
+        };
+        let mut action_message = match normalized.as_str() {
+            "acknowledge" => "Acknowledged.",
+            "escalate" => "Escalated to the next level.",
+            "resolve" => "Resolved.",
+            _ => "Marked as seen.",
+        };
+
         match normalized.as_str() {
             "acknowledge" => {
+                let already_ack: bool = sqlx::query_scalar(
+                    r#"SELECT COALESCE("isAcknowledged", false)
+                       FROM "UserOnCallLogTimeline"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(timeline_uuid)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+                if already_ack {
+                    action_result = "alreadyAcknowledged";
+                    action_message = "This page was already acknowledged.";
+                }
                 sqlx::query(
                     r#"UPDATE "UserOnCallLogTimeline"
                        SET "isAcknowledged" = true,
@@ -3610,6 +3916,182 @@ async fn custom_channel_page_action(
                     .await;
                 }
             }
+            "resolve" => {
+                let mut changed = 0u64;
+                if let Some(inc_id) = incident_id {
+                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
+                        r#"SELECT "_id" FROM "IncidentState"
+                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
+                           ORDER BY "order" ASC LIMIT 1"#,
+                    )
+                    .bind(project_id)
+                    .fetch_optional(pool)
+                    .await
+                    {
+                        let upd = sqlx::query(
+                            r#"UPDATE "Incident" i
+                               SET "currentIncidentStateId" = $2,
+                                   "version" = i."version" + 1,
+                                   "updatedAt" = now()
+                               FROM "IncidentState" cur
+                               WHERE i."_id" = $1
+                                 AND i."projectId" = $3
+                                 AND i."deletedAt" IS NULL
+                                 AND cur."_id" = i."currentIncidentStateId"
+                                 AND COALESCE(cur."isResolvedState", false) = false"#,
+                        )
+                        .bind(inc_id)
+                        .bind(res_state_id)
+                        .bind(project_id)
+                        .execute(pool)
+                        .await
+                        .map_err(|e| DomainError::Internal(e.to_string()))?;
+                        changed += upd.rows_affected();
+                        if upd.rows_affected() > 0 {
+                            let _ = sqlx::query(
+                                r#"INSERT INTO "IncidentStateTimeline" (
+                                       "_id", "createdAt", "updatedAt", "version",
+                                       "projectId", "incidentId", "incidentStateId",
+                                       "createdByUserId", "startsAt", "isStatusPageSubscribersNotified"
+                                   ) VALUES ($1, now(), now(), 1, $2, $3, $4, $5, now(), false)"#,
+                            )
+                            .bind(Uuid::new_v4())
+                            .bind(project_id)
+                            .bind(inc_id)
+                            .bind(res_state_id)
+                            .bind(actor_user_id)
+                            .execute(pool)
+                            .await;
+                        }
+                    }
+                }
+                if let Some(al_id) = alert_id {
+                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
+                        r#"SELECT "_id" FROM "AlertState"
+                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
+                           ORDER BY "order" ASC LIMIT 1"#,
+                    )
+                    .bind(project_id)
+                    .fetch_optional(pool)
+                    .await
+                    {
+                        let upd = sqlx::query(
+                            r#"UPDATE "Alert" a
+                               SET "currentAlertStateId" = $2,
+                                   "version" = a."version" + 1,
+                                   "updatedAt" = now()
+                               FROM "AlertState" cur
+                               WHERE a."_id" = $1
+                                 AND a."projectId" = $3
+                                 AND a."deletedAt" IS NULL
+                                 AND cur."_id" = a."currentAlertStateId"
+                                 AND COALESCE(cur."isResolvedState", false) = false"#,
+                        )
+                        .bind(al_id)
+                        .bind(res_state_id)
+                        .bind(project_id)
+                        .execute(pool)
+                        .await
+                        .map_err(|e| DomainError::Internal(e.to_string()))?;
+                        changed += upd.rows_affected();
+                        if upd.rows_affected() > 0 {
+                            let _ = sqlx::query(
+                                r#"INSERT INTO "AlertStateTimeline" (
+                                       "_id", "createdAt", "updatedAt", "version",
+                                       "projectId", "alertId", "alertStateId",
+                                       "createdByUserId", "startsAt"
+                                   ) VALUES ($1, now(), now(), 1, $2, $3, $4, $5, now())"#,
+                            )
+                            .bind(Uuid::new_v4())
+                            .bind(project_id)
+                            .bind(al_id)
+                            .bind(res_state_id)
+                            .bind(actor_user_id)
+                            .execute(pool)
+                            .await;
+                        }
+                    }
+                }
+                if let Some(ep_id) = incident_episode_id {
+                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
+                        r#"SELECT "_id" FROM "IncidentState"
+                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
+                           ORDER BY "order" ASC LIMIT 1"#,
+                    )
+                    .bind(project_id)
+                    .fetch_optional(pool)
+                    .await
+                    {
+                        let upd = sqlx::query(
+                            r#"UPDATE "IncidentEpisode" e
+                               SET "currentIncidentStateId" = $2,
+                                   "version" = e."version" + 1,
+                                   "updatedAt" = now()
+                               FROM "IncidentState" cur
+                               WHERE e."_id" = $1
+                                 AND e."projectId" = $3
+                                 AND e."deletedAt" IS NULL
+                                 AND cur."_id" = e."currentIncidentStateId"
+                                 AND COALESCE(cur."isResolvedState", false) = false"#,
+                        )
+                        .bind(ep_id)
+                        .bind(res_state_id)
+                        .bind(project_id)
+                        .execute(pool)
+                        .await
+                        .map_err(|e| DomainError::Internal(e.to_string()))?;
+                        changed += upd.rows_affected();
+                    }
+                }
+                if let Some(ep_id) = alert_episode_id {
+                    if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
+                        r#"SELECT "_id" FROM "AlertState"
+                           WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
+                           ORDER BY "order" ASC LIMIT 1"#,
+                    )
+                    .bind(project_id)
+                    .fetch_optional(pool)
+                    .await
+                    {
+                        let upd = sqlx::query(
+                            r#"UPDATE "AlertEpisode" e
+                               SET "currentAlertStateId" = $2,
+                                   "version" = e."version" + 1,
+                                   "updatedAt" = now()
+                               FROM "AlertState" cur
+                               WHERE e."_id" = $1
+                                 AND e."projectId" = $3
+                                 AND e."deletedAt" IS NULL
+                                 AND cur."_id" = e."currentAlertStateId"
+                                 AND COALESCE(cur."isResolvedState", false) = false"#,
+                        )
+                        .bind(ep_id)
+                        .bind(res_state_id)
+                        .bind(project_id)
+                        .execute(pool)
+                        .await
+                        .map_err(|e| DomainError::Internal(e.to_string()))?;
+                        changed += upd.rows_affected();
+                    }
+                }
+                let _ = sqlx::query(
+                    r#"UPDATE "UserOnCallLogTimeline"
+                       SET "isAcknowledged" = true,
+                           "acknowledgedAt" = COALESCE("acknowledgedAt", now()),
+                           "status" = 'Acknowledged',
+                           "statusMessage" = 'Resolved via custom notification channel.',
+                           "version" = "version" + 1,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(timeline_uuid)
+                .execute(pool)
+                .await;
+                if changed == 0 {
+                    action_result = "alreadyResolved";
+                    action_message = "Already resolved.";
+                }
+            }
             _ => {
                 let _ = sqlx::query(
                     r#"UPDATE "UserOnCallLogTimeline"
@@ -3622,6 +4104,13 @@ async fn custom_channel_page_action(
                 .await;
             }
         }
+        return Ok(Json(json!({
+            "notificationId": nid,
+            "action": normalized,
+            "result": action_result,
+            "message": action_message,
+            "applied": true,
+        })));
     }
 
     Ok(Json(json!({

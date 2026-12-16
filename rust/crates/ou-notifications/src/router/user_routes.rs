@@ -32,6 +32,7 @@ use super::auth::{
 };
 use super::stores::{AttachPolicyPhoneNumber, ProjectCallSmsConfigRecord};
 use super::NotificationRouterState;
+use crate::aws_sts::AwsStsClient;
 use crate::email::{send_even_without_images, EmailMessage};
 use crate::email_address::new_email;
 use crate::email_service::{EmailSendOptions, OutgoingEmail};
@@ -170,12 +171,24 @@ pub(crate) async fn handle_smtp_config_aws_role_setup(
         };
 
     let external_id = aws_ses_external_id_for_project(&caller.project_id);
-    let body = match state
+    let mut resolved_arn = state
         .server_aws_trusted_principal_arn
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
+        .map(str::to_owned);
+    if resolved_arn.is_none() {
+        let region = std::env::var("AWS_REGION")
+            .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+            .unwrap_or_else(|_| "us-east-1".to_owned());
+        if let Ok(arn) = AwsStsClient::default()
+            .get_caller_identity_arn(&region)
+            .await
+        {
+            resolved_arn = Some(arn);
+        }
+    }
+    let body = match resolved_arn.as_deref() {
         Some(arn) => json!({
             "isAvailable": true,
             "trustedPrincipalArn": arn,

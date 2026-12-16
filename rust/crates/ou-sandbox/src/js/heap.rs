@@ -230,6 +230,25 @@ impl JsArrayData {
             extra: Some(Box::new(extra)),
         }
     }
+
+    /// Reads an extra non-index property stored on this array.
+    pub fn get_extra(&self, key: &str) -> Option<&JsValue> {
+        self.extra.as_ref().and_then(|map| map.get(key))
+    }
+
+    /// Sets an extra non-index property on this array.
+    pub fn set_extra(&mut self, key: String, value: JsValue) {
+        self.extra
+            .get_or_insert_with(|| Box::new(BTreeMap::new()))
+            .insert(key, value);
+    }
+
+    /// Removes an extra non-index property from this array.
+    pub fn remove_extra(&mut self, key: &str) -> bool {
+        self.extra
+            .as_mut()
+            .is_some_and(|map| map.remove(key).is_some())
+    }
 }
 
 impl Footprint for JsArrayData {
@@ -304,6 +323,10 @@ pub struct JsObjectData {
     pub proto: ObjectProto,
     /// Whether `Object.freeze` was applied.
     pub frozen: bool,
+    /// Whether `Object.seal` was applied.
+    pub sealed: bool,
+    /// Whether new own properties may be added (`Object.preventExtensions`).
+    pub extensible: bool,
     /// Optional accessor properties (`get` / `set`).
     pub accessors: Option<Box<HashMap<String, AccessorPair>>>,
 }
@@ -324,8 +347,50 @@ impl JsObjectData {
             string_live: 0,
             proto: ObjectProto::Object,
             frozen: false,
+            sealed: false,
+            extensible: true,
             accessors: None,
         }
+    }
+
+    /// Returns whether new own properties can be added to this object.
+    pub fn is_extensible(&self) -> bool {
+        self.extensible && !self.sealed && !self.frozen
+    }
+
+    /// Returns whether this object is sealed (`Object.isSealed`).
+    pub fn is_sealed(&self) -> bool {
+        self.sealed || self.frozen
+    }
+
+    /// Marks this object sealed (`Object.seal`).
+    pub fn seal(&mut self) {
+        self.sealed = true;
+        self.extensible = false;
+    }
+
+    /// Marks this object non-extensible (`Object.preventExtensions`).
+    pub fn prevent_extensions(&mut self) {
+        self.extensible = false;
+    }
+
+    /// Marks this object frozen (`Object.freeze`).
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+        self.sealed = true;
+        self.extensible = false;
+    }
+
+    /// Returns the enumerability flag for own data property `key`.
+    pub fn is_enumerable(&self, key: &str) -> Option<bool> {
+        if let Some(idx) = parse_canonical_array_index(key) {
+            return self.index_props.get(&idx).map(|e| e.enumerable);
+        }
+        let &slot = self.string_lookup.get(key)?;
+        self.string_props
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|(_, e)| e.enumerable)
     }
 
     /// Creates an empty object with a specific prototype.

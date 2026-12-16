@@ -10,7 +10,8 @@ use crate::host::MemoryTracker;
 use crate::js::date;
 use crate::js::heap::{JsObjectData, OBJECT_ENTRY_BYTES};
 use crate::js::value::{
-    nesting_too_deep, number_to_js_string, JsValue, NativeHandle, MAX_VALUE_DEPTH,
+    is_symbol_property_key, nesting_too_deep, number_to_js_string, JsValue, NativeHandle,
+    MAX_VALUE_DEPTH,
 };
 use std::mem::size_of;
 
@@ -21,6 +22,8 @@ pub enum StringifyError {
     TooLong,
     /// A circular array or object reference was encountered.
     Circular,
+    /// A BigInt value cannot be serialized to JSON.
+    BigInt,
 }
 
 /// `JSON.stringify(value, null, space)`'s gap: up to 10 spaces for a number,
@@ -52,8 +55,21 @@ pub fn stringify_into(
     gap: &str,
     limit: usize,
 ) -> Result<bool, StringifyError> {
+    stringify_with_whitelist(out, value, None, gap, limit)
+}
+
+/// `JSON.stringify(value, whitelist, gap)` written into `out`, optionally
+/// restricting object property keys to `whitelist` (in whitelist order).
+pub fn stringify_with_whitelist(
+    out: &mut String,
+    value: &JsValue,
+    whitelist: Option<&[String]>,
+    gap: &str,
+    limit: usize,
+) -> Result<bool, StringifyError> {
     Writer {
         out,
+        whitelist,
         gap,
         indent: String::new(),
         limit,
@@ -63,18 +79,29 @@ pub fn stringify_into(
 }
 
 /// Whether `JSON.stringify` writes `value` at all: an object skips a property
-/// without JSON text, and an array writes null in its place. Of the host's
-/// objects only a date has JSON text, as in [`JsValue::to_json`].
+/// without JSON text, and an array writes null in its place.
 fn has_json_text(value: &JsValue) -> bool {
     match value {
-        JsValue::Undefined | JsValue::Function(_) | JsValue::Class(_) => false,
-        JsValue::Native(handle) => matches!(handle, NativeHandle::Date(_)),
+        JsValue::Undefined | JsValue::Symbol(_) | JsValue::Function(_) | JsValue::Class(_) => false,
+        JsValue::Native(handle) => matches!(
+            handle,
+            NativeHandle::Date(_)
+                | NativeHandle::Map(_)
+                | NativeHandle::Set(_)
+                | NativeHandle::WeakMap(_)
+                | NativeHandle::WeakSet(_)
+                | NativeHandle::ArrayBuffer(_)
+                | NativeHandle::TypedArray(_)
+                | NativeHandle::DataView(_)
+                | NativeHandle::Proxy(_)
+        ),
         _ => true,
     }
 }
 
 struct Writer<'a> {
     out: &'a mut String,
+    whitelist: Option<&'a [String]>,
     gap: &'a str,
     indent: String,
     limit: usize,
@@ -99,8 +126,41 @@ impl Writer<'_> {
 
     fn value(&mut self, value: &JsValue) -> Result<bool, StringifyError> {
         match value {
-            JsValue::Undefined | JsValue::Function(_) | JsValue::Class(_) => return Ok(false),
-            JsValue::RegExp(_) | JsValue::Promise(_) => self.push("{}")?,
+            JsValue::Undefined | JsValue::Symbol(_) | JsValue::Function(_) | JsValue::Class(_) => {
+                return Ok(false)
+            }
+            JsValue::BigInt(_) => return Err(StringifyError::BigInt),
+            JsValue::RegExp(_)
+            | JsValue::Promise(_)
+            | JsValue::Native(
+                NativeHandle::Map(_)
+                | NativeHandle::Set(_)
+                | NativeHandle::WeakMap(_)
+                | NativeHandle::WeakSet(_)
+                | NativeHandle::ArrayBuffer(_)
+                | NativeHandle::DataView(_),
+            ) => self.push("{}")?,
+            JsValue::Native(NativeHandle::Proxy(p)) => return self.value(&p.target),
+            JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                let bytes = ta.buffer.lock().clone();
+                let outer = self.indent.len();
+                self.indent.push_str(self.gap);
+                for index in 0..ta.length {
+                    self.push(if index == 0 { "{" } else { "," })?;
+                    self.line_break()?;
+                    self.quoted(&index.to_string())?;
+                    self.push(if self.gap.is_empty() { ":" } else { ": " })?;
+                    let elem = ta.kind.read_element(&bytes, ta.byte_offset, index);
+                    self.value(&elem)?;
+                }
+                self.indent.truncate(outer);
+                if ta.length == 0 {
+                    self.push("{}")?;
+                } else {
+                    self.line_break()?;
+                    self.push("}")?;
+                }
+            }
             JsValue::Null => self.push("null")?,
             JsValue::Bool(true) => self.push("true")?,
             JsValue::Bool(false) => self.push("false")?,
@@ -129,7 +189,7 @@ impl Writer<'_> {
                 }
             }
             // A date is written by its `toJSON`: its ISO string, or null.
-            JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time) {
+            JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time.lock()) {
                 Some(iso) => self.quoted(&iso)?,
                 None => self.push("null")?,
             },
@@ -168,7 +228,19 @@ impl Writer<'_> {
                     return Err(StringifyError::Circular);
                 }
                 self.visited.push(addr);
-                let entries = cell.lock().enumerable_entries_cloned();
+                let entries: Vec<(String, JsValue)> = if let Some(whitelist) = self.whitelist {
+                    let guard = cell.lock();
+                    whitelist
+                        .iter()
+                        .filter_map(|k| guard.get(k).map(|v| (k.clone(), v.clone())))
+                        .collect()
+                } else {
+                    cell.lock()
+                        .enumerable_entries_cloned()
+                        .into_iter()
+                        .filter(|(k, _)| !is_symbol_property_key(k))
+                        .collect()
+                };
                 let outer = self.indent.len();
                 self.indent.push_str(self.gap);
                 let mut written = 0;

@@ -18,6 +18,13 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::custom_channel::{
+    build_custom_channel_notification_payload, build_personal_webhook_payload,
+    record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
+    CustomChannelConfig, CustomChannelNotificationInput, CustomChannelPerson,
+    CustomChannelReference, MqttChannelConfig, PersonalWebhookRecord,
+    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
+};
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
@@ -985,6 +992,15 @@ impl ChannelDispatcher {
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
+        let webhook_ssrf_policy = ssrf_policy_from_webhook_env(
+            env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                .as_deref(),
+            env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+                .as_deref(),
+        );
+        let teams_cloud =
+            MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
+                .unwrap_or(MicrosoftTeamsCloud::Commercial);
         Self {
             pool,
             mail_service,
@@ -995,7 +1011,8 @@ impl ChannelDispatcher {
             billing_enabled,
             costs,
             global_twilio,
-            alternative_dispatcher: AlternativeTelephonyDispatcher::new(),
+            alternative_dispatcher: AlternativeTelephonyDispatcher::new()
+                .with_ssrf_policy(webhook_ssrf_policy.clone()),
             expo_push_client,
             push_via_relay,
             push_relay_url,
@@ -1006,9 +1023,9 @@ impl ChannelDispatcher {
             telegram_client: TelegramClient::default(),
             whatsapp_client: WhatsAppClient::default(),
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
-            teams_client: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true),
+            teams_client: MicrosoftTeamsClient::new(teams_cloud, true),
             twilio_base_url: None,
-            webhook_ssrf_policy: SsrfPolicy::default(),
+            webhook_ssrf_policy,
             http_client,
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             auto_recharge_handler: None,
@@ -1091,6 +1108,85 @@ impl ChannelDispatcher {
     /// Returns the attached `PgPool`.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    fn custom_channel_config_from_row(
+        &self,
+        id: Uuid,
+        row: &sqlx::postgres::PgRow,
+    ) -> CustomChannelConfig {
+        let name: String = row.try_get("name").unwrap_or_default();
+        let transport: String = row
+            .try_get::<Option<String>, _>("transport")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "http".to_string());
+        let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
+        let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
+        let secret = self.decrypt_secret(secret_raw);
+        let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
+        let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
+            let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
+            broker_url
+                .filter(|u| !u.trim().is_empty())
+                .map(|broker_url| {
+                    let topic_template = row
+                        .try_get::<Option<String>, _>("mqttTopicTemplate")
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| DEFAULT_MQTT_TOPIC_TEMPLATE.to_string());
+                    let qos = row
+                        .try_get::<Option<i32>, _>("mqttQos")
+                        .ok()
+                        .flatten()
+                        .and_then(|q| u8::try_from(q).ok())
+                        .unwrap_or(DEFAULT_MQTT_QOS);
+                    let retain = row
+                        .try_get::<Option<bool>, _>("mqttRetain")
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false);
+                    let client_id_prefix = row
+                        .try_get::<Option<String>, _>("mqttClientIdPrefix")
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
+                    let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
+                    let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
+                    let password = self.decrypt_secret(password_raw);
+                    let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
+                    let client_cert_pem: Option<String> =
+                        row.try_get("mqttClientCertPem").ok().flatten();
+                    let client_key_raw: Option<String> =
+                        row.try_get("mqttClientKeyPem").ok().flatten();
+                    let client_key_pem = self.decrypt_secret(client_key_raw);
+                    MqttChannelConfig {
+                        broker_url,
+                        topic_template,
+                        qos,
+                        retain,
+                        client_id_prefix,
+                        username,
+                        password,
+                        ca_cert_pem,
+                        client_cert_pem,
+                        client_key_pem,
+                    }
+                })
+        } else {
+            None
+        };
+        CustomChannelConfig {
+            id: Some(id),
+            name,
+            transport,
+            webhook_url,
+            secret,
+            delivery_health,
+            mqtt,
+        }
     }
 
     /// Returns the attached `MailService`, if any.
@@ -3576,32 +3672,132 @@ impl ChannelDispatcher {
                 .ok()
                 .flatten();
                 match token_row {
-                    Some((raw_token, misc)) => match self.decrypt_secret(Some(raw_token)) {
-                        Some(bot_token) => {
-                            let service_url = misc.get("serviceUrl").and_then(Value::as_str);
-                            self.teams_client
-                                .send_proactive_card(
-                                    service_url,
-                                    target_channel_or_user,
-                                    &bot_token,
-                                    title,
-                                    markdown_message,
-                                    &[],
-                                )
-                                .await
-                                .map(|res| {
-                                    (
-                                        Some(res.activity_id.clone()),
-                                        format!(
-                                            "Microsoft Teams message sent ({}).",
-                                            res.activity_id
-                                        ),
-                                    )
-                                })
-                                .map_err(|e| e.to_string())
+                    Some((raw_token, misc)) => {
+                        let service_url = misc.get("serviceUrl").and_then(Value::as_str);
+                        let tenant_id = misc
+                            .get("tenantId")
+                            .or_else(|| misc.get("microsoftTeamsTenantId"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let app_id =
+                            self.env
+                                .get_non_empty("MICROSOFT_TEAMS_APP_ID")
+                                .or_else(|| {
+                                    misc.get("botId")
+                                        .or_else(|| misc.get("appId"))
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                });
+                        let app_secret = self
+                            .env
+                            .get_non_empty("MICROSOFT_TEAMS_APP_PASSWORD")
+                            .or_else(|| {
+                                self.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET")
+                            });
+
+                        // Fetch a real Bot Framework access token when app credentials + tenantId
+                        // are configured (Node `MicrosoftTeams.getBotAccessToken`), falling back
+                        // to decrypted `authToken` for direct-token / mock test setups.
+                        let bot_token_res: Result<String, String> =
+                            match (tenant_id, app_id.as_deref(), app_secret.as_deref()) {
+                                (Some(tid), Some(cid), Some(csec)) => self
+                                    .teams_client
+                                    .get_bot_access_token(tid, cid, csec)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                _ => self.decrypt_secret(Some(raw_token)).ok_or_else(|| {
+                                    "Microsoft Teams bot credentials are not configured."
+                                        .to_string()
+                                }),
+                            };
+
+                        match bot_token_res {
+                            Ok(bot_token) => {
+                                // Check for a captured personal chat conversationId on the user's
+                                // WorkspaceUserAuthToken first; otherwise open one with createConversation.
+                                let captured_conv_id: Option<String> =
+                                    if let Some(uid) = about.user_id {
+                                        sqlx::query_scalar::<_, Option<Value>>(
+                                            r#"SELECT "miscData" FROM "WorkspaceUserAuthToken"
+                                           WHERE "projectId" = $1
+                                             AND "userId" = $2
+                                             AND "workspaceType" = 'MicrosoftTeams'
+                                             AND "deletedAt" IS NULL
+                                           ORDER BY "createdAt" DESC LIMIT 1"#,
+                                        )
+                                        .bind(project_id)
+                                        .bind(uid)
+                                        .fetch_optional(&self.pool)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .flatten()
+                                        .and_then(|um| {
+                                            um.get("personalConversationId")
+                                                .or_else(|| um.get("conversationId"))
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(str::to_owned)
+                                        })
+                                    } else {
+                                        None
+                                    };
+
+                                let conversation_id_res: Result<String, String> =
+                                    if let Some(conv) = captured_conv_id {
+                                        Ok(conv)
+                                    } else if let (Some(tid), Some(bid)) =
+                                        (tenant_id, app_id.as_deref())
+                                    {
+                                        let bot_member_id = if bid.starts_with("28:") {
+                                            bid.to_owned()
+                                        } else {
+                                            format!("28:{bid}")
+                                        };
+                                        self.teams_client
+                                            .create_personal_conversation(
+                                                service_url,
+                                                &bot_token,
+                                                &bot_member_id,
+                                                target_channel_or_user,
+                                                tid,
+                                            )
+                                            .await
+                                            .map_err(|e| e.to_string())
+                                    } else {
+                                        Ok(target_channel_or_user.to_owned())
+                                    };
+
+                                match conversation_id_res {
+                                    Ok(conv_id) => self
+                                        .teams_client
+                                        .send_proactive_card(
+                                            service_url,
+                                            &conv_id,
+                                            &bot_token,
+                                            title,
+                                            markdown_message,
+                                            &[],
+                                        )
+                                        .await
+                                        .map(|res| {
+                                            (
+                                                Some(res.activity_id.clone()),
+                                                format!(
+                                                    "Microsoft Teams message sent ({}).",
+                                                    res.activity_id
+                                                ),
+                                            )
+                                        })
+                                        .map_err(|e| e.to_string()),
+                                    Err(err) => Err(err),
+                                }
+                            }
+                            Err(err) => Err(err),
                         }
-                        None => Err("Microsoft Teams workspace token is empty.".to_string()),
-                    },
+                    }
                     None => Err("Microsoft Teams workspace token is not configured.".to_string()),
                 }
             }
@@ -3619,41 +3815,147 @@ impl ChannelDispatcher {
                 .flatten();
                 match token_row {
                     Some((raw_token, misc)) => {
-                        let server_url = misc
-                            .get("serverUrl")
-                            .or_else(|| misc.get("mattermostServerUrl"))
-                            .and_then(Value::as_str)
+                        // Node's MattermostConnection stores `{serverUrl, accessToken, teamId, botUserId}`
+                        // as JSON inside `authToken`; fall back to plain token + `miscData` if not JSON.
+                        let decrypted = self.decrypt_secret(Some(raw_token));
+                        let parsed_conn = decrypted
+                            .as_deref()
+                            .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
+                            .filter(|v| v.is_object());
+
+                        let access_token = parsed_conn
+                            .as_ref()
+                            .and_then(|c| c.get("accessToken").and_then(Value::as_str))
                             .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        match (self.decrypt_secret(Some(raw_token)), server_url) {
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .or(decrypted);
+                        let server_url = parsed_conn
+                            .as_ref()
+                            .and_then(|c| c.get("serverUrl").and_then(Value::as_str))
+                            .or_else(|| {
+                                misc.get("serverUrl")
+                                    .or_else(|| misc.get("mattermostServerUrl"))
+                                    .and_then(Value::as_str)
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let mut bot_user_id = parsed_conn
+                            .as_ref()
+                            .and_then(|c| c.get("botUserId").and_then(Value::as_str))
+                            .or_else(|| misc.get("botUserId").and_then(Value::as_str))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+
+                        match (access_token, server_url) {
                             (Some(token), Some(base_url)) => {
-                                let post_url =
-                                    format!("{}/api/v4/posts", base_url.trim_end_matches('/'));
-                                match self
-                                    .http_client
-                                    .post(&post_url)
-                                    .bearer_auth(&token)
-                                    .json(&json!({
-                                        "channel_id": target_channel_or_user,
-                                        "message": markdown_message,
-                                    }))
-                                    .send()
-                                    .await
-                                {
-                                    Ok(resp) if resp.status().is_success() => {
-                                        let body: Value =
-                                            resp.json().await.unwrap_or_else(|_| json!({}));
-                                        let pid = body
-                                            .get("id")
-                                            .and_then(Value::as_str)
-                                            .map(str::to_owned);
-                                        Ok((pid, "Mattermost message sent.".to_string()))
+                                let base = base_url.trim_end_matches('/');
+                                let ips_res = resolve_url_ips(base).await;
+                                let ssrf_ok = match ips_res {
+                                    Ok(ips) => self
+                                        .webhook_ssrf_policy
+                                        .validate_url_and_ips(base, &ips)
+                                        .map_err(|e| e.to_string()),
+                                    Err(err) => Err(err),
+                                };
+                                if let Err(err) = ssrf_ok {
+                                    Err(format!("Mattermost server URL refused: {err}"))
+                                } else {
+                                    // Resolve botUserId via `/api/v4/users/me` if not stored.
+                                    if bot_user_id.is_none() {
+                                        if let Ok(resp) = self
+                                            .http_client
+                                            .get(format!("{base}/api/v4/users/me"))
+                                            .bearer_auth(&token)
+                                            .send()
+                                            .await
+                                        {
+                                            if resp.status().is_success() {
+                                                if let Ok(me) = resp.json::<Value>().await {
+                                                    bot_user_id = me
+                                                        .get("id")
+                                                        .and_then(Value::as_str)
+                                                        .map(str::to_owned);
+                                                }
+                                            }
+                                        }
                                     }
-                                    Ok(resp) => Err(format!(
-                                        "Mattermost API returned HTTP {}",
-                                        resp.status()
-                                    )),
-                                    Err(err) => Err(err.to_string()),
+
+                                    // Open a direct message channel `[botUserId, targetUserId]`
+                                    // via `POST /api/v4/channels/direct` (#14450 Finding 3).
+                                    let channel_id_res: Result<String, String> = if let Some(
+                                        ref bot_uid,
+                                    ) = bot_user_id
+                                    {
+                                        match self
+                                            .http_client
+                                            .post(format!("{base}/api/v4/channels/direct"))
+                                            .bearer_auth(&token)
+                                            .json(&json!([bot_uid, target_channel_or_user]))
+                                            .send()
+                                            .await
+                                        {
+                                            Ok(resp) if resp.status().is_success() => {
+                                                let body: Value =
+                                                    resp.json().await.unwrap_or_else(|_| json!({}));
+                                                body.get("id")
+                                                        .and_then(Value::as_str)
+                                                        .filter(|s| !s.is_empty())
+                                                        .map(str::to_owned)
+                                                        .ok_or_else(|| {
+                                                            "Mattermost direct channel response missing id."
+                                                                .to_string()
+                                                        })
+                                            }
+                                            Ok(resp) => Err(format!(
+                                                "Mattermost direct channel API returned HTTP {}",
+                                                resp.status()
+                                            )),
+                                            Err(err) => Err(err.to_string()),
+                                        }
+                                    } else {
+                                        Ok(target_channel_or_user.to_owned())
+                                    };
+
+                                    match channel_id_res {
+                                        Ok(channel_id) => {
+                                            let post_url = format!("{base}/api/v4/posts");
+                                            match self
+                                                .http_client
+                                                .post(&post_url)
+                                                .bearer_auth(&token)
+                                                .json(&json!({
+                                                    "channel_id": channel_id,
+                                                    "message": markdown_message,
+                                                }))
+                                                .send()
+                                                .await
+                                            {
+                                                Ok(resp) if resp.status().is_success() => {
+                                                    let body: Value = resp
+                                                        .json()
+                                                        .await
+                                                        .unwrap_or_else(|_| json!({}));
+                                                    let pid = body
+                                                        .get("id")
+                                                        .and_then(Value::as_str)
+                                                        .map(str::to_owned);
+                                                    Ok((
+                                                        pid,
+                                                        "Mattermost message sent.".to_string(),
+                                                    ))
+                                                }
+                                                Ok(resp) => Err(format!(
+                                                    "Mattermost API returned HTTP {}",
+                                                    resp.status()
+                                                )),
+                                                Err(err) => Err(err.to_string()),
+                                            }
+                                        }
+                                        Err(err) => Err(err),
+                                    }
                                 }
                             }
                             _ => Err("Mattermost workspace token or serverUrl is incomplete."
@@ -4304,16 +4606,22 @@ impl UserNotificationService {
             .fetch_all(pool)
             .await
             .unwrap_or_default();
-            let payload = json!({
-                "eventType": req.event_type,
-                "timestamp": Utc::now().to_rfc3339(),
-                "projectId": req.project_id.to_string(),
-                "userId": req.user_id.to_string(),
-                "subject": req.email_envelope.subject,
-                "message": req.sms_message,
-                "incidentId": about.incident_id.map(|id| id.to_string()),
-                "alertId": about.alert_id.map(|id| id.to_string()),
-            });
+            let record = load_personal_webhook_record(pool, &about).await;
+            let policy_id_str = about.on_call_duty_policy_id.map(|id| id.to_string());
+            let rule_id_str = about
+                .on_call_duty_policy_escalation_rule_id
+                .map(|id| id.to_string());
+            let payload = build_personal_webhook_payload(
+                &req.event_type,
+                Utc::now(),
+                &req.project_id.to_string(),
+                &req.user_id.to_string(),
+                record.as_ref(),
+                policy_id_str.as_deref(),
+                rule_id_str.as_deref(),
+                Some(&req.email_envelope.subject),
+                Some(&req.sms_message),
+            );
             for (url, raw_secret) in webhooks {
                 let secret = self.dispatcher.decrypt_secret(raw_secret);
                 let out = self
@@ -4330,17 +4638,21 @@ impl UserNotificationService {
             }
         }
 
-        // 9. Custom Notification Channels (server-scoped — CustomNotificationChannel has no projectId)
+        // 9. Custom Notification Channels (server-scoped, HTTP + MQTT, v1 payload, deliveryHealth;
+        //    NEVER writes the channel's private URL into project-visible WebhookLog — #14456 F1/F2)
         if allow_non_chat
             && setting
                 .try_get::<bool, _>("alertByCustomChannel")
                 .unwrap_or(false)
         {
-            let channels: Vec<(Option<String>, String)> = match sqlx::query_as(
-                r#"SELECT "webhookUrl", "secret" FROM "CustomNotificationChannel"
+            let rows = match sqlx::query(
+                r#"SELECT "_id", "name", "webhookUrl", "secret", "transport", "deliveryHealth",
+                          "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
+                          "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
+                          "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
+                   FROM "CustomNotificationChannel"
                    WHERE "isEnabled" = TRUE
                      AND "deletedAt" IS NULL
-                     AND "webhookUrl" IS NOT NULL
                    ORDER BY "name" ASC"#,
             )
             .fetch_all(pool)
@@ -4357,29 +4669,85 @@ impl UserNotificationService {
                     Vec::new()
                 }
             };
-            let payload = json!({
-                "eventType": "notification",
-                "timestamp": Utc::now().to_rfc3339(),
-                "projectId": req.project_id.to_string(),
-                "userId": req.user_id.to_string(),
-                "title": req.push_title,
-                "message": req.push_body,
-                "incidentId": about.incident_id.map(|id| id.to_string()),
-                "alertId": about.alert_id.map(|id| id.to_string()),
-            });
-            for (url_opt, raw_secret) in channels {
-                if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
-                    let secret = self.dispatcher.decrypt_secret(Some(raw_secret));
-                    let out = self
-                        .dispatcher
-                        .send_webhook(
-                            &url,
-                            secret.as_deref(),
-                            Some("notification"),
-                            &payload,
-                            &about,
-                        )
-                        .await;
+            if !rows.is_empty() {
+                let project_name: String = sqlx::query_scalar(
+                    r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(req.project_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                    r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(req.user_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+                let person = CustomChannelPerson {
+                    id: req.user_id.to_string(),
+                    name: user_row
+                        .as_ref()
+                        .and_then(|r| r.0.clone())
+                        .unwrap_or_default(),
+                    email: user_row
+                        .as_ref()
+                        .and_then(|r| r.1.clone())
+                        .unwrap_or_default(),
+                };
+                for row in rows {
+                    let Ok(cid) = row.try_get::<Uuid, _>("_id") else {
+                        continue;
+                    };
+                    let cfg = self.dispatcher.custom_channel_config_from_row(cid, &row);
+                    let payload = build_custom_channel_notification_payload(
+                        &CustomChannelNotificationInput {
+                            sent_at: Utc::now(),
+                            channel: CustomChannelReference {
+                                id: cid.to_string(),
+                                name: cfg.name.clone(),
+                            },
+                            title: req.push_title.clone(),
+                            message: req.push_body.clone(),
+                            project: Some(CustomChannelReference {
+                                id: req.project_id.to_string(),
+                                name: project_name.clone(),
+                            }),
+                            user: person.clone(),
+                            notification_type: req.event_type.clone(),
+                            url: req.push_url.clone(),
+                        },
+                    );
+                    let delivery = send_custom_channel(
+                        &self.dispatcher.webhook_ssrf_policy,
+                        &cfg,
+                        "notification",
+                        &payload,
+                        None,
+                    )
+                    .await;
+                    record_custom_channel_health(
+                        pool,
+                        cid,
+                        cfg.delivery_health.as_ref(),
+                        &delivery,
+                        Utc::now(),
+                    )
+                    .await;
+                    let out = ChannelDeliveryOutcome {
+                        sent: delivery.delivered,
+                        log_status: if delivery.delivered {
+                            "Success".to_string()
+                        } else {
+                            "Error".to_string()
+                        },
+                        status_message: delivery.status_message,
+                        provider_id: delivery.mqtt_topic,
+                        cost_cents: 0,
+                    };
                     record_outcome(&out);
                 }
             }
@@ -4648,6 +5016,189 @@ fn escape_html_basic(s: &str) -> String {
         }
     }
     out
+}
+
+async fn load_personal_webhook_record(
+    pool: &PgPool,
+    about: &NotificationAbout,
+) -> Option<PersonalWebhookRecord> {
+    if let Some(inc_id) = about.incident_id {
+        if let Ok(Some(row)) = sqlx::query(
+            r#"SELECT i."title", i."description", i."incidentNumber",
+                      i."incidentNumberWithPrefix",
+                      sev."name" AS "severityName",
+                      st."name" AS "stateName"
+               FROM "Incident" i
+               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
+               LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
+               WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+        )
+        .bind(inc_id)
+        .fetch_optional(pool)
+        .await
+        {
+            return Some(PersonalWebhookRecord::Incident {
+                id: inc_id.to_string(),
+                title: row
+                    .try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                description: row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                number: row
+                    .try_get::<Option<i32>, _>("incidentNumber")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                number_with_prefix: row
+                    .try_get::<Option<String>, _>("incidentNumberWithPrefix")
+                    .ok()
+                    .flatten(),
+                severity: row
+                    .try_get::<Option<String>, _>("severityName")
+                    .ok()
+                    .flatten(),
+                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
+            });
+        }
+    }
+    if let Some(alert_id) = about.alert_id {
+        if let Ok(Some(row)) = sqlx::query(
+            r#"SELECT a."title", a."description", a."alertNumber",
+                      a."alertNumberWithPrefix",
+                      sev."name" AS "severityName",
+                      st."name" AS "stateName"
+               FROM "Alert" a
+               LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId"
+               LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId"
+               WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
+        )
+        .bind(alert_id)
+        .fetch_optional(pool)
+        .await
+        {
+            return Some(PersonalWebhookRecord::Alert {
+                id: alert_id.to_string(),
+                title: row
+                    .try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                description: row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                number: row
+                    .try_get::<Option<i32>, _>("alertNumber")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                number_with_prefix: row
+                    .try_get::<Option<String>, _>("alertNumberWithPrefix")
+                    .ok()
+                    .flatten(),
+                severity: row
+                    .try_get::<Option<String>, _>("severityName")
+                    .ok()
+                    .flatten(),
+                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
+            });
+        }
+    }
+    if let Some(ep_id) = about.incident_episode_id {
+        if let Ok(Some(row)) = sqlx::query(
+            r#"SELECT e."title", e."description", e."episodeNumber",
+                      e."episodeNumberWithPrefix",
+                      sev."name" AS "severityName",
+                      st."name" AS "stateName"
+               FROM "IncidentEpisode" e
+               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = e."incidentSeverityId"
+               LEFT JOIN "IncidentState" st ON st."_id" = e."currentIncidentStateId"
+               WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
+        )
+        .bind(ep_id)
+        .fetch_optional(pool)
+        .await
+        {
+            return Some(PersonalWebhookRecord::IncidentEpisode {
+                id: ep_id.to_string(),
+                title: row
+                    .try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                description: row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                number: row
+                    .try_get::<Option<i32>, _>("episodeNumber")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                number_with_prefix: row
+                    .try_get::<Option<String>, _>("episodeNumberWithPrefix")
+                    .ok()
+                    .flatten(),
+                severity: row
+                    .try_get::<Option<String>, _>("severityName")
+                    .ok()
+                    .flatten(),
+                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
+            });
+        }
+    }
+    if let Some(ep_id) = about.alert_episode_id {
+        if let Ok(Some(row)) = sqlx::query(
+            r#"SELECT e."title", e."description", e."episodeNumber",
+                      e."episodeNumberWithPrefix",
+                      sev."name" AS "severityName",
+                      st."name" AS "stateName"
+               FROM "AlertEpisode" e
+               LEFT JOIN "AlertSeverity" sev ON sev."_id" = e."alertSeverityId"
+               LEFT JOIN "AlertState" st ON st."_id" = e."currentAlertStateId"
+               WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
+        )
+        .bind(ep_id)
+        .fetch_optional(pool)
+        .await
+        {
+            return Some(PersonalWebhookRecord::AlertEpisode {
+                id: ep_id.to_string(),
+                title: row
+                    .try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                description: row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                number: row
+                    .try_get::<Option<i32>, _>("episodeNumber")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                number_with_prefix: row
+                    .try_get::<Option<String>, _>("episodeNumberWithPrefix")
+                    .ok()
+                    .flatten(),
+                severity: row
+                    .try_get::<Option<String>, _>("severityName")
+                    .ok()
+                    .flatten(),
+                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
+            });
+        }
+    }
+    None
 }
 
 #[cfg(test)]

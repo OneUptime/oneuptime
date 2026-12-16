@@ -29,13 +29,22 @@ pub enum ArrayPatternItem {
     Rest(BindingPattern),
 }
 
-/// Property entry inside an object destructuring pattern (`{ a, b: alias = 1, ...rest }`).
+/// Property entry inside an object destructuring pattern (`{ a, b: alias = 1, [k]: v, ...rest }`).
 #[derive(Debug, Clone)]
 pub enum ObjectPatternItem {
     /// Named property binding `key: pattern = default`.
     Prop {
         /// Property key name.
         key: String,
+        /// Target binding pattern.
+        pattern: BindingPattern,
+        /// Optional default expression used when value is `undefined`.
+        default: Option<Expr>,
+    },
+    /// Computed property binding `[keyExpr]: pattern = default`.
+    ComputedProp {
+        /// Key expression evaluated at destructuring time.
+        key_expr: Expr,
         /// Target binding pattern.
         pattern: BindingPattern,
         /// Optional default expression used when value is `undefined`.
@@ -50,6 +59,8 @@ pub enum ObjectPatternItem {
 pub enum BindingPattern {
     /// Single identifier: `const x = ...`.
     Ident(String),
+    /// Member or index assignment target inside destructuring assignment (`[a[i], obj.x] = ...`).
+    Target(Box<Expr>),
     /// Object destructuring: `const { a, b: alias = 1, ...rest } = ...`.
     Object(Vec<ObjectPatternItem>),
     /// Array destructuring: `const [a, b = 2, ...rest] = ...`.
@@ -80,6 +91,8 @@ pub struct FnDef {
     pub is_arrow: bool,
     /// `true` for `async function` / `async (...) => ...`.
     pub is_async: bool,
+    /// `true` for generator functions (`function*`).
+    pub is_generator: bool,
     /// Original source text slice for `Function.prototype.toString`.
     pub source: Option<Arc<String>>,
 }
@@ -98,8 +111,10 @@ pub enum MemberKind {
 /// Method, getter, or setter declared on a class.
 #[derive(Debug, Clone)]
 pub struct ClassMember {
-    /// Property name.
+    /// Property name (unused when `computed_key` is `Some`).
     pub name: String,
+    /// Optional computed property key (`[expr]() {}`).
+    pub computed_key: Option<Expr>,
     /// `true` for `static` members.
     pub is_static: bool,
     /// Method, getter, or setter.
@@ -108,11 +123,13 @@ pub struct ClassMember {
     pub func: FnDef,
 }
 
-/// Instance or static class field (`x = 1;`, `static y = 2;`).
+/// Instance or static class field (`x = 1;`, `static y = 2;`, `#priv = 3;`).
 #[derive(Debug, Clone)]
 pub struct ClassField {
-    /// Field name.
+    /// Field name (unused when `computed_key` is `Some`).
     pub name: String,
+    /// Optional computed property key (`[expr] = val;`).
+    pub computed_key: Option<Expr>,
     /// `true` for `static` fields.
     pub is_static: bool,
     /// Optional initializer expression.
@@ -132,6 +149,8 @@ pub struct ClassDef {
     pub members: Vec<ClassMember>,
     /// Instance and static fields.
     pub fields: Vec<ClassField>,
+    /// Static initialization blocks (`static { ... }`).
+    pub static_blocks: Vec<Vec<Stmt>>,
     /// Original source text slice for `Class.toString()`.
     pub source: Option<Arc<String>>,
 }
@@ -198,8 +217,8 @@ pub enum Stmt {
         /// Loop body.
         body: Box<Stmt>,
     },
-    /// `for (const/let/var x of iterable) body`, `for ([a, b] of iterable) body`,
-    /// or `for (... in obj) body`.
+    /// `for (const/let/var x of iterable) body`, `for await (const x of iterable) body`,
+    /// `for ([a, b] of iterable) body`, or `for (... in obj) body`.
     ForIter {
         /// `Some(kind)` if declared with `const`/`let`/`var`; `None` for bare assignment head.
         binding_kind: Option<VarKind>,
@@ -207,9 +226,18 @@ pub enum Stmt {
         binding: BindingPattern,
         /// `true` for `for..of`, `false` for `for..in`.
         is_of: bool,
+        /// `true` for `for await (... of ...)`.
+        is_await: bool,
         /// Target expression.
         target: Expr,
         /// Loop body.
+        body: Box<Stmt>,
+    },
+    /// Labeled statement (`label: stmt`).
+    Labeled {
+        /// Label name.
+        label: String,
+        /// Target statement.
         body: Box<Stmt>,
     },
     /// `switch (discriminant) { case ...: ... default: ... }`.
@@ -223,8 +251,8 @@ pub enum Stmt {
     Try {
         /// Try block statements.
         try_block: Vec<Stmt>,
-        /// Optional catch binding name and handler body.
-        catch_clause: Option<(Option<String>, Vec<Stmt>)>,
+        /// Optional catch binding pattern and handler body.
+        catch_clause: Option<(Option<BindingPattern>, Vec<Stmt>)>,
         /// Optional finally block.
         finally_block: Option<Vec<Stmt>>,
     },
@@ -232,10 +260,10 @@ pub enum Stmt {
     Return(Option<Expr>),
     /// `throw expr;`.
     Throw(Expr),
-    /// `break;`.
-    Break,
-    /// `continue;`.
-    Continue,
+    /// `break;` or `break label;`.
+    Break(Option<String>),
+    /// `continue;` or `continue label;`.
+    Continue(Option<String>),
 }
 
 /// One arm of a `switch` statement.
@@ -262,13 +290,15 @@ pub enum ObjEntry {
     Spread(Expr),
 }
 
-/// Array literal element (`expr` or `...spread`).
+/// Array literal element (`expr`, `...spread`, or elided hole).
 #[derive(Debug, Clone)]
 pub enum ArrayItem {
     /// Single element expression.
     Item(Expr),
     /// Spread expression `...expr`.
     Spread(Expr),
+    /// Elided hole (`[1, , 3]`).
+    Hole,
 }
 
 /// Template literal segment.
@@ -291,6 +321,8 @@ pub enum Expr {
     Bool(bool),
     /// Numeric literal.
     Number(f64),
+    /// BigInt literal (`10n`).
+    BigInt(i128),
     /// String literal.
     String(String),
     /// Regular expression literal `/pattern/flags`.
@@ -302,6 +334,19 @@ pub enum Expr {
     },
     /// Template literal `` `a${x}b` ``.
     Template(Vec<TemplatePart>),
+    /// Tagged template literal `` tag`a${x}b` ``.
+    TaggedTemplate {
+        /// Tag expression invoked with `(strings, ...exprs)`.
+        tag: Box<Expr>,
+        /// Cooked template strings.
+        cooked: Vec<String>,
+        /// Raw template strings (`strings.raw`).
+        raw: Vec<String>,
+        /// Interpolated expressions.
+        exprs: Vec<Expr>,
+    },
+    /// `new.target` meta-property.
+    NewTarget,
     /// `a, b`: each in turn, the last's value.
     Sequence(Vec<Expr>),
     /// Identifier reference.
@@ -404,6 +449,13 @@ pub enum Expr {
     },
     /// `await expr`.
     Await(Box<Expr>),
+    /// `yield expr` or `yield* expr`.
+    Yield {
+        /// Optional yielded expression.
+        value: Option<Box<Expr>>,
+        /// `true` for `yield*`.
+        delegate: bool,
+    },
 }
 
 /// Unary operators.
@@ -550,6 +602,20 @@ pub enum AssignOp {
     DivAssign,
     /// `%=`
     ModAssign,
+    /// `**=`
+    PowAssign,
+    /// `&=`
+    BitAndAssign,
+    /// `|=`
+    BitOrAssign,
+    /// `^=`
+    BitXorAssign,
+    /// `<<=`
+    ShlAssign,
+    /// `>>=`
+    ShrAssign,
+    /// `>>>=`
+    UshrAssign,
     /// `??=`
     NullishAssign,
     /// `||=`

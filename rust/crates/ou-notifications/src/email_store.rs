@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
 use crate::email_settings::ServerEmailSettings;
+use crate::email_templates::EmailBranding;
 use crate::notification_records::NotificationRecords;
 use crate::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
@@ -72,6 +73,14 @@ pub trait EmailStore: NotificationRecords {
         _succeeded: bool,
         _reason: Option<&str>,
     ) {
+    }
+
+    /// Loads saved Enterprise product branding and self-hosted support email from
+    /// `GlobalConfig` (`#14452` Finding 5).
+    async fn saved_email_branding(
+        &self,
+    ) -> Result<Option<(EmailBranding, Option<String>)>, DbError> {
+        Ok(None)
     }
 }
 
@@ -304,6 +313,79 @@ impl EmailStore for PgEmailStore {
         if let Err(err) = record_project_sending_outcome(pool, &outcome, None).await {
             tracing::warn!(error = %err, "Failed to record project SMTP sending outcome");
         }
+    }
+
+    async fn saved_email_branding(
+        &self,
+    ) -> Result<Option<(EmailBranding, Option<String>)>, DbError> {
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            Value::String(GLOBAL_CONFIG_ID.to_string()),
+        );
+        let cols = select(&[
+            "brandingProductName",
+            "brandingWebsiteUrl",
+            "brandingLogo",
+            "helpAndSupport",
+        ]);
+        let found = self
+            .service
+            .find_by(
+                find_table("GlobalConfig").ok_or(missing_table("GlobalConfig"))?,
+                query,
+                Some(&cols),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let Some(row) = found.rows.first() else {
+            return Ok(None);
+        };
+        let str_col = |name: &str| {
+            row.get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let product_name = str_col("brandingProductName");
+        let website_url = str_col("brandingWebsiteUrl");
+        let logo_url = str_col("brandingLogo").filter(|u| {
+            u.starts_with("https://")
+                || u.starts_with("http://")
+                || u.starts_with("data:image/png;base64,")
+                || u.starts_with("data:image/jpeg;base64,")
+                || u.starts_with("data:image/gif;base64,")
+        });
+        let support_email = row
+            .get("helpAndSupport")
+            .and_then(|v| {
+                v.get("supportEmail")
+                    .or_else(|| v.get("email"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if product_name.is_none()
+            && website_url.is_none()
+            && logo_url.is_none()
+            && support_email.is_none()
+        {
+            return Ok(None);
+        }
+        Ok(Some((
+            EmailBranding {
+                product_name,
+                website_url,
+                email_logo_url: logo_url,
+            },
+            support_email,
+        )))
     }
 }
 

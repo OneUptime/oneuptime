@@ -104,10 +104,9 @@ async fn identity_and_aliasing_across_mutations_and_cycles() {
         })
     );
 
-    // Returning a cyclic structure to host JSON fails cleanly with a TypeError.
+    // Returning a cyclic structure to host JSON resolves to `undefined` with no script
+    // error, matching Node's `VMRunner.serializeReturnValue` (`#14459` Finding 2).
     let cyclic_return = run("const o = {}; o.self = o; return o;").await;
-    assert_eq!(
-        cyclic_return.script_error.as_deref(),
-        Some("Converting circular structure to JSON")
-    );
+    assert_eq!(cyclic_return.script_error, None);
+    assert!(!cyclic_return.has_return_value);
 }

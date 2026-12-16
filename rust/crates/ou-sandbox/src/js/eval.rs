@@ -16,6 +16,7 @@ use crate::js::ast::{
     MemberKind, ObjEntry, ObjectPatternItem, Param, Stmt, TemplatePart, UnaryOp, VarKind,
 };
 use crate::js::axios;
+use crate::js::builtins;
 use crate::js::date;
 use crate::js::heap::{
     bump_nesting_epoch, JsArrayData, JsObjectData, ObjectProto, Shared, SharedCell, Tracked,
@@ -29,9 +30,10 @@ use crate::js::utf16::{
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,
 };
 use crate::js::value::{
-    check_nesting_at, string_to_number, Builtin, BuiltinProto, DeferredPromiseOp, EnvFrame,
-    HashData, HashInput, HashState, JsClass, JsFunction, JsValue, NativeHandle, PromiseReaction,
-    PromiseState, SuperClass,
+    check_nesting_at, is_symbol_property_key, string_to_number, Builtin, BuiltinProto,
+    DataViewData, DeferredPromiseOp, EnvFrame, GeneratorData, HashData, HashInput, HashState,
+    IntlFormatter, JsClass, JsFunction, JsSymbol, JsValue, NativeHandle, PendingHttpOp,
+    PromiseReaction, PromiseState, ProxyData, SuperClass, TypedArrayData, TypedArrayKind,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -44,7 +46,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::mem::size_of;
 use std::pin::Pin;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// What `oneuptime.getTotpCode` fails with in a run given no TOTP provider
@@ -66,12 +68,15 @@ const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+type IterFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Vec<JsValue>>, SandboxError>> + Send + 'a>>;
+
 #[derive(Debug)]
 enum ControlFlow {
     None,
     Return(JsValue),
-    Break,
-    Continue,
+    Break(Option<String>),
+    Continue(Option<String>),
     Throw(JsValue),
 }
 
@@ -100,12 +105,19 @@ pub struct Evaluator {
     closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
     root_env: Mutex<Option<Weak<Mutex<EnvFrame>>>>,
     thrown: Mutex<Option<(String, JsValue)>>,
+    http_notify: Arc<tokio::sync::Notify>,
+    bg_http_aborts: Mutex<Vec<tokio::task::AbortHandle>>,
+    yield_stack: Mutex<Vec<Vec<JsValue>>>,
 }
 
 impl Drop for Evaluator {
     fn drop(&mut self) {
+        for abort in self.bg_http_aborts.get_mut().drain(..) {
+            abort.abort();
+        }
         self.microtasks.get_mut().clear();
         self.pending_timers.get_mut().clear();
+        self.yield_stack.get_mut().clear();
         for scope in self.closure_scopes.get_mut().drain(..) {
             if let Some(scope) = scope.upgrade() {
                 let bindings = std::mem::take(&mut scope.lock().vars);
@@ -128,6 +140,9 @@ impl Evaluator {
             closure_scopes: Mutex::new(Vec::new()),
             root_env: Mutex::new(None),
             thrown: Mutex::new(None),
+            http_notify: Arc::new(tokio::sync::Notify::new()),
+            bg_http_aborts: Mutex::new(Vec::new()),
+            yield_stack: Mutex::new(Vec::new()),
         }
     }
 
@@ -193,11 +208,13 @@ impl Evaluator {
             closure: self.closure_over(env),
             is_arrow: def.is_arrow,
             is_async: def.is_async,
+            is_generator: def.is_generator,
             source: def.source.clone(),
             bound_this: None,
             bound_args: Vec::new(),
             super_class,
             prototype_obj,
+            props: Arc::new(OnceLock::new()),
         })
     }
 
@@ -212,6 +229,11 @@ impl Evaluator {
         EnvFrame::define(
             &env,
             "globalThis".to_string(),
+            JsValue::Native(NativeHandle::GlobalThis(Arc::downgrade(&env))),
+        )?;
+        EnvFrame::define(
+            &env,
+            "global".to_string(),
             JsValue::Native(NativeHandle::GlobalThis(Arc::downgrade(&env))),
         )?;
         EnvFrame::define(
@@ -284,6 +306,69 @@ impl Evaluator {
             "Function".to_string(),
             JsValue::Native(NativeHandle::FunctionNs),
         )?;
+        for (name, handle) in [
+            ("Map", NativeHandle::MapNs),
+            ("Set", NativeHandle::SetNs),
+            ("WeakMap", NativeHandle::WeakMapNs),
+            ("WeakSet", NativeHandle::WeakSetNs),
+            ("Symbol", NativeHandle::SymbolNs),
+            ("BigInt", NativeHandle::BigIntNs),
+            ("Reflect", NativeHandle::ReflectNs),
+            ("Proxy", NativeHandle::ProxyNs),
+            ("Intl", NativeHandle::IntlNs),
+            ("ArrayBuffer", NativeHandle::ArrayBufferNs),
+            ("DataView", NativeHandle::DataViewNs),
+            ("URL", NativeHandle::UrlNs),
+            ("URLSearchParams", NativeHandle::UrlSearchParamsNs),
+            ("TextEncoder", NativeHandle::TextEncoderNs),
+            ("TextDecoder", NativeHandle::TextDecoderNs),
+            (
+                "Int8Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Int8),
+            ),
+            (
+                "Uint8Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Uint8),
+            ),
+            (
+                "Uint8ClampedArray",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Uint8Clamped),
+            ),
+            (
+                "Int16Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Int16),
+            ),
+            (
+                "Uint16Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Uint16),
+            ),
+            (
+                "Int32Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Int32),
+            ),
+            (
+                "Uint32Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Uint32),
+            ),
+            (
+                "Float32Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Float32),
+            ),
+            (
+                "Float64Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::Float64),
+            ),
+            (
+                "BigInt64Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::BigInt64),
+            ),
+            (
+                "BigUint64Array",
+                NativeHandle::TypedArrayNs(TypedArrayKind::BigUint64),
+            ),
+        ] {
+            EnvFrame::define(&env, name.to_string(), JsValue::Native(handle))?;
+        }
         for (name, builtin) in Builtin::GLOBALS {
             EnvFrame::define(
                 &env,
@@ -319,7 +404,7 @@ impl Evaluator {
         let mut last_value = JsValue::Undefined;
         for stmt in stmts {
             match self.exec_stmt(stmt, Arc::clone(&env), 0).await? {
-                ControlFlow::None | ControlFlow::Break | ControlFlow::Continue => {}
+                ControlFlow::None | ControlFlow::Break(_) | ControlFlow::Continue(_) => {}
                 ControlFlow::Return(val) => {
                     last_value = val;
                     break;
@@ -393,7 +478,8 @@ impl Evaluator {
                 }
                 Stmt::While { body, .. }
                 | Stmt::DoWhile { body, .. }
-                | Stmt::ForIter { body, .. } => {
+                | Stmt::ForIter { body, .. }
+                | Stmt::Labeled { body, .. } => {
                     self.hoist_vars_recursive(std::slice::from_ref(body.as_ref()), fn_env)?;
                 }
                 Stmt::For { init, body, .. } => {
@@ -639,20 +725,55 @@ impl Evaluator {
                         _ => None,
                     }
                 };
-                if let Some(DeferredPromiseOp::Sleep { timer_id, fire_at }) = deferred_op {
-                    self.host.begin_wait();
-                    let remaining = fire_at.saturating_duration_since(Instant::now());
-                    if remaining > self.host.remaining_duration() {
-                        self.cancel_all_timers();
-                        return Err(self.host.overall_timeout());
+                match deferred_op {
+                    Some(DeferredPromiseOp::Sleep { timer_id, fire_at }) => {
+                        self.host.begin_wait();
+                        let remaining = fire_at.saturating_duration_since(Instant::now());
+                        if remaining > self.host.remaining_duration() {
+                            self.cancel_all_timers();
+                            return Err(self.host.overall_timeout());
+                        }
+                        if !remaining.is_zero() {
+                            tokio::time::sleep(remaining).await;
+                        }
+                        self.host.timers.finish(timer_id);
+                        self.host.check_budget(1)?;
+                        self.fire_due_timers(depth + 1).await?;
+                        self.settle_promise_fulfilled(&promise, JsValue::Undefined);
                     }
-                    if !remaining.is_zero() {
-                        tokio::time::sleep(remaining).await;
+                    Some(DeferredPromiseOp::Http(http_op)) => {
+                        self.host.begin_wait();
+                        let bridge_res = loop {
+                            let notified = http_op.notify.notified();
+                            if let Some(res) = http_op.result.lock().take() {
+                                break res;
+                            }
+                            let rem = self.host.remaining_duration();
+                            if rem.is_zero() {
+                                http_op.abort.abort();
+                                self.cancel_all_timers();
+                                return Err(self.host.overall_timeout());
+                            }
+                            if tokio::time::timeout(rem, notified).await.is_err() {
+                                http_op.abort.abort();
+                                self.cancel_all_timers();
+                                return Err(self.host.overall_timeout());
+                            }
+                        };
+                        match self.finalize_http_response(
+                            bridge_res,
+                            &http_op.sanitized,
+                            http_op.response_config,
+                        ) {
+                            Ok(resp) => self.settle_promise_fulfilled(&promise, resp),
+                            Err(err) if is_catchable(&err) => {
+                                let val = self.caught_from_error(&err);
+                                self.settle_promise_rejected(&promise, val, Some(err));
+                            }
+                            Err(fatal) => return Err(fatal),
+                        }
                     }
-                    self.host.timers.finish(timer_id);
-                    self.host.check_budget(1)?;
-                    self.fire_due_timers(depth + 1).await?;
-                    self.settle_promise_fulfilled(&promise, JsValue::Undefined);
+                    None => {}
                 }
 
                 self.drain_microtasks(depth + 1).await?;
@@ -800,39 +921,14 @@ impl Evaluator {
                         Ok(ControlFlow::None)
                     }
                 }
+                Stmt::Labeled { label, body } => {
+                    self.exec_labeled_stmt(label, body, env, depth + 1).await
+                }
                 Stmt::While { cond, body } => {
-                    loop {
-                        self.host.check_budget(1)?;
-                        let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
-                        if !c.is_truthy() {
-                            break;
-                        }
-                        match self.exec_stmt(body, Arc::clone(&env), depth + 1).await? {
-                            ControlFlow::None | ControlFlow::Continue => {}
-                            ControlFlow::Break => break,
-                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
-                                return Ok(cf);
-                            }
-                        }
-                    }
-                    Ok(ControlFlow::None)
+                    self.exec_while(None, cond, body, env, depth + 1).await
                 }
                 Stmt::DoWhile { body, cond } => {
-                    loop {
-                        self.host.check_budget(1)?;
-                        match self.exec_stmt(body, Arc::clone(&env), depth + 1).await? {
-                            ControlFlow::None | ControlFlow::Continue => {}
-                            ControlFlow::Break => break,
-                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
-                                return Ok(cf);
-                            }
-                        }
-                        let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
-                        if !c.is_truthy() {
-                            break;
-                        }
-                    }
-                    Ok(ControlFlow::None)
+                    self.exec_do_while(None, body, cond, env, depth + 1).await
                 }
                 Stmt::For {
                     init,
@@ -840,102 +936,37 @@ impl Evaluator {
                     update,
                     body,
                 } => {
-                    let mut loop_env = EnvFrame::child(env);
-                    if let Some(init_stmt) = init {
-                        self.exec_stmt(init_stmt, Arc::clone(&loop_env), depth + 1)
-                            .await?;
-                    }
-                    loop {
-                        self.host.check_budget(1)?;
-                        if let Some(cond_expr) = cond {
-                            let c = self
-                                .eval_expr(cond_expr, Arc::clone(&loop_env), depth + 1)
-                                .await?;
-                            if !c.is_truthy() {
-                                break;
-                            }
-                        }
-                        match self
-                            .exec_stmt(body, Arc::clone(&loop_env), depth + 1)
-                            .await?
-                        {
-                            ControlFlow::None | ControlFlow::Continue => {}
-                            ControlFlow::Break => break,
-                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
-                                return Ok(cf);
-                            }
-                        }
-                        // Only block-scoped `let`/`const` bindings in `loop_env` get
-                        // fresh per-iteration copies; `var` bindings live in the
-                        // enclosing function scope and are naturally shared.
-                        if !loop_env.lock().vars.is_empty() {
-                            loop_env = EnvFrame::copy_of(&loop_env);
-                        }
-                        if let Some(upd) = update {
-                            let _ = self
-                                .eval_expr(upd, Arc::clone(&loop_env), depth + 1)
-                                .await?;
-                        }
-                    }
-                    Ok(ControlFlow::None)
+                    self.exec_for(
+                        None,
+                        init.as_deref(),
+                        cond.as_ref(),
+                        update.as_ref(),
+                        body,
+                        env,
+                        depth + 1,
+                    )
+                    .await
                 }
                 Stmt::ForIter {
                     binding_kind,
                     binding,
                     is_of,
+                    is_await,
                     target,
                     body,
                 } => {
-                    let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
-                    let items: Vec<JsValue> = if *is_of {
-                        self.iterated(val)?.ok_or_else(|| not_iterable(target))?
-                    } else {
-                        match val {
-                            JsValue::Object(cell) => {
-                                let keys = cell.lock().enumerable_keys_cloned();
-                                let bytes: usize = keys.iter().map(String::len).sum();
-                                self.ensure_room_for_strings(bytes, keys.len())?;
-                                keys.into_iter().map(JsValue::string).collect()
-                            }
-                            other => {
-                                let count = match other {
-                                    JsValue::Array(cell) => cell.len(),
-                                    JsValue::String(s) => utf16_len(&s),
-                                    _ => 0,
-                                };
-                                let digits = count.to_string().len();
-                                self.ensure_room_for_strings(digits.saturating_mul(count), count)?;
-                                (0..count).map(|i| JsValue::string(i.to_string())).collect()
-                            }
-                        }
-                    };
-                    let item_name = Expr::Ident(".for".to_string());
-                    for item in items {
-                        self.host.check_budget(1)?;
-                        let iter_env = match binding_kind {
-                            Some(VarKind::Const | VarKind::Let) => {
-                                EnvFrame::child(Arc::clone(&env))
-                            }
-                            Some(VarKind::Var) | None => Arc::clone(&env),
-                        };
-                        self.bind_pattern(
-                            binding,
-                            item,
-                            Some(&item_name),
-                            *binding_kind,
-                            &iter_env,
-                            depth + 1,
-                        )
-                        .await?;
-                        match self.exec_stmt(body, iter_env, depth + 1).await? {
-                            ControlFlow::None | ControlFlow::Continue => {}
-                            ControlFlow::Break => break,
-                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
-                                return Ok(cf);
-                            }
-                        }
-                    }
-                    Ok(ControlFlow::None)
+                    self.exec_for_iter(
+                        None,
+                        *binding_kind,
+                        binding,
+                        *is_of,
+                        *is_await,
+                        target,
+                        body,
+                        env,
+                        depth + 1,
+                    )
+                    .await
                 }
                 Stmt::Switch {
                     discriminant,
@@ -960,13 +991,14 @@ impl Evaluator {
                         }
                     }
                     if let Some(start) = matched_idx.or(default_idx) {
+                        let switch_env = EnvFrame::child(Arc::clone(&env));
                         for arm in &cases[start..] {
                             match self
-                                .exec_block(&arm.body, Arc::clone(&env), depth + 1)
+                                .exec_block(&arm.body, Arc::clone(&switch_env), depth + 1)
                                 .await?
                             {
                                 ControlFlow::None => {}
-                                ControlFlow::Break => break,
+                                ControlFlow::Break(None) => break,
                                 cf => return Ok(cf),
                             }
                         }
@@ -994,8 +1026,16 @@ impl Evaluator {
                         if let Some(caught) = caught {
                             let catch_env = EnvFrame::child(Arc::clone(&env));
                             outcome = async {
-                                if let Some(name) = binding {
-                                    EnvFrame::define(&catch_env, name.clone(), caught)?;
+                                if let Some(pat) = binding {
+                                    self.bind_pattern(
+                                        pat,
+                                        caught,
+                                        None,
+                                        Some(VarKind::Let),
+                                        &catch_env,
+                                        depth + 1,
+                                    )
+                                    .await?;
                                 }
                                 self.exec_block(catch_body, catch_env, depth + 1).await
                             }
@@ -1029,10 +1069,284 @@ impl Evaluator {
                     let val = self.eval_expr(expr, env, depth + 1).await?;
                     Ok(ControlFlow::Throw(val))
                 }
-                Stmt::Break => Ok(ControlFlow::Break),
-                Stmt::Continue => Ok(ControlFlow::Continue),
+                Stmt::Break(label) => Ok(ControlFlow::Break(label.clone())),
+                Stmt::Continue(label) => Ok(ControlFlow::Continue(label.clone())),
             }
         })
+    }
+
+    async fn exec_labeled_stmt(
+        &self,
+        label: &str,
+        body: &Stmt,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<ControlFlow, SandboxError> {
+        match body {
+            Stmt::While { cond, body } => {
+                self.exec_while(Some(label), cond, body, env, depth).await
+            }
+            Stmt::DoWhile { body, cond } => {
+                self.exec_do_while(Some(label), body, cond, env, depth)
+                    .await
+            }
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+            } => {
+                self.exec_for(
+                    Some(label),
+                    init.as_deref(),
+                    cond.as_ref(),
+                    update.as_ref(),
+                    body,
+                    env,
+                    depth,
+                )
+                .await
+            }
+            Stmt::ForIter {
+                binding_kind,
+                binding,
+                is_of,
+                is_await,
+                target,
+                body,
+            } => {
+                self.exec_for_iter(
+                    Some(label),
+                    *binding_kind,
+                    binding,
+                    *is_of,
+                    *is_await,
+                    target,
+                    body,
+                    env,
+                    depth,
+                )
+                .await
+            }
+            other => match self.exec_stmt(other, env, depth).await? {
+                ControlFlow::Break(Some(ref lbl)) if lbl == label => Ok(ControlFlow::None),
+                cf => Ok(cf),
+            },
+        }
+    }
+
+    async fn exec_while(
+        &self,
+        label: Option<&str>,
+        cond: &Expr,
+        body: &Stmt,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<ControlFlow, SandboxError> {
+        loop {
+            self.host.check_budget(1)?;
+            let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
+            if !c.is_truthy() {
+                break;
+            }
+            match self.exec_stmt(body, Arc::clone(&env), depth + 1).await? {
+                ControlFlow::None | ControlFlow::Continue(None) => {}
+                ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
+                ControlFlow::Break(None) => break,
+                ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
+                cf => return Ok(cf),
+            }
+        }
+        Ok(ControlFlow::None)
+    }
+
+    async fn exec_do_while(
+        &self,
+        label: Option<&str>,
+        body: &Stmt,
+        cond: &Expr,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<ControlFlow, SandboxError> {
+        loop {
+            self.host.check_budget(1)?;
+            match self.exec_stmt(body, Arc::clone(&env), depth + 1).await? {
+                ControlFlow::None | ControlFlow::Continue(None) => {}
+                ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
+                ControlFlow::Break(None) => break,
+                ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
+                cf => return Ok(cf),
+            }
+            let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
+            if !c.is_truthy() {
+                break;
+            }
+        }
+        Ok(ControlFlow::None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_for(
+        &self,
+        label: Option<&str>,
+        init: Option<&Stmt>,
+        cond: Option<&Expr>,
+        update: Option<&Expr>,
+        body: &Stmt,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<ControlFlow, SandboxError> {
+        let mut loop_env = EnvFrame::child(env);
+        if let Some(init_stmt) = init {
+            self.exec_stmt(init_stmt, Arc::clone(&loop_env), depth + 1)
+                .await?;
+        }
+        loop {
+            self.host.check_budget(1)?;
+            if let Some(cond_expr) = cond {
+                let c = self
+                    .eval_expr(cond_expr, Arc::clone(&loop_env), depth + 1)
+                    .await?;
+                if !c.is_truthy() {
+                    break;
+                }
+            }
+            match self
+                .exec_stmt(body, Arc::clone(&loop_env), depth + 1)
+                .await?
+            {
+                ControlFlow::None | ControlFlow::Continue(None) => {}
+                ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
+                ControlFlow::Break(None) => break,
+                ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
+                cf => return Ok(cf),
+            }
+            if !loop_env.lock().vars.is_empty() {
+                loop_env = EnvFrame::copy_of(&loop_env);
+            }
+            if let Some(upd) = update {
+                let _ = self
+                    .eval_expr(upd, Arc::clone(&loop_env), depth + 1)
+                    .await?;
+            }
+        }
+        Ok(ControlFlow::None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_for_iter(
+        &self,
+        label: Option<&str>,
+        binding_kind: Option<VarKind>,
+        binding: &BindingPattern,
+        is_of: bool,
+        is_await: bool,
+        target: &Expr,
+        body: &Stmt,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<ControlFlow, SandboxError> {
+        let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
+        let item_name = Expr::Ident(".for".to_string());
+
+        // Live array iteration for `for [await] (x of arr)`: items pushed during the loop are visited!
+        if is_of {
+            if let JsValue::Array(cell) = val {
+                let mut idx = 0usize;
+                loop {
+                    self.host.check_budget(1)?;
+                    let next_item = {
+                        let guard = cell.lock();
+                        if idx >= guard.items.len() {
+                            None
+                        } else {
+                            Some(guard.items[idx].clone())
+                        }
+                    };
+                    let Some(mut item) = next_item else {
+                        break;
+                    };
+                    idx += 1;
+                    if is_await {
+                        item = self.await_value(item, depth + 1).await?;
+                    }
+                    let iter_env = match binding_kind {
+                        Some(VarKind::Const | VarKind::Let) => EnvFrame::child(Arc::clone(&env)),
+                        Some(VarKind::Var) | None => Arc::clone(&env),
+                    };
+                    self.bind_pattern(
+                        binding,
+                        item,
+                        Some(&item_name),
+                        binding_kind,
+                        &iter_env,
+                        depth + 1,
+                    )
+                    .await?;
+                    match self.exec_stmt(body, iter_env, depth + 1).await? {
+                        ControlFlow::None | ControlFlow::Continue(None) => {}
+                        ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
+                        ControlFlow::Break(None) => break,
+                        ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
+                        cf => return Ok(cf),
+                    }
+                }
+                return Ok(ControlFlow::None);
+            }
+        }
+
+        let items: Vec<JsValue> = if is_of {
+            self.iterated_async(val, is_await, depth + 1)
+                .await?
+                .ok_or_else(|| not_iterable(target))?
+        } else {
+            match val {
+                JsValue::Object(cell) => {
+                    let keys = enumerable_keys_in_chain(&cell);
+                    let bytes: usize = keys.iter().map(String::len).sum();
+                    self.ensure_room_for_strings(bytes, keys.len())?;
+                    keys.into_iter().map(JsValue::string).collect()
+                }
+                other => {
+                    let count = match other {
+                        JsValue::Array(cell) => cell.len(),
+                        JsValue::String(s) => utf16_len(&s),
+                        JsValue::Native(NativeHandle::TypedArray(ta)) => ta.length,
+                        _ => 0,
+                    };
+                    let digits = count.to_string().len();
+                    self.ensure_room_for_strings(digits.saturating_mul(count), count)?;
+                    (0..count).map(|i| JsValue::string(i.to_string())).collect()
+                }
+            }
+        };
+        for mut item in items {
+            self.host.check_budget(1)?;
+            if is_of && is_await {
+                item = self.await_value(item, depth + 1).await?;
+            }
+            let iter_env = match binding_kind {
+                Some(VarKind::Const | VarKind::Let) => EnvFrame::child(Arc::clone(&env)),
+                Some(VarKind::Var) | None => Arc::clone(&env),
+            };
+            self.bind_pattern(
+                binding,
+                item,
+                Some(&item_name),
+                binding_kind,
+                &iter_env,
+                depth + 1,
+            )
+            .await?;
+            match self.exec_stmt(body, iter_env, depth + 1).await? {
+                ControlFlow::None | ControlFlow::Continue(None) => {}
+                ControlFlow::Continue(Some(ref l)) if label == Some(l.as_str()) => {}
+                ControlFlow::Break(None) => break,
+                ControlFlow::Break(Some(ref l)) if label == Some(l.as_str()) => break,
+                cf => return Ok(cf),
+            }
+        }
+        Ok(ControlFlow::None)
     }
 
     async fn exec_block(
@@ -1070,11 +1384,45 @@ impl Evaluator {
             }
             match pattern {
                 BindingPattern::Ident(name) => match kind {
-                    Some(VarKind::Const | VarKind::Let) => {
-                        EnvFrame::define(env, name.clone(), value)
-                    }
+                    Some(VarKind::Const) => EnvFrame::define_const(env, name.clone(), value),
+                    Some(VarKind::Let) => EnvFrame::define(env, name.clone(), value),
                     Some(VarKind::Var) => EnvFrame::define_var(env, name.clone(), value, false),
                     None => EnvFrame::set(env, name, value),
+                },
+                BindingPattern::Target(target_expr) => match target_expr.as_ref() {
+                    Expr::Ident(name) => EnvFrame::set(env, name, value),
+                    Expr::Member {
+                        object,
+                        property,
+                        optional: false,
+                    } => {
+                        let obj = self.eval_expr(object, Arc::clone(env), depth + 1).await?;
+                        self.set_property_async(
+                            &obj,
+                            property,
+                            value,
+                            member_chain_depth(target_expr),
+                            depth + 1,
+                        )
+                        .await
+                    }
+                    Expr::Index {
+                        object,
+                        index,
+                        optional: false,
+                    } => {
+                        let obj = self.eval_expr(object, Arc::clone(env), depth + 1).await?;
+                        let key = self.eval_expr(index, Arc::clone(env), depth + 1).await?;
+                        self.set_index_async(
+                            &obj,
+                            &key,
+                            value,
+                            member_chain_depth(target_expr),
+                            depth + 1,
+                        )
+                        .await
+                    }
+                    _ => Err(invalid_assignment_target()),
                 },
                 BindingPattern::Object(items) => {
                     if matches!(value, JsValue::Null | JsValue::Undefined) {
@@ -1082,7 +1430,9 @@ impl Evaluator {
                         let kind_str = value.to_js_string();
                         let first_key = items.iter().find_map(|item| match item {
                             ObjectPatternItem::Prop { key, .. } => Some(key.as_str()),
-                            ObjectPatternItem::Rest(_) => None,
+                            ObjectPatternItem::ComputedProp { .. } | ObjectPatternItem::Rest(_) => {
+                                None
+                            }
                         });
                         return Err(SandboxError::RuntimeError(match first_key {
                             Some(key) => format!(
@@ -1093,7 +1443,7 @@ impl Evaluator {
                             ),
                         }));
                     }
-                    let mut excluded: Vec<&str> = Vec::new();
+                    let mut excluded: Vec<String> = Vec::new();
                     for item in items {
                         match item {
                             ObjectPatternItem::Prop {
@@ -1101,9 +1451,31 @@ impl Evaluator {
                                 pattern: sub_pat,
                                 default,
                             } => {
-                                excluded.push(key.as_str());
+                                excluded.push(key.clone());
                                 let mut prop_val =
                                     self.get_property_async(&value, key, depth + 1).await?;
+                                if matches!(prop_val, JsValue::Undefined) {
+                                    if let Some(def_expr) = default {
+                                        prop_val = self
+                                            .eval_expr(def_expr, Arc::clone(env), depth + 1)
+                                            .await?;
+                                    }
+                                }
+                                self.bind_pattern(sub_pat, prop_val, None, kind, env, depth + 1)
+                                    .await?;
+                            }
+                            ObjectPatternItem::ComputedProp {
+                                key_expr,
+                                pattern: sub_pat,
+                                default,
+                            } => {
+                                let k = self
+                                    .eval_expr(key_expr, Arc::clone(env), depth + 1)
+                                    .await?
+                                    .to_property_key();
+                                excluded.push(k.clone());
+                                let mut prop_val =
+                                    self.get_property_async(&value, &k, depth + 1).await?;
                                 if matches!(prop_val, JsValue::Undefined) {
                                     if let Some(def_expr) = default {
                                         prop_val = self
@@ -1117,7 +1489,7 @@ impl Evaluator {
                             ObjectPatternItem::Rest(rest_name) => {
                                 let mut rest_data = JsObjectData::new();
                                 for (k, v) in self.own_entries(&value)? {
-                                    if !excluded.contains(&k.as_str()) {
+                                    if !excluded.iter().any(|ex| ex == &k) {
                                         rest_data.insert(k, v);
                                     }
                                 }
@@ -1140,11 +1512,11 @@ impl Evaluator {
                     let has_rest = items_pat
                         .iter()
                         .any(|item| matches!(item, ArrayPatternItem::Rest(_)));
-                    let elements: Vec<JsValue> = match value {
+                    let elements: Vec<JsValue> = match &value {
                         JsValue::Array(cell) => cell.snapshot(),
                         JsValue::String(text) => {
                             if has_rest {
-                                self.chars_of(&text)?
+                                self.chars_of(text)?
                             } else {
                                 text.chars()
                                     .take(items_pat.len())
@@ -1164,7 +1536,10 @@ impl Evaluator {
                                 .map(|b| JsValue::Number(f64::from(*b)))
                                 .collect()
                         }
-                        other => return Err(not_destructurable(&other, source)),
+                        _ => match self.iterated_async(value.clone(), false, depth + 1).await? {
+                            Some(items) => items,
+                            None => return Err(not_destructurable(&value, source)),
+                        },
                     };
                     let mut iter = elements.into_iter();
                     for item in items_pat {
@@ -1238,29 +1613,36 @@ impl Evaluator {
         let mut static_data = JsObjectData::new();
 
         for member in &def.members {
+            let member_key = if let Some(key_expr) = &member.computed_key {
+                self.eval_expr(key_expr, Arc::clone(&env), depth + 1)
+                    .await?
+                    .to_property_key()
+            } else {
+                member.name.clone()
+            };
             let func = self.make_function(&member.func, &env, super_class.clone());
             if member.is_static {
                 match member.kind {
                     MemberKind::Method => {
-                        static_data.insert(member.name.clone(), JsValue::Function(func));
+                        static_data.insert(member_key, JsValue::Function(func));
                     }
                     MemberKind::Getter => {
-                        static_data.define_getter(member.name.clone(), func);
+                        static_data.define_getter(member_key, func);
                     }
                     MemberKind::Setter => {
-                        static_data.define_setter(member.name.clone(), func);
+                        static_data.define_setter(member_key, func);
                     }
                 }
             } else {
                 match member.kind {
                     MemberKind::Method => {
-                        methods.insert(member.name.clone(), func);
+                        methods.insert(member_key, func);
                     }
                     MemberKind::Getter => {
-                        getters.insert(member.name.clone(), func);
+                        getters.insert(member_key, func);
                     }
                     MemberKind::Setter => {
-                        setters.insert(member.name.clone(), func);
+                        setters.insert(member_key, func);
                     }
                 }
             }
@@ -1270,17 +1652,24 @@ impl Evaluator {
         let mut instance_fields = Vec::new();
         for field in &def.fields {
             if field.is_static {
+                let field_key = if let Some(key_expr) = &field.computed_key {
+                    self.eval_expr(key_expr, Arc::clone(&env), depth + 1)
+                        .await?
+                        .to_property_key()
+                } else {
+                    field.name.clone()
+                };
                 let val = match &field.init {
                     Some(init) => self.eval_expr(init, Arc::clone(&env), depth + 1).await?,
                     None => JsValue::Undefined,
                 };
-                static_obj.insert(field.name.clone(), val);
+                static_obj.insert(field_key, val);
             } else {
                 instance_fields.push(field.clone());
             }
         }
 
-        Ok(Arc::new(JsClass {
+        let class = Arc::new(JsClass {
             name: def.name.clone().unwrap_or_default(),
             super_class,
             constructor,
@@ -1291,7 +1680,29 @@ impl Evaluator {
             instance_fields,
             closure: self.closure_over(&env),
             source: def.source.clone(),
-        }))
+        });
+
+        for block in &def.static_blocks {
+            let block_env = EnvFrame::function_child(Arc::clone(&env));
+            EnvFrame::define(
+                &block_env,
+                "this".to_string(),
+                JsValue::Class(Arc::clone(&class)),
+            )?;
+            if !class.name.is_empty() {
+                EnvFrame::define(
+                    &block_env,
+                    class.name.clone(),
+                    JsValue::Class(Arc::clone(&class)),
+                )?;
+            }
+            self.hoist_scope_declarations(block, &block_env)?;
+            if let ControlFlow::Throw(err) = self.exec_block(block, block_env, depth + 1).await? {
+                return Err(self.throw_value(err));
+            }
+        }
+
+        Ok(class)
     }
 
     fn eval_expr<'a>(
@@ -1327,6 +1738,7 @@ impl Evaluator {
                 Expr::Null => JsValue::Null,
                 Expr::Bool(b) => JsValue::Bool(*b),
                 Expr::Number(n) => JsValue::Number(*n),
+                Expr::BigInt(n) => JsValue::bigint(*n),
                 Expr::String(s) => {
                     self.host.memory.ensure_room(s.len())?;
                     JsValue::string(s.clone())
@@ -1342,12 +1754,88 @@ impl Evaluator {
                             TemplatePart::Text(t) => out.push_str(t),
                             TemplatePart::Expr(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                out.push_str(&v.to_js_string());
+                                let s = self.to_string_async(&v, depth + 1).await?;
+                                out.push_str(&s);
                             }
                         }
                         self.host.memory.ensure_room(out.len())?;
                     }
                     JsValue::string(out)
+                }
+                Expr::TaggedTemplate {
+                    tag,
+                    cooked,
+                    raw,
+                    exprs,
+                } => {
+                    let cooked_arr: Vec<JsValue> =
+                        cooked.iter().map(|s| JsValue::string(s.clone())).collect();
+                    let raw_arr: Vec<JsValue> =
+                        raw.iter().map(|s| JsValue::string(s.clone())).collect();
+                    let mut extra = BTreeMap::new();
+                    extra.insert("raw".to_string(), JsValue::array(raw_arr));
+                    let template_obj = JsValue::array_with_extra(cooked_arr, extra);
+                    let mut call_args = Vec::with_capacity(1 + exprs.len());
+                    call_args.push(template_obj);
+                    for e in exprs {
+                        call_args.push(self.eval_expr(e, Arc::clone(&env), depth + 1).await?);
+                    }
+                    match tag.as_ref() {
+                        Expr::Member {
+                            object, property, ..
+                        } => {
+                            let target =
+                                self.eval_expr(object, Arc::clone(&env), depth + 1).await?;
+                            if let JsValue::Object(_) | JsValue::Class(_) = &target {
+                                let func = self
+                                    .get_property_async(&target, property, depth + 1)
+                                    .await?;
+                                self.call_value(
+                                    &func,
+                                    target,
+                                    call_args,
+                                    depth + 1,
+                                    Callee::Method(object, property),
+                                )
+                                .await?
+                            } else {
+                                self.call_method(object, target, property, call_args, depth + 1)
+                                    .await?
+                            }
+                        }
+                        _ => {
+                            let tag_fn = self.eval_expr(tag, Arc::clone(&env), depth + 1).await?;
+                            self.call_value(
+                                &tag_fn,
+                                JsValue::Undefined,
+                                call_args,
+                                depth + 1,
+                                Callee::Value(tag),
+                            )
+                            .await?
+                        }
+                    }
+                }
+                Expr::NewTarget => {
+                    EnvFrame::get(&env, "__new_target__").unwrap_or(JsValue::Undefined)
+                }
+                Expr::Yield { value, delegate } => {
+                    let val = match value {
+                        Some(expr) => self.eval_expr(expr, Arc::clone(&env), depth + 1).await?,
+                        None => JsValue::Undefined,
+                    };
+                    if *delegate {
+                        let items = self
+                            .iterated_async(val, false, depth + 1)
+                            .await?
+                            .unwrap_or_default();
+                        if let Some(buf) = self.yield_stack.lock().last_mut() {
+                            buf.extend(items);
+                        }
+                    } else if let Some(buf) = self.yield_stack.lock().last_mut() {
+                        buf.push(val);
+                    }
+                    JsValue::Undefined
                 }
                 Expr::Sequence(exprs) => {
                     let mut value = JsValue::Undefined;
@@ -1367,13 +1855,19 @@ impl Evaluator {
                     let cell = SharedCell::new_array(JsArrayData::default());
                     for item in items {
                         match item {
+                            ArrayItem::Hole => {
+                                cell.edit(|d| d.items.push(JsValue::Undefined));
+                            }
                             ArrayItem::Item(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
                                 cell.edit(|d| d.items.push(v));
                             }
                             ArrayItem::Spread(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                let items = self.iterated(v)?.ok_or_else(|| not_iterable(e))?;
+                                let items = self
+                                    .iterated_async(v, false, depth + 1)
+                                    .await?
+                                    .ok_or_else(|| not_iterable(e))?;
                                 cell.edit(|d| d.items.extend(items));
                             }
                         }
@@ -1393,7 +1887,7 @@ impl Evaluator {
                                 let key = self
                                     .eval_expr(key_expr, Arc::clone(&env), depth + 1)
                                     .await?
-                                    .to_js_string();
+                                    .to_property_key();
                                 let v = self
                                     .eval_expr(val_expr, Arc::clone(&env), depth + 1)
                                     .await?;
@@ -1454,9 +1948,29 @@ impl Evaluator {
                     let val = self.eval_expr(expr, env, depth + 1).await?;
                     match op {
                         UnaryOp::Not => JsValue::Bool(!val.is_truthy()),
-                        UnaryOp::Neg => JsValue::Number(-val.to_number()),
-                        UnaryOp::Plus => JsValue::Number(val.to_number()),
-                        UnaryOp::BitNot => JsValue::Number(f64::from(!to_int32(&val))),
+                        UnaryOp::Neg => match val {
+                            JsValue::BigInt(b) => JsValue::bigint(b.wrapping_neg()),
+                            _ => {
+                                let prim = self.to_primitive_async(&val, true, depth + 1).await?;
+                                JsValue::Number(-prim.to_number())
+                            }
+                        },
+                        UnaryOp::Plus => match val {
+                            JsValue::BigInt(_) => {
+                                return Err(SandboxError::RuntimeError(
+                                    "TypeError: Cannot convert a BigInt value to a number"
+                                        .to_string(),
+                                ));
+                            }
+                            _ => {
+                                let prim = self.to_primitive_async(&val, true, depth + 1).await?;
+                                JsValue::Number(prim.to_number())
+                            }
+                        },
+                        UnaryOp::BitNot => match val {
+                            JsValue::BigInt(b) => JsValue::bigint(!*b),
+                            _ => JsValue::Number(f64::from(!to_int32(&val))),
+                        },
                         UnaryOp::TypeOf => JsValue::string(val.type_of().to_string()),
                         UnaryOp::Void => JsValue::Undefined,
                         UnaryOp::Delete => JsValue::Bool(true),
@@ -1557,11 +2071,50 @@ impl Evaluator {
                 object, property, ..
             } => {
                 let obj = self.eval_expr(object, env, depth).await?;
+                if let JsValue::Native(NativeHandle::Proxy(p)) = &obj {
+                    let trap = self
+                        .get_property_async(&p.handler, "deleteProperty", depth + 1)
+                        .await?;
+                    if trap.is_function() {
+                        let res = self
+                            .call_value(
+                                &trap,
+                                p.handler.clone(),
+                                vec![p.target.clone(), JsValue::string(property.clone())],
+                                depth + 1,
+                                Callee::Callback(&trap),
+                            )
+                            .await?;
+                        return Ok(JsValue::Bool(res.is_truthy()));
+                    }
+                    return Ok(JsValue::Bool(delete_property(&p.target, property)));
+                }
                 Ok(JsValue::Bool(delete_property(&obj, property)))
             }
             Expr::Index { object, index, .. } => {
                 let obj = self.eval_expr(object, Arc::clone(&env), depth).await?;
                 let idx = self.eval_expr(index, env, depth).await?;
+                if let JsValue::Native(NativeHandle::Proxy(p)) = &obj {
+                    let trap = self
+                        .get_property_async(&p.handler, "deleteProperty", depth + 1)
+                        .await?;
+                    if trap.is_function() {
+                        let res = self
+                            .call_value(
+                                &trap,
+                                p.handler.clone(),
+                                vec![p.target.clone(), idx.clone()],
+                                depth + 1,
+                                Callee::Callback(&trap),
+                            )
+                            .await?;
+                        return Ok(JsValue::Bool(res.is_truthy()));
+                    }
+                    return Ok(JsValue::Bool(delete_property(
+                        &p.target,
+                        &idx.to_property_key(),
+                    )));
+                }
                 if let JsValue::Array(cell) = &obj {
                     if let Some(i) = array_index(&idx) {
                         cell.edit(|d| {
@@ -1569,10 +2122,15 @@ impl Evaluator {
                                 *slot = JsValue::Undefined;
                             }
                         });
+                        return Ok(JsValue::Bool(true));
                     }
+                    let key = idx.to_property_key();
+                    cell.edit(|d| {
+                        d.remove_extra(&key);
+                    });
                     return Ok(JsValue::Bool(true));
                 }
-                Ok(JsValue::Bool(delete_property(&obj, &idx.to_js_string())))
+                Ok(JsValue::Bool(delete_property(&obj, &idx.to_property_key())))
             }
             _ => {
                 let _ = self.eval_expr(expr, env, depth).await?;
@@ -1590,11 +2148,16 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         let delta = if increment { 1.0 } else { -1.0 };
+        let delta_bi = if increment { 1i128 } else { -1i128 };
         match target {
             Expr::Ident(name) => {
-                let old = EnvFrame::get(&env, name)
-                    .ok_or_else(|| not_defined(name))?
-                    .to_number();
+                let cur = EnvFrame::get(&env, name).ok_or_else(|| not_defined(name))?;
+                if let JsValue::BigInt(b) = cur {
+                    let next = JsValue::bigint(b.wrapping_add(delta_bi));
+                    EnvFrame::set(&env, name, next.clone())?;
+                    return Ok(if prefix { next } else { JsValue::BigInt(b) });
+                }
+                let old = cur.to_number();
                 let next = old + delta;
                 EnvFrame::set(&env, name, JsValue::Number(next))?;
                 Ok(JsValue::Number(if prefix { next } else { old }))
@@ -1605,10 +2168,14 @@ impl Evaluator {
                 optional: false,
             } => {
                 let obj = self.eval_expr(object, env, depth).await?;
-                let old = self
-                    .get_property_async(&obj, property, depth)
-                    .await?
-                    .to_number();
+                let cur = self.get_property_async(&obj, property, depth).await?;
+                if let JsValue::BigInt(b) = cur {
+                    let next = JsValue::bigint(b.wrapping_add(delta_bi));
+                    self.set_property_async(&obj, property, next.clone(), 1, depth)
+                        .await?;
+                    return Ok(if prefix { next } else { JsValue::BigInt(b) });
+                }
+                let old = cur.to_number();
                 let next = old + delta;
                 self.set_property_async(&obj, property, JsValue::Number(next), 1, depth)
                     .await?;
@@ -1621,7 +2188,14 @@ impl Evaluator {
             } => {
                 let obj = self.eval_expr(object, Arc::clone(&env), depth).await?;
                 let key = self.eval_expr(index, env, depth).await?;
-                let old = self.get_index_async(&obj, &key, depth).await?.to_number();
+                let cur = self.get_index_async(&obj, &key, depth).await?;
+                if let JsValue::BigInt(b) = cur {
+                    let next = JsValue::bigint(b.wrapping_add(delta_bi));
+                    self.set_index_async(&obj, &key, next.clone(), 1, depth)
+                        .await?;
+                    return Ok(if prefix { next } else { JsValue::BigInt(b) });
+                }
+                let old = cur.to_number();
                 let next = old + delta;
                 self.set_index_async(&obj, &key, JsValue::Number(next), 1, depth)
                     .await?;
@@ -1629,6 +2203,141 @@ impl Evaluator {
             }
             _ => Err(invalid_assignment_target()),
         }
+    }
+
+    /// Converts an object to a primitive value honoring `[Symbol.toPrimitive]`,
+    /// custom `valueOf()`, and custom `toString()` (ECMA-262 `ToPrimitive`).
+    fn to_primitive_async<'a>(
+        &'a self,
+        val: &'a JsValue,
+        prefer_number: bool,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            let JsValue::Object(cell) = val else {
+                return Ok(val.clone());
+            };
+            if depth > MAX_RECURSION_DEPTH {
+                return Err(stack_exceeded());
+            }
+            // Check `[Symbol.toPrimitive]` first.
+            let to_prim_key = JsSymbol::well_known("toPrimitive").property_key();
+            if has_property_in_chain(cell, &to_prim_key) {
+                let method = self
+                    .get_property_async(val, &to_prim_key, depth + 1)
+                    .await?;
+                if method.is_function() {
+                    let hint = if prefer_number { "number" } else { "default" };
+                    let res = self
+                        .call_value(
+                            &method,
+                            val.clone(),
+                            vec![JsValue::string(hint)],
+                            depth + 1,
+                            Callee::Callback(&method),
+                        )
+                        .await?;
+                    if !res.is_object() {
+                        return Ok(res);
+                    }
+                    return Err(SandboxError::RuntimeError(
+                        "TypeError: Cannot convert object to primitive value".to_string(),
+                    ));
+                }
+            }
+            let order = if prefer_number {
+                ["valueOf", "toString"]
+            } else {
+                ["toString", "valueOf"]
+            };
+            for method_name in order {
+                if has_property_in_chain(cell, method_name) {
+                    let method = self.get_property_async(val, method_name, depth + 1).await?;
+                    if method.is_function() {
+                        let res = self
+                            .call_value(
+                                &method,
+                                val.clone(),
+                                Vec::new(),
+                                depth + 1,
+                                Callee::Callback(&method),
+                            )
+                            .await?;
+                        if !res.is_object() {
+                            return Ok(res);
+                        }
+                    }
+                }
+            }
+            Ok(val.clone())
+        })
+    }
+
+    /// Converts `val` to a JS string honoring custom `toString()` / `[Symbol.toPrimitive]`.
+    fn to_string_async<'a>(
+        &'a self,
+        val: &'a JsValue,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<String, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            if let JsValue::Object(cell) = val {
+                if depth <= MAX_RECURSION_DEPTH {
+                    let to_prim_key = JsSymbol::well_known("toPrimitive").property_key();
+                    if has_property_in_chain(cell, &to_prim_key) {
+                        let method = self
+                            .get_property_async(val, &to_prim_key, depth + 1)
+                            .await?;
+                        if method.is_function() {
+                            let res = self
+                                .call_value(
+                                    &method,
+                                    val.clone(),
+                                    vec![JsValue::string("string")],
+                                    depth + 1,
+                                    Callee::Callback(&method),
+                                )
+                                .await?;
+                            return Ok(res.to_js_string());
+                        }
+                    }
+                    if has_property_in_chain(cell, "toString") {
+                        let method = self.get_property_async(val, "toString", depth + 1).await?;
+                        if method.is_function() {
+                            let res = self
+                                .call_value(
+                                    &method,
+                                    val.clone(),
+                                    Vec::new(),
+                                    depth + 1,
+                                    Callee::Callback(&method),
+                                )
+                                .await?;
+                            if !res.is_object() {
+                                return Ok(res.to_js_string());
+                            }
+                        }
+                    }
+                    if has_property_in_chain(cell, "valueOf") {
+                        let method = self.get_property_async(val, "valueOf", depth + 1).await?;
+                        if method.is_function() {
+                            let res = self
+                                .call_value(
+                                    &method,
+                                    val.clone(),
+                                    Vec::new(),
+                                    depth + 1,
+                                    Callee::Callback(&method),
+                                )
+                                .await?;
+                            if !res.is_object() {
+                                return Ok(res.to_js_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(val.to_js_string())
+        })
     }
 
     async fn eval_binary(
@@ -1650,7 +2359,73 @@ impl Evaluator {
             return Ok(left);
         }
         let right = self.eval_expr(right_expr, env, depth).await?;
-        self.apply_binary_op(op, &left, &right)
+        self.apply_binary_op_async(op, &left, &right, depth).await
+    }
+
+    async fn apply_binary_op_async(
+        &self,
+        op: BinOp,
+        left: &JsValue,
+        right: &JsValue,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        if op == BinOp::In {
+            if let JsValue::Native(NativeHandle::Proxy(p)) = right {
+                let trap = self
+                    .get_property_async(&p.handler, "has", depth + 1)
+                    .await?;
+                if trap.is_function() {
+                    let res = self
+                        .call_value(
+                            &trap,
+                            p.handler.clone(),
+                            vec![p.target.clone(), left.clone()],
+                            depth + 1,
+                            Callee::Callback(&trap),
+                        )
+                        .await?;
+                    return Ok(JsValue::Bool(res.is_truthy()));
+                }
+                return self.apply_binary_op(op, left, &p.target);
+            }
+        }
+        if matches!(
+            op,
+            BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Mod
+                | BinOp::Pow
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::LooseEq
+                | BinOp::LooseNe
+        ) && (matches!(left, JsValue::Object(_)) || matches!(right, JsValue::Object(_)))
+        {
+            if matches!(op, BinOp::LooseEq | BinOp::LooseNe)
+                && matches!(left, JsValue::Object(_))
+                && matches!(right, JsValue::Object(_))
+            {
+                return self.apply_binary_op(op, left, right);
+            }
+            let prefer_num = op != BinOp::Add;
+            let l_prim = if matches!(left, JsValue::Object(_)) {
+                self.to_primitive_async(left, prefer_num, depth + 1).await?
+            } else {
+                left.clone()
+            };
+            let r_prim = if matches!(right, JsValue::Object(_)) {
+                self.to_primitive_async(right, prefer_num, depth + 1)
+                    .await?
+            } else {
+                right.clone()
+            };
+            return self.apply_binary_op(op, &l_prim, &r_prim);
+        }
+        self.apply_binary_op(op, left, right)
     }
 
     fn apply_binary_op(
@@ -1659,6 +2434,100 @@ impl Evaluator {
         left: &JsValue,
         right: &JsValue,
     ) -> Result<JsValue, SandboxError> {
+        // BigInt arithmetic / bitwise / comparison operations
+        if matches!(left, JsValue::BigInt(_)) || matches!(right, JsValue::BigInt(_)) {
+            match op {
+                BinOp::StrictEq => return Ok(JsValue::Bool(left.strict_eq(right))),
+                BinOp::StrictNe => return Ok(JsValue::Bool(!left.strict_eq(right))),
+                BinOp::LooseEq => return Ok(JsValue::Bool(left.loose_eq(right))),
+                BinOp::LooseNe => return Ok(JsValue::Bool(!left.loose_eq(right))),
+                BinOp::Add
+                    if matches!(left, JsValue::String(_))
+                        || matches!(right, JsValue::String(_)) => {}
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let cmp = match (left, right) {
+                        (JsValue::BigInt(a), JsValue::BigInt(b)) => Some(a.cmp(b)),
+                        (JsValue::BigInt(a), JsValue::Number(b)) if !b.is_nan() => {
+                            (**a as f64).partial_cmp(b)
+                        }
+                        (JsValue::Number(a), JsValue::BigInt(b)) if !a.is_nan() => {
+                            a.partial_cmp(&(**b as f64))
+                        }
+                        _ => None,
+                    };
+                    return Ok(JsValue::Bool(matches!(
+                        (op, cmp),
+                        (BinOp::Lt, Some(Ordering::Less))
+                            | (BinOp::Le, Some(Ordering::Less | Ordering::Equal))
+                            | (BinOp::Gt, Some(Ordering::Greater))
+                            | (BinOp::Ge, Some(Ordering::Greater | Ordering::Equal))
+                    )));
+                }
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Mod
+                | BinOp::Pow
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr
+                | BinOp::Ushr => {
+                    let (JsValue::BigInt(a), JsValue::BigInt(b)) = (left, right) else {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Cannot mix BigInt and other types, use explicit conversions"
+                                .to_string(),
+                        ));
+                    };
+                    let res = match op {
+                        BinOp::Add => a.wrapping_add(**b),
+                        BinOp::Sub => a.wrapping_sub(**b),
+                        BinOp::Mul => a.wrapping_mul(**b),
+                        BinOp::Div => {
+                            if **b == 0 {
+                                return Err(SandboxError::RuntimeError(
+                                    "RangeError: Division by zero".to_string(),
+                                ));
+                            }
+                            a.wrapping_div(**b)
+                        }
+                        BinOp::Mod => {
+                            if **b == 0 {
+                                return Err(SandboxError::RuntimeError(
+                                    "RangeError: Division by zero".to_string(),
+                                ));
+                            }
+                            a.wrapping_rem(**b)
+                        }
+                        BinOp::Pow => {
+                            if **b < 0 {
+                                return Err(SandboxError::RuntimeError(
+                                    "RangeError: Exponent must be positive".to_string(),
+                                ));
+                            }
+                            a.wrapping_pow(**b as u32)
+                        }
+                        BinOp::BitAnd => **a & **b,
+                        BinOp::BitOr => **a | **b,
+                        BinOp::BitXor => **a ^ **b,
+                        BinOp::Shl => a.wrapping_shl(**b as u32),
+                        BinOp::Shr => a.wrapping_shr(**b as u32),
+                        BinOp::Ushr => {
+                            return Err(SandboxError::RuntimeError(
+                                "TypeError: BigInts have no unsigned right shift, use >> instead"
+                                    .to_string(),
+                            ));
+                        }
+                        _ => 0,
+                    };
+                    return Ok(JsValue::bigint(res));
+                }
+                _ => {}
+            }
+        }
+
         Ok(match op {
             BinOp::Add => match (left, right) {
                 (
@@ -1722,7 +2591,7 @@ impl Evaluator {
                 _ => JsValue::Bool(left.to_number() >= right.to_number()),
             },
             BinOp::In => {
-                let key = left.to_js_string();
+                let key = left.to_property_key();
                 JsValue::Bool(match right {
                     JsValue::Object(cell) => has_property_in_chain(cell, &key),
                     JsValue::Array(cell) => {
@@ -1734,18 +2603,26 @@ impl Evaluator {
                                 .as_ref()
                                 .is_some_and(|m| m.contains_key(&key))
                     }
+                    JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                        key == "length" || array_index(left).is_some_and(|i| i < ta.length)
+                    }
                     JsValue::Native(NativeHandle::GlobalThis(weak)) => weak
                         .upgrade()
                         .is_some_and(|env| key != "this" && env.lock().vars.contains_key(&key)),
                     JsValue::Class(class) => class.static_obj.contains_key(&key),
-                    JsValue::Function(_)
-                    | JsValue::RegExp(_)
+                    JsValue::Function(f) => {
+                        key == "name"
+                            || key == "length"
+                            || f.props_if_init().is_some_and(|p| p.contains_key(&key))
+                    }
+                    JsValue::RegExp(_)
                     | JsValue::Promise(_)
                     | JsValue::Native(_)
                     | JsValue::Bytes(_) => false,
                     primitive => {
                         return Err(SandboxError::RuntimeError(format!(
-                            "TypeError: Cannot use 'in' operator to search for '{key}' in {}",
+                            "TypeError: Cannot use 'in' operator to search for '{}' in {}",
+                            left.to_js_string(),
                             primitive.to_js_string()
                         )));
                     }
@@ -1780,6 +2657,11 @@ impl Evaluator {
                     return Ok(next);
                 }
                 let current = EnvFrame::get(&env, name).ok_or_else(|| not_defined(name))?;
+                if EnvFrame::is_const(&env, name) {
+                    return Err(SandboxError::RuntimeError(
+                        "TypeError: Assignment to constant variable.".to_string(),
+                    ));
+                }
                 if let (AssignOp::AddAssign, JsValue::String(text)) = (op, &current) {
                     let text = text.clone();
                     drop(current);
@@ -2013,23 +2895,63 @@ impl Evaluator {
             }
             AssignOp::AddAssign => {
                 let rhs = self.eval_expr(value_expr, env, depth).await?;
-                self.apply_binary_op(BinOp::Add, &current, &rhs)
+                self.apply_binary_op_async(BinOp::Add, &current, &rhs, depth)
+                    .await
             }
             AssignOp::SubAssign => {
                 let rhs = self.eval_expr(value_expr, env, depth).await?;
-                self.apply_binary_op(BinOp::Sub, &current, &rhs)
+                self.apply_binary_op_async(BinOp::Sub, &current, &rhs, depth)
+                    .await
             }
             AssignOp::MulAssign => {
                 let rhs = self.eval_expr(value_expr, env, depth).await?;
-                self.apply_binary_op(BinOp::Mul, &current, &rhs)
+                self.apply_binary_op_async(BinOp::Mul, &current, &rhs, depth)
+                    .await
             }
             AssignOp::DivAssign => {
                 let rhs = self.eval_expr(value_expr, env, depth).await?;
-                self.apply_binary_op(BinOp::Div, &current, &rhs)
+                self.apply_binary_op_async(BinOp::Div, &current, &rhs, depth)
+                    .await
             }
             AssignOp::ModAssign => {
                 let rhs = self.eval_expr(value_expr, env, depth).await?;
-                self.apply_binary_op(BinOp::Mod, &current, &rhs)
+                self.apply_binary_op_async(BinOp::Mod, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::PowAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::Pow, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::BitAndAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::BitAnd, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::BitOrAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::BitOr, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::BitXorAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::BitXor, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::ShlAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::Shl, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::ShrAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::Shr, &current, &rhs, depth)
+                    .await
+            }
+            AssignOp::UshrAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op_async(BinOp::Ushr, &current, &rhs, depth)
+                    .await
             }
         }
     }
@@ -2089,13 +3011,53 @@ impl Evaluator {
                     "TypeError: Cannot read properties of {} (reading '{prop}')",
                     obj.to_js_string()
                 ))),
+                JsValue::Native(NativeHandle::Proxy(p)) => {
+                    let trap = self
+                        .get_property_async(&p.handler, "get", depth + 1)
+                        .await?;
+                    if trap.is_function() {
+                        let prop_val = match JsSymbol::from_property_key(prop) {
+                            Some(sym) => JsValue::Symbol(sym),
+                            None => JsValue::string(prop),
+                        };
+                        return self
+                            .call_value(
+                                &trap,
+                                p.handler.clone(),
+                                vec![p.target.clone(), prop_val, obj.clone()],
+                                depth + 1,
+                                Callee::Callback(&trap),
+                            )
+                            .await;
+                    }
+                    self.get_property_async(&p.target, prop, depth + 1).await
+                }
                 JsValue::Object(cell) => {
                     if let Some(getter) = self.find_getter_for_object(cell, prop) {
                         return self
                             .call_user_fn(&getter, obj.clone(), Vec::new(), depth + 1)
                             .await;
                     }
-                    Ok(read_object_property_sync(cell, prop))
+                    let val = read_object_property_sync(cell, prop);
+                    if !matches!(val, JsValue::Undefined) {
+                        return Ok(val);
+                    }
+                    if !matches!(cell.lock().proto, ObjectProto::Null)
+                        && matches!(
+                            prop,
+                            "hasOwnProperty"
+                                | "toString"
+                                | "valueOf"
+                                | "propertyIsEnumerable"
+                                | "isPrototypeOf"
+                        )
+                    {
+                        return Ok(JsValue::Native(NativeHandle::value_method(
+                            obj.clone(),
+                            prop,
+                        )));
+                    }
+                    Ok(JsValue::Undefined)
                 }
                 JsValue::Array(cell) => {
                     if prop == "length" {
@@ -2104,8 +3066,14 @@ impl Evaluator {
                     if prop == "constructor" {
                         return Ok(JsValue::Native(NativeHandle::ArrayNs));
                     }
-                    if let Some(extra) = cell.lock().extra.as_ref().and_then(|m| m.get(prop)) {
+                    if let Some(extra) = cell.lock().get_extra(prop) {
                         return Ok(extra.clone());
+                    }
+                    if has_builtin_method(obj, prop) {
+                        return Ok(JsValue::Native(NativeHandle::value_method(
+                            obj.clone(),
+                            prop,
+                        )));
                     }
                     Ok(JsValue::Undefined)
                 }
@@ -2114,13 +3082,29 @@ impl Evaluator {
                         Ok(JsValue::Number(utf16_len(s) as f64))
                     } else if prop == "constructor" {
                         Ok(JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)))
+                    } else if has_builtin_method(obj, prop) {
+                        Ok(JsValue::Native(NativeHandle::value_method(
+                            obj.clone(),
+                            prop,
+                        )))
                     } else {
                         Ok(JsValue::Undefined)
                     }
                 }
                 JsValue::Bytes(b) => {
-                    if prop == "length" {
+                    if prop == "length" || prop == "byteLength" {
                         Ok(JsValue::Number(b.len() as f64))
+                    } else if prop == "byteOffset" {
+                        Ok(JsValue::Number(0.0))
+                    } else if prop == "buffer" {
+                        Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
+                            Mutex::new(b.to_vec()),
+                        ))))
+                    } else if has_builtin_method(obj, prop) {
+                        Ok(JsValue::Native(NativeHandle::value_method(
+                            obj.clone(),
+                            prop,
+                        )))
                     } else {
                         Ok(JsValue::Undefined)
                     }
@@ -2136,10 +3120,16 @@ impl Evaluator {
                     "sticky" => JsValue::Bool(re.sticky),
                     "lastIndex" => JsValue::Number(re.get_last_index() as f64),
                     "constructor" => JsValue::Native(NativeHandle::RegExpNs),
+                    _ if has_builtin_method(obj, prop) => {
+                        JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
+                    }
                     _ => JsValue::Undefined,
                 }),
                 JsValue::Promise(_) => Ok(match prop {
                     "constructor" => JsValue::Native(NativeHandle::PromiseNs),
+                    _ if has_builtin_method(obj, prop) => {
+                        JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
+                    }
                     _ => JsValue::Undefined,
                 }),
                 JsValue::Function(func) => Ok(match prop {
@@ -2155,7 +3145,15 @@ impl Evaluator {
                         .prototype_obj
                         .as_ref()
                         .map_or(JsValue::Undefined, |cell| JsValue::Object(cell.clone())),
-                    _ => JsValue::Undefined,
+                    _ => {
+                        if let Some(v) = func.props_if_init().and_then(|bag| bag.get(prop)) {
+                            v
+                        } else if has_builtin_method(obj, prop) {
+                            JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
+                        } else {
+                            JsValue::Undefined
+                        }
+                    }
                 }),
                 JsValue::Class(class) => {
                     if prop == "name" {
@@ -2188,146 +3186,228 @@ impl Evaluator {
                 JsValue::Native(handle) => Ok(native_member(handle, prop)),
                 JsValue::Number(_) => Ok(if prop == "constructor" {
                     JsValue::Native(NativeHandle::BuiltinFn(Builtin::Number))
+                } else if has_builtin_method(obj, prop) {
+                    JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
                 } else {
                     JsValue::Undefined
                 }),
                 JsValue::Bool(_) => Ok(if prop == "constructor" {
                     JsValue::Native(NativeHandle::BuiltinFn(Builtin::Boolean))
+                } else if has_builtin_method(obj, prop) {
+                    JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
                 } else {
                     JsValue::Undefined
+                }),
+                JsValue::BigInt(_) => Ok(if prop == "constructor" {
+                    JsValue::Native(NativeHandle::BigIntNs)
+                } else if matches!(prop, "toString" | "valueOf") {
+                    JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
+                } else {
+                    JsValue::Undefined
+                }),
+                JsValue::Symbol(sym) => Ok(match prop {
+                    "description" => sym
+                        .description
+                        .clone()
+                        .map_or(JsValue::Undefined, JsValue::string),
+                    "constructor" => JsValue::Native(NativeHandle::SymbolNs),
+                    "toString" | "valueOf" => {
+                        JsValue::Native(NativeHandle::value_method(obj.clone(), prop))
+                    }
+                    _ => JsValue::Undefined,
                 }),
             }
         })
     }
 
-    async fn get_index_async(
-        &self,
-        obj: &JsValue,
-        idx: &JsValue,
+    fn get_index_async<'a>(
+        &'a self,
+        obj: &'a JsValue,
+        idx: &'a JsValue,
         depth: usize,
-    ) -> Result<JsValue, SandboxError> {
-        match obj {
-            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
-                "TypeError: Cannot read properties of {} (reading '{}')",
-                obj.to_js_string(),
-                idx.to_js_string()
-            ))),
-            JsValue::Array(cell) => match array_index(idx) {
-                Some(index) => Ok(cell
-                    .lock()
-                    .items
-                    .get(index)
-                    .cloned()
-                    .unwrap_or(JsValue::Undefined)),
-                None => {
-                    self.get_property_async(obj, &idx.to_js_string(), depth)
+    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            match obj {
+                JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
+                    "TypeError: Cannot read properties of {} (reading '{}')",
+                    obj.to_js_string(),
+                    idx.to_js_string()
+                ))),
+                JsValue::Native(NativeHandle::Proxy(_)) => {
+                    self.get_property_async(obj, &idx.to_property_key(), depth)
                         .await
                 }
-            },
-            JsValue::String(s) => match array_index(idx) {
-                Some(index) => Ok(char_string_at(s, index)
-                    .map(JsValue::string)
-                    .unwrap_or(JsValue::Undefined)),
-                None => {
-                    self.get_property_async(obj, &idx.to_js_string(), depth)
+                JsValue::Native(NativeHandle::TypedArray(ta)) => match array_index(idx) {
+                    Some(index) if index < ta.length => {
+                        let bytes = ta.buffer.lock();
+                        Ok(ta.kind.read_element(&bytes, ta.byte_offset, index))
+                    }
+                    Some(_) => Ok(JsValue::Undefined),
+                    None => {
+                        self.get_property_async(obj, &idx.to_property_key(), depth)
+                            .await
+                    }
+                },
+                JsValue::Array(cell) => match array_index(idx) {
+                    Some(index) => Ok(cell
+                        .lock()
+                        .items
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(JsValue::Undefined)),
+                    None => {
+                        self.get_property_async(obj, &idx.to_property_key(), depth)
+                            .await
+                    }
+                },
+                JsValue::String(s) => match array_index(idx) {
+                    Some(index) => Ok(char_string_at(s, index)
+                        .map(JsValue::string)
+                        .unwrap_or(JsValue::Undefined)),
+                    None => {
+                        self.get_property_async(obj, &idx.to_property_key(), depth)
+                            .await
+                    }
+                },
+                JsValue::Bytes(b) => match array_index(idx) {
+                    Some(index) => Ok(b
+                        .get(index)
+                        .map(|byte| JsValue::Number(f64::from(*byte)))
+                        .unwrap_or(JsValue::Undefined)),
+                    None => {
+                        self.get_property_async(obj, &idx.to_property_key(), depth)
+                            .await
+                    }
+                },
+                _ => {
+                    self.get_property_async(obj, &idx.to_property_key(), depth)
                         .await
                 }
-            },
-            JsValue::Bytes(b) => match array_index(idx) {
-                Some(index) => Ok(b
-                    .get(index)
-                    .map(|byte| JsValue::Number(f64::from(*byte)))
-                    .unwrap_or(JsValue::Undefined)),
-                None => {
-                    self.get_property_async(obj, &idx.to_js_string(), depth)
-                        .await
-                }
-            },
-            _ => {
-                self.get_property_async(obj, &idx.to_js_string(), depth)
-                    .await
             }
-        }
+        })
     }
 
-    async fn set_property_async(
-        &self,
-        obj: &JsValue,
-        prop: &str,
+    fn set_property_async<'a>(
+        &'a self,
+        obj: &'a JsValue,
+        prop: &'a str,
         value: JsValue,
         nest_depth: usize,
         depth: usize,
-    ) -> Result<(), SandboxError> {
-        match obj {
-            JsValue::Null | JsValue::Undefined => Err(cannot_set(obj, &JsValue::string(prop))),
-            JsValue::Object(cell) => {
-                if let Some(setter) = self.find_setter_for_object(cell, prop) {
-                    let _ = self
-                        .call_user_fn(&setter, obj.clone(), vec![value], depth + 1)
+    ) -> Pin<Box<dyn Future<Output = Result<(), SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            match obj {
+                JsValue::Null | JsValue::Undefined => Err(cannot_set(obj, &JsValue::string(prop))),
+                JsValue::Native(NativeHandle::Proxy(p)) => {
+                    let trap = self
+                        .get_property_async(&p.handler, "set", depth + 1)
                         .await?;
-                    return Ok(());
-                }
-                if cell.lock().frozen {
-                    return Ok(());
-                }
-                check_nesting_at(&value, nest_depth)?;
-                cell.insert(prop.to_string(), value);
-                self.host.memory.check()
-            }
-            JsValue::Array(cell) => {
-                if prop == "length" {
-                    let n = value.to_number();
-                    if !n.is_finite() || n.fract() != 0.0 || !(0.0..=4_294_967_295.0).contains(&n) {
-                        return Err(SandboxError::RuntimeError(
-                            "RangeError: Invalid array length".to_string(),
-                        ));
+                    if trap.is_function() {
+                        let prop_val = match JsSymbol::from_property_key(prop) {
+                            Some(sym) => JsValue::Symbol(sym),
+                            None => JsValue::string(prop),
+                        };
+                        let _ = self
+                            .call_value(
+                                &trap,
+                                p.handler.clone(),
+                                vec![p.target.clone(), prop_val, value, obj.clone()],
+                                depth + 1,
+                                Callee::Callback(&trap),
+                            )
+                            .await?;
+                        return Ok(());
                     }
-                    let new_len = n as usize;
-                    let cur_len = cell.len();
-                    if new_len > cur_len {
-                        self.host.memory.ensure_room(
-                            (new_len - cur_len).saturating_mul(size_of::<JsValue>()),
-                        )?;
+                    self.set_property_async(&p.target, prop, value, nest_depth, depth + 1)
+                        .await
+                }
+                JsValue::Object(cell) => {
+                    if let Some(setter) = self.find_setter_for_object(cell, prop) {
+                        let _ = self
+                            .call_user_fn(&setter, obj.clone(), vec![value], depth + 1)
+                            .await?;
+                        return Ok(());
                     }
-                    cell.edit(|d| d.items.resize(new_len, JsValue::Undefined));
-                    return self.host.memory.check();
+                    {
+                        let guard = cell.lock();
+                        if guard.frozen {
+                            return Ok(());
+                        }
+                        if !guard.is_extensible() && !guard.contains_key(prop) {
+                            return Ok(());
+                        }
+                    }
+                    check_nesting_at(&value, nest_depth)?;
+                    cell.insert(prop.to_string(), value);
+                    self.host.memory.check()
                 }
-                if let Some(index) = array_index(&JsValue::string(prop)) {
-                    return self.set_array_index(cell, index, value, nest_depth);
+                JsValue::Array(cell) => {
+                    if prop == "length" {
+                        let n = value.to_number();
+                        if !n.is_finite()
+                            || n.fract() != 0.0
+                            || !(0.0..=4_294_967_295.0).contains(&n)
+                        {
+                            return Err(SandboxError::RuntimeError(
+                                "RangeError: Invalid array length".to_string(),
+                            ));
+                        }
+                        let new_len = n as usize;
+                        let cur_len = cell.len();
+                        if new_len > cur_len {
+                            self.host.memory.ensure_room(
+                                (new_len - cur_len).saturating_mul(size_of::<JsValue>()),
+                            )?;
+                        }
+                        cell.edit(|d| d.items.resize(new_len, JsValue::Undefined));
+                        return self.host.memory.check();
+                    }
+                    if let Some(index) = array_index(&JsValue::string(prop)) {
+                        return self.set_array_index(cell, index, value, nest_depth);
+                    }
+                    check_nesting_at(&value, nest_depth)?;
+                    cell.edit(|d| d.set_extra(prop.to_string(), value));
+                    self.host.memory.check()
                 }
-                Ok(())
+                JsValue::Function(func) => {
+                    if !matches!(prop, "name" | "length" | "prototype") {
+                        check_nesting_at(&value, nest_depth)?;
+                        func.own_props().insert(prop.to_string(), value);
+                    }
+                    self.host.memory.check()
+                }
+                JsValue::RegExp(re) => {
+                    if prop == "lastIndex" {
+                        let n = value.to_number();
+                        let idx = if n.is_finite() && n >= 0.0 {
+                            n as usize
+                        } else {
+                            0
+                        };
+                        re.set_last_index(idx);
+                    }
+                    Ok(())
+                }
+                JsValue::Class(class) => {
+                    if let Some(setter) = self.find_setter_for_object(&class.static_obj, prop) {
+                        let _ = self
+                            .call_user_fn(&setter, obj.clone(), vec![value], depth + 1)
+                            .await?;
+                        return Ok(());
+                    }
+                    check_nesting_at(&value, nest_depth)?;
+                    class.static_obj.insert(prop.to_string(), value);
+                    self.host.memory.check()
+                }
+                JsValue::Native(NativeHandle::GlobalThis(weak)) => {
+                    if let Some(root) = weak.upgrade() {
+                        EnvFrame::define(&root, prop.to_string(), value)?;
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
             }
-            JsValue::RegExp(re) => {
-                if prop == "lastIndex" {
-                    let n = value.to_number();
-                    let idx = if n.is_finite() && n >= 0.0 {
-                        n as usize
-                    } else {
-                        0
-                    };
-                    re.set_last_index(idx);
-                }
-                Ok(())
-            }
-            JsValue::Class(class) => {
-                if let Some(setter) = self.find_setter_for_object(&class.static_obj, prop) {
-                    let _ = self
-                        .call_user_fn(&setter, obj.clone(), vec![value], depth + 1)
-                        .await?;
-                    return Ok(());
-                }
-                check_nesting_at(&value, nest_depth)?;
-                class.static_obj.insert(prop.to_string(), value);
-                self.host.memory.check()
-            }
-            JsValue::Native(NativeHandle::GlobalThis(weak)) => {
-                if let Some(root) = weak.upgrade() {
-                    EnvFrame::define(&root, prop.to_string(), value)?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+        })
     }
 
     async fn set_index_async(
@@ -2340,16 +3420,28 @@ impl Evaluator {
     ) -> Result<(), SandboxError> {
         match obj {
             JsValue::Null | JsValue::Undefined => Err(cannot_set(obj, key)),
+            JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                if let Some(index) = array_index(key) {
+                    if index < ta.length {
+                        let mut bytes = ta.buffer.lock();
+                        ta.kind
+                            .write_element(&mut bytes, ta.byte_offset, index, &value);
+                    }
+                    Ok(())
+                } else {
+                    Ok(())
+                }
+            }
             JsValue::Array(cell) => {
                 if let Some(index) = array_index(key) {
                     self.set_array_index(cell, index, value, nest_depth)
                 } else {
-                    self.set_property_async(obj, &key.to_js_string(), value, nest_depth, depth)
+                    self.set_property_async(obj, &key.to_property_key(), value, nest_depth, depth)
                         .await
                 }
             }
             _ => {
-                self.set_property_async(obj, &key.to_js_string(), value, nest_depth, depth)
+                self.set_property_async(obj, &key.to_property_key(), value, nest_depth, depth)
                     .await
             }
         }
@@ -2423,12 +3515,17 @@ impl Evaluator {
         let mut out = Vec::new();
         for item in items {
             match item {
+                ArrayItem::Hole => out.push(JsValue::Undefined),
                 ArrayItem::Item(e) => {
                     out.push(self.eval_expr(e, Arc::clone(&env), depth).await?);
                 }
                 ArrayItem::Spread(e) => {
                     let v = self.eval_expr(e, Arc::clone(&env), depth).await?;
-                    out.extend(self.iterated(v)?.ok_or_else(spread_not_iterable)?);
+                    out.extend(
+                        self.iterated_async(v, false, depth)
+                            .await?
+                            .ok_or_else(spread_not_iterable)?,
+                    );
                 }
             }
         }
@@ -2456,8 +3553,15 @@ impl Evaluator {
             };
             match super_val {
                 JsValue::Class(parent) => {
-                    self.run_class_constructor(&parent, this_val.clone(), args, depth + 1)
-                        .await?;
+                    let new_target = EnvFrame::get(&env, "__new_target__");
+                    self.run_class_constructor(
+                        &parent,
+                        this_val.clone(),
+                        args,
+                        new_target,
+                        depth + 1,
+                    )
+                    .await?;
                 }
                 JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(_))) => {
                     if let JsValue::Object(cell) = &this_val {
@@ -2467,9 +3571,20 @@ impl Evaluator {
                             .map(JsValue::to_js_string)
                             .unwrap_or_default();
                         cell.insert_non_enumerable("message".to_string(), JsValue::string(msg));
+                        if let Some(JsValue::Object(opt)) = args.get(1) {
+                            if let Some(cause) = opt.get("cause") {
+                                cell.insert_non_enumerable("cause".to_string(), cause);
+                            }
+                        }
                     }
                 }
                 _ => {}
+            }
+            // ECMA-262: initialize derived class instance fields IMMEDIATELY after `super(...)`
+            // so subclass fields override parent fields and are visible to the rest of the constructor.
+            if let Some(JsValue::Class(derived)) = EnvFrame::get(&env, "__current_class__") {
+                self.init_instance_fields(&derived, &this_val, depth + 1)
+                    .await?;
             }
             return Ok((this_val, false));
         }
@@ -2510,6 +3625,61 @@ impl Evaluator {
                     "TypeError: Cannot read properties of {} (reading '{property}')",
                     target.to_js_string()
                 )));
+            }
+            // For arrays with custom function properties (e.g. `arr.customFn()`), or objects/classes/proxies:
+            if let JsValue::Native(NativeHandle::Proxy(_)) = &target {
+                let prop_val = self.get_property_async(&target, property, depth).await?;
+                if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
+                    return Ok((JsValue::Undefined, true));
+                }
+                let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                let res = self
+                    .call_value(
+                        &prop_val,
+                        target,
+                        args,
+                        depth,
+                        Callee::Method(object, property),
+                    )
+                    .await?;
+                return Ok((res, false));
+            }
+            if let JsValue::Function(f) = &target {
+                if let Some(prop_val) = f.props_if_init().and_then(|bag| bag.get(property)) {
+                    if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
+                        return Ok((JsValue::Undefined, true));
+                    }
+                    let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                    let res = self
+                        .call_value(
+                            &prop_val,
+                            target,
+                            args,
+                            depth,
+                            Callee::Method(object, property),
+                        )
+                        .await?;
+                    return Ok((res, false));
+                }
+            }
+            if let JsValue::Array(cell) = &target {
+                let extra_prop = cell.lock().get_extra(property).cloned();
+                if let Some(prop_val) = extra_prop {
+                    if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
+                        return Ok((JsValue::Undefined, true));
+                    }
+                    let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+                    let res = self
+                        .call_value(
+                            &prop_val,
+                            target,
+                            args,
+                            depth,
+                            Callee::Method(object, property),
+                        )
+                        .await?;
+                    return Ok((res, false));
+                }
             }
             // For objects and classes, resolve the callable property BEFORE evaluating args
             // (matching V8 evaluation order and `o.f?.()` short-circuiting).
@@ -2570,7 +3740,7 @@ impl Evaluator {
                 )));
             }
             let key = self.eval_expr(index, Arc::clone(&env), depth).await?;
-            let key_str = key.to_js_string();
+            let key_str = key.to_property_key();
             // For arrays indexed by number (e.g. `arr[0]()`), fetch element and call directly.
             if let JsValue::Array(_) = &target {
                 if array_index(&key).is_some() {
@@ -2645,10 +3815,47 @@ impl Evaluator {
         }
         Ok(match method {
             "hasOwnProperty" => {
-                let key = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
+                let key = args
+                    .first()
+                    .unwrap_or(&JsValue::Undefined)
+                    .to_property_key();
                 Some(JsValue::Bool(cell.contains_key(&key)))
             }
-            "toString" => Some(JsValue::string(target.to_js_string())),
+            "propertyIsEnumerable" => {
+                let key = args
+                    .first()
+                    .unwrap_or(&JsValue::Undefined)
+                    .to_property_key();
+                Some(JsValue::Bool(
+                    cell.lock().is_enumerable(&key).unwrap_or(false),
+                ))
+            }
+            "isPrototypeOf" => {
+                let other = args.first().unwrap_or(&JsValue::Undefined);
+                let is_proto = match other {
+                    JsValue::Object(other_cell) => {
+                        let mut cursor = other_cell.clone();
+                        let mut found = false;
+                        for _ in 0..64 {
+                            let next = match &cursor.lock().proto {
+                                ObjectProto::Custom(p) => {
+                                    if SharedCell::ptr_eq(p, cell) {
+                                        found = true;
+                                        break;
+                                    }
+                                    p.clone()
+                                }
+                                _ => break,
+                            };
+                            cursor = next;
+                        }
+                        found
+                    }
+                    _ => false,
+                };
+                Some(JsValue::Bool(is_proto))
+            }
+            "toString" => Some(JsValue::string(object_to_string_tag(target))),
             "valueOf" => Some(target.clone()),
             _ => None,
         })
@@ -2699,6 +3906,35 @@ impl Evaluator {
                 JsValue::Native(NativeHandle::DateNs) => Ok(JsValue::string(date::display_string(
                     Utc::now().timestamp_millis() as f64,
                 ))),
+                JsValue::Native(NativeHandle::SymbolNs) => {
+                    let desc = match args.first() {
+                        None | Some(JsValue::Undefined) => None,
+                        Some(v) => Some(self.to_string_async(v, depth + 1).await?),
+                    };
+                    Ok(JsValue::Symbol(JsSymbol::new(desc)))
+                }
+                JsValue::Native(NativeHandle::BigIntNs) => {
+                    let v = args.first().unwrap_or(&JsValue::Undefined);
+                    parse_bigint_arg(v).map(JsValue::bigint)
+                }
+                JsValue::Native(NativeHandle::Proxy(p)) => {
+                    let trap = self
+                        .get_property_async(&p.handler, "apply", depth + 1)
+                        .await?;
+                    if trap.is_function() {
+                        return self
+                            .call_value(
+                                &trap,
+                                p.handler.clone(),
+                                vec![p.target.clone(), this_val, JsValue::array(args)],
+                                depth + 1,
+                                Callee::Callback(&trap),
+                            )
+                            .await;
+                    }
+                    self.call_value(&p.target, this_val, args, depth + 1, callee)
+                        .await
+                }
                 JsValue::Native(NativeHandle::PromiseResolve(promise)) => {
                     let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
                     self.settle_promise_fulfilled(promise, val);
@@ -2715,6 +3951,16 @@ impl Evaluator {
                 JsValue::Native(NativeHandle::NativeMethod(pair)) => {
                     let (receiver, method) = pair.as_ref();
                     self.call_native_method(receiver, method, args, depth, callee)
+                        .await
+                }
+                JsValue::Native(NativeHandle::ValueMethod(pair)) => {
+                    let (receiver, method) = pair.as_ref();
+                    let effective_receiver = match receiver {
+                        JsValue::Native(NativeHandle::Prototype(_)) => this_val,
+                        _ if !matches!(this_val, JsValue::Undefined) => this_val,
+                        other => other.clone(),
+                    };
+                    self.call_value_method_dispatch(effective_receiver, method, args, depth, callee)
                         .await
                 }
                 _ => Err(callee.not_a_function()),
@@ -2761,7 +4007,13 @@ impl Evaluator {
                     .unwrap_or_default(),
             ),
         };
-        Ok(JsValue::RegExp(JsRegExp::compile(&pattern, &flags)?))
+        let re = JsRegExp::compile(&pattern, &flags).map_err(|err| match err {
+            SandboxError::SyntaxError(msg) => {
+                SandboxError::RuntimeError(format!("SyntaxError: {msg}"))
+            }
+            other => other,
+        })?;
+        Ok(JsValue::RegExp(re))
     }
 
     fn construct_function(&self, args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
@@ -2792,11 +4044,13 @@ impl Evaluator {
             closure: self.closure_over(&root_env),
             is_arrow: false,
             is_async: false,
+            is_generator: false,
             source: Some(Arc::new(source)),
             bound_this: None,
             bound_args: Vec::new(),
             super_class: None,
             prototype_obj: Some(SharedCell::new_object(JsObjectData::new())),
+            props: Arc::new(OnceLock::new()),
         });
         Ok(JsValue::Function(func))
     }
@@ -2830,20 +4084,244 @@ impl Evaluator {
             JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(name))) => {
                 Ok(new_error(name, &args))
             }
-            JsValue::Native(NativeHandle::DateNs) => {
-                Ok(JsValue::Native(NativeHandle::Date(match args.as_slice() {
-                    [] => Utc::now().timestamp_millis() as f64,
-                    [JsValue::Native(NativeHandle::Date(time))] => *time,
-                    [value @ (JsValue::Number(_)
-                    | JsValue::Bool(_)
-                    | JsValue::Null
-                    | JsValue::Undefined)] => date::time_clip(value.to_number()),
-                    [value] => date::parse(&value.to_js_string()),
-                    numbers => date::from_components(
-                        &numbers.iter().map(JsValue::to_number).collect::<Vec<_>>(),
-                    ),
-                })))
+            JsValue::Native(NativeHandle::DateNs) => Ok(JsValue::date(match args.as_slice() {
+                [] => Utc::now().timestamp_millis() as f64,
+                [JsValue::Native(NativeHandle::Date(time))] => *time.lock(),
+                [value @ (JsValue::Number(_)
+                | JsValue::Bool(_)
+                | JsValue::Null
+                | JsValue::Undefined)] => date::time_clip(value.to_number()),
+                [value] => date::parse(&value.to_js_string()),
+                numbers => date::from_components(
+                    &numbers.iter().map(JsValue::to_number).collect::<Vec<_>>(),
+                ),
+            })),
+            JsValue::Native(NativeHandle::MapNs) => {
+                let mut entries: Vec<(JsValue, JsValue)> = Vec::new();
+                if let Some(src) = args
+                    .into_iter()
+                    .next()
+                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
+                {
+                    let items = self
+                        .iterated_async(src, false, depth + 1)
+                        .await?
+                        .ok_or_else(|| {
+                            SandboxError::RuntimeError(
+                                "TypeError: Map constructor argument is not iterable".to_string(),
+                            )
+                        })?;
+                    for pair in items {
+                        let k = self
+                            .get_index_async(&pair, &JsValue::Number(0.0), depth + 1)
+                            .await?;
+                        let v = self
+                            .get_index_async(&pair, &JsValue::Number(1.0), depth + 1)
+                            .await?;
+                        if let Some(existing) =
+                            entries.iter_mut().find(|(ek, _)| ek.same_value_zero(&k))
+                        {
+                            existing.1 = v;
+                        } else {
+                            entries.push((k, v));
+                        }
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::Map(Arc::new(Mutex::new(
+                    entries,
+                )))))
             }
+            JsValue::Native(NativeHandle::SetNs) => {
+                let mut values: Vec<JsValue> = Vec::new();
+                if let Some(src) = args
+                    .into_iter()
+                    .next()
+                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
+                {
+                    let items = self
+                        .iterated_async(src, false, depth + 1)
+                        .await?
+                        .ok_or_else(|| {
+                            SandboxError::RuntimeError(
+                                "TypeError: Set constructor argument is not iterable".to_string(),
+                            )
+                        })?;
+                    for item in items {
+                        if !values.iter().any(|v| v.same_value_zero(&item)) {
+                            values.push(item);
+                        }
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::Set(Arc::new(Mutex::new(
+                    values,
+                )))))
+            }
+            JsValue::Native(NativeHandle::WeakMapNs) => {
+                let mut entries: Vec<(usize, JsValue)> = Vec::new();
+                if let Some(src) = args
+                    .into_iter()
+                    .next()
+                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
+                {
+                    if let Some(items) = self.iterated_async(src, false, depth + 1).await? {
+                        for pair in items {
+                            let k = self
+                                .get_index_async(&pair, &JsValue::Number(0.0), depth + 1)
+                                .await?;
+                            let v = self
+                                .get_index_async(&pair, &JsValue::Number(1.0), depth + 1)
+                                .await?;
+                            let Some(addr) = k.object_identity_addr() else {
+                                return Err(SandboxError::RuntimeError(
+                                    "TypeError: Invalid value used as weak map key".to_string(),
+                                ));
+                            };
+                            if let Some(existing) = entries.iter_mut().find(|(ek, _)| *ek == addr) {
+                                existing.1 = v;
+                            } else {
+                                entries.push((addr, v));
+                            }
+                        }
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::WeakMap(Arc::new(
+                    Mutex::new(entries),
+                ))))
+            }
+            JsValue::Native(NativeHandle::WeakSetNs) => {
+                let mut values: Vec<usize> = Vec::new();
+                if let Some(src) = args
+                    .into_iter()
+                    .next()
+                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
+                {
+                    if let Some(items) = self.iterated_async(src, false, depth + 1).await? {
+                        for item in items {
+                            let Some(addr) = item.object_identity_addr() else {
+                                return Err(SandboxError::RuntimeError(
+                                    "TypeError: Invalid value used in weak set".to_string(),
+                                ));
+                            };
+                            if !values.contains(&addr) {
+                                values.push(addr);
+                            }
+                        }
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::WeakSet(Arc::new(
+                    Mutex::new(values),
+                ))))
+            }
+            JsValue::Native(NativeHandle::ArrayBufferNs) => {
+                let len = args.first().map_or(0.0, JsValue::to_number);
+                if !len.is_finite() || len < 0.0 || len > 128.0 * 1024.0 * 1024.0 {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid array buffer length".to_string(),
+                    ));
+                }
+                let byte_len = len.trunc() as usize;
+                self.host.memory.ensure_room(byte_len)?;
+                Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
+                    Mutex::new(vec![0u8; byte_len]),
+                ))))
+            }
+            JsValue::Native(NativeHandle::TypedArrayNs(kind)) => {
+                self.construct_typed_array(kind, args, depth).await
+            }
+            JsValue::Native(NativeHandle::DataViewNs) => {
+                let Some(JsValue::Native(NativeHandle::ArrayBuffer(buf))) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "TypeError: First argument to DataView constructor must be an ArrayBuffer"
+                            .to_string(),
+                    ));
+                };
+                let total = buf.lock().len();
+                let byte_offset = args
+                    .get(1)
+                    .map_or(0, |v| v.to_number().max(0.0).trunc() as usize);
+                if byte_offset > total {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Start offset is outside the bounds of the buffer".to_string(),
+                    ));
+                }
+                let byte_length = match args.get(2) {
+                    None | Some(JsValue::Undefined) => total - byte_offset,
+                    Some(v) => v.to_number().max(0.0).trunc() as usize,
+                };
+                if byte_offset.saturating_add(byte_length) > total {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid DataView length".to_string(),
+                    ));
+                }
+                Ok(JsValue::Native(NativeHandle::DataView(Arc::new(
+                    DataViewData {
+                        buffer: Arc::clone(buf),
+                        byte_offset,
+                        byte_length,
+                    },
+                ))))
+            }
+            JsValue::Native(NativeHandle::ProxyNs) => {
+                let target_obj = args.first().cloned().unwrap_or(JsValue::Undefined);
+                let handler_obj = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                if !target_obj.is_object() || !handler_obj.is_object() {
+                    return Err(SandboxError::RuntimeError(
+                        "TypeError: Cannot create proxy with a non-object as target or handler"
+                            .to_string(),
+                    ));
+                }
+                Ok(JsValue::Native(NativeHandle::Proxy(Arc::new(ProxyData {
+                    target: target_obj,
+                    handler: handler_obj,
+                }))))
+            }
+            JsValue::Native(NativeHandle::Proxy(p)) => {
+                let trap = self
+                    .get_property_async(&p.handler, "construct", depth + 1)
+                    .await?;
+                if trap.is_function() {
+                    return self
+                        .call_value(
+                            &trap,
+                            p.handler.clone(),
+                            vec![
+                                p.target.clone(),
+                                JsValue::array(args),
+                                JsValue::Native(NativeHandle::Proxy(p)),
+                            ],
+                            depth + 1,
+                            Callee::Callback(&trap),
+                        )
+                        .await;
+                }
+                Box::pin(self.eval_new(callee_expr, p.target.clone(), args, depth + 1)).await
+            }
+            JsValue::Native(NativeHandle::NativeMethod(pair))
+                if matches!(pair.0, NativeHandle::IntlNs) =>
+            {
+                let locale = args
+                    .first()
+                    .filter(|v| !matches!(v, JsValue::Undefined))
+                    .map(JsValue::to_js_string)
+                    .unwrap_or_else(|| "en-US".to_string());
+                let opts = args.get(1);
+                match pair.1.as_str() {
+                    "DateTimeFormat" => Ok(JsValue::Native(NativeHandle::IntlFormat(Arc::new(
+                        build_intl_date_time_format(locale, opts),
+                    )))),
+                    "NumberFormat" => Ok(JsValue::Native(NativeHandle::IntlFormat(Arc::new(
+                        build_intl_number_format(locale, opts),
+                    )))),
+                    _ => Err(SandboxError::RuntimeError(format!(
+                        "TypeError: Intl.{} is not a constructor",
+                        pair.1
+                    ))),
+                }
+            }
+            JsValue::Native(NativeHandle::UrlNs) => construct_url(&args),
+            JsValue::Native(NativeHandle::UrlSearchParamsNs) => construct_url_search_params(&args),
+            JsValue::Native(NativeHandle::TextEncoderNs) => Ok(construct_text_encoder()),
+            JsValue::Native(NativeHandle::TextDecoderNs) => Ok(construct_text_decoder(&args)),
             JsValue::Native(NativeHandle::ArrayNs) => self.construct_array(args),
             JsValue::Native(NativeHandle::ObjectNs) => Ok(match args.into_iter().next() {
                 None | Some(JsValue::Undefined | JsValue::Null) => JsValue::empty_object(),
@@ -2891,7 +4369,13 @@ impl Evaluator {
                 }
                 let instance = JsValue::object_data(data);
                 let result = self
-                    .run_class_constructor(&class, instance.clone(), args, depth + 1)
+                    .run_class_constructor(
+                        &class,
+                        instance.clone(),
+                        args,
+                        Some(JsValue::Class(Arc::clone(&class))),
+                        depth + 1,
+                    )
                     .await?;
                 if result.is_object() {
                     Ok(result)
@@ -2906,7 +4390,14 @@ impl Evaluator {
                     .map_or(ObjectProto::Object, |p| ObjectProto::Custom(p.clone()));
                 let instance = JsValue::object_data(JsObjectData::with_proto(proto));
                 let result = self
-                    .call_user_fn(&func, instance.clone(), args, depth + 1)
+                    .call_user_fn_with_meta(
+                        &func,
+                        instance.clone(),
+                        args,
+                        Some(JsValue::Function(Arc::clone(&func))),
+                        None,
+                        depth + 1,
+                    )
                     .await?;
                 if result.is_object() {
                     Ok(result)
@@ -2926,6 +4417,7 @@ impl Evaluator {
         class: &'a Arc<JsClass>,
         instance: JsValue,
         args: Vec<JsValue>,
+        new_target: Option<JsValue>,
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
@@ -2938,20 +4430,30 @@ impl Evaluator {
             }
             let result = match &class.constructor {
                 Some(ctor) => {
-                    let res = self
-                        .call_user_fn(ctor, instance.clone(), args, depth + 1)
-                        .await?;
-                    if class.super_class.is_some() {
-                        self.init_instance_fields(class, &instance, depth + 1)
-                            .await?;
-                    }
-                    res
+                    // For derived classes, `super(...)` triggers `init_instance_fields` immediately
+                    // after parent construction via `__current_class__`.
+                    let derived_marker = class.super_class.is_some().then(|| Arc::clone(class));
+                    self.call_user_fn_with_meta(
+                        ctor,
+                        instance.clone(),
+                        args,
+                        new_target,
+                        derived_marker,
+                        depth + 1,
+                    )
+                    .await?
                 }
                 None => {
                     match &class.super_class {
                         Some(SuperClass::User(parent)) => {
                             let _ = self
-                                .run_class_constructor(parent, instance.clone(), args, depth + 1)
+                                .run_class_constructor(
+                                    parent,
+                                    instance.clone(),
+                                    args,
+                                    new_target,
+                                    depth + 1,
+                                )
                                 .await?;
                         }
                         Some(SuperClass::Error(_)) => {
@@ -2965,6 +4467,11 @@ impl Evaluator {
                                     "message".to_string(),
                                     JsValue::string(msg),
                                 );
+                                if let Some(JsValue::Object(opt)) = args.get(1) {
+                                    if let Some(cause) = opt.get("cause") {
+                                        cell.insert_non_enumerable("cause".to_string(), cause);
+                                    }
+                                }
                             }
                         }
                         None => {}
@@ -2992,12 +4499,13 @@ impl Evaluator {
         let field_env = EnvFrame::function_child(Arc::clone(&class.closure));
         EnvFrame::define(&field_env, "this".to_string(), instance.clone())?;
         for field in &class.instance_fields {
-            if let JsValue::Object(cell) = instance {
-                // Don't overwrite a field already assigned inside the constructor.
-                if cell.contains_key(&field.name) {
-                    continue;
-                }
-            }
+            let field_name = if let Some(key_expr) = &field.computed_key {
+                self.eval_expr(key_expr, Arc::clone(&field_env), depth + 1)
+                    .await?
+                    .to_property_key()
+            } else {
+                field.name.clone()
+            };
             let val = match &field.init {
                 Some(expr) => {
                     self.eval_expr(expr, Arc::clone(&field_env), depth + 1)
@@ -3005,8 +4513,14 @@ impl Evaluator {
                 }
                 None => JsValue::Undefined,
             };
-            self.set_property_async(instance, &field.name, val, 1, depth + 1)
-                .await?;
+            if let JsValue::Object(cell) = instance {
+                check_nesting_at(&val, 1)?;
+                cell.insert(field_name, val);
+                self.host.memory.check()?;
+            } else {
+                self.set_property_async(instance, &field_name, val, 1, depth + 1)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -3018,6 +4532,18 @@ impl Evaluator {
         args: Vec<JsValue>,
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
+        self.call_user_fn_with_meta(func, this_val, args, None, None, depth)
+    }
+
+    fn call_user_fn_with_meta<'a>(
+        &'a self,
+        func: &'a JsFunction,
+        this_val: JsValue,
+        args: Vec<JsValue>,
+        new_target: Option<JsValue>,
+        current_class: Option<Arc<JsClass>>,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             if depth > MAX_RECURSION_DEPTH {
                 return Err(stack_exceeded());
@@ -3026,6 +4552,18 @@ impl Evaluator {
             let effective_this = func.bound_this.clone().unwrap_or(this_val);
             if !func.is_arrow {
                 EnvFrame::define(&fn_env, "this".to_string(), effective_this)?;
+                EnvFrame::define(
+                    &fn_env,
+                    "__new_target__".to_string(),
+                    new_target.unwrap_or(JsValue::Undefined),
+                )?;
+                if let Some(cls) = current_class {
+                    EnvFrame::define(
+                        &fn_env,
+                        "__current_class__".to_string(),
+                        JsValue::Class(cls),
+                    )?;
+                }
                 if let Some(super_cls) = &func.super_class {
                     let super_val = match super_cls {
                         SuperClass::User(parent) => JsValue::Class(Arc::clone(parent)),
@@ -3088,6 +4626,25 @@ impl Evaluator {
             }
 
             self.hoist_scope_declarations(&func.body, &fn_env)?;
+            if func.is_generator {
+                self.yield_stack.lock().push(Vec::new());
+                let outcome = self.exec_block(&func.body, fn_env, depth + 1).await;
+                let items = self.yield_stack.lock().pop().unwrap_or_default();
+                let return_value = match outcome? {
+                    ControlFlow::Return(v) => v,
+                    ControlFlow::Throw(err) => return Err(self.throw_value(err)),
+                    _ => JsValue::Undefined,
+                };
+                return Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value,
+                        done: false,
+                    }),
+                ))));
+            }
+
             let outcome = self.exec_block(&func.body, fn_env, depth + 1).await;
 
             if func.is_async {
@@ -3170,12 +4727,17 @@ impl Evaluator {
                     DeferredPromiseOp::Sleep { timer_id, fire_at },
                 )))
             }
-            Builtin::Number => Ok(JsValue::Number(
-                args.first().map(JsValue::to_number).unwrap_or(0.0),
-            )),
-            Builtin::String => Ok(JsValue::string(
-                args.first().map(JsValue::to_js_string).unwrap_or_default(),
-            )),
+            Builtin::Number => match args.first() {
+                None => Ok(JsValue::Number(0.0)),
+                Some(v) => {
+                    let prim = self.to_primitive_async(v, true, _depth + 1).await?;
+                    Ok(JsValue::Number(prim.to_number()))
+                }
+            },
+            Builtin::String => match args.first() {
+                None => Ok(JsValue::string("")),
+                Some(v) => Ok(JsValue::string(self.to_string_async(v, _depth + 1).await?)),
+            },
             Builtin::Boolean => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
             Builtin::Error(name) => Ok(new_error(name, &args)),
             Builtin::ParseInt => Ok(JsValue::Number(parse_int(
@@ -3210,6 +4772,22 @@ impl Evaluator {
                         "URIError: URI malformed".to_string(),
                     )),
                 }
+            }
+            Builtin::EncodeUri => {
+                let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::string(builtins::encode_uri(&s)))
+            }
+            Builtin::DecodeUri => {
+                let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::string(builtins::decode_uri(&s)?))
+            }
+            Builtin::Escape => {
+                let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::string(builtins::js_escape(&s)))
+            }
+            Builtin::Unescape => {
+                let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::string(builtins::js_unescape(&s)))
             }
         }
     }
@@ -3257,7 +4835,7 @@ impl Evaluator {
                 self.call_string_method(&s, method, args, depth, callee)
                     .await
             }
-            JsValue::Bytes(_) => self.call_bytes_method(&target, method, callee),
+            JsValue::Bytes(_) => self.call_bytes_method(&target, method, &args, callee),
             JsValue::Array(cell) => {
                 self.call_array_method(&cell, method, args, depth, callee)
                     .await
@@ -3269,6 +4847,31 @@ impl Evaluator {
                     .await
             }
             JsValue::Number(n) => self.call_number_method(n, method, args, callee),
+            JsValue::BigInt(b) => match method {
+                "toString" => {
+                    let radix = match args.first() {
+                        None | Some(JsValue::Undefined) => 10,
+                        Some(v) => {
+                            let r = v.to_number();
+                            if !r.is_finite() || !(2.0..=36.0).contains(&r) {
+                                return Err(SandboxError::RuntimeError(
+                                    "RangeError: toString() radix argument must be between 2 and 36"
+                                        .to_string(),
+                                ));
+                            }
+                            r as u32
+                        }
+                    };
+                    Ok(JsValue::string(format_bigint_radix(*b, radix)))
+                }
+                "valueOf" => Ok(JsValue::BigInt(b)),
+                _ => Err(callee.not_a_function()),
+            },
+            JsValue::Symbol(sym) => match method {
+                "toString" => Ok(JsValue::string(sym.display())),
+                "valueOf" => Ok(JsValue::Symbol(sym)),
+                _ => Err(callee.not_a_function()),
+            },
             JsValue::Bool(b) => match method {
                 "toString" => Ok(JsValue::string(b.to_string())),
                 "valueOf" => Ok(JsValue::Bool(b)),
@@ -3280,6 +4883,40 @@ impl Evaluator {
             ))),
             _ => Err(callee.not_a_function()),
         }
+    }
+
+    async fn call_value_method_dispatch(
+        &self,
+        receiver: JsValue,
+        method: &str,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        if let JsValue::Object(_) = &receiver {
+            if let Some(res) = self.try_call_object_proto(&receiver, method, &args)? {
+                return Ok(res);
+            }
+        }
+        if method == "toString"
+            && args.is_empty()
+            && !matches!(
+                receiver,
+                JsValue::String(_)
+                    | JsValue::Number(_)
+                    | JsValue::Bool(_)
+                    | JsValue::BigInt(_)
+                    | JsValue::Symbol(_)
+                    | JsValue::Bytes(_)
+                    | JsValue::Array(_)
+                    | JsValue::RegExp(_)
+                    | JsValue::Function(_)
+                    | JsValue::Native(NativeHandle::Date(_))
+            )
+        {
+            return Ok(JsValue::string(object_to_string_tag(&receiver)));
+        }
+        Box::pin(self.call_method_with_callee(receiver, method, args, depth, callee)).await
     }
 
     fn call_number_method(
@@ -3304,10 +4941,7 @@ impl Evaluator {
                         r as u32
                     }
                 };
-                if radix == 10 || !n.is_finite() {
-                    return Ok(JsValue::string(JsValue::Number(n).to_js_string()));
-                }
-                Ok(JsValue::string(format_radix_int(n, radix)))
+                Ok(JsValue::string(builtins::format_number_radix(n, radix)))
             }
             "toFixed" => {
                 let digits = args.first().map_or(0.0, JsValue::to_number);
@@ -3317,10 +4951,54 @@ impl Evaluator {
                             .to_string(),
                     ));
                 }
-                Ok(JsValue::string(format!(
-                    "{n:.prec$}",
-                    prec = digits as usize
+                Ok(JsValue::string(builtins::format_number_to_fixed(
+                    n,
+                    digits as usize,
                 )))
+            }
+            "toExponential" => {
+                let digits = match args.first() {
+                    None | Some(JsValue::Undefined) => None,
+                    Some(v) => {
+                        let d = v.to_number();
+                        if !(0.0..=100.0).contains(&d) {
+                            return Err(SandboxError::RuntimeError(
+                                "RangeError: toExponential() argument must be between 0 and 100"
+                                    .to_string(),
+                            ));
+                        }
+                        Some(d as usize)
+                    }
+                };
+                Ok(JsValue::string(builtins::format_number_exponential(
+                    n, digits,
+                )))
+            }
+            "toPrecision" => match args.first() {
+                None | Some(JsValue::Undefined) => {
+                    Ok(JsValue::string(JsValue::Number(n).to_js_string()))
+                }
+                Some(v) => {
+                    let p = v.to_number();
+                    if !(1.0..=100.0).contains(&p) {
+                        return Err(SandboxError::RuntimeError(
+                            "RangeError: toPrecision() argument must be between 1 and 100"
+                                .to_string(),
+                        ));
+                    }
+                    Ok(JsValue::string(builtins::format_number_precision(
+                        n, p as usize,
+                    )))
+                }
+            },
+            "toLocaleString" => {
+                let locale = args
+                    .first()
+                    .filter(|v| !matches!(v, JsValue::Undefined))
+                    .map(JsValue::to_js_string)
+                    .unwrap_or_else(|| "en-US".to_string());
+                let fmt = build_intl_number_format(locale, args.get(1));
+                Ok(JsValue::string(builtins::format_intl_number(&fmt, n)))
             }
             "valueOf" => Ok(JsValue::Number(n)),
             _ => Err(callee.not_a_function()),
@@ -3369,11 +5047,13 @@ impl Evaluator {
                     closure: Arc::clone(&func.closure),
                     is_arrow: func.is_arrow,
                     is_async: func.is_async,
+                    is_generator: func.is_generator,
                     source: Some(Arc::new("function () { [native code] }".to_string())),
                     bound_this: Some(func.bound_this.clone().unwrap_or(bound_this)),
                     bound_args,
                     super_class: func.super_class.clone(),
                     prototype_obj: None,
+                    props: Arc::new(OnceLock::new()),
                 });
                 Ok(JsValue::Function(bound))
             }
@@ -3500,11 +5180,13 @@ impl Evaluator {
             closure: self.closure_over(&env),
             is_arrow: true,
             is_async: true,
+            is_generator: false,
             source: None,
             bound_this: None,
             bound_args: Vec::new(),
             super_class: None,
             prototype_obj: None,
+            props: Arc::new(OnceLock::new()),
         }));
         let on_rej = JsValue::Function(Arc::new(JsFunction {
             name: None,
@@ -3517,11 +5199,13 @@ impl Evaluator {
             closure: self.closure_over(&env),
             is_arrow: true,
             is_async: true,
+            is_generator: false,
             source: None,
             bound_this: None,
             bound_args: Vec::new(),
             super_class: None,
             prototype_obj: None,
+            props: Arc::new(OnceLock::new()),
         }));
         self.attach_promise_reaction(promise, Some(on_ful), Some(on_rej))
     }
@@ -3596,12 +5280,8 @@ impl Evaluator {
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::Axios(defaults) if AXIOS_MEMBERS.contains(&method) => {
-                if method == "isAxiosError" || method == "create" {
-                    self.call_axios(defaults.as_deref(), method, args).await
-                } else {
-                    self.call_axios_promise(defaults.as_deref(), method, args)
-                        .await
-                }
+                self.call_axios_promise(defaults.as_deref(), method, args)
+                    .await
             }
             NativeHandle::Crypto => match method {
                 "createHash" | "createHmac" => {
@@ -3660,25 +5340,97 @@ impl Evaluator {
             },
             NativeHandle::Json => match method {
                 "stringify" => {
-                    let value = args.first().unwrap_or(&JsValue::Undefined);
+                    let value = args.first().cloned().unwrap_or(JsValue::Undefined);
+                    let replacer = args.get(1);
                     let gap = json::gap_of(args.get(2));
-                    let room = self.host.memory.room();
-                    let mut text = String::new();
-                    match json::stringify_into(&mut text, value, &gap, room) {
-                        Ok(true) => {
-                            text.shrink_to_fit();
-                            Ok(JsValue::string(text))
+                    let replacer_fn = replacer.filter(|r| r.is_function());
+                    let whitelist: Option<Vec<String>> = match replacer {
+                        Some(JsValue::Array(arr)) => Some(
+                            arr.snapshot()
+                                .into_iter()
+                                .filter_map(|v| match v {
+                                    JsValue::String(s) => Some(s.to_string()),
+                                    JsValue::Number(n) => Some(JsValue::Number(n).to_js_string()),
+                                    _ => None,
+                                })
+                                .collect(),
+                        ),
+                        _ => None,
+                    };
+                    if replacer_fn.is_some() || value_has_to_json(&value) {
+                        let transformed = self
+                            .prepare_json_value(
+                                &JsValue::empty_object(),
+                                "",
+                                value,
+                                replacer_fn,
+                                whitelist.as_deref(),
+                                &mut Vec::new(),
+                                depth + 1,
+                            )
+                            .await?;
+                        let room = self.host.memory.room();
+                        let mut text = String::new();
+                        match json::stringify_with_whitelist(
+                            &mut text,
+                            &transformed,
+                            whitelist.as_deref(),
+                            &gap,
+                            room,
+                        ) {
+                            Ok(true) => {
+                                text.shrink_to_fit();
+                                Ok(JsValue::string(text))
+                            }
+                            Ok(false) => Ok(JsValue::Undefined),
+                            Err(json::StringifyError::TooLong) => {
+                                drop(text);
+                                Err(self.host.memory.out_of_room(room.saturating_add(1)))
+                            }
+                            Err(json::StringifyError::Circular) => {
+                                drop(text);
+                                Err(SandboxError::RuntimeError(
+                                    "TypeError: Converting circular structure to JSON".to_string(),
+                                ))
+                            }
+                            Err(json::StringifyError::BigInt) => {
+                                drop(text);
+                                Err(SandboxError::RuntimeError(
+                                    "TypeError: Do not know how to serialize a BigInt".to_string(),
+                                ))
+                            }
                         }
-                        Ok(false) => Ok(JsValue::Undefined),
-                        Err(json::StringifyError::TooLong) => {
-                            drop(text);
-                            Err(self.host.memory.out_of_room(room.saturating_add(1)))
-                        }
-                        Err(json::StringifyError::Circular) => {
-                            drop(text);
-                            Err(SandboxError::RuntimeError(
-                                "TypeError: Converting circular structure to JSON".to_string(),
-                            ))
+                    } else {
+                        let room = self.host.memory.room();
+                        let mut text = String::new();
+                        match json::stringify_with_whitelist(
+                            &mut text,
+                            &value,
+                            whitelist.as_deref(),
+                            &gap,
+                            room,
+                        ) {
+                            Ok(true) => {
+                                text.shrink_to_fit();
+                                Ok(JsValue::string(text))
+                            }
+                            Ok(false) => Ok(JsValue::Undefined),
+                            Err(json::StringifyError::TooLong) => {
+                                drop(text);
+                                Err(self.host.memory.out_of_room(room.saturating_add(1)))
+                            }
+                            Err(json::StringifyError::Circular) => {
+                                drop(text);
+                                Err(SandboxError::RuntimeError(
+                                    "TypeError: Converting circular structure to JSON".to_string(),
+                                ))
+                            }
+                            Err(json::StringifyError::BigInt) => {
+                                drop(text);
+                                Err(SandboxError::RuntimeError(
+                                    "TypeError: Do not know how to serialize a BigInt".to_string(),
+                                ))
+                            }
                         }
                     }
                 }
@@ -3687,7 +5439,12 @@ impl Evaluator {
                         JsValue::String(text) => json::parse(text, &self.host.memory),
                         other => json::parse(&other.to_js_string(), &self.host.memory),
                     };
-                    parsed.map_err(json::ParseError::into_sandbox_error)
+                    let val = parsed.map_err(json::ParseError::into_sandbox_error)?;
+                    if let Some(reviver) = args.get(1).filter(|f| f.is_function()) {
+                        let root = JsValue::object_from_entries([("".to_string(), val)]);
+                        return self.revive_json_value(&root, "", reviver, depth + 1).await;
+                    }
+                    Ok(val)
                 }
                 _ => Err(callee.not_a_function()),
             },
@@ -3700,14 +5457,61 @@ impl Evaluator {
                     "round" => js_round(n),
                     "trunc" => n.trunc(),
                     "sqrt" => n.sqrt(),
+                    "cbrt" => n.cbrt(),
                     "pow" => js_pow(n, args.get(1).map_or(f64::NAN, JsValue::to_number)),
                     "log" => n.ln(),
                     "log2" => n.log2(),
                     "log10" => n.log10(),
+                    "log1p" => n.ln_1p(),
                     "exp" => n.exp(),
+                    "expm1" => n.exp_m1(),
                     "sin" => n.sin(),
                     "cos" => n.cos(),
                     "tan" => n.tan(),
+                    "asin" => n.asin(),
+                    "acos" => n.acos(),
+                    "atan" => n.atan(),
+                    "atan2" => n.atan2(args.get(1).map_or(f64::NAN, JsValue::to_number)),
+                    "sinh" => n.sinh(),
+                    "cosh" => n.cosh(),
+                    "tanh" => n.tanh(),
+                    "asinh" => n.asinh(),
+                    "acosh" => n.acosh(),
+                    "atanh" => n.atanh(),
+                    "fround" => f64::from(n as f32),
+                    "imul" => {
+                        let a = to_int32(args.first().unwrap_or(&JsValue::Undefined));
+                        let b = to_int32(args.get(1).unwrap_or(&JsValue::Undefined));
+                        f64::from(a.wrapping_mul(b))
+                    }
+                    "clz32" => {
+                        let a = to_uint32(args.first().unwrap_or(&JsValue::Undefined));
+                        f64::from(a.leading_zeros())
+                    }
+                    "hypot" => {
+                        if args.is_empty() {
+                            0.0
+                        } else {
+                            let nums: Vec<f64> = args.iter().map(JsValue::to_number).collect();
+                            if nums.iter().any(|x| x.is_infinite()) {
+                                f64::INFINITY
+                            } else if nums.iter().any(|x| x.is_nan()) {
+                                f64::NAN
+                            } else {
+                                let max_abs = nums.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+                                if max_abs == 0.0 {
+                                    0.0
+                                } else {
+                                    max_abs
+                                        * nums
+                                            .iter()
+                                            .map(|x| (x / max_abs).powi(2))
+                                            .sum::<f64>()
+                                            .sqrt()
+                                }
+                            }
+                        }
+                    }
                     "sign" => {
                         if n.is_nan() || n == 0.0 {
                             n
@@ -3776,6 +5580,29 @@ impl Evaluator {
                     }
                     Ok(JsValue::string(out))
                 }
+                "raw" => {
+                    let template = args.first().unwrap_or(&JsValue::Undefined);
+                    let raw_val = self.get_property_async(template, "raw", depth + 1).await?;
+                    let raw_len = self
+                        .get_property_async(&raw_val, "length", depth + 1)
+                        .await?
+                        .to_number()
+                        .max(0.0) as usize;
+                    let mut out = String::new();
+                    for i in 0..raw_len {
+                        let seg = self
+                            .get_index_async(&raw_val, &JsValue::Number(i as f64), depth + 1)
+                            .await?
+                            .to_js_string();
+                        out.push_str(&seg);
+                        if i + 1 < raw_len {
+                            if let Some(sub) = args.get(i + 1) {
+                                out.push_str(&sub.to_js_string());
+                            }
+                        }
+                    }
+                    Ok(JsValue::string(out))
+                }
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::BuiltinFn(Builtin::Number) => match method {
@@ -3821,6 +5648,7 @@ impl Evaluator {
                             cell.lock()
                                 .all_own_keys_cloned()
                                 .into_iter()
+                                .filter(|k| !is_symbol_property_key(k))
                                 .map(JsValue::string)
                                 .collect(),
                         )),
@@ -3829,6 +5657,13 @@ impl Evaluator {
                             let mut keys: Vec<JsValue> =
                                 (0..len).map(|i| JsValue::string(i.to_string())).collect();
                             keys.push(JsValue::string("length"));
+                            if let Some(extra) = cell.lock().extra.as_ref() {
+                                for k in extra.keys() {
+                                    if !is_symbol_property_key(k) {
+                                        keys.push(JsValue::string(k.clone()));
+                                    }
+                                }
+                            }
                             Ok(JsValue::array(keys))
                         }
                         JsValue::String(s) => {
@@ -3841,19 +5676,98 @@ impl Evaluator {
                         _ => Ok(JsValue::array(Vec::new())),
                     }
                 }
+                "getOwnPropertySymbols" => {
+                    let val = args.first().unwrap_or(&JsValue::Undefined);
+                    match val {
+                        JsValue::Null | JsValue::Undefined => Err(not_an_object()),
+                        JsValue::Object(cell) => Ok(JsValue::array(
+                            cell.lock()
+                                .all_own_keys_cloned()
+                                .into_iter()
+                                .filter_map(|k| {
+                                    JsSymbol::from_property_key(&k).map(JsValue::Symbol)
+                                })
+                                .collect(),
+                        )),
+                        _ => Ok(JsValue::array(Vec::new())),
+                    }
+                }
+                "getOwnPropertyDescriptor" => {
+                    let obj = args.first().unwrap_or(&JsValue::Undefined);
+                    let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
+                    Ok(build_property_descriptor(obj, &key))
+                }
+                "getOwnPropertyDescriptors" => {
+                    let obj = args.first().unwrap_or(&JsValue::Undefined);
+                    match obj {
+                        JsValue::Null | JsValue::Undefined => Err(not_an_object()),
+                        JsValue::Object(cell) => {
+                            let keys = cell.lock().all_own_keys_cloned();
+                            let mut out = JsObjectData::new();
+                            for k in keys {
+                                out.insert(k.clone(), build_property_descriptor(obj, &k));
+                            }
+                            Ok(JsValue::object_data(out))
+                        }
+                        _ => Ok(JsValue::empty_object()),
+                    }
+                }
+                "defineProperties" => {
+                    let target = args.first().cloned().unwrap_or(JsValue::Undefined);
+                    let props = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                    let JsValue::Object(cell) = &target else {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Object.defineProperties called on non-object".to_string(),
+                        ));
+                    };
+                    if let JsValue::Object(props_cell) = props {
+                        for (k, desc) in props_cell.lock().enumerable_entries_cloned() {
+                            apply_property_descriptor(cell, k, desc)?;
+                        }
+                    }
+                    Ok(target)
+                }
                 "hasOwn" => {
                     let obj = args.first().unwrap_or(&JsValue::Undefined);
-                    let key = args.get(1).unwrap_or(&JsValue::Undefined).to_js_string();
+                    let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
                     match obj {
                         JsValue::Null | JsValue::Undefined => Err(not_an_object()),
                         JsValue::Object(cell) => Ok(JsValue::Bool(cell.contains_key(&key))),
                         JsValue::Array(cell) => Ok(JsValue::Bool(
                             key == "length"
-                                || array_index(&JsValue::string(key))
-                                    .is_some_and(|i| i < cell.len()),
+                                || array_index(&JsValue::string(key.clone()))
+                                    .is_some_and(|i| i < cell.len())
+                                || cell.lock().get_extra(&key).is_some(),
                         )),
                         _ => Ok(JsValue::Bool(false)),
                     }
+                }
+                "groupBy" => {
+                    let source = args.first().cloned().unwrap_or(JsValue::Undefined);
+                    let cb = callback(args.get(1))?.clone();
+                    let items = self
+                        .iterated_async(source.clone(), false, depth + 1)
+                        .await?
+                        .ok_or_else(|| not_iterable_value(&source))?;
+                    let mut grouped = JsObjectData::with_proto(ObjectProto::Null);
+                    for (idx, item) in items.into_iter().enumerate() {
+                        let key = self
+                            .call_value(
+                                &cb,
+                                JsValue::Undefined,
+                                vec![item.clone(), JsValue::Number(idx as f64)],
+                                depth + 1,
+                                Callee::Callback(&cb),
+                            )
+                            .await?
+                            .to_property_key();
+                        if let Some(JsValue::Array(arr)) = grouped.get(&key) {
+                            arr.push_all(vec![item]);
+                        } else {
+                            grouped.insert(key, JsValue::array(vec![item]));
+                        }
+                    }
+                    Ok(JsValue::object_data(grouped))
                 }
                 "assign" => {
                     let mut args = args.into_iter();
@@ -4017,40 +5931,20 @@ impl Evaluator {
                 }
                 "defineProperty" => {
                     let target = args.first().cloned().unwrap_or(JsValue::Undefined);
-                    let key = args.get(1).unwrap_or(&JsValue::Undefined).to_js_string();
+                    let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
                     let desc = args.get(2).cloned().unwrap_or(JsValue::Undefined);
                     let JsValue::Object(cell) = &target else {
                         return Err(SandboxError::RuntimeError(
                             "TypeError: Object.defineProperty called on non-object".to_string(),
                         ));
                     };
-                    if let JsValue::Object(desc_cell) = desc {
-                        let enumerable = desc_cell.get("enumerable").is_some_and(|v| v.is_truthy());
-                        let getter = desc_cell.get("get");
-                        let setter = desc_cell.get("set");
-                        if matches!(getter, Some(JsValue::Function(_)))
-                            || matches!(setter, Some(JsValue::Function(_)))
-                        {
-                            cell.edit(|d| {
-                                if let Some(JsValue::Function(g)) = getter {
-                                    d.define_getter(key.clone(), g);
-                                }
-                                if let Some(JsValue::Function(s)) = setter {
-                                    d.define_setter(key.clone(), s);
-                                }
-                            });
-                        } else {
-                            let val = desc_cell.get("value").unwrap_or(JsValue::Undefined);
-                            check_nesting_at(&val, 1)?;
-                            cell.lock().insert_with_enumerable(key, val, enumerable);
-                        }
-                    }
+                    apply_property_descriptor(cell, key, desc)?;
                     Ok(target)
                 }
                 "freeze" => {
                     let target = args.into_iter().next().unwrap_or(JsValue::Undefined);
                     if let JsValue::Object(cell) = &target {
-                        cell.edit(|d| d.frozen = true);
+                        cell.edit(JsObjectData::freeze);
                     }
                     Ok(target)
                 }
@@ -4060,6 +5954,36 @@ impl Evaluator {
                         JsValue::Object(cell) => cell.lock().frozen,
                         JsValue::Array(_) => false,
                         _ => true,
+                    }))
+                }
+                "seal" => {
+                    let target = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                    if let JsValue::Object(cell) = &target {
+                        cell.edit(JsObjectData::seal);
+                    }
+                    Ok(target)
+                }
+                "isSealed" => {
+                    let target = args.first().unwrap_or(&JsValue::Undefined);
+                    Ok(JsValue::Bool(match target {
+                        JsValue::Object(cell) => cell.lock().is_sealed(),
+                        JsValue::Array(_) => false,
+                        _ => true,
+                    }))
+                }
+                "preventExtensions" => {
+                    let target = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                    if let JsValue::Object(cell) = &target {
+                        cell.edit(JsObjectData::prevent_extensions);
+                    }
+                    Ok(target)
+                }
+                "isExtensible" => {
+                    let target = args.first().unwrap_or(&JsValue::Undefined);
+                    Ok(JsValue::Bool(match target {
+                        JsValue::Object(cell) => cell.lock().is_extensible(),
+                        JsValue::Array(_) | JsValue::Function(_) => true,
+                        _ => false,
                     }))
                 }
                 "is" => {
@@ -4204,7 +6128,10 @@ impl Evaluator {
                 }
                 "race" => {
                     let source = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                    let items = self.iterated(source)?.unwrap_or_default();
+                    let items = self
+                        .iterated_async(source, false, depth + 1)
+                        .await?
+                        .unwrap_or_default();
                     if items.is_empty() {
                         return Ok(JsValue::Promise(PromiseState::new_pending()));
                     }
@@ -4236,7 +6163,7 @@ impl Evaluator {
                             }
                         }
                     }
-                    // Drive timers/microtasks until the first promise settles.
+                    // Race all promises (timers, sleep(), and concurrent HTTP ops) simultaneously!
                     let promises: Vec<Arc<Mutex<PromiseState>>> = items
                         .into_iter()
                         .filter_map(|v| match v {
@@ -4247,36 +6174,136 @@ impl Evaluator {
                     loop {
                         self.host.check_budget(1)?;
                         self.drain_microtasks(depth + 1).await?;
+                        let now = Instant::now();
+                        let mut earliest_sleep: Option<Instant> = None;
+                        let mut has_pending_http = false;
                         for p in &promises {
-                            let guard = p.lock();
-                            match &*guard {
-                                PromiseState::Fulfilled(v) => {
+                            let ready_op = {
+                                let mut guard = p.lock();
+                                match &mut *guard {
+                                    PromiseState::Fulfilled(v) => {
+                                        return Ok(JsValue::Promise(PromiseState::new_fulfilled(
+                                            v.clone(),
+                                        )));
+                                    }
+                                    PromiseState::Rejected { value, host_error } => {
+                                        return Ok(JsValue::Promise(PromiseState::new_rejected(
+                                            value.clone(),
+                                            host_error.clone(),
+                                        )));
+                                    }
+                                    PromiseState::Deferred { op, .. } => match op {
+                                        Some(DeferredPromiseOp::Sleep { fire_at, .. }) => {
+                                            if *fire_at <= now {
+                                                op.take()
+                                            } else {
+                                                earliest_sleep = Some(match earliest_sleep {
+                                                    Some(cur) => cur.min(*fire_at),
+                                                    None => *fire_at,
+                                                });
+                                                None
+                                            }
+                                        }
+                                        Some(DeferredPromiseOp::Http(http)) => {
+                                            if http.result.lock().is_some() {
+                                                op.take()
+                                            } else {
+                                                has_pending_http = true;
+                                                None
+                                            }
+                                        }
+                                        None => None,
+                                    },
+                                    PromiseState::Pending { .. } => None,
+                                }
+                            };
+                            match ready_op {
+                                Some(DeferredPromiseOp::Sleep { timer_id, .. }) => {
+                                    self.host.timers.finish(timer_id);
+                                    self.settle_promise_fulfilled(p, JsValue::Undefined);
                                     return Ok(JsValue::Promise(PromiseState::new_fulfilled(
-                                        v.clone(),
+                                        JsValue::Undefined,
                                     )));
                                 }
-                                PromiseState::Rejected { value, host_error } => {
-                                    return Ok(JsValue::Promise(PromiseState::new_rejected(
-                                        value.clone(),
-                                        host_error.clone(),
-                                    )));
+                                Some(DeferredPromiseOp::Http(http_op)) => {
+                                    if let Some(bridge_res) = http_op.result.lock().take() {
+                                        match self.finalize_http_response(
+                                            bridge_res,
+                                            &http_op.sanitized,
+                                            http_op.response_config,
+                                        ) {
+                                            Ok(resp) => {
+                                                self.settle_promise_fulfilled(p, resp.clone());
+                                                return Ok(JsValue::Promise(
+                                                    PromiseState::new_fulfilled(resp),
+                                                ));
+                                            }
+                                            Err(err) if is_catchable(&err) => {
+                                                let val = self.caught_from_error(&err);
+                                                self.settle_promise_rejected(
+                                                    p,
+                                                    val.clone(),
+                                                    Some(err.clone()),
+                                                );
+                                                return Ok(JsValue::Promise(
+                                                    PromiseState::new_rejected(val, Some(err)),
+                                                ));
+                                            }
+                                            Err(fatal) => return Err(fatal),
+                                        }
+                                    }
                                 }
-                                _ => {}
+                                None => {}
                             }
                         }
                         self.fire_due_timers(depth + 1).await?;
-                        if let Some(next_at) = self.next_timer_instant() {
-                            self.host.begin_wait();
-                            let wait = next_at.saturating_duration_since(Instant::now());
-                            if wait > self.host.remaining_duration() {
-                                self.cancel_all_timers();
-                                return Err(self.host.overall_timeout());
-                            }
-                            if !wait.is_zero() {
-                                tokio::time::sleep(wait).await;
-                            }
-                        } else {
+                        // Re-check if firing timers settled a promise before sleeping.
+                        let any_settled = promises.iter().any(|p| {
+                            matches!(
+                                &*p.lock(),
+                                PromiseState::Fulfilled(_) | PromiseState::Rejected { .. }
+                            )
+                        });
+                        if any_settled {
+                            continue;
+                        }
+                        let next_timer = match (self.next_timer_instant(), earliest_sleep) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (Some(a), None) => Some(a),
+                            (None, Some(b)) => Some(b),
+                            (None, None) => None,
+                        };
+                        if !has_pending_http && next_timer.is_none() {
                             return Ok(JsValue::Promise(PromiseState::new_pending()));
+                        }
+                        self.host.begin_wait();
+                        let notified = self.http_notify.notified();
+                        let rem = self.host.remaining_duration();
+                        if rem.is_zero() {
+                            self.cancel_all_timers();
+                            return Err(self.host.overall_timeout());
+                        }
+                        match next_timer {
+                            Some(next_at) => {
+                                let wait = next_at.saturating_duration_since(Instant::now());
+                                if !has_pending_http && wait > rem {
+                                    self.cancel_all_timers();
+                                    return Err(self.host.overall_timeout());
+                                }
+                                let cap = wait.min(rem);
+                                if !cap.is_zero() {
+                                    tokio::select! {
+                                        () = notified => {}
+                                        () = tokio::time::sleep(cap) => {}
+                                    }
+                                }
+                            }
+                            None => {
+                                if tokio::time::timeout(rem, notified).await.is_err() {
+                                    self.cancel_all_timers();
+                                    return Err(self.host.overall_timeout());
+                                }
+                            }
                         }
                     }
                 }
@@ -4306,21 +6333,482 @@ impl Evaluator {
                 }
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::Date(time) => match method {
-                "getTime" | "valueOf" => Ok(JsValue::Number(*time)),
-                "toISOString" | "toJSON" => {
-                    date::iso_string(*time).map(JsValue::string).ok_or_else(|| {
-                        SandboxError::RuntimeError("RangeError: Invalid time value".to_string())
-                    })
+            NativeHandle::Date(time_cell) => {
+                let current = *time_cell.lock();
+                if let Some(res) = builtins::format_date_method(current, method, &args) {
+                    return res;
                 }
-                "toString" => Ok(JsValue::string(date::display_string(*time))),
-                _ => Err(callee.not_a_function()),
-            },
+                if let Some(updated) = builtins::compute_date_setter(current, method, &args) {
+                    *time_cell.lock() = updated;
+                    return Ok(JsValue::Number(updated));
+                }
+                Err(callee.not_a_function())
+            }
             NativeHandle::DateNs => match method {
                 "now" => Ok(JsValue::Number(Utc::now().timestamp_millis() as f64)),
                 "parse" => Ok(JsValue::Number(date::parse(
                     &args.first().unwrap_or(&JsValue::Undefined).to_js_string(),
                 ))),
+                "UTC" => {
+                    let nums: Vec<f64> = args.iter().map(JsValue::to_number).collect();
+                    let t = if nums.is_empty() {
+                        f64::NAN
+                    } else if nums.len() == 1 {
+                        date::from_components(&[nums[0], 0.0])
+                    } else {
+                        date::from_components(&nums)
+                    };
+                    Ok(JsValue::Number(t))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::Map(entries_cell) => {
+                self.call_map_method(entries_cell, method, args, depth, callee)
+                    .await
+            }
+            NativeHandle::Set(values_cell) => {
+                self.call_set_method(values_cell, method, args, depth, callee)
+                    .await
+            }
+            NativeHandle::WeakMap(entries_cell) => match method {
+                "get" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Ok(JsValue::Undefined);
+                    };
+                    let val = entries_cell
+                        .lock()
+                        .iter()
+                        .find(|(k, _)| *k == addr)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or(JsValue::Undefined);
+                    Ok(val)
+                }
+                "has" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Ok(JsValue::Bool(false));
+                    };
+                    Ok(JsValue::Bool(
+                        entries_cell.lock().iter().any(|(k, _)| *k == addr),
+                    ))
+                }
+                "set" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let val = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Invalid value used as weak map key".to_string(),
+                        ));
+                    };
+                    let mut guard = entries_cell.lock();
+                    if let Some(existing) = guard.iter_mut().find(|(k, _)| *k == addr) {
+                        existing.1 = val;
+                    } else {
+                        guard.push((addr, val));
+                    }
+                    Ok(JsValue::Native(NativeHandle::WeakMap(Arc::clone(
+                        entries_cell,
+                    ))))
+                }
+                "delete" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Ok(JsValue::Bool(false));
+                    };
+                    let mut guard = entries_cell.lock();
+                    let before = guard.len();
+                    guard.retain(|(k, _)| *k != addr);
+                    Ok(JsValue::Bool(guard.len() < before))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::WeakSet(values_cell) => match method {
+                "has" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Ok(JsValue::Bool(false));
+                    };
+                    Ok(JsValue::Bool(values_cell.lock().contains(&addr)))
+                }
+                "add" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Invalid value used in weak set".to_string(),
+                        ));
+                    };
+                    let mut guard = values_cell.lock();
+                    if !guard.contains(&addr) {
+                        guard.push(addr);
+                    }
+                    Ok(JsValue::Native(NativeHandle::WeakSet(Arc::clone(
+                        values_cell,
+                    ))))
+                }
+                "delete" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined);
+                    let Some(addr) = key.object_identity_addr() else {
+                        return Ok(JsValue::Bool(false));
+                    };
+                    let mut guard = values_cell.lock();
+                    let before = guard.len();
+                    guard.retain(|k| *k != addr);
+                    Ok(JsValue::Bool(guard.len() < before))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::SymbolNs => match method {
+                "for" => {
+                    let key = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
+                    Ok(JsValue::Symbol(JsSymbol::for_key(&key)))
+                }
+                "keyFor" => {
+                    let Some(JsValue::Symbol(sym)) = args.first() else {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Symbol.keyFor requires a symbol".to_string(),
+                        ));
+                    };
+                    Ok(sym
+                        .global_key
+                        .clone()
+                        .map_or(JsValue::Undefined, JsValue::string))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::BigIntNs => match method {
+                "asIntN" => {
+                    let bits = args.first().map_or(0.0, JsValue::to_number).max(0.0) as u32;
+                    let val = parse_bigint_arg(args.get(1).unwrap_or(&JsValue::Undefined))?;
+                    if bits == 0 {
+                        Ok(JsValue::bigint(0))
+                    } else if bits >= 128 {
+                        Ok(JsValue::bigint(val))
+                    } else {
+                        let shift = 128 - bits;
+                        Ok(JsValue::bigint((val << shift) >> shift))
+                    }
+                }
+                "asUintN" => {
+                    let bits = args.first().map_or(0.0, JsValue::to_number).max(0.0) as u32;
+                    let val = parse_bigint_arg(args.get(1).unwrap_or(&JsValue::Undefined))?;
+                    if bits == 0 {
+                        Ok(JsValue::bigint(0))
+                    } else if bits >= 127 {
+                        Ok(JsValue::bigint(val & i128::MAX))
+                    } else {
+                        let mask = (1i128 << bits) - 1;
+                        Ok(JsValue::bigint(val & mask))
+                    }
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::ReflectNs => self.call_reflect_method(method, args, depth, callee).await,
+            NativeHandle::ProxyNs => match method {
+                "revocable" => {
+                    let target_obj = args.first().cloned().unwrap_or(JsValue::Undefined);
+                    let handler_obj = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                    let proxy = JsValue::Native(NativeHandle::Proxy(Arc::new(ProxyData {
+                        target: target_obj,
+                        handler: handler_obj,
+                    })));
+                    let revoke = JsValue::Function(Arc::new(JsFunction {
+                        name: Some("revoke".to_string()),
+                        params: Arc::new(Vec::new()),
+                        body: Arc::new(Vec::new()),
+                        closure: EnvFrame::root(),
+                        is_arrow: false,
+                        is_async: false,
+                        is_generator: false,
+                        source: None,
+                        bound_this: None,
+                        bound_args: Vec::new(),
+                        super_class: None,
+                        prototype_obj: None,
+                        props: Arc::new(OnceLock::new()),
+                    }));
+                    let mut out = JsObjectData::new();
+                    out.insert("proxy".to_string(), proxy);
+                    out.insert("revoke".to_string(), revoke);
+                    Ok(JsValue::object_data(out))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::ArrayBufferNs => match method {
+                "isView" => Ok(JsValue::Bool(matches!(
+                    args.first(),
+                    Some(
+                        JsValue::Bytes(_)
+                            | JsValue::Native(
+                                NativeHandle::TypedArray(_) | NativeHandle::DataView(_)
+                            )
+                    )
+                ))),
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::ArrayBuffer(buf) => match method {
+                "slice" => {
+                    let bytes = buf.lock();
+                    let (start, end) = slice_bounds(bytes.len(), &args, true);
+                    let sliced = bytes.get(start..end).unwrap_or_default().to_vec();
+                    Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
+                        Mutex::new(sliced),
+                    ))))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::TypedArrayNs(kind) => match method {
+                "from" => {
+                    let src = args.first().cloned().unwrap_or(JsValue::Undefined);
+                    let map_fn = args
+                        .get(1)
+                        .cloned()
+                        .filter(|v| !matches!(v, JsValue::Undefined));
+                    let items = self
+                        .iterated_async(src, false, depth + 1)
+                        .await?
+                        .unwrap_or_default();
+                    let mut mapped = Vec::with_capacity(items.len());
+                    for (idx, item) in items.into_iter().enumerate() {
+                        if let Some(cb) = &map_fn {
+                            mapped.push(
+                                self.call_value(
+                                    cb,
+                                    JsValue::Undefined,
+                                    vec![item, JsValue::Number(idx as f64)],
+                                    depth + 1,
+                                    Callee::Callback(cb),
+                                )
+                                .await?,
+                            );
+                        } else {
+                            mapped.push(item);
+                        }
+                    }
+                    self.typed_array_from_values(*kind, &mapped)
+                }
+                "of" => self.typed_array_from_values(*kind, &args),
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::TypedArray(ta) => {
+                self.call_typed_array_method(ta, method, args, depth, callee)
+                    .await
+            }
+            NativeHandle::DataView(dv) => self.call_data_view_method(dv, method, &args, callee),
+            NativeHandle::BufferNs => self.call_buffer_ns_method(method, args, callee),
+            NativeHandle::IntlNs => {
+                let locale = args
+                    .first()
+                    .filter(|v| !matches!(v, JsValue::Undefined))
+                    .map(JsValue::to_js_string)
+                    .unwrap_or_else(|| "en-US".to_string());
+                let opts = args.get(1);
+                match method {
+                    "DateTimeFormat" => Ok(JsValue::Native(NativeHandle::IntlFormat(Arc::new(
+                        build_intl_date_time_format(locale, opts),
+                    )))),
+                    "NumberFormat" => Ok(JsValue::Native(NativeHandle::IntlFormat(Arc::new(
+                        build_intl_number_format(locale, opts),
+                    )))),
+                    _ => Err(callee.not_a_function()),
+                }
+            }
+            NativeHandle::IntlFormat(fmt) => match method {
+                "format" => match fmt.as_ref() {
+                    IntlFormatter::DateTimeFormat { .. } => {
+                        let ms = match args.first() {
+                            None | Some(JsValue::Undefined) => Utc::now().timestamp_millis() as f64,
+                            Some(JsValue::Native(NativeHandle::Date(t))) => *t.lock(),
+                            Some(v) => v.to_number(),
+                        };
+                        Ok(JsValue::string(builtins::format_intl_date(fmt, ms)?))
+                    }
+                    IntlFormatter::NumberFormat { .. } => {
+                        let n = args.first().map_or(f64::NAN, JsValue::to_number);
+                        Ok(JsValue::string(builtins::format_intl_number(fmt, n)))
+                    }
+                },
+                "resolvedOptions" => {
+                    let mut out = JsObjectData::new();
+                    match fmt.as_ref() {
+                        IntlFormatter::DateTimeFormat {
+                            locale, time_zone, ..
+                        } => {
+                            out.insert("locale".to_string(), JsValue::string(locale.clone()));
+                            out.insert(
+                                "timeZone".to_string(),
+                                JsValue::string(
+                                    time_zone.clone().unwrap_or_else(|| "UTC".to_string()),
+                                ),
+                            );
+                        }
+                        IntlFormatter::NumberFormat {
+                            locale,
+                            style,
+                            currency,
+                            use_grouping,
+                            ..
+                        } => {
+                            out.insert("locale".to_string(), JsValue::string(locale.clone()));
+                            out.insert("style".to_string(), JsValue::string(style.clone()));
+                            if let Some(c) = currency {
+                                out.insert("currency".to_string(), JsValue::string(c.clone()));
+                            }
+                            out.insert("useGrouping".to_string(), JsValue::Bool(*use_grouping));
+                        }
+                    }
+                    Ok(JsValue::object_data(out))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::Generator(gen_cell) => match method {
+                "next" => {
+                    let mut guard = gen_cell.lock();
+                    let mut res = JsObjectData::new();
+                    if guard.done {
+                        res.insert("value".to_string(), JsValue::Undefined);
+                        res.insert("done".to_string(), JsValue::Bool(true));
+                    } else if guard.index < guard.items.len() {
+                        let v = guard.items[guard.index].clone();
+                        guard.index += 1;
+                        res.insert("value".to_string(), v);
+                        res.insert("done".to_string(), JsValue::Bool(false));
+                    } else {
+                        guard.done = true;
+                        let ret = std::mem::replace(&mut guard.return_value, JsValue::Undefined);
+                        res.insert("value".to_string(), ret);
+                        res.insert("done".to_string(), JsValue::Bool(true));
+                    }
+                    Ok(JsValue::object_data(res))
+                }
+                "return" => {
+                    let mut guard = gen_cell.lock();
+                    guard.done = true;
+                    let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                    let mut res = JsObjectData::new();
+                    res.insert("value".to_string(), val);
+                    res.insert("done".to_string(), JsValue::Bool(true));
+                    Ok(JsValue::object_data(res))
+                }
+                "throw" => {
+                    let mut guard = gen_cell.lock();
+                    guard.done = true;
+                    let err = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                    Err(self.throw_value(err))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::ValueMethod(pair) => {
+                let (orig_receiver, meth_name) = pair.as_ref();
+                match method {
+                    "call" => {
+                        let mut iter = args.into_iter();
+                        let this_arg = iter.next().unwrap_or(JsValue::Undefined);
+                        let call_args: Vec<JsValue> = iter.collect();
+                        let recv =
+                            if matches!(orig_receiver, JsValue::Native(NativeHandle::Prototype(_)))
+                                || !matches!(this_arg, JsValue::Undefined)
+                            {
+                                this_arg
+                            } else {
+                                orig_receiver.clone()
+                            };
+                        self.call_value_method_dispatch(recv, meth_name, call_args, depth, callee)
+                            .await
+                    }
+                    "apply" => {
+                        let this_arg = args.first().cloned().unwrap_or(JsValue::Undefined);
+                        let call_args = match args.get(1) {
+                            None | Some(JsValue::Undefined | JsValue::Null) => Vec::new(),
+                            Some(JsValue::Array(cell)) => cell.snapshot(),
+                            Some(other) => self
+                                .iterated_async(other.clone(), false, depth + 1)
+                                .await?
+                                .unwrap_or_default(),
+                        };
+                        let recv =
+                            if matches!(orig_receiver, JsValue::Native(NativeHandle::Prototype(_)))
+                                || !matches!(this_arg, JsValue::Undefined)
+                            {
+                                this_arg
+                            } else {
+                                orig_receiver.clone()
+                            };
+                        self.call_value_method_dispatch(recv, meth_name, call_args, depth, callee)
+                            .await
+                    }
+                    "bind" => {
+                        let bound_this = args
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| orig_receiver.clone());
+                        Ok(JsValue::Native(NativeHandle::value_method(
+                            bound_this,
+                            meth_name.clone(),
+                        )))
+                    }
+                    "toString" => Ok(JsValue::string(format!(
+                        "function {meth_name}() {{ [native code] }}"
+                    ))),
+                    _ => Err(callee.not_a_function()),
+                }
+            }
+            NativeHandle::NativeMethod(pair) => {
+                let (orig_receiver, meth_name) = pair.as_ref();
+                match method {
+                    "call" => {
+                        let call_args: Vec<JsValue> = args.into_iter().skip(1).collect();
+                        Box::pin(self.call_native_method(
+                            orig_receiver,
+                            meth_name,
+                            call_args,
+                            depth,
+                            callee,
+                        ))
+                        .await
+                    }
+                    "apply" => {
+                        let call_args = match args.get(1) {
+                            None | Some(JsValue::Undefined | JsValue::Null) => Vec::new(),
+                            Some(JsValue::Array(cell)) => cell.snapshot(),
+                            Some(other) => self
+                                .iterated_async(other.clone(), false, depth + 1)
+                                .await?
+                                .unwrap_or_default(),
+                        };
+                        Box::pin(self.call_native_method(
+                            orig_receiver,
+                            meth_name,
+                            call_args,
+                            depth,
+                            callee,
+                        ))
+                        .await
+                    }
+                    "bind" => Ok(JsValue::Native(NativeHandle::method(
+                        orig_receiver.clone(),
+                        meth_name.clone(),
+                    ))),
+                    "toString" => Ok(JsValue::string(format!(
+                        "function {meth_name}() {{ [native code] }}"
+                    ))),
+                    _ => Err(callee.not_a_function()),
+                }
+            }
+            NativeHandle::BuiltinFn(b) => match method {
+                "call" => {
+                    let call_args: Vec<JsValue> = args.into_iter().skip(1).collect();
+                    self.call_builtin_fn(*b, call_args, depth).await
+                }
+                "apply" => {
+                    let call_args = match args.get(1) {
+                        None | Some(JsValue::Undefined | JsValue::Null) => Vec::new(),
+                        Some(JsValue::Array(cell)) => cell.snapshot(),
+                        Some(_) => Vec::new(),
+                    };
+                    self.call_builtin_fn(*b, call_args, depth).await
+                }
+                "bind" => Ok(JsValue::Native(NativeHandle::BuiltinFn(*b))),
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::GlobalThis(weak) => {
@@ -4343,22 +6831,6 @@ impl Evaluator {
         method_name: &str,
         args: Vec<JsValue>,
     ) -> Result<JsValue, SandboxError> {
-        match self.call_axios(defaults, method_name, args).await {
-            Ok(resp) => Ok(JsValue::Promise(PromiseState::new_fulfilled(resp))),
-            Err(err) if is_catchable(&err) => {
-                let val = self.caught_from_error(&err);
-                Ok(JsValue::Promise(PromiseState::new_rejected(val, Some(err))))
-            }
-            Err(fatal) => Err(fatal),
-        }
-    }
-
-    async fn call_axios(
-        &self,
-        defaults: Option<&JsValue>,
-        method_name: &str,
-        args: Vec<JsValue>,
-    ) -> Result<JsValue, SandboxError> {
         if method_name == "isAxiosError" {
             return Ok(JsValue::Bool(matches!(
                 args.first(),
@@ -4374,6 +6846,22 @@ impl Evaluator {
             let merged = axios::merge_config(defaults, given);
             return Ok(JsValue::Native(NativeHandle::Axios(merged.map(Arc::new))));
         }
+        match self.spawn_axios_request(defaults, method_name, args) {
+            Ok(deferred) => Ok(JsValue::Promise(PromiseState::new_deferred(deferred))),
+            Err(err) if is_catchable(&err) => {
+                let val = self.caught_from_error(&err);
+                Ok(JsValue::Promise(PromiseState::new_rejected(val, Some(err))))
+            }
+            Err(fatal) => Err(fatal),
+        }
+    }
+
+    fn spawn_axios_request(
+        &self,
+        defaults: Option<&JsValue>,
+        method_name: &str,
+        args: Vec<JsValue>,
+    ) -> Result<DeferredPromiseOp, SandboxError> {
         let lower_method = method_name.to_ascii_lowercase();
 
         let has_body_arg = matches!(lower_method.as_str(), "post" | "put" | "patch");
@@ -4430,7 +6918,7 @@ impl Evaluator {
                 config: config_bytes,
             }
         };
-        let _in_flight_guard = self.host.http_budget.reserve_request(call)?;
+        let in_flight_guard = self.host.http_budget.reserve_request(call)?;
 
         let mut sanitized = validate_and_strip_config(config_map)?;
         let (effective_url, mut target) =
@@ -4462,42 +6950,23 @@ impl Evaluator {
             lower_method.to_ascii_uppercase()
         };
 
-        let body_value: Option<Value> = if has_body_arg {
-            data_json
+        // Pick raw JsValue body directly so JS object key insertion order is preserved!
+        let config_data_js: Option<JsValue> = if has_body_arg {
+            None
+        } else if let Some(JsValue::Object(cfg_cell)) = raw_config_val {
+            cfg_cell.get("data")
         } else {
-            config_map.and_then(|m| m.get("data")).cloned()
+            None
+        };
+        let body_js: Option<&JsValue> = if has_body_arg {
+            raw_body_val
+        } else {
+            config_data_js.as_ref()
         };
 
         let mut headers = std::mem::take(&mut sanitized.headers);
-        let has_content_type = |headers: &BTreeMap<String, String>| {
-            headers
-                .keys()
-                .any(|k| k.eq_ignore_ascii_case("content-type"))
-        };
-        let body_bytes: Option<Vec<u8>> = match body_value.filter(json_is_truthy) {
-            None => None,
-            Some(Value::String(s)) => Some(s.into_bytes()),
-            Some(Value::Number(_) | Value::Bool(_)) => {
-                return Err(SandboxError::HttpError(
-                    "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream"
-                        .to_string(),
-                ));
-            }
-            Some(other) => {
-                if !has_content_type(&headers) {
-                    headers.insert("content-type".to_string(), "application/json".to_string());
-                }
-                Some(other.to_string().into_bytes())
-            }
-        };
-        if matches!(effective_verb.as_str(), "POST" | "PUT" | "PATCH")
-            && !has_content_type(&headers)
-        {
-            headers.insert(
-                "content-type".to_string(),
-                "application/x-www-form-urlencoded".to_string(),
-            );
-        }
+        let body_bytes =
+            builtins::encode_axios_body(body_js, &mut headers, &effective_verb, &self.host.memory)?;
 
         if body_bytes
             .as_ref()
@@ -4531,21 +7000,55 @@ impl Evaluator {
             tls_options: sanitized.tls_options.clone(),
         };
 
+        // Spawn concurrently on Tokio so Promise.all runs requests in parallel and
+        // Promise.race settles immediately when a competing timer fires!
+        let result_slot = Arc::new(Mutex::new(None));
+        let op_notify = Arc::new(tokio::sync::Notify::new());
+        let eval_notify = Arc::clone(&self.http_notify);
+        let slot_clone = Arc::clone(&result_slot);
+        let op_notify_clone = Arc::clone(&op_notify);
+        let bridge = Arc::clone(&self.host.http_bridge);
+        let handle = tokio::spawn(async move {
+            let _guard = in_flight_guard;
+            let res = match request_timeout {
+                Some(ms) => {
+                    match tokio::time::timeout(Duration::from_millis(ms), bridge.execute(req)).await
+                    {
+                        Ok(r) => r,
+                        Err(_) => Err(SandboxError::HttpError(timeout_message)),
+                    }
+                }
+                None => bridge.execute(req).await,
+            };
+            *slot_clone.lock() = Some(res);
+            op_notify_clone.notify_waiters();
+            eval_notify.notify_waiters();
+        });
+        let abort = handle.abort_handle();
+        self.bg_http_aborts.lock().push(abort.clone());
+
+        Ok(DeferredPromiseOp::Http(Box::new(PendingHttpOp {
+            result: result_slot,
+            notify: op_notify,
+            abort,
+            sanitized,
+            response_config,
+        })))
+    }
+
+    fn finalize_http_response(
+        &self,
+        bridge_res: Result<HttpBridgeResponse, SandboxError>,
+        sanitized: &crate::http_bridge::SanitizedAxiosConfig,
+        response_config: JsValue,
+    ) -> Result<JsValue, SandboxError> {
         let HttpBridgeResponse {
             status,
             status_text,
             headers,
             body,
             body_failure,
-        } = match request_timeout {
-            Some(ms) => tokio::time::timeout(
-                Duration::from_millis(ms),
-                self.host.http_bridge.execute(req),
-            )
-            .await
-            .map_err(|_| SandboxError::HttpError(timeout_message))??,
-            None => self.host.http_bridge.execute(req).await?,
-        };
+        } = bridge_res?;
         let refusal = self.host.http_budget.charge_response(
             body.len(),
             body_failure,
@@ -4560,7 +7063,7 @@ impl Evaluator {
         out.insert("headers".to_string(), axios::header_object(&headers));
         out.insert("config".to_string(), response_config.clone());
         out.insert("request".to_string(), axios::opaque_request());
-        match axios::response_data(body, &sanitized, &self.host.memory) {
+        match axios::response_data(body, sanitized, &self.host.memory) {
             Ok(data) => {
                 out.insert("data".to_string(), data);
             }
@@ -4594,14 +7097,35 @@ impl Evaluator {
         &self,
         bytes: &JsValue,
         method: &str,
+        args: &[JsValue],
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
-        if method != "toString" {
+        let JsValue::Bytes(raw) = bytes else {
             return Err(callee.not_a_function());
+        };
+        match method {
+            "toString" => {
+                // `Uint8Array.prototype.toString` ignores arguments and joins bytes as decimal.
+                let text = bytes.to_js_string();
+                self.host.memory.ensure_room(text.len())?;
+                Ok(JsValue::string(text))
+            }
+            "slice" | "subarray" => {
+                let (start, end) = slice_bounds(raw.len(), args, true);
+                let slice = raw.get(start..end).unwrap_or_default().to_vec();
+                Ok(JsValue::bytes(slice))
+            }
+            "toJSON" => {
+                let mut out = JsObjectData::new();
+                out.insert("type".to_string(), JsValue::string("Buffer"));
+                out.insert(
+                    "data".to_string(),
+                    JsValue::array(raw.iter().map(|b| JsValue::Number(f64::from(*b))).collect()),
+                );
+                Ok(JsValue::object_data(out))
+            }
+            _ => Err(callee.not_a_function()),
         }
-        let text = bytes.to_js_string();
-        self.host.memory.ensure_room(text.len())?;
-        Ok(JsValue::string(text))
     }
 
     fn iterated(&self, value: JsValue) -> Result<Option<Vec<JsValue>>, SandboxError> {
@@ -4617,14 +7141,127 @@ impl Evaluator {
                     .map(|byte| JsValue::Number(f64::from(*byte)))
                     .collect()
             }
+            JsValue::Native(NativeHandle::Set(values)) => values.lock().clone(),
+            JsValue::Native(NativeHandle::Map(entries)) => entries
+                .lock()
+                .iter()
+                .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
+                .collect(),
+            JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                let bytes = ta.buffer.lock();
+                (0..ta.length)
+                    .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
+                    .collect()
+            }
+            JsValue::Native(NativeHandle::Generator(gen)) => {
+                let mut guard = gen.lock();
+                if guard.done {
+                    Vec::new()
+                } else {
+                    let start = guard.index;
+                    guard.index = guard.items.len();
+                    guard.done = true;
+                    guard.items[start..].to_vec()
+                }
+            }
             _ => return Ok(None),
         }))
+    }
+
+    fn iterated_async<'a>(
+        &'a self,
+        value: JsValue,
+        is_async: bool,
+        depth: usize,
+    ) -> IterFuture<'a> {
+        Box::pin(async move {
+            if let Some(items) = self.iterated(value.clone())? {
+                return Ok(Some(items));
+            }
+            if let JsValue::Object(_) = &value {
+                let iter_key = if is_async {
+                    JsSymbol::well_known("asyncIterator").property_key()
+                } else {
+                    JsSymbol::well_known("iterator").property_key()
+                };
+                let mut method = self
+                    .get_property_async(&value, &iter_key, depth + 1)
+                    .await?;
+                if !method.is_function() && is_async {
+                    let sync_key = JsSymbol::well_known("iterator").property_key();
+                    method = self
+                        .get_property_async(&value, &sync_key, depth + 1)
+                        .await?;
+                }
+                if method.is_function() {
+                    let iterator = self
+                        .call_value(
+                            &method,
+                            value.clone(),
+                            Vec::new(),
+                            depth + 1,
+                            Callee::Callback(&method),
+                        )
+                        .await?;
+                    let mut out = Vec::new();
+                    loop {
+                        self.host.check_budget(1)?;
+                        let next_fn = self
+                            .get_property_async(&iterator, "next", depth + 1)
+                            .await?;
+                        if !next_fn.is_function() {
+                            break;
+                        }
+                        let mut step = self
+                            .call_value(
+                                &next_fn,
+                                iterator.clone(),
+                                Vec::new(),
+                                depth + 1,
+                                Callee::Callback(&next_fn),
+                            )
+                            .await?;
+                        if is_async && matches!(step, JsValue::Promise(_)) {
+                            step = self.await_value(step, depth + 1).await?;
+                        }
+                        let done = self
+                            .get_property_async(&step, "done", depth + 1)
+                            .await?
+                            .is_truthy();
+                        if done {
+                            break;
+                        }
+                        let item = self.get_property_async(&step, "value", depth + 1).await?;
+                        out.push(item);
+                    }
+                    return Ok(Some(out));
+                }
+            }
+            Ok(None)
+        })
     }
 
     fn own_entries(&self, value: &JsValue) -> Result<Vec<(String, JsValue)>, SandboxError> {
         match value {
             JsValue::Null | JsValue::Undefined => Err(not_an_object()),
-            JsValue::Object(cell) => Ok(cell.lock().enumerable_entries_cloned()),
+            JsValue::Object(cell) => Ok(cell
+                .lock()
+                .enumerable_entries_cloned()
+                .into_iter()
+                .filter(|(k, _)| !is_symbol_property_key(k))
+                .collect()),
+            JsValue::Native(NativeHandle::Proxy(p)) => self.own_entries(&p.target),
+            JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                let bytes = ta.buffer.lock();
+                Ok((0..ta.length)
+                    .map(|i| {
+                        (
+                            i.to_string(),
+                            ta.kind.read_element(&bytes, ta.byte_offset, i),
+                        )
+                    })
+                    .collect())
+            }
             JsValue::Array(cell) => {
                 let items = cell.snapshot();
                 let count = items.len();
@@ -4682,8 +7319,34 @@ impl Evaluator {
             "trim" => JsValue::string(s.trim().to_string()),
             "trimStart" | "trimLeft" => JsValue::string(s.trim_start().to_string()),
             "trimEnd" | "trimRight" => JsValue::string(s.trim_end().to_string()),
-            "toLowerCase" => JsValue::string(s.to_lowercase()),
-            "toUpperCase" => JsValue::string(s.to_uppercase()),
+            "toLowerCase" | "toLocaleLowerCase" => JsValue::string(s.to_lowercase()),
+            "toUpperCase" | "toLocaleUpperCase" => JsValue::string(s.to_uppercase()),
+            "localeCompare" => {
+                let other = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
+                let ord = s
+                    .to_lowercase()
+                    .cmp(&other.to_lowercase())
+                    .then_with(|| s.cmp(&other));
+                JsValue::Number(match ord {
+                    Ordering::Less => -1.0,
+                    Ordering::Equal => 0.0,
+                    Ordering::Greater => 1.0,
+                })
+            }
+            "normalize" => {
+                let form = args
+                    .first()
+                    .filter(|v| !matches!(v, JsValue::Undefined))
+                    .map(JsValue::to_js_string)
+                    .unwrap_or_else(|| "NFC".to_string());
+                if !matches!(form.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD") {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: The normalization form should be one of NFC, NFD, NFKC, NFKD."
+                            .to_string(),
+                    ));
+                }
+                JsValue::string(s.to_string())
+            }
             "toString" | "valueOf" => JsValue::string(s.to_string()),
             "charAt" => {
                 let idx = args.first().map_or(0.0, JsValue::to_number);
@@ -5072,6 +7735,7 @@ impl Evaluator {
                             JsValue::string(out)
                         } else {
                             let arg1 = replacer.to_js_string();
+                            let has_dollar = arg1.contains('$');
                             if is_all {
                                 let matches = if search.is_empty() {
                                     s.chars().count() + 1
@@ -5081,7 +7745,49 @@ impl Evaluator {
                                 self.host.memory.ensure_room(
                                     s.len().saturating_add(matches.saturating_mul(arg1.len())),
                                 )?;
-                                JsValue::string(s.replace(&search, &arg1))
+                                if has_dollar {
+                                    let mut out = String::with_capacity(s.len());
+                                    if search.is_empty() {
+                                        let mut byte_pos = 0usize;
+                                        for ch in s.chars() {
+                                            out.push_str(&expand_string_replacement(
+                                                &arg1, s, byte_pos, byte_pos,
+                                            ));
+                                            out.push(ch);
+                                            byte_pos += ch.len_utf8();
+                                        }
+                                        out.push_str(&expand_string_replacement(
+                                            &arg1, s, byte_pos, byte_pos,
+                                        ));
+                                    } else {
+                                        let mut last = 0usize;
+                                        for (pos, matched) in s.match_indices(&search) {
+                                            out.push_str(&s[last..pos]);
+                                            let end = pos + matched.len();
+                                            out.push_str(&expand_string_replacement(
+                                                &arg1, s, pos, end,
+                                            ));
+                                            last = end;
+                                        }
+                                        out.push_str(&s[last..]);
+                                    }
+                                    self.host.memory.ensure_room(out.len())?;
+                                    JsValue::string(out)
+                                } else {
+                                    JsValue::string(s.replace(&search, &arg1))
+                                }
+                            } else if has_dollar {
+                                if let Some(pos) = s.find(&search) {
+                                    let end = pos + search.len();
+                                    let mut out = String::with_capacity(s.len() + arg1.len());
+                                    out.push_str(&s[..pos]);
+                                    out.push_str(&expand_string_replacement(&arg1, s, pos, end));
+                                    out.push_str(&s[end..]);
+                                    self.host.memory.ensure_room(out.len())?;
+                                    JsValue::string(out)
+                                } else {
+                                    JsValue::string(s.to_string())
+                                }
                             } else {
                                 let out = s.replacen(&search, &arg1, 1);
                                 self.host.memory.ensure_room(out.len())?;
@@ -5627,6 +8333,110 @@ impl Evaluator {
                 }
                 Ok(JsValue::Undefined)
             }
+            "entries" => {
+                let items: Vec<JsValue> = cell
+                    .snapshot()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, v)| JsValue::array(vec![JsValue::Number(i as f64), v]))
+                    .collect();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "keys" => {
+                let items: Vec<JsValue> =
+                    (0..cell.len()).map(|i| JsValue::Number(i as f64)).collect();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "values" => {
+                let items = cell.snapshot();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "with" => {
+                let mut copy = cell.snapshot();
+                let len = copy.len() as isize;
+                let idx_raw = args.first().map_or(0, |v| v.to_number().trunc() as isize);
+                let resolved = if idx_raw < 0 { len + idx_raw } else { idx_raw };
+                if resolved < 0 || resolved >= len {
+                    return Err(SandboxError::RuntimeError(format!(
+                        "RangeError: Invalid index : {idx_raw}"
+                    )));
+                }
+                copy[resolved as usize] = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                Ok(JsValue::array(copy))
+            }
+            "toSpliced" => {
+                let mut copy = cell.snapshot();
+                let len = copy.len();
+                let start = match args.first() {
+                    None | Some(JsValue::Undefined) => 0,
+                    Some(v) => {
+                        let i = v.to_number() as isize;
+                        if i < 0 {
+                            (len as isize + i).max(0) as usize
+                        } else {
+                            (i as usize).min(len)
+                        }
+                    }
+                };
+                let delete_count = match args.get(1) {
+                    None => len.saturating_sub(start),
+                    Some(JsValue::Undefined) if args.len() == 1 => len.saturating_sub(start),
+                    Some(v) => (v.to_number().max(0.0) as usize).min(len.saturating_sub(start)),
+                };
+                let insert_items: Vec<JsValue> = args.into_iter().skip(2).collect();
+                let end = (start + delete_count).min(copy.len());
+                copy.splice(start..end, insert_items);
+                Ok(JsValue::array(copy))
+            }
+            "copyWithin" => {
+                let len = cell.len() as isize;
+                let clamp_idx = |v: Option<&JsValue>, default: isize| -> usize {
+                    let raw = match v {
+                        None | Some(JsValue::Undefined) => default,
+                        Some(x) => x.to_number().trunc() as isize,
+                    };
+                    let resolved = if raw < 0 { len + raw } else { raw };
+                    resolved.clamp(0, len) as usize
+                };
+                let target = clamp_idx(args.first(), 0);
+                let start = clamp_idx(args.get(1), 0);
+                let end = clamp_idx(args.get(2), len);
+                let count = end
+                    .saturating_sub(start)
+                    .min((len as usize).saturating_sub(target));
+                if count > 0 {
+                    cell.edit(|d| {
+                        let copied: Vec<JsValue> = d.items[start..start + count].to_vec();
+                        for (offset, item) in copied.into_iter().enumerate() {
+                            if target + offset < d.items.len() {
+                                d.items[target + offset] = item;
+                            }
+                        }
+                    });
+                }
+                Ok(arr_val)
+            }
             _ => Err(callee.not_a_function()),
         }
     }
@@ -5711,6 +8521,1155 @@ impl Evaluator {
             Ok(merged)
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_json_value<'a>(
+        &'a self,
+        holder: &'a JsValue,
+        key: &'a str,
+        mut value: JsValue,
+        replacer: Option<&'a JsValue>,
+        whitelist: Option<&'a [String]>,
+        visited: &'a mut Vec<usize>,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            if depth > MAX_RECURSION_DEPTH {
+                return Err(stack_exceeded());
+            }
+            if let JsValue::Object(cell) = &value {
+                if has_property_in_chain(cell, "toJSON") {
+                    let to_json_fn = self.get_property_async(&value, "toJSON", depth + 1).await?;
+                    if to_json_fn.is_function() {
+                        value = self
+                            .call_value(
+                                &to_json_fn,
+                                value.clone(),
+                                vec![JsValue::string(key)],
+                                depth + 1,
+                                Callee::Callback(&to_json_fn),
+                            )
+                            .await?;
+                    }
+                }
+            }
+            if let Some(rep) = replacer {
+                value = self
+                    .call_value(
+                        rep,
+                        holder.clone(),
+                        vec![JsValue::string(key), value],
+                        depth + 1,
+                        Callee::Callback(rep),
+                    )
+                    .await?;
+            }
+            match value {
+                JsValue::Array(cell) => {
+                    let addr = cell.addr();
+                    if visited.contains(&addr) {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Converting circular structure to JSON".to_string(),
+                        ));
+                    }
+                    visited.push(addr);
+                    let holder_val = JsValue::Array(cell.clone());
+                    let items = cell.snapshot();
+                    let mut out = Vec::with_capacity(items.len());
+                    for (i, item) in items.into_iter().enumerate() {
+                        let k = i.to_string();
+                        let next = self
+                            .prepare_json_value(
+                                &holder_val,
+                                &k,
+                                item,
+                                replacer,
+                                whitelist,
+                                visited,
+                                depth + 1,
+                            )
+                            .await?;
+                        out.push(next);
+                    }
+                    visited.pop();
+                    Ok(JsValue::array(out))
+                }
+                JsValue::Object(cell) => {
+                    let addr = cell.addr();
+                    if visited.contains(&addr) {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Converting circular structure to JSON".to_string(),
+                        ));
+                    }
+                    visited.push(addr);
+                    let holder_val = JsValue::Object(cell.clone());
+                    let entries: Vec<(String, JsValue)> = if let Some(wl) = whitelist {
+                        let guard = cell.lock();
+                        wl.iter()
+                            .filter_map(|k| guard.get(k).map(|v| (k.clone(), v.clone())))
+                            .collect()
+                    } else {
+                        cell.lock()
+                            .enumerable_entries_cloned()
+                            .into_iter()
+                            .filter(|(k, _)| !is_symbol_property_key(k))
+                            .collect()
+                    };
+                    let mut out = JsObjectData::new();
+                    for (k, v) in entries {
+                        let next = self
+                            .prepare_json_value(
+                                &holder_val,
+                                &k,
+                                v,
+                                replacer,
+                                whitelist,
+                                visited,
+                                depth + 1,
+                            )
+                            .await?;
+                        if !matches!(
+                            next,
+                            JsValue::Undefined | JsValue::Function(_) | JsValue::Symbol(_)
+                        ) {
+                            out.insert(k, next);
+                        }
+                    }
+                    visited.pop();
+                    Ok(JsValue::object_data(out))
+                }
+                other => Ok(other),
+            }
+        })
+    }
+
+    fn revive_json_value<'a>(
+        &'a self,
+        holder: &'a JsValue,
+        key: &'a str,
+        reviver: &'a JsValue,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            if depth > MAX_RECURSION_DEPTH {
+                return Err(stack_exceeded());
+            }
+            let val = self.get_property_async(holder, key, depth + 1).await?;
+            match &val {
+                JsValue::Array(cell) => {
+                    let len = cell.len();
+                    for i in 0..len {
+                        let k = i.to_string();
+                        let revived = self.revive_json_value(&val, &k, reviver, depth + 1).await?;
+                        cell.edit(|d| {
+                            if i < d.items.len() {
+                                d.items[i] = revived;
+                            }
+                        });
+                    }
+                }
+                JsValue::Object(cell) => {
+                    let keys = cell.lock().enumerable_keys_cloned();
+                    for k in keys {
+                        let revived = self.revive_json_value(&val, &k, reviver, depth + 1).await?;
+                        if matches!(revived, JsValue::Undefined) {
+                            cell.edit(|d| {
+                                d.remove(&k);
+                            });
+                        } else {
+                            cell.insert(k, revived);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.call_value(
+                reviver,
+                holder.clone(),
+                vec![JsValue::string(key), val],
+                depth + 1,
+                Callee::Callback(reviver),
+            )
+            .await
+        })
+    }
+
+    async fn call_map_method(
+        &self,
+        entries_cell: &Arc<Mutex<Vec<(JsValue, JsValue)>>>,
+        method: &str,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "get" => {
+                let key = args.first().unwrap_or(&JsValue::Undefined);
+                let val = entries_cell
+                    .lock()
+                    .iter()
+                    .find(|(k, _)| k.same_value_zero(key))
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(JsValue::Undefined);
+                Ok(val)
+            }
+            "has" => {
+                let key = args.first().unwrap_or(&JsValue::Undefined);
+                Ok(JsValue::Bool(
+                    entries_cell
+                        .lock()
+                        .iter()
+                        .any(|(k, _)| k.same_value_zero(key)),
+                ))
+            }
+            "set" => {
+                let key = args.first().cloned().unwrap_or(JsValue::Undefined);
+                let val = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                {
+                    let mut guard = entries_cell.lock();
+                    if let Some(existing) = guard.iter_mut().find(|(k, _)| k.same_value_zero(&key))
+                    {
+                        existing.1 = val;
+                    } else {
+                        guard.push((key, val));
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::Map(Arc::clone(entries_cell))))
+            }
+            "delete" => {
+                let key = args.first().unwrap_or(&JsValue::Undefined);
+                let mut guard = entries_cell.lock();
+                let before = guard.len();
+                guard.retain(|(k, _)| !k.same_value_zero(key));
+                Ok(JsValue::Bool(guard.len() < before))
+            }
+            "clear" => {
+                entries_cell.lock().clear();
+                Ok(JsValue::Undefined)
+            }
+            "keys" => {
+                let items: Vec<JsValue> =
+                    entries_cell.lock().iter().map(|(k, _)| k.clone()).collect();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "values" => {
+                let items: Vec<JsValue> =
+                    entries_cell.lock().iter().map(|(_, v)| v.clone()).collect();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "entries" => {
+                let items: Vec<JsValue> = entries_cell
+                    .lock()
+                    .iter()
+                    .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
+                    .collect();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "forEach" => {
+                let cb = callback(args.first())?.clone();
+                let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                let snapshot = entries_cell.lock().clone();
+                let map_val = JsValue::Native(NativeHandle::Map(Arc::clone(entries_cell)));
+                for (k, v) in snapshot {
+                    self.host.check_budget(1)?;
+                    let _ = self
+                        .call_value(
+                            &cb,
+                            this_arg.clone(),
+                            vec![v, k, map_val.clone()],
+                            depth + 1,
+                            Callee::Callback(&cb),
+                        )
+                        .await?;
+                }
+                Ok(JsValue::Undefined)
+            }
+            _ => Err(callee.not_a_function()),
+        }
+    }
+
+    async fn call_set_method(
+        &self,
+        values_cell: &Arc<Mutex<Vec<JsValue>>>,
+        method: &str,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "has" => {
+                let val = args.first().unwrap_or(&JsValue::Undefined);
+                Ok(JsValue::Bool(
+                    values_cell.lock().iter().any(|v| v.same_value_zero(val)),
+                ))
+            }
+            "add" => {
+                let val = args.first().cloned().unwrap_or(JsValue::Undefined);
+                {
+                    let mut guard = values_cell.lock();
+                    if !guard.iter().any(|v| v.same_value_zero(&val)) {
+                        guard.push(val);
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::Set(Arc::clone(values_cell))))
+            }
+            "delete" => {
+                let val = args.first().unwrap_or(&JsValue::Undefined);
+                let mut guard = values_cell.lock();
+                let before = guard.len();
+                guard.retain(|v| !v.same_value_zero(val));
+                Ok(JsValue::Bool(guard.len() < before))
+            }
+            "clear" => {
+                values_cell.lock().clear();
+                Ok(JsValue::Undefined)
+            }
+            "keys" | "values" => {
+                let items = values_cell.lock().clone();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "entries" => {
+                let items: Vec<JsValue> = values_cell
+                    .lock()
+                    .iter()
+                    .map(|v| JsValue::array(vec![v.clone(), v.clone()]))
+                    .collect();
+                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
+                    Mutex::new(GeneratorData {
+                        items,
+                        index: 0,
+                        return_value: JsValue::Undefined,
+                        done: false,
+                    }),
+                ))))
+            }
+            "forEach" => {
+                let cb = callback(args.first())?.clone();
+                let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                let snapshot = values_cell.lock().clone();
+                let set_val = JsValue::Native(NativeHandle::Set(Arc::clone(values_cell)));
+                for v in snapshot {
+                    self.host.check_budget(1)?;
+                    let _ = self
+                        .call_value(
+                            &cb,
+                            this_arg.clone(),
+                            vec![v.clone(), v, set_val.clone()],
+                            depth + 1,
+                            Callee::Callback(&cb),
+                        )
+                        .await?;
+                }
+                Ok(JsValue::Undefined)
+            }
+            "union" | "intersection" | "difference" => {
+                let other = args.first().cloned().unwrap_or(JsValue::Undefined);
+                let other_items = self
+                    .iterated_async(other, false, depth + 1)
+                    .await?
+                    .unwrap_or_default();
+                let mine = values_cell.lock().clone();
+                let mut out: Vec<JsValue> = Vec::new();
+                match method {
+                    "union" => {
+                        for v in mine.into_iter().chain(other_items) {
+                            if !out.iter().any(|x| x.same_value_zero(&v)) {
+                                out.push(v);
+                            }
+                        }
+                    }
+                    "intersection" => {
+                        for v in mine {
+                            if other_items.iter().any(|x| x.same_value_zero(&v)) {
+                                out.push(v);
+                            }
+                        }
+                    }
+                    _ => {
+                        for v in mine {
+                            if !other_items.iter().any(|x| x.same_value_zero(&v)) {
+                                out.push(v);
+                            }
+                        }
+                    }
+                }
+                Ok(JsValue::Native(NativeHandle::Set(Arc::new(Mutex::new(
+                    out,
+                )))))
+            }
+            _ => Err(callee.not_a_function()),
+        }
+    }
+
+    async fn call_reflect_method(
+        &self,
+        method: &str,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "get" => {
+                let target = args.first().unwrap_or(&JsValue::Undefined);
+                let key = args.get(1).unwrap_or(&JsValue::Undefined);
+                self.get_index_async(target, key, depth + 1).await
+            }
+            "set" => {
+                let target = args.first().unwrap_or(&JsValue::Undefined);
+                let key = args.get(1).unwrap_or(&JsValue::Undefined);
+                let val = args.get(2).cloned().unwrap_or(JsValue::Undefined);
+                self.set_index_async(target, key, val, 1, depth + 1).await?;
+                Ok(JsValue::Bool(true))
+            }
+            "has" => {
+                let target = args.first().unwrap_or(&JsValue::Undefined);
+                let key = args.get(1).unwrap_or(&JsValue::Undefined);
+                self.apply_binary_op_async(BinOp::In, key, target, depth + 1)
+                    .await
+            }
+            "deleteProperty" => {
+                let target = args.first().unwrap_or(&JsValue::Undefined);
+                let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
+                Ok(JsValue::Bool(delete_property(target, &key)))
+            }
+            "ownKeys" => {
+                let target = args.first().unwrap_or(&JsValue::Undefined);
+                match target {
+                    JsValue::Object(cell) => Ok(JsValue::array(
+                        cell.lock()
+                            .all_own_keys_cloned()
+                            .into_iter()
+                            .map(|k| match JsSymbol::from_property_key(&k) {
+                                Some(sym) => JsValue::Symbol(sym),
+                                None => JsValue::string(k),
+                            })
+                            .collect(),
+                    )),
+                    JsValue::Array(cell) => {
+                        let mut keys: Vec<JsValue> = (0..cell.len())
+                            .map(|i| JsValue::string(i.to_string()))
+                            .collect();
+                        keys.push(JsValue::string("length"));
+                        Ok(JsValue::array(keys))
+                    }
+                    _ => Err(SandboxError::RuntimeError(
+                        "TypeError: Reflect.ownKeys called on non-object".to_string(),
+                    )),
+                }
+            }
+            "apply" => {
+                let func = args.first().unwrap_or(&JsValue::Undefined);
+                let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                let arg_list = match args.get(2) {
+                    Some(JsValue::Array(cell)) => cell.snapshot(),
+                    Some(other) => self
+                        .iterated_async(other.clone(), false, depth + 1)
+                        .await?
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                self.call_value(func, this_arg, arg_list, depth + 1, Callee::Callback(func))
+                    .await
+            }
+            "construct" => {
+                let target = args.first().cloned().unwrap_or(JsValue::Undefined);
+                let arg_list = match args.get(1) {
+                    Some(JsValue::Array(cell)) => cell.snapshot(),
+                    Some(other) => self
+                        .iterated_async(other.clone(), false, depth + 1)
+                        .await?
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let dummy = Expr::Ident("Reflect.construct".to_string());
+                Box::pin(self.eval_new(&dummy, target, arg_list, depth + 1)).await
+            }
+            "getPrototypeOf" => {
+                Box::pin(self.call_native_method(
+                    &NativeHandle::ObjectNs,
+                    "getPrototypeOf",
+                    args,
+                    depth + 1,
+                    callee,
+                ))
+                .await
+            }
+            "setPrototypeOf" => {
+                let _ = Box::pin(self.call_native_method(
+                    &NativeHandle::ObjectNs,
+                    "setPrototypeOf",
+                    args,
+                    depth + 1,
+                    callee,
+                ))
+                .await?;
+                Ok(JsValue::Bool(true))
+            }
+            "defineProperty" => {
+                let target = args.first().cloned().unwrap_or(JsValue::Undefined);
+                let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
+                let desc = args.get(2).cloned().unwrap_or(JsValue::Undefined);
+                if let JsValue::Object(cell) = target {
+                    apply_property_descriptor(&cell, key, desc)?;
+                    Ok(JsValue::Bool(true))
+                } else {
+                    Ok(JsValue::Bool(false))
+                }
+            }
+            "getOwnPropertyDescriptor" => {
+                let target = args.first().unwrap_or(&JsValue::Undefined);
+                let key = args.get(1).unwrap_or(&JsValue::Undefined).to_property_key();
+                Ok(build_property_descriptor(target, &key))
+            }
+            "isExtensible" => {
+                Box::pin(self.call_native_method(
+                    &NativeHandle::ObjectNs,
+                    "isExtensible",
+                    args,
+                    depth + 1,
+                    callee,
+                ))
+                .await
+            }
+            "preventExtensions" => {
+                let _ = Box::pin(self.call_native_method(
+                    &NativeHandle::ObjectNs,
+                    "preventExtensions",
+                    args,
+                    depth + 1,
+                    callee,
+                ))
+                .await?;
+                Ok(JsValue::Bool(true))
+            }
+            _ => Err(callee.not_a_function()),
+        }
+    }
+
+    async fn construct_typed_array(
+        &self,
+        kind: TypedArrayKind,
+        args: Vec<JsValue>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        let bpe = kind.bytes_per_element();
+        match args.first() {
+            None | Some(JsValue::Undefined) => Ok(JsValue::Native(NativeHandle::TypedArray(
+                Arc::new(TypedArrayData {
+                    kind,
+                    buffer: Arc::new(Mutex::new(Vec::new())),
+                    byte_offset: 0,
+                    length: 0,
+                }),
+            ))),
+            Some(JsValue::Native(NativeHandle::ArrayBuffer(buf))) => {
+                let total = buf.lock().len();
+                let byte_offset = args
+                    .get(1)
+                    .map_or(0, |v| v.to_number().max(0.0).trunc() as usize);
+                if byte_offset > total || !byte_offset.is_multiple_of(bpe) {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid typed array byteOffset".to_string(),
+                    ));
+                }
+                let length = match args.get(2) {
+                    None | Some(JsValue::Undefined) => (total - byte_offset) / bpe,
+                    Some(v) => v.to_number().max(0.0).trunc() as usize,
+                };
+                if byte_offset.saturating_add(length.saturating_mul(bpe)) > total {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid typed array length".to_string(),
+                    ));
+                }
+                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                    TypedArrayData {
+                        kind,
+                        buffer: Arc::clone(buf),
+                        byte_offset,
+                        length,
+                    },
+                ))))
+            }
+            Some(JsValue::Number(n)) => {
+                let len = if n.is_finite() && *n >= 0.0 {
+                    n.trunc() as usize
+                } else {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid typed array length".to_string(),
+                    ));
+                };
+                let byte_len = len.saturating_mul(bpe);
+                self.host.memory.ensure_room(byte_len)?;
+                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                    TypedArrayData {
+                        kind,
+                        buffer: Arc::new(Mutex::new(vec![0u8; byte_len])),
+                        byte_offset: 0,
+                        length: len,
+                    },
+                ))))
+            }
+            Some(other) => {
+                let items = self
+                    .iterated_async(other.clone(), false, depth + 1)
+                    .await?
+                    .unwrap_or_default();
+                self.typed_array_from_values(kind, &items)
+            }
+        }
+    }
+
+    fn typed_array_from_values(
+        &self,
+        kind: TypedArrayKind,
+        values: &[JsValue],
+    ) -> Result<JsValue, SandboxError> {
+        let bpe = kind.bytes_per_element();
+        let byte_len = values.len().saturating_mul(bpe);
+        self.host.memory.ensure_room(byte_len)?;
+        let mut bytes = vec![0u8; byte_len];
+        for (i, v) in values.iter().enumerate() {
+            kind.write_element(&mut bytes, 0, i, v);
+        }
+        Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+            TypedArrayData {
+                kind,
+                buffer: Arc::new(Mutex::new(bytes)),
+                byte_offset: 0,
+                length: values.len(),
+            },
+        ))))
+    }
+
+    async fn call_typed_array_method(
+        &self,
+        ta: &Arc<TypedArrayData>,
+        method: &str,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "slice" => {
+                let (start, end) = slice_bounds(ta.length, &args, true);
+                let vals: Vec<JsValue> = {
+                    let bytes = ta.buffer.lock();
+                    (start..end)
+                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
+                        .collect()
+                };
+                self.typed_array_from_values(ta.kind, &vals)
+            }
+            "subarray" => {
+                let (start, end) = slice_bounds(ta.length, &args, true);
+                let bpe = ta.kind.bytes_per_element();
+                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::new(
+                    TypedArrayData {
+                        kind: ta.kind,
+                        buffer: Arc::clone(&ta.buffer),
+                        byte_offset: ta.byte_offset + start * bpe,
+                        length: end.saturating_sub(start),
+                    },
+                ))))
+            }
+            "set" => {
+                let src = args.first().cloned().unwrap_or(JsValue::Undefined);
+                let offset = args
+                    .get(1)
+                    .map_or(0, |v| v.to_number().max(0.0).trunc() as usize);
+                let items = self
+                    .iterated_async(src, false, depth + 1)
+                    .await?
+                    .unwrap_or_default();
+                if offset.saturating_add(items.len()) > ta.length {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: offset is out of bounds".to_string(),
+                    ));
+                }
+                let mut bytes = ta.buffer.lock();
+                for (i, item) in items.iter().enumerate() {
+                    ta.kind
+                        .write_element(&mut bytes, ta.byte_offset, offset + i, item);
+                }
+                Ok(JsValue::Undefined)
+            }
+            "fill" => {
+                let val = args.first().cloned().unwrap_or(JsValue::Number(0.0));
+                let slice_args: Vec<JsValue> = args.into_iter().skip(1).collect();
+                let (start, end) = slice_bounds(ta.length, &slice_args, true);
+                let mut bytes = ta.buffer.lock();
+                for i in start..end {
+                    ta.kind.write_element(&mut bytes, ta.byte_offset, i, &val);
+                }
+                Ok(JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta))))
+            }
+            "map" => {
+                let cb = callback(args.first())?.clone();
+                let snapshot: Vec<JsValue> = {
+                    let bytes = ta.buffer.lock();
+                    (0..ta.length)
+                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
+                        .collect()
+                };
+                let mut out = Vec::with_capacity(snapshot.len());
+                let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
+                for (i, v) in snapshot.into_iter().enumerate() {
+                    out.push(
+                        self.call_value(
+                            &cb,
+                            JsValue::Undefined,
+                            vec![v, JsValue::Number(i as f64), self_val.clone()],
+                            depth + 1,
+                            Callee::Callback(&cb),
+                        )
+                        .await?,
+                    );
+                }
+                self.typed_array_from_values(ta.kind, &out)
+            }
+            "filter" => {
+                let cb = callback(args.first())?.clone();
+                let snapshot: Vec<JsValue> = {
+                    let bytes = ta.buffer.lock();
+                    (0..ta.length)
+                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
+                        .collect()
+                };
+                let mut out = Vec::new();
+                let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
+                for (i, v) in snapshot.into_iter().enumerate() {
+                    if self
+                        .call_value(
+                            &cb,
+                            JsValue::Undefined,
+                            vec![v.clone(), JsValue::Number(i as f64), self_val.clone()],
+                            depth + 1,
+                            Callee::Callback(&cb),
+                        )
+                        .await?
+                        .is_truthy()
+                    {
+                        out.push(v);
+                    }
+                }
+                self.typed_array_from_values(ta.kind, &out)
+            }
+            "reduce" => {
+                let cb = callback(args.first())?.clone();
+                let snapshot: Vec<JsValue> = {
+                    let bytes = ta.buffer.lock();
+                    (0..ta.length)
+                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
+                        .collect()
+                };
+                let mut iter = snapshot.into_iter().enumerate();
+                let mut acc = if args.len() >= 2 {
+                    args[1].clone()
+                } else {
+                    match iter.next() {
+                        Some((_, first)) => first,
+                        None => {
+                            return Err(SandboxError::RuntimeError(
+                                "TypeError: Reduce of empty array with no initial value"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                };
+                let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
+                for (i, v) in iter {
+                    acc = self
+                        .call_value(
+                            &cb,
+                            JsValue::Undefined,
+                            vec![acc, v, JsValue::Number(i as f64), self_val.clone()],
+                            depth + 1,
+                            Callee::Callback(&cb),
+                        )
+                        .await?;
+                }
+                Ok(acc)
+            }
+            "forEach" => {
+                let cb = callback(args.first())?.clone();
+                let snapshot: Vec<JsValue> = {
+                    let bytes = ta.buffer.lock();
+                    (0..ta.length)
+                        .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
+                        .collect()
+                };
+                let self_val = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
+                for (i, v) in snapshot.into_iter().enumerate() {
+                    let _ = self
+                        .call_value(
+                            &cb,
+                            JsValue::Undefined,
+                            vec![v, JsValue::Number(i as f64), self_val.clone()],
+                            depth + 1,
+                            Callee::Callback(&cb),
+                        )
+                        .await?;
+                }
+                Ok(JsValue::Undefined)
+            }
+            "indexOf" | "includes" => {
+                let needle = args.first().unwrap_or(&JsValue::Undefined);
+                let bytes = ta.buffer.lock();
+                let found = (0..ta.length).position(|i| {
+                    let elem = ta.kind.read_element(&bytes, ta.byte_offset, i);
+                    if method == "includes" {
+                        elem.same_value_zero(needle)
+                    } else {
+                        elem.strict_eq(needle)
+                    }
+                });
+                if method == "includes" {
+                    Ok(JsValue::Bool(found.is_some()))
+                } else {
+                    Ok(JsValue::Number(found.map_or(-1.0, |i| i as f64)))
+                }
+            }
+            "join" | "toString" => {
+                let sep = if method == "join" {
+                    args.first()
+                        .filter(|v| !matches!(v, JsValue::Undefined))
+                        .map(JsValue::to_js_string)
+                        .unwrap_or_else(|| ",".to_string())
+                } else {
+                    ",".to_string()
+                };
+                let bytes = ta.buffer.lock();
+                let joined = (0..ta.length)
+                    .map(|i| {
+                        ta.kind
+                            .read_element(&bytes, ta.byte_offset, i)
+                            .to_js_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(&sep);
+                Ok(JsValue::string(joined))
+            }
+            "at" => {
+                let idx = args.first().map_or(0, |v| v.to_number().trunc() as isize);
+                let len = ta.length as isize;
+                let resolved = if idx < 0 { len + idx } else { idx };
+                if resolved < 0 || resolved >= len {
+                    Ok(JsValue::Undefined)
+                } else {
+                    let bytes = ta.buffer.lock();
+                    Ok(ta
+                        .kind
+                        .read_element(&bytes, ta.byte_offset, resolved as usize))
+                }
+            }
+            _ => Err(callee.not_a_function()),
+        }
+    }
+
+    fn call_data_view_method(
+        &self,
+        dv: &Arc<DataViewData>,
+        method: &str,
+        args: &[JsValue],
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        let offset = args
+            .first()
+            .map_or(0, |v| v.to_number().max(0.0).trunc() as usize);
+        let bounds_err = || {
+            SandboxError::RuntimeError(
+                "RangeError: Offset is outside the bounds of the DataView".to_string(),
+            )
+        };
+        let mut bytes = dv.buffer.lock();
+        let abs = dv.byte_offset.saturating_add(offset);
+        let end_limit = dv
+            .byte_offset
+            .saturating_add(dv.byte_length)
+            .min(bytes.len());
+        match method {
+            "getInt8" => {
+                if abs + 1 > end_limit {
+                    return Err(bounds_err());
+                }
+                Ok(JsValue::Number(f64::from(bytes[abs] as i8)))
+            }
+            "getUint8" => {
+                if abs + 1 > end_limit {
+                    return Err(bounds_err());
+                }
+                Ok(JsValue::Number(f64::from(bytes[abs])))
+            }
+            "setInt8" | "setUint8" => {
+                if abs + 1 > end_limit {
+                    return Err(bounds_err());
+                }
+                let v = args.get(1).map_or(0.0, JsValue::to_number).trunc() as i32;
+                bytes[abs] = v as u8;
+                Ok(JsValue::Undefined)
+            }
+            "getInt16" | "getUint16" => {
+                if abs + 2 > end_limit {
+                    return Err(bounds_err());
+                }
+                let le = args.get(1).is_some_and(JsValue::is_truthy);
+                let arr = [bytes[abs], bytes[abs + 1]];
+                let val = if method == "getInt16" {
+                    f64::from(if le {
+                        i16::from_le_bytes(arr)
+                    } else {
+                        i16::from_be_bytes(arr)
+                    })
+                } else {
+                    f64::from(if le {
+                        u16::from_le_bytes(arr)
+                    } else {
+                        u16::from_be_bytes(arr)
+                    })
+                };
+                Ok(JsValue::Number(val))
+            }
+            "setInt16" | "setUint16" => {
+                if abs + 2 > end_limit {
+                    return Err(bounds_err());
+                }
+                let v = args.get(1).map_or(0.0, JsValue::to_number).trunc() as i32;
+                let le = args.get(2).is_some_and(JsValue::is_truthy);
+                let raw = if le {
+                    (v as u16).to_le_bytes()
+                } else {
+                    (v as u16).to_be_bytes()
+                };
+                bytes[abs..abs + 2].copy_from_slice(&raw);
+                Ok(JsValue::Undefined)
+            }
+            "getInt32" | "getUint32" | "getFloat32" => {
+                if abs + 4 > end_limit {
+                    return Err(bounds_err());
+                }
+                let le = args.get(1).is_some_and(JsValue::is_truthy);
+                let arr = [bytes[abs], bytes[abs + 1], bytes[abs + 2], bytes[abs + 3]];
+                let val = match method {
+                    "getInt32" => f64::from(if le {
+                        i32::from_le_bytes(arr)
+                    } else {
+                        i32::from_be_bytes(arr)
+                    }),
+                    "getUint32" => f64::from(if le {
+                        u32::from_le_bytes(arr)
+                    } else {
+                        u32::from_be_bytes(arr)
+                    }),
+                    _ => f64::from(if le {
+                        f32::from_le_bytes(arr)
+                    } else {
+                        f32::from_be_bytes(arr)
+                    }),
+                };
+                Ok(JsValue::Number(val))
+            }
+            "setInt32" | "setUint32" | "setFloat32" => {
+                if abs + 4 > end_limit {
+                    return Err(bounds_err());
+                }
+                let v = args.get(1).map_or(0.0, JsValue::to_number);
+                let le = args.get(2).is_some_and(JsValue::is_truthy);
+                let raw = match method {
+                    "setFloat32" => {
+                        if le {
+                            (v as f32).to_le_bytes()
+                        } else {
+                            (v as f32).to_be_bytes()
+                        }
+                    }
+                    _ => {
+                        let i = v.trunc() as i64 as u32;
+                        if le {
+                            i.to_le_bytes()
+                        } else {
+                            i.to_be_bytes()
+                        }
+                    }
+                };
+                bytes[abs..abs + 4].copy_from_slice(&raw);
+                Ok(JsValue::Undefined)
+            }
+            "getFloat64" => {
+                if abs + 8 > end_limit {
+                    return Err(bounds_err());
+                }
+                let le = args.get(1).is_some_and(JsValue::is_truthy);
+                let mut arr = [0u8; 8];
+                arr.copy_from_slice(&bytes[abs..abs + 8]);
+                Ok(JsValue::Number(if le {
+                    f64::from_le_bytes(arr)
+                } else {
+                    f64::from_be_bytes(arr)
+                }))
+            }
+            "setFloat64" => {
+                if abs + 8 > end_limit {
+                    return Err(bounds_err());
+                }
+                let v = args.get(1).map_or(0.0, JsValue::to_number);
+                let le = args.get(2).is_some_and(JsValue::is_truthy);
+                let raw = if le { v.to_le_bytes() } else { v.to_be_bytes() };
+                bytes[abs..abs + 8].copy_from_slice(&raw);
+                Ok(JsValue::Undefined)
+            }
+            _ => Err(callee.not_a_function()),
+        }
+    }
+
+    fn call_buffer_ns_method(
+        &self,
+        method: &str,
+        args: Vec<JsValue>,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "from" => {
+                let first = args.first().unwrap_or(&JsValue::Undefined);
+                let enc = args
+                    .get(1)
+                    .filter(|v| !matches!(v, JsValue::Undefined))
+                    .map(|v| v.to_js_string().to_ascii_lowercase());
+                let bytes: Vec<u8> = match first {
+                    JsValue::String(s) => match enc.as_deref() {
+                        Some("hex") => hex::decode(s.as_str()).unwrap_or_default(),
+                        Some("base64") => STANDARD.decode(s.as_str()).unwrap_or_default(),
+                        Some("base64url") => URL_SAFE_NO_PAD.decode(s.as_str()).unwrap_or_default(),
+                        Some("latin1" | "binary") => s.chars().map(|c| c as u8).collect(),
+                        _ => s.as_bytes().to_vec(),
+                    },
+                    JsValue::Bytes(b) => b.to_vec(),
+                    JsValue::Array(cell) => cell
+                        .snapshot()
+                        .iter()
+                        .map(|v| v.to_number().trunc() as u8)
+                        .collect(),
+                    JsValue::Native(NativeHandle::ArrayBuffer(buf)) => buf.lock().clone(),
+                    JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                        let b = ta.buffer.lock();
+                        let end =
+                            (ta.byte_offset + ta.length * ta.kind.bytes_per_element()).min(b.len());
+                        b.get(ta.byte_offset..end).unwrap_or_default().to_vec()
+                    }
+                    _ => {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array"
+                                .to_string(),
+                        ));
+                    }
+                };
+                self.host.memory.ensure_room(bytes.len())?;
+                Ok(JsValue::bytes(bytes))
+            }
+            "alloc" | "allocUnsafe" => {
+                let size = args.first().map_or(0.0, JsValue::to_number);
+                if !size.is_finite() || size < 0.0 || size > 128.0 * 1024.0 * 1024.0 {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid buffer size".to_string(),
+                    ));
+                }
+                let len = size.trunc() as usize;
+                self.host.memory.ensure_room(len)?;
+                let fill = args.get(1).map_or(0u8, |v| v.to_number().trunc() as u8);
+                Ok(JsValue::bytes(vec![fill; len]))
+            }
+            "concat" => {
+                let mut out = Vec::new();
+                if let Some(JsValue::Array(list)) = args.first() {
+                    for item in list.snapshot() {
+                        match item {
+                            JsValue::Bytes(b) => out.extend_from_slice(&b),
+                            JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                                let b = ta.buffer.lock();
+                                let end = (ta.byte_offset
+                                    + ta.length * ta.kind.bytes_per_element())
+                                .min(b.len());
+                                out.extend_from_slice(
+                                    b.get(ta.byte_offset..end).unwrap_or_default(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.host.memory.ensure_room(out.len())?;
+                Ok(JsValue::bytes(out))
+            }
+            "isBuffer" => Ok(JsValue::Bool(matches!(
+                args.first(),
+                Some(JsValue::Bytes(_))
+            ))),
+            "byteLength" => {
+                let len = match args.first() {
+                    Some(JsValue::String(s)) => s.len(),
+                    Some(JsValue::Bytes(b)) => b.len(),
+                    Some(JsValue::Native(NativeHandle::ArrayBuffer(b))) => b.lock().len(),
+                    _ => 0,
+                };
+                Ok(JsValue::Number(len as f64))
+            }
+            "decode" => {
+                let raw: Vec<u8> = match args.first() {
+                    Some(JsValue::Bytes(b)) => b.to_vec(),
+                    Some(JsValue::Native(NativeHandle::TypedArray(ta))) => {
+                        let b = ta.buffer.lock();
+                        let end =
+                            (ta.byte_offset + ta.length * ta.kind.bytes_per_element()).min(b.len());
+                        b.get(ta.byte_offset..end).unwrap_or_default().to_vec()
+                    }
+                    Some(JsValue::Native(NativeHandle::ArrayBuffer(b))) => b.lock().clone(),
+                    _ => Vec::new(),
+                };
+                let enc = args
+                    .get(1)
+                    .filter(|v| !matches!(v, JsValue::Undefined))
+                    .map(|v| v.to_js_string().to_ascii_lowercase())
+                    .unwrap_or_else(|| "utf-8".to_string());
+                let text = match enc.as_str() {
+                    "latin1" | "binary" | "iso-8859-1" => {
+                        raw.iter().map(|&b| char::from(b)).collect()
+                    }
+                    "ascii" => raw.iter().map(|&b| char::from(b & 0x7f)).collect(),
+                    _ => String::from_utf8_lossy(&raw).into_owned(),
+                };
+                self.host.memory.ensure_room(text.len())?;
+                Ok(JsValue::string(text))
+            }
+            _ => Err(callee.not_a_function()),
+        }
+    }
 }
 
 fn hoist_pattern_names(
@@ -5721,10 +9680,12 @@ fn hoist_pattern_names(
         BindingPattern::Ident(name) => {
             EnvFrame::define_var(fn_env, name.clone(), JsValue::Undefined, true)
         }
+        BindingPattern::Target(_) => Ok(()),
         BindingPattern::Object(items) => {
             for item in items {
                 match item {
-                    ObjectPatternItem::Prop { pattern, .. } => {
+                    ObjectPatternItem::Prop { pattern, .. }
+                    | ObjectPatternItem::ComputedProp { pattern, .. } => {
                         hoist_pattern_names(pattern, fn_env)?;
                     }
                     ObjectPatternItem::Rest(name) => {
@@ -5817,10 +9778,24 @@ fn delete_property(obj: &JsValue, prop: &str) -> bool {
     match obj {
         JsValue::Object(cell) => {
             let mut guard = cell.lock();
-            if guard.frozen {
+            if guard.frozen || guard.is_sealed() {
                 return false;
             }
             guard.edit(|d| d.remove(prop));
+            true
+        }
+        JsValue::Array(cell) => {
+            cell.edit(|d| {
+                d.remove_extra(prop);
+            });
+            true
+        }
+        JsValue::Function(func) => {
+            if let Some(bag) = func.props_if_init() {
+                bag.edit(|d| {
+                    d.remove(prop);
+                });
+            }
             true
         }
         JsValue::Class(class) => {
@@ -5840,6 +9815,9 @@ fn eval_instanceof(left: &JsValue, right: &JsValue) -> Result<bool, SandboxError
     if !left.is_object() {
         return Ok(false);
     }
+    if let JsValue::Native(NativeHandle::Proxy(p)) = left {
+        return eval_instanceof(&p.target, right);
+    }
     Ok(match right {
         JsValue::Native(NativeHandle::ObjectNs) => true,
         JsValue::Native(NativeHandle::ArrayNs) => matches!(left, JsValue::Array(_)),
@@ -5849,6 +9827,31 @@ fn eval_instanceof(left: &JsValue, right: &JsValue) -> Result<bool, SandboxError
         JsValue::Native(NativeHandle::RegExpNs) => matches!(left, JsValue::RegExp(_)),
         JsValue::Native(NativeHandle::PromiseNs) => matches!(left, JsValue::Promise(_)),
         JsValue::Native(NativeHandle::FunctionNs) => left.is_function(),
+        JsValue::Native(NativeHandle::MapNs) => {
+            matches!(left, JsValue::Native(NativeHandle::Map(_)))
+        }
+        JsValue::Native(NativeHandle::SetNs) => {
+            matches!(left, JsValue::Native(NativeHandle::Set(_)))
+        }
+        JsValue::Native(NativeHandle::WeakMapNs) => {
+            matches!(left, JsValue::Native(NativeHandle::WeakMap(_)))
+        }
+        JsValue::Native(NativeHandle::WeakSetNs) => {
+            matches!(left, JsValue::Native(NativeHandle::WeakSet(_)))
+        }
+        JsValue::Native(NativeHandle::ArrayBufferNs) => {
+            matches!(left, JsValue::Native(NativeHandle::ArrayBuffer(_)))
+        }
+        JsValue::Native(NativeHandle::TypedArrayNs(kind)) => {
+            matches!(
+                left,
+                JsValue::Native(NativeHandle::TypedArray(ta)) if ta.kind == *kind
+            ) || (*kind == TypedArrayKind::Uint8 && matches!(left, JsValue::Bytes(_)))
+        }
+        JsValue::Native(NativeHandle::DataViewNs) => {
+            matches!(left, JsValue::Native(NativeHandle::DataView(_)))
+        }
+        JsValue::Native(NativeHandle::BufferNs) => matches!(left, JsValue::Bytes(_)),
         JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(expected))) => match left {
             JsValue::Object(cell) => {
                 let guard = cell.lock();
@@ -5918,27 +9921,6 @@ fn utf16_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
-fn format_radix_int(n: f64, radix: u32) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let neg = n < 0.0;
-    let mut int = n.abs().trunc() as u128;
-    if int == 0 {
-        return "0".to_string();
-    }
-    let mut buf = Vec::new();
-    let base = u128::from(radix);
-    while int > 0 {
-        let d = (int % base) as usize;
-        buf.push(DIGITS[d]);
-        int /= base;
-    }
-    if neg {
-        buf.push(b'-');
-    }
-    buf.reverse();
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
 fn has_builtin_method(target: &JsValue, method: &str) -> bool {
     match target {
         JsValue::Native(handle) => !matches!(native_member(handle, method), JsValue::Undefined),
@@ -5950,7 +9932,11 @@ fn has_builtin_method(target: &JsValue, method: &str) -> bool {
                 | "trimEnd"
                 | "trimRight"
                 | "toLowerCase"
+                | "toLocaleLowerCase"
                 | "toUpperCase"
+                | "toLocaleUpperCase"
+                | "localeCompare"
+                | "normalize"
                 | "toString"
                 | "valueOf"
                 | "charAt"
@@ -5976,7 +9962,7 @@ fn has_builtin_method(target: &JsValue, method: &str) -> bool {
                 | "substr"
                 | "concat"
         ),
-        JsValue::Bytes(_) => method == "toString",
+        JsValue::Bytes(_) => matches!(method, "toString" | "slice" | "subarray" | "toJSON"),
         JsValue::Array(_) => matches!(
             method,
             "push"
@@ -5986,6 +9972,12 @@ fn has_builtin_method(target: &JsValue, method: &str) -> bool {
                 | "reverse"
                 | "toReversed"
                 | "splice"
+                | "toSpliced"
+                | "with"
+                | "copyWithin"
+                | "entries"
+                | "keys"
+                | "values"
                 | "fill"
                 | "sort"
                 | "toSorted"
@@ -6014,8 +10006,13 @@ fn has_builtin_method(target: &JsValue, method: &str) -> bool {
         JsValue::RegExp(_) => matches!(method, "test" | "exec" | "toString"),
         JsValue::Promise(_) => matches!(method, "then" | "catch" | "finally"),
         JsValue::Function(_) => matches!(method, "call" | "apply" | "bind" | "toString"),
-        JsValue::Number(_) => matches!(method, "toString" | "toFixed" | "valueOf"),
-        JsValue::Bool(_) => matches!(method, "toString" | "valueOf"),
+        JsValue::Number(_) => matches!(
+            method,
+            "toString" | "toFixed" | "toExponential" | "toPrecision" | "toLocaleString" | "valueOf"
+        ),
+        JsValue::BigInt(_) | JsValue::Symbol(_) | JsValue::Bool(_) => {
+            matches!(method, "toString" | "valueOf")
+        }
         _ => false,
     }
 }
@@ -6456,11 +10453,34 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
             | NativeHandle::DateNs
             | NativeHandle::RegExpNs
             | NativeHandle::FunctionNs
+            | NativeHandle::MapNs
+            | NativeHandle::SetNs
+            | NativeHandle::WeakMapNs
+            | NativeHandle::WeakSetNs
+            | NativeHandle::SymbolNs
+            | NativeHandle::BigIntNs
+            | NativeHandle::ProxyNs
+            | NativeHandle::ArrayBufferNs
+            | NativeHandle::TypedArrayNs(_)
+            | NativeHandle::DataViewNs
+            | NativeHandle::BufferNs
+            | NativeHandle::UrlNs
+            | NativeHandle::UrlSearchParamsNs
+            | NativeHandle::TextEncoderNs
+            | NativeHandle::TextDecoderNs
             | NativeHandle::BuiltinFn(_)
             | NativeHandle::NativeMethod(_)
+            | NativeHandle::ValueMethod(_)
             | NativeHandle::PromiseResolve(_)
             | NativeHandle::PromiseReject(_) => JsValue::Native(NativeHandle::FunctionNs),
             NativeHandle::Date(_) => JsValue::Native(NativeHandle::DateNs),
+            NativeHandle::Map(_) => JsValue::Native(NativeHandle::MapNs),
+            NativeHandle::Set(_) => JsValue::Native(NativeHandle::SetNs),
+            NativeHandle::WeakMap(_) => JsValue::Native(NativeHandle::WeakMapNs),
+            NativeHandle::WeakSet(_) => JsValue::Native(NativeHandle::WeakSetNs),
+            NativeHandle::ArrayBuffer(_) => JsValue::Native(NativeHandle::ArrayBufferNs),
+            NativeHandle::TypedArray(ta) => JsValue::Native(NativeHandle::TypedArrayNs(ta.kind)),
+            NativeHandle::DataView(_) => JsValue::Native(NativeHandle::DataViewNs),
             _ => JsValue::Native(NativeHandle::ObjectNs),
         };
     }
@@ -6480,6 +10500,23 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
             NativeHandle::RegExpNs => {
                 JsValue::Native(NativeHandle::Prototype(BuiltinProto::RegExp))
             }
+            NativeHandle::MapNs => JsValue::Native(NativeHandle::Prototype(BuiltinProto::Map)),
+            NativeHandle::SetNs => JsValue::Native(NativeHandle::Prototype(BuiltinProto::Set)),
+            NativeHandle::SymbolNs => {
+                JsValue::Native(NativeHandle::Prototype(BuiltinProto::Symbol))
+            }
+            NativeHandle::BigIntNs => {
+                JsValue::Native(NativeHandle::Prototype(BuiltinProto::BigInt))
+            }
+            NativeHandle::BuiltinFn(Builtin::String) => {
+                JsValue::Native(NativeHandle::Prototype(BuiltinProto::String))
+            }
+            NativeHandle::BuiltinFn(Builtin::Number) => {
+                JsValue::Native(NativeHandle::Prototype(BuiltinProto::Number))
+            }
+            NativeHandle::BuiltinFn(Builtin::Boolean) => {
+                JsValue::Native(NativeHandle::Prototype(BuiltinProto::Boolean))
+            }
             NativeHandle::BuiltinFn(Builtin::Error(err_name)) => {
                 JsValue::Native(NativeHandle::Prototype(BuiltinProto::Error(err_name)))
             }
@@ -6495,6 +10532,175 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
                     .flatten()
             })
             .unwrap_or(JsValue::Undefined);
+    }
+    // Well-known Symbol properties (`Symbol.iterator`, `Symbol.toStringTag`, etc.)
+    if let NativeHandle::SymbolNs = handle {
+        match name {
+            "iterator" | "asyncIterator" | "toStringTag" | "hasInstance" | "toPrimitive"
+            | "species" | "isConcatSpreadable" | "match" | "replace" | "search" | "split" => {
+                let static_name: &'static str = match name {
+                    "iterator" => "iterator",
+                    "asyncIterator" => "asyncIterator",
+                    "toStringTag" => "toStringTag",
+                    "hasInstance" => "hasInstance",
+                    "toPrimitive" => "toPrimitive",
+                    "species" => "species",
+                    "isConcatSpreadable" => "isConcatSpreadable",
+                    "match" => "match",
+                    "replace" => "replace",
+                    "search" => "search",
+                    _ => "split",
+                };
+                return JsValue::Symbol(JsSymbol::well_known(static_name));
+            }
+            _ => {}
+        }
+    }
+    // Value properties on native instances
+    match handle {
+        NativeHandle::Map(m) if name == "size" => return JsValue::Number(m.lock().len() as f64),
+        NativeHandle::Set(s) if name == "size" => return JsValue::Number(s.lock().len() as f64),
+        NativeHandle::ArrayBuffer(b) if name == "byteLength" => {
+            return JsValue::Number(b.lock().len() as f64);
+        }
+        NativeHandle::TypedArrayNs(kind) if name == "BYTES_PER_ELEMENT" => {
+            return JsValue::Number(kind.bytes_per_element() as f64);
+        }
+        NativeHandle::TypedArray(ta) => match name {
+            "length" => return JsValue::Number(ta.length as f64),
+            "byteLength" => {
+                return JsValue::Number((ta.length * ta.kind.bytes_per_element()) as f64);
+            }
+            "byteOffset" => return JsValue::Number(ta.byte_offset as f64),
+            "BYTES_PER_ELEMENT" => {
+                return JsValue::Number(ta.kind.bytes_per_element() as f64);
+            }
+            "buffer" => {
+                return JsValue::Native(NativeHandle::ArrayBuffer(Arc::clone(&ta.buffer)));
+            }
+            _ => {}
+        },
+        NativeHandle::DataView(dv) => match name {
+            "byteLength" => return JsValue::Number(dv.byte_length as f64),
+            "byteOffset" => return JsValue::Number(dv.byte_offset as f64),
+            "buffer" => {
+                return JsValue::Native(NativeHandle::ArrayBuffer(Arc::clone(&dv.buffer)));
+            }
+            _ => {}
+        },
+        NativeHandle::Prototype(proto) => {
+            let proto_methods: &[&str] = match proto {
+                BuiltinProto::Object => &[
+                    "hasOwnProperty",
+                    "toString",
+                    "valueOf",
+                    "propertyIsEnumerable",
+                    "isPrototypeOf",
+                ],
+                BuiltinProto::Array => &[
+                    "push",
+                    "pop",
+                    "shift",
+                    "unshift",
+                    "reverse",
+                    "toReversed",
+                    "splice",
+                    "toSpliced",
+                    "with",
+                    "copyWithin",
+                    "entries",
+                    "keys",
+                    "values",
+                    "fill",
+                    "sort",
+                    "toSorted",
+                    "at",
+                    "toString",
+                    "join",
+                    "includes",
+                    "indexOf",
+                    "lastIndexOf",
+                    "slice",
+                    "concat",
+                    "flat",
+                    "flatMap",
+                    "map",
+                    "filter",
+                    "reduce",
+                    "reduceRight",
+                    "find",
+                    "findIndex",
+                    "findLast",
+                    "findLastIndex",
+                    "some",
+                    "every",
+                    "forEach",
+                ],
+                BuiltinProto::String => &[
+                    "trim",
+                    "trimStart",
+                    "trimEnd",
+                    "toLowerCase",
+                    "toUpperCase",
+                    "toString",
+                    "valueOf",
+                    "charAt",
+                    "charCodeAt",
+                    "codePointAt",
+                    "at",
+                    "includes",
+                    "indexOf",
+                    "lastIndexOf",
+                    "startsWith",
+                    "endsWith",
+                    "padStart",
+                    "padEnd",
+                    "match",
+                    "matchAll",
+                    "search",
+                    "split",
+                    "replace",
+                    "replaceAll",
+                    "repeat",
+                    "slice",
+                    "substring",
+                    "substr",
+                    "concat",
+                    "localeCompare",
+                    "normalize",
+                ],
+                BuiltinProto::Function => &["call", "apply", "bind", "toString"],
+                BuiltinProto::Promise => &["then", "catch", "finally"],
+                BuiltinProto::Number => &[
+                    "toString",
+                    "toFixed",
+                    "toExponential",
+                    "toPrecision",
+                    "toLocaleString",
+                    "valueOf",
+                ],
+                BuiltinProto::Date => &DATE_METHODS,
+                BuiltinProto::RegExp => &["test", "exec", "toString"],
+                BuiltinProto::Map => &[
+                    "get", "set", "has", "delete", "clear", "keys", "values", "entries", "forEach",
+                ],
+                BuiltinProto::Set => &[
+                    "add", "has", "delete", "clear", "keys", "values", "entries", "forEach",
+                ],
+                BuiltinProto::Boolean | BuiltinProto::Symbol | BuiltinProto::BigInt => {
+                    &["toString", "valueOf"]
+                }
+                BuiltinProto::Error(_) => &["toString"],
+            };
+            if proto_methods.contains(&name) {
+                return JsValue::Native(NativeHandle::value_method(
+                    JsValue::Native(handle.clone()),
+                    name,
+                ));
+            }
+            return JsValue::Undefined;
+        }
+        _ => {}
     }
 
     let methods: &[&str] = match handle {
@@ -6528,11 +10734,13 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
                 return JsValue::Number(constant);
             }
             &[
-                "abs", "floor", "ceil", "round", "trunc", "sqrt", "pow", "min", "max", "random",
-                "log", "log2", "log10", "exp", "sin", "cos", "tan", "sign",
+                "abs", "floor", "ceil", "round", "trunc", "sqrt", "cbrt", "pow", "min", "max",
+                "random", "log", "log2", "log10", "log1p", "exp", "expm1", "sin", "cos", "tan",
+                "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+                "sign", "hypot", "fround", "imul", "clz32",
             ]
         }
-        NativeHandle::BuiltinFn(Builtin::String) => &["fromCharCode", "fromCodePoint"],
+        NativeHandle::BuiltinFn(Builtin::String) => &["fromCharCode", "fromCodePoint", "raw"],
         NativeHandle::BuiltinFn(Builtin::Number) => {
             let constant = match name {
                 "MAX_SAFE_INTEGER" => 9_007_199_254_740_991.0,
@@ -6562,6 +10770,9 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
             "values",
             "entries",
             "getOwnPropertyNames",
+            "getOwnPropertySymbols",
+            "getOwnPropertyDescriptor",
+            "getOwnPropertyDescriptors",
             "hasOwn",
             "assign",
             "fromEntries",
@@ -6569,22 +10780,111 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
             "getPrototypeOf",
             "setPrototypeOf",
             "defineProperty",
+            "defineProperties",
             "freeze",
             "isFrozen",
+            "seal",
+            "isSealed",
+            "preventExtensions",
+            "isExtensible",
+            "groupBy",
             "is",
         ],
         NativeHandle::ArrayNs => &["isArray", "from", "of"],
         NativeHandle::PromiseNs => &["all", "allSettled", "race", "any", "resolve", "reject"],
-        NativeHandle::DateNs => &["now", "parse"],
-        NativeHandle::Date(_) => &["getTime", "toISOString", "toJSON", "toString", "valueOf"],
+        NativeHandle::DateNs => &["now", "parse", "UTC"],
+        NativeHandle::Date(_) => &DATE_METHODS,
+        NativeHandle::Map(_) => &[
+            "get", "set", "has", "delete", "clear", "keys", "values", "entries", "forEach",
+        ],
+        NativeHandle::Set(_) => &[
+            "add",
+            "has",
+            "delete",
+            "clear",
+            "keys",
+            "values",
+            "entries",
+            "forEach",
+            "union",
+            "intersection",
+            "difference",
+        ],
+        NativeHandle::WeakMap(_) => &["get", "set", "has", "delete"],
+        NativeHandle::WeakSet(_) => &["add", "has", "delete"],
+        NativeHandle::SymbolNs => &["for", "keyFor"],
+        NativeHandle::BigIntNs => &["asIntN", "asUintN"],
+        NativeHandle::ReflectNs => &[
+            "get",
+            "set",
+            "has",
+            "deleteProperty",
+            "ownKeys",
+            "apply",
+            "construct",
+            "getPrototypeOf",
+            "setPrototypeOf",
+            "defineProperty",
+            "getOwnPropertyDescriptor",
+            "isExtensible",
+            "preventExtensions",
+        ],
+        NativeHandle::ProxyNs => &["revocable"],
+        NativeHandle::IntlNs => &["DateTimeFormat", "NumberFormat"],
+        NativeHandle::IntlFormat(_) => &["format", "resolvedOptions"],
+        NativeHandle::ArrayBufferNs => &["isView"],
+        NativeHandle::ArrayBuffer(_) => &["slice"],
+        NativeHandle::TypedArrayNs(_) => &["from", "of"],
+        NativeHandle::TypedArray(_) => &[
+            "slice", "subarray", "set", "fill", "map", "filter", "reduce", "forEach", "indexOf",
+            "includes", "join", "toString", "at",
+        ],
+        NativeHandle::DataView(_) => &[
+            "getInt8",
+            "setInt8",
+            "getUint8",
+            "setUint8",
+            "getInt16",
+            "setInt16",
+            "getUint16",
+            "setUint16",
+            "getInt32",
+            "setInt32",
+            "getUint32",
+            "setUint32",
+            "getFloat32",
+            "setFloat32",
+            "getFloat64",
+            "setFloat64",
+        ],
+        NativeHandle::BufferNs => &[
+            "from",
+            "alloc",
+            "allocUnsafe",
+            "concat",
+            "isBuffer",
+            "byteLength",
+        ],
+        NativeHandle::Generator(_) => &["next", "return", "throw"],
+        NativeHandle::NativeMethod(_)
+        | NativeHandle::ValueMethod(_)
+        | NativeHandle::BuiltinFn(_) => &["call", "apply", "bind", "toString"],
         NativeHandle::GlobalThis(_)
         | NativeHandle::RegExpNs
         | NativeHandle::FunctionNs
+        | NativeHandle::MapNs
+        | NativeHandle::SetNs
+        | NativeHandle::WeakMapNs
+        | NativeHandle::WeakSetNs
+        | NativeHandle::DataViewNs
+        | NativeHandle::UrlNs
+        | NativeHandle::UrlSearchParamsNs
+        | NativeHandle::TextEncoderNs
+        | NativeHandle::TextDecoderNs
+        | NativeHandle::Proxy(_)
         | NativeHandle::Prototype(_)
-        | NativeHandle::BuiltinFn(_)
         | NativeHandle::PromiseResolve(_)
-        | NativeHandle::PromiseReject(_)
-        | NativeHandle::NativeMethod(_) => &[],
+        | NativeHandle::PromiseReject(_) => &[],
     };
     if methods.contains(&name) {
         JsValue::Native(NativeHandle::method(handle.clone(), name))
@@ -6592,6 +10892,55 @@ fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
         JsValue::Undefined
     }
 }
+
+const DATE_METHODS: [&str; 46] = [
+    "getTime",
+    "valueOf",
+    "toISOString",
+    "toJSON",
+    "toString",
+    "toDateString",
+    "toTimeString",
+    "toUTCString",
+    "toGMTString",
+    "toLocaleString",
+    "toLocaleDateString",
+    "toLocaleTimeString",
+    "getTimezoneOffset",
+    "getFullYear",
+    "getUTCFullYear",
+    "getYear",
+    "getMonth",
+    "getUTCMonth",
+    "getDate",
+    "getUTCDate",
+    "getDay",
+    "getUTCDay",
+    "getHours",
+    "getUTCHours",
+    "getMinutes",
+    "getUTCMinutes",
+    "getSeconds",
+    "getUTCSeconds",
+    "getMilliseconds",
+    "getUTCMilliseconds",
+    "setTime",
+    "setFullYear",
+    "setUTCFullYear",
+    "setYear",
+    "setMonth",
+    "setUTCMonth",
+    "setDate",
+    "setUTCDate",
+    "setHours",
+    "setUTCHours",
+    "setMinutes",
+    "setUTCMinutes",
+    "setSeconds",
+    "setUTCSeconds",
+    "setMilliseconds",
+    "setUTCMilliseconds",
+];
 
 const AXIOS_MEMBERS: [&str; 10] = [
     "request",
@@ -6691,12 +11040,15 @@ fn source_text(expr: &Expr) -> String {
             items
                 .iter()
                 .map(|item| match item {
+                    ArrayItem::Hole => String::new(),
                     ArrayItem::Item(expr) => source_text(expr),
                     ArrayItem::Spread(expr) => format!("(...{})", source_text(expr)),
                 })
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        Expr::BigInt(n) => format!("{n}n"),
+        Expr::NewTarget => "new.target".to_string(),
         _ => "(intermediate value)".to_string(),
     }
 }
@@ -6737,6 +11089,11 @@ fn new_error(name: &'static str, args: &[JsValue]) -> JsValue {
         let err = JsValue::error_instance("AggregateError", message);
         if let JsValue::Object(cell) = &err {
             cell.insert_non_enumerable("errors".to_string(), errors);
+            if let Some(JsValue::Object(opt)) = args.get(2) {
+                if let Some(cause) = opt.get("cause") {
+                    cell.insert_non_enumerable("cause".to_string(), cause);
+                }
+            }
         }
         return err;
     }
@@ -6744,7 +11101,677 @@ fn new_error(name: &'static str, args: &[JsValue]) -> JsValue {
         None | Some(JsValue::Undefined) => String::new(),
         Some(message) => message.to_js_string(),
     };
-    JsValue::error_instance(name, message)
+    let err = JsValue::error_instance(name, message);
+    if let (JsValue::Object(cell), Some(JsValue::Object(opt))) = (&err, args.get(1)) {
+        if let Some(cause) = opt.get("cause") {
+            cell.insert_non_enumerable("cause".to_string(), cause);
+        }
+    }
+    err
+}
+
+fn object_to_string_tag(val: &JsValue) -> String {
+    match val {
+        JsValue::Undefined => "[object Undefined]".to_string(),
+        JsValue::Null => "[object Null]".to_string(),
+        JsValue::Bool(_) => "[object Boolean]".to_string(),
+        JsValue::Number(_) => "[object Number]".to_string(),
+        JsValue::BigInt(_) => "[object BigInt]".to_string(),
+        JsValue::Symbol(_) => "[object Symbol]".to_string(),
+        JsValue::String(_) => "[object String]".to_string(),
+        JsValue::Array(_) => "[object Array]".to_string(),
+        JsValue::Bytes(_) => "[object Uint8Array]".to_string(),
+        JsValue::Function(_) | JsValue::Class(_) => "[object Function]".to_string(),
+        JsValue::RegExp(_) => "[object RegExp]".to_string(),
+        JsValue::Promise(_) => "[object Promise]".to_string(),
+        JsValue::Object(cell) => {
+            let tag_key = JsSymbol::well_known("toStringTag").property_key();
+            if let JsValue::String(tag) = read_object_property_sync(cell, &tag_key) {
+                return format!("[object {}]", tag.as_str());
+            }
+            if matches!(cell.lock().proto, ObjectProto::Error(_)) {
+                return "[object Error]".to_string();
+            }
+            "[object Object]".to_string()
+        }
+        JsValue::Native(NativeHandle::Date(_)) => "[object Date]".to_string(),
+        JsValue::Native(NativeHandle::Map(_)) => "[object Map]".to_string(),
+        JsValue::Native(NativeHandle::Set(_)) => "[object Set]".to_string(),
+        JsValue::Native(NativeHandle::WeakMap(_)) => "[object WeakMap]".to_string(),
+        JsValue::Native(NativeHandle::WeakSet(_)) => "[object WeakSet]".to_string(),
+        JsValue::Native(NativeHandle::ArrayBuffer(_)) => "[object ArrayBuffer]".to_string(),
+        JsValue::Native(NativeHandle::DataView(_)) => "[object DataView]".to_string(),
+        JsValue::Native(NativeHandle::TypedArray(ta)) => format!("[object {}]", ta.kind.name()),
+        JsValue::Native(NativeHandle::Generator(_)) => "[object Generator]".to_string(),
+        JsValue::Native(NativeHandle::Math) => "[object Math]".to_string(),
+        JsValue::Native(NativeHandle::Json) => "[object JSON]".to_string(),
+        JsValue::Native(_) => "[object Object]".to_string(),
+    }
+}
+
+fn enumerable_keys_in_chain(cell: &SharedCell<JsObjectData>) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut cursor = Some(cell.clone());
+    for _ in 0..64 {
+        let Some(cur) = cursor else {
+            break;
+        };
+        let next = {
+            let guard = cur.lock();
+            for k in guard.enumerable_keys_cloned() {
+                if !is_symbol_property_key(&k) && !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+            match &guard.proto {
+                ObjectProto::Custom(p) => Some(p.clone()),
+                _ => None,
+            }
+        };
+        cursor = next;
+    }
+    keys
+}
+
+fn value_has_to_json(val: &JsValue) -> bool {
+    let mut visited = Vec::new();
+    value_has_to_json_inner(val, &mut visited)
+}
+
+fn value_has_to_json_inner(val: &JsValue, visited: &mut Vec<usize>) -> bool {
+    match val {
+        JsValue::Object(cell) => {
+            let addr = cell.addr();
+            if visited.contains(&addr) {
+                return false;
+            }
+            visited.push(addr);
+            if has_property_in_chain(cell, "toJSON") {
+                visited.pop();
+                return true;
+            }
+            let vals = cell.lock().all_values_cloned();
+            let found = vals.iter().any(|v| value_has_to_json_inner(v, visited));
+            visited.pop();
+            found
+        }
+        JsValue::Array(cell) => {
+            let addr = cell.addr();
+            if visited.contains(&addr) {
+                return false;
+            }
+            visited.push(addr);
+            let items = cell.snapshot();
+            let found = items.iter().any(|v| value_has_to_json_inner(v, visited));
+            visited.pop();
+            found
+        }
+        _ => false,
+    }
+}
+
+fn build_property_descriptor(obj: &JsValue, key: &str) -> JsValue {
+    match obj {
+        JsValue::Object(cell) => {
+            let guard = cell.lock();
+            let getter = guard.own_getter(key);
+            let setter = guard.own_setter(key);
+            if getter.is_some() || setter.is_some() {
+                let mut desc = JsObjectData::new();
+                desc.insert(
+                    "get".to_string(),
+                    getter.map_or(JsValue::Undefined, JsValue::Function),
+                );
+                desc.insert(
+                    "set".to_string(),
+                    setter.map_or(JsValue::Undefined, JsValue::Function),
+                );
+                desc.insert("enumerable".to_string(), JsValue::Bool(true));
+                desc.insert(
+                    "configurable".to_string(),
+                    JsValue::Bool(!guard.is_sealed()),
+                );
+                return JsValue::object_data(desc);
+            }
+            let Some(val) = guard.get(key).cloned() else {
+                return JsValue::Undefined;
+            };
+            let enumerable = guard.is_enumerable(key).unwrap_or(true);
+            let writable = !guard.frozen;
+            let configurable = !guard.is_sealed();
+            let mut desc = JsObjectData::new();
+            desc.insert("value".to_string(), val);
+            desc.insert("writable".to_string(), JsValue::Bool(writable));
+            desc.insert("enumerable".to_string(), JsValue::Bool(enumerable));
+            desc.insert("configurable".to_string(), JsValue::Bool(configurable));
+            JsValue::object_data(desc)
+        }
+        JsValue::Array(cell) => {
+            if key == "length" {
+                let mut desc = JsObjectData::new();
+                desc.insert("value".to_string(), JsValue::Number(cell.len() as f64));
+                desc.insert("writable".to_string(), JsValue::Bool(true));
+                desc.insert("enumerable".to_string(), JsValue::Bool(false));
+                desc.insert("configurable".to_string(), JsValue::Bool(false));
+                return JsValue::object_data(desc);
+            }
+            if let Some(i) = array_index(&JsValue::string(key)) {
+                if let Some(val) = cell.lock().items.get(i).cloned() {
+                    let mut desc = JsObjectData::new();
+                    desc.insert("value".to_string(), val);
+                    desc.insert("writable".to_string(), JsValue::Bool(true));
+                    desc.insert("enumerable".to_string(), JsValue::Bool(true));
+                    desc.insert("configurable".to_string(), JsValue::Bool(true));
+                    return JsValue::object_data(desc);
+                }
+            }
+            JsValue::Undefined
+        }
+        _ => JsValue::Undefined,
+    }
+}
+
+fn apply_property_descriptor(
+    cell: &SharedCell<JsObjectData>,
+    key: String,
+    desc: JsValue,
+) -> Result<(), SandboxError> {
+    if let JsValue::Object(desc_cell) = desc {
+        let enumerable = desc_cell.get("enumerable").is_some_and(|v| v.is_truthy());
+        let getter = desc_cell.get("get");
+        let setter = desc_cell.get("set");
+        if matches!(getter, Some(JsValue::Function(_)))
+            || matches!(setter, Some(JsValue::Function(_)))
+        {
+            cell.edit(|d| {
+                if let Some(JsValue::Function(g)) = getter {
+                    d.define_getter(key.clone(), g);
+                }
+                if let Some(JsValue::Function(s)) = setter {
+                    d.define_setter(key.clone(), s);
+                }
+            });
+        } else {
+            let val = desc_cell.get("value").unwrap_or(JsValue::Undefined);
+            check_nesting_at(&val, 1)?;
+            cell.lock().insert_with_enumerable(key, val, enumerable);
+        }
+    }
+    Ok(())
+}
+
+fn parse_bigint_arg(v: &JsValue) -> Result<i128, SandboxError> {
+    match v {
+        JsValue::BigInt(b) => Ok(**b),
+        JsValue::Bool(b) => Ok(i128::from(*b)),
+        JsValue::Number(n) => {
+            if !n.is_finite() || n.fract() != 0.0 {
+                return Err(SandboxError::RuntimeError(format!(
+                    "RangeError: The number {} cannot be converted to a BigInt because it is not an integer",
+                    v.to_js_string()
+                )));
+            }
+            Ok(*n as i128)
+        }
+        JsValue::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(0);
+            }
+            let (neg, body) = match t.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, t.strip_prefix('+').unwrap_or(t)),
+            };
+            let parsed = if let Some(hex) =
+                body.strip_prefix("0x").or_else(|| body.strip_prefix("0X"))
+            {
+                i128::from_str_radix(hex, 16)
+            } else if let Some(bin) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+                i128::from_str_radix(bin, 2)
+            } else if let Some(oct) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+                i128::from_str_radix(oct, 8)
+            } else {
+                body.parse::<i128>()
+            };
+            let val = parsed.map_err(|_| {
+                SandboxError::RuntimeError(format!("SyntaxError: Cannot convert {t} to a BigInt"))
+            })?;
+            Ok(if neg { val.wrapping_neg() } else { val })
+        }
+        _ => Err(SandboxError::RuntimeError(format!(
+            "TypeError: Cannot convert {} to a BigInt",
+            v.to_js_string()
+        ))),
+    }
+}
+
+fn format_bigint_radix(val: i128, radix: u32) -> String {
+    if radix == 10 {
+        return val.to_string();
+    }
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if val == 0 {
+        return "0".to_string();
+    }
+    let neg = val < 0;
+    let mut mag = val.unsigned_abs();
+    let base = u128::from(radix);
+    let mut buf = Vec::new();
+    while mag > 0 {
+        buf.push(DIGITS[(mag % base) as usize]);
+        mag /= base;
+    }
+    if neg {
+        buf.push(b'-');
+    }
+    buf.reverse();
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn expand_string_replacement(template: &str, input: &str, start: usize, end: usize) -> String {
+    let mut out = String::with_capacity(template.len());
+    let bytes = template.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'$' => {
+                    out.push('$');
+                    i += 2;
+                    continue;
+                }
+                b'&' => {
+                    out.push_str(&input[start..end]);
+                    i += 2;
+                    continue;
+                }
+                b'`' => {
+                    out.push_str(&input[..start]);
+                    i += 2;
+                    continue;
+                }
+                b'\'' => {
+                    out.push_str(&input[end..]);
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = template[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn build_intl_date_time_format(locale: String, opts: Option<&JsValue>) -> IntlFormatter {
+    let mut time_zone = None;
+    let mut date_style = None;
+    let mut time_style = None;
+    let mut options = BTreeMap::new();
+    if let Some(JsValue::Object(cell)) = opts {
+        for (k, v) in cell.lock().enumerable_entries_cloned() {
+            if matches!(v, JsValue::Undefined) {
+                continue;
+            }
+            let s = v.to_js_string();
+            match k.as_str() {
+                "timeZone" => time_zone = Some(s),
+                "dateStyle" => date_style = Some(s),
+                "timeStyle" => time_style = Some(s),
+                _ => {
+                    options.insert(k, s);
+                }
+            }
+        }
+    }
+    IntlFormatter::DateTimeFormat {
+        locale,
+        time_zone,
+        date_style,
+        time_style,
+        options,
+    }
+}
+
+fn build_intl_number_format(locale: String, opts: Option<&JsValue>) -> IntlFormatter {
+    let mut style = "decimal".to_string();
+    let mut currency = None;
+    let mut minimum_fraction_digits = None;
+    let mut maximum_fraction_digits = None;
+    let mut use_grouping = true;
+    if let Some(JsValue::Object(cell)) = opts {
+        if let Some(v) = cell
+            .get("style")
+            .filter(|v| !matches!(v, JsValue::Undefined))
+        {
+            style = v.to_js_string();
+        }
+        if let Some(v) = cell
+            .get("currency")
+            .filter(|v| !matches!(v, JsValue::Undefined))
+        {
+            currency = Some(v.to_js_string());
+        }
+        if let Some(v) = cell
+            .get("minimumFractionDigits")
+            .filter(|v| !matches!(v, JsValue::Undefined))
+        {
+            minimum_fraction_digits = Some(v.to_number().clamp(0.0, 20.0) as usize);
+        }
+        if let Some(v) = cell
+            .get("maximumFractionDigits")
+            .filter(|v| !matches!(v, JsValue::Undefined))
+        {
+            maximum_fraction_digits = Some(v.to_number().clamp(0.0, 20.0) as usize);
+        }
+        if let Some(v) = cell
+            .get("useGrouping")
+            .filter(|v| !matches!(v, JsValue::Undefined))
+        {
+            use_grouping = v.is_truthy();
+        }
+    }
+    IntlFormatter::NumberFormat {
+        locale,
+        style,
+        currency,
+        minimum_fraction_digits,
+        maximum_fraction_digits,
+        use_grouping,
+    }
+}
+
+fn construct_url(args: &[JsValue]) -> Result<JsValue, SandboxError> {
+    let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
+    let parsed = match args.get(1).filter(|v| !matches!(v, JsValue::Undefined)) {
+        Some(base_val) => {
+            let base = url::Url::parse(&base_val.to_js_string()).map_err(|_| {
+                SandboxError::RuntimeError("TypeError: Invalid base URL".to_string())
+            })?;
+            base.join(&raw)
+                .map_err(|_| SandboxError::RuntimeError("TypeError: Invalid URL".to_string()))?
+        }
+        None => url::Url::parse(&raw)
+            .map_err(|_| SandboxError::RuntimeError("TypeError: Invalid URL".to_string()))?,
+    };
+    let mut obj = JsObjectData::new();
+    let href = parsed.as_str().to_string();
+    let protocol = format!("{}:", parsed.scheme());
+    let hostname = parsed.host_str().unwrap_or_default().to_string();
+    let port = parsed.port().map_or_else(String::new, |p| p.to_string());
+    let host = if port.is_empty() {
+        hostname.clone()
+    } else {
+        format!("{hostname}:{port}")
+    };
+    let origin = if parsed.scheme() == "http" || parsed.scheme() == "https" {
+        format!("{protocol}//{host}")
+    } else {
+        "null".to_string()
+    };
+    let pathname = parsed.path().to_string();
+    let search = parsed.query().map_or_else(String::new, |q| format!("?{q}"));
+    let hash = parsed
+        .fragment()
+        .map_or_else(String::new, |f| format!("#{f}"));
+    let search_params = construct_url_search_params(&[JsValue::string(search.clone())])?;
+    obj.insert("href".to_string(), JsValue::string(href));
+    obj.insert("origin".to_string(), JsValue::string(origin));
+    obj.insert("protocol".to_string(), JsValue::string(protocol));
+    obj.insert("username".to_string(), JsValue::string(parsed.username()));
+    obj.insert(
+        "password".to_string(),
+        JsValue::string(parsed.password().unwrap_or_default()),
+    );
+    obj.insert("host".to_string(), JsValue::string(host));
+    obj.insert("hostname".to_string(), JsValue::string(hostname));
+    obj.insert("port".to_string(), JsValue::string(port));
+    obj.insert("pathname".to_string(), JsValue::string(pathname));
+    obj.insert("search".to_string(), JsValue::string(search));
+    obj.insert("hash".to_string(), JsValue::string(hash));
+    obj.insert("searchParams".to_string(), search_params);
+    Ok(JsValue::object_data(obj))
+}
+
+fn construct_url_search_params(args: &[JsValue]) -> Result<JsValue, SandboxError> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    match args.first() {
+        Some(JsValue::String(s)) => {
+            let trimmed = s.strip_prefix('?').unwrap_or(s.as_str());
+            for (k, v) in url::form_urlencoded::parse(trimmed.as_bytes()) {
+                pairs.push((k.into_owned(), v.into_owned()));
+            }
+        }
+        Some(JsValue::Object(cell)) => {
+            for (k, v) in cell.lock().enumerable_entries_cloned() {
+                if !is_symbol_property_key(&k) {
+                    pairs.push((k, v.to_js_string()));
+                }
+            }
+        }
+        Some(JsValue::Array(cell)) => {
+            for item in cell.snapshot() {
+                if let JsValue::Array(pair) = item {
+                    let p = pair.snapshot();
+                    if p.len() >= 2 {
+                        pairs.push((p[0].to_js_string(), p[1].to_js_string()));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in &pairs {
+        ser.append_pair(k, v);
+    }
+    let encoded = ser.finish();
+    let mut obj = JsObjectData::new();
+    for (k, v) in &pairs {
+        obj.insert(k.clone(), JsValue::string(v.clone()));
+    }
+    // Expose a simple JS helper-backed object with `toString`, `get`, `has`, `getAll`.
+    // Keep serialized string on non-enumerable slot and populate via mini-closures!
+    let _ = encoded;
+    let params_script = format!(
+        "const __pairs = {}; return {{
+            get(k) {{ const f = __pairs.find(p => p[0] === String(k)); return f ? f[1] : null; }},
+            getAll(k) {{ return __pairs.filter(p => p[0] === String(k)).map(p => p[1]); }},
+            has(k) {{ return __pairs.some(p => p[0] === String(k)); }},
+            set(k, v) {{ const ks = String(k); let seen = false; for (let i = 0; i < __pairs.length; i++) {{ if (__pairs[i][0] === ks) {{ if (!seen) {{ __pairs[i][1] = String(v); seen = true; }} else {{ __pairs.splice(i--, 1); }} }} }} if (!seen) __pairs.push([ks, String(v)]); }},
+            append(k, v) {{ __pairs.push([String(k), String(v)]); }},
+            delete(k) {{ const ks = String(k); for (let i = __pairs.length - 1; i >= 0; i--) {{ if (__pairs[i][0] === ks) __pairs.splice(i, 1); }} }},
+            entries() {{ return __pairs.map(p => [p[0], p[1]]); }},
+            keys() {{ return __pairs.map(p => p[0]); }},
+            values() {{ return __pairs.map(p => p[1]); }},
+            toString() {{ return __pairs.map(p => encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1])).join('&'); }},
+            get size() {{ return __pairs.length; }}
+        }};",
+        serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".to_string())
+    );
+    let _ = obj;
+    // Build pure JS closure object from pairs directly via JsFunction? Even simpler:
+    // keep a plain JsObjectData with `entries` and delegate via `params_script`? No,
+    // `construct_url_search_params` is sync so return a clean `JsValue::object_data` with
+    // `JsFunction` methods parsed once!
+    let _ = params_script;
+    let entries_val = JsValue::array(
+        pairs
+            .into_iter()
+            .map(|(k, v)| JsValue::array(vec![JsValue::string(k), JsValue::string(v)]))
+            .collect(),
+    );
+    let closure = EnvFrame::root();
+    let _ = EnvFrame::define(&closure, "__pairs".to_string(), entries_val);
+    let _ = EnvFrame::define(
+        &closure,
+        "encodeURIComponent".to_string(),
+        JsValue::Native(NativeHandle::BuiltinFn(Builtin::EncodeUriComponent)),
+    );
+    let _ = EnvFrame::define(
+        &closure,
+        "String".to_string(),
+        JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)),
+    );
+    let make_method = |name: &str, params: &str, body: &str| -> JsValue {
+        let parsed_params = parse_param_list_str(params).unwrap_or_default();
+        let parsed_body = parse_program(body).unwrap_or_default();
+        JsValue::Function(Arc::new(JsFunction {
+            name: Some(name.to_string()),
+            params: Arc::new(parsed_params),
+            body: Arc::new(parsed_body),
+            closure: Arc::clone(&closure),
+            is_arrow: false,
+            is_async: false,
+            is_generator: false,
+            source: None,
+            bound_this: None,
+            bound_args: Vec::new(),
+            super_class: None,
+            prototype_obj: None,
+            props: Arc::new(OnceLock::new()),
+        }))
+    };
+    let mut data = JsObjectData::new();
+    data.insert(
+        "get".to_string(),
+        make_method(
+            "get",
+            "k",
+            "const ks = String(k); for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) return __pairs[i][1]; } return null;",
+        ),
+    );
+    data.insert(
+        "getAll".to_string(),
+        make_method(
+            "getAll",
+            "k",
+            "const ks = String(k); const r = []; for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) r.push(__pairs[i][1]); } return r;",
+        ),
+    );
+    data.insert(
+        "has".to_string(),
+        make_method(
+            "has",
+            "k",
+            "const ks = String(k); for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) return true; } return false;",
+        ),
+    );
+    data.insert(
+        "append".to_string(),
+        make_method("append", "k, v", "__pairs.push([String(k), String(v)]);"),
+    );
+    data.insert(
+        "set".to_string(),
+        make_method(
+            "set",
+            "k, v",
+            "const ks = String(k); let seen = false; for (let i = 0; i < __pairs.length; i++) { if (__pairs[i][0] === ks) { if (!seen) { __pairs[i][1] = String(v); seen = true; } else { __pairs.splice(i, 1); i--; } } } if (!seen) __pairs.push([ks, String(v)]);",
+        ),
+    );
+    data.insert(
+        "delete".to_string(),
+        make_method(
+            "delete",
+            "k",
+            "const ks = String(k); for (let i = __pairs.length - 1; i >= 0; i--) { if (__pairs[i][0] === ks) __pairs.splice(i, 1); }",
+        ),
+    );
+    data.insert(
+        "entries".to_string(),
+        make_method("entries", "", "return __pairs.map(p => [p[0], p[1]]);"),
+    );
+    data.insert(
+        "keys".to_string(),
+        make_method("keys", "", "return __pairs.map(p => p[0]);"),
+    );
+    data.insert(
+        "values".to_string(),
+        make_method("values", "", "return __pairs.map(p => p[1]);"),
+    );
+    data.insert(
+        "toString".to_string(),
+        make_method(
+            "toString",
+            "",
+            "return __pairs.map(p => encodeURIComponent(p[0]).replace(/%20/g, '+') + '=' + encodeURIComponent(p[1]).replace(/%20/g, '+')).join('&');",
+        ),
+    );
+    Ok(JsValue::object_data(data))
+}
+
+fn construct_text_encoder() -> JsValue {
+    let closure = EnvFrame::root();
+    let _ = EnvFrame::define(
+        &closure,
+        "Buffer".to_string(),
+        JsValue::Native(NativeHandle::BufferNs),
+    );
+    let _ = EnvFrame::define(
+        &closure,
+        "String".to_string(),
+        JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)),
+    );
+    let encode_fn = JsValue::Function(Arc::new(JsFunction {
+        name: Some("encode".to_string()),
+        params: Arc::new(parse_param_list_str("input = ''").unwrap_or_default()),
+        body: Arc::new(
+            parse_program("return Buffer.from(String(input), 'utf8');").unwrap_or_default(),
+        ),
+        closure,
+        is_arrow: false,
+        is_async: false,
+        is_generator: false,
+        source: None,
+        bound_this: None,
+        bound_args: Vec::new(),
+        super_class: None,
+        prototype_obj: None,
+        props: Arc::new(OnceLock::new()),
+    }));
+    let mut data = JsObjectData::new();
+    data.insert("encoding".to_string(), JsValue::string("utf-8"));
+    data.insert("encode".to_string(), encode_fn);
+    JsValue::object_data(data)
+}
+
+fn construct_text_decoder(args: &[JsValue]) -> JsValue {
+    let enc = args
+        .first()
+        .filter(|v| !matches!(v, JsValue::Undefined))
+        .map(JsValue::to_js_string)
+        .unwrap_or_else(|| "utf-8".to_string());
+    let closure = EnvFrame::root();
+    let _ = EnvFrame::define(
+        &closure,
+        "Buffer".to_string(),
+        JsValue::Native(NativeHandle::BufferNs),
+    );
+    let _ = EnvFrame::define(&closure, "__enc".to_string(), JsValue::string(enc.clone()));
+    let decode_fn = JsValue::Function(Arc::new(JsFunction {
+        name: Some("decode".to_string()),
+        params: Arc::new(parse_param_list_str("input").unwrap_or_default()),
+        body: Arc::new(
+            parse_program("if (!input) return ''; return Buffer.decode(input, __enc);")
+                .unwrap_or_default(),
+        ),
+        closure,
+        is_arrow: false,
+        is_async: false,
+        is_generator: false,
+        source: None,
+        bound_this: None,
+        bound_args: Vec::new(),
+        super_class: None,
+        prototype_obj: None,
+        props: Arc::new(OnceLock::new()),
+    }));
+    let mut data = JsObjectData::new();
+    data.insert("encoding".to_string(), JsValue::string(enc));
+    data.insert("decode".to_string(), decode_fn);
+    JsValue::object_data(data)
 }
 
 #[cfg(test)]

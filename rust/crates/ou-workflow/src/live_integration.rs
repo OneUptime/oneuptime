@@ -13,7 +13,9 @@ use bytes::Bytes;
 use chrono::Utc;
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method};
+use ou_crypto::decrypt_with_rotation;
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
+use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{
     EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
@@ -93,23 +95,70 @@ pub trait WorkspaceAuthLoader: Send + Sync {
     }
 }
 
-/// PostgreSQL-backed [`WorkspaceAuthLoader`] querying `"WorkspaceProjectAuthToken"`.
+/// PostgreSQL-backed [`WorkspaceAuthLoader`] querying `"WorkspaceProjectAuthToken"`
+/// and decrypting `authToken` via `ou_crypto::decrypt_with_rotation` (`#14449` F2).
 #[derive(Clone)]
 pub struct PgWorkspaceAuthLoader {
     pool: PgPool,
+    encryption_secret: Option<String>,
+    previous_encryption_secret: Option<String>,
 }
 
 impl fmt::Debug for PgWorkspaceAuthLoader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgWorkspaceAuthLoader")
+            .field("has_encryption_secret", &self.encryption_secret.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl PgWorkspaceAuthLoader {
-    /// Creates a new PostgreSQL workspace auth loader.
+    /// Creates a new PostgreSQL workspace auth loader, reading `ENCRYPTION_SECRET`
+    /// and `ENCRYPTION_SECRET_PREVIOUS` from the process environment when present.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        let non_empty = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            pool,
+            encryption_secret: non_empty("ENCRYPTION_SECRET"),
+            previous_encryption_secret: non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        }
+    }
+
+    /// Configures explicit encryption secrets used to decrypt `WorkspaceProjectAuthToken.authToken`.
+    #[must_use]
+    pub fn with_secrets(
+        mut self,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let sec = encryption_secret.into();
+        self.encryption_secret = (!sec.trim().is_empty()).then_some(sec);
+        self.previous_encryption_secret = previous_encryption_secret
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    fn decrypt_token(&self, raw: Option<String>) -> Option<String> {
+        let raw = raw?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let plain = match self.encryption_secret.as_deref() {
+            Some(sec) => {
+                decrypt_with_rotation(trimmed, sec, self.previous_encryption_secret.as_deref())
+                    .unwrap_or_else(|_| trimmed.to_owned())
+            }
+            None => trimmed.to_owned(),
+        };
+        let cleaned = plain.trim().to_owned();
+        (!cleaned.is_empty()).then_some(cleaned)
     }
 }
 
@@ -133,10 +182,7 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
-        Ok(row
-            .and_then(|(tok,)| tok)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty()))
+        Ok(self.decrypt_token(row.and_then(|(tok,)| tok)))
     }
     async fn load_auth_record(
         &self,
@@ -157,10 +203,7 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         .await
         .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
         Ok(row.and_then(|(tok, misc_data)| {
-            let auth_token = tok?.trim().to_owned();
-            if auth_token.is_empty() {
-                return None;
-            }
+            let auth_token = self.decrypt_token(tok)?;
             Some(WorkspaceAuthRecord {
                 auth_token,
                 misc_data,
@@ -250,15 +293,15 @@ impl Default for LiveIntegrationBackend {
 impl LiveIntegrationBackend {
     /// Creates a new `LiveIntegrationBackend` with default strict SSRF and provider-host policies.
     pub fn new() -> Self {
+        let teams_cloud =
+            MicrosoftTeamsCloud::parse(std::env::var("MICROSOFT_TEAMS_CLOUD").ok().as_deref())
+                .unwrap_or(MicrosoftTeamsCloud::Commercial);
         Self {
             mail_transport: None,
             twilio_client: None,
             gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com", true))),
-            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
-                MicrosoftTeamsCloud::Commercial,
-                true,
-            ))),
+            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(teams_cloud, true))),
             workspace_auth: None,
             telegram_client: Some(Arc::new(TelegramClient::new("https://api.telegram.org"))),
             on_call_page_backend: None,
@@ -266,12 +309,26 @@ impl LiveIntegrationBackend {
             ai_backend: None,
             production_health_reader: None,
             irc_tls_connector: None,
-            ssrf_policy: SsrfPolicy::default(),
+            ssrf_policy: webhook_ssrf_policy_from_process_env(),
             smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
             enforce_provider_hosts: true,
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
         }
+    }
+
+    /// Configures PostgreSQL workspace auth with explicit encryption secrets (`#14449` F2).
+    pub fn with_pg_workspace_auth_with_secrets(
+        mut self,
+        pool: PgPool,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        self.workspace_auth = Some(Arc::new(
+            PgWorkspaceAuthLoader::new(pool)
+                .with_secrets(encryption_secret, previous_encryption_secret),
+        ));
+        self
     }
 
     /// Configures a Microsoft Teams Bot Framework client.

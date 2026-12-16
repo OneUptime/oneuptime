@@ -1,17 +1,37 @@
 //! Linear-time ReDoS-safe ECMAScript `RegExp` engine backed by `regex-automata`.
 
 use crate::error::SandboxError;
+use crate::js::regexp_backtrack::BacktrackRegex;
 use crate::js::utf16::{byte_to_utf16, utf16_len, utf16_to_byte_floor};
 use crate::js::value::JsValue;
+use parking_lot::Mutex;
 use regex_automata::meta::{Builder, Config, Regex};
 use regex_automata::Input;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Maximum compiled NFA/DFA memory budget per regular expression (2 MiB).
 const REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Maximum number of compiled regex patterns cached across regex literal evaluations.
+const REGEX_CACHE_CAP: usize = 512;
+
+enum CompiledMatcher {
+    Automata {
+        regex: Regex,
+        named_groups: Vec<(String, usize)>,
+    },
+    Backtrack(BacktrackRegex),
+}
+
+type CompiledRegexCache = Mutex<HashMap<(String, String), Arc<CompiledMatcher>>>;
+
+fn compiled_regex_cache() -> &'static CompiledRegexCache {
+    static CACHE: OnceLock<CompiledRegexCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Compiled JavaScript regular expression object.
 pub struct JsRegExp {
@@ -33,10 +53,8 @@ pub struct JsRegExp {
     pub sticky: bool,
     /// Mutable `re.lastIndex` in UTF-16 code units.
     pub last_index: AtomicUsize,
-    /// Compiled linear-time `regex-automata` matcher.
-    regex: Regex,
-    /// Named capture group names mapped to their group index.
-    named_groups: Vec<(String, usize)>,
+    /// Cached compiled matcher (linear-time `regex-automata` or bounded backtracking).
+    matcher: Arc<CompiledMatcher>,
 }
 
 impl fmt::Debug for JsRegExp {
@@ -124,28 +142,28 @@ impl JsRegExp {
             pattern.to_string()
         };
 
-        let translated = translate_js_pattern(pattern, ignore_case, multiline, dot_all)?;
-        let config = Config::new()
-            .nfa_size_limit(Some(REGEX_SIZE_LIMIT))
-            .dfa_size_limit(Some(REGEX_SIZE_LIMIT))
-            .hybrid_cache_capacity(REGEX_SIZE_LIMIT);
-        let regex = Builder::new()
-            .configure(config)
-            .build(&translated)
-            .map_err(|err| {
-                SandboxError::SyntaxError(format!(
-                    "Invalid regular expression: /{source}/{flags}: {err}"
-                ))
-            })?;
-
-        let group_info = regex.group_info();
-        let pid = regex_automata::PatternID::ZERO;
-        let mut named_groups = Vec::new();
-        for (idx, name_opt) in group_info.pattern_names(pid).enumerate() {
-            if let Some(name) = name_opt {
-                named_groups.push((name.to_string(), idx));
+        let cache_key = (source.clone(), flags.clone());
+        let cached = compiled_regex_cache().lock().get(&cache_key).cloned();
+        let matcher = if let Some(m) = cached {
+            m
+        } else {
+            let built = compile_matcher(
+                pattern,
+                &source,
+                &flags,
+                ignore_case,
+                multiline,
+                dot_all,
+                unicode || unicode_sets,
+            )?;
+            let arc = Arc::new(built);
+            let mut cache = compiled_regex_cache().lock();
+            if cache.len() >= REGEX_CACHE_CAP {
+                cache.clear();
             }
-        }
+            cache.insert(cache_key, Arc::clone(&arc));
+            arc
+        };
 
         Ok(Arc::new(Self {
             source,
@@ -157,8 +175,7 @@ impl JsRegExp {
             unicode,
             sticky,
             last_index: AtomicUsize::new(0),
-            regex,
-            named_groups,
+            matcher,
         }))
     }
 
@@ -220,43 +237,81 @@ impl JsRegExp {
         if byte_offset > text.len() {
             return None;
         }
-        let mut input = Input::new(text).range(byte_offset..text.len());
-        if anchored {
-            input = input.anchored(regex_automata::Anchored::Yes);
-        }
-        let mut caps = self.regex.create_captures();
-        self.regex.captures(input, &mut caps);
-        let full = caps.get_match()?;
-        let byte_start = full.start();
-        let byte_end = full.end();
-        let utf16_index = byte_to_utf16(text, byte_start);
+        match self.matcher.as_ref() {
+            CompiledMatcher::Automata {
+                regex,
+                named_groups,
+            } => {
+                let mut input = Input::new(text).range(byte_offset..text.len());
+                if anchored {
+                    input = input.anchored(regex_automata::Anchored::Yes);
+                }
+                let mut caps = regex.create_captures();
+                regex.captures(input, &mut caps);
+                let full = caps.get_match()?;
+                let byte_start = full.start();
+                let byte_end = full.end();
+                let utf16_index = byte_to_utf16(text, byte_start);
 
-        let group_count = caps.group_len();
-        let mut groups = Vec::with_capacity(group_count);
-        for i in 0..group_count {
-            groups.push(caps.get_group(i).map(|s| text[s.start..s.end].to_string()));
-        }
+                let group_count = caps.group_len();
+                let mut groups = Vec::with_capacity(group_count);
+                for i in 0..group_count {
+                    groups.push(caps.get_group(i).map(|s| text[s.start..s.end].to_string()));
+                }
 
-        let named_groups = if self.named_groups.is_empty() {
-            None
-        } else {
-            let mut map = BTreeMap::new();
-            for (name, idx) in &self.named_groups {
-                let val = caps.get_group(*idx).map_or(JsValue::Undefined, |s| {
-                    JsValue::string(&text[s.start..s.end])
-                });
-                map.insert(name.clone(), val);
+                let named_map = if named_groups.is_empty() {
+                    None
+                } else {
+                    let mut map = BTreeMap::new();
+                    for (name, idx) in named_groups {
+                        let val = caps.get_group(*idx).map_or(JsValue::Undefined, |s| {
+                            JsValue::string(&text[s.start..s.end])
+                        });
+                        map.insert(name.clone(), val);
+                    }
+                    Some(map)
+                };
+
+                Some(RegExpMatch {
+                    byte_start,
+                    byte_end,
+                    utf16_index,
+                    groups,
+                    named_groups: named_map,
+                })
             }
-            Some(map)
-        };
-
-        Some(RegExpMatch {
-            byte_start,
-            byte_end,
-            utf16_index,
-            groups,
-            named_groups,
-        })
+            CompiledMatcher::Backtrack(bt) => {
+                let m = bt.match_at(text, byte_offset, anchored)?;
+                let utf16_index = byte_to_utf16(text, m.byte_start);
+                let groups: Vec<Option<String>> = m
+                    .groups
+                    .iter()
+                    .map(|opt| opt.map(|(s, e)| text[s..e].to_string()))
+                    .collect();
+                let named_map = if bt.named_groups.is_empty() {
+                    None
+                } else {
+                    let mut map = BTreeMap::new();
+                    for (name, idx) in &bt.named_groups {
+                        let val = m
+                            .groups
+                            .get(*idx)
+                            .copied()
+                            .flatten()
+                            .map_or(JsValue::Undefined, |(s, e)| JsValue::string(&text[s..e]));
+                        map.insert(name.clone(), val);
+                    }
+                    Some(map)
+                };
+                Some(RegExpMatch {
+                    byte_start: m.byte_start,
+                    byte_end: m.byte_end,
+                    utf16_index,
+                    groups,
+                    named_groups: named_map,
+                })
+            }
+        }
     }
 
     /// Finds every non-overlapping match in `text` (used by `match(/.../g)`,
@@ -366,15 +421,132 @@ pub fn expand_replacement(template: &str, text: &str, m: &RegExpMatch) -> String
     out
 }
 
+/// Returns `true` if `pattern` uses ECMAScript features better served by the
+/// bounded backtracking engine (lookaround, backreferences, large repeats, or
+/// multiline `^`/`$` where JS recognizes `\r`, `\u2028`, `\u2029` line terminators).
+fn needs_backtrack_engine(pattern: &str, multiline: bool) -> bool {
+    let bytes = pattern.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut in_class = false;
+    while i < len {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < len {
+            let next = bytes[i + 1];
+            if !in_class {
+                if (b'1'..=b'9').contains(&next) {
+                    return true;
+                }
+                if next == b'k' && i + 2 < len && bytes[i + 2] == b'<' {
+                    return true;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if in_class {
+            if b == b']' {
+                in_class = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            in_class = true;
+            i += 1;
+            continue;
+        }
+        if multiline && (b == b'^' || b == b'$') {
+            return true;
+        }
+        if b == b'(' && i + 2 < len && bytes[i + 1] == b'?' {
+            let c = bytes[i + 2];
+            if c == b'=' || c == b'!' {
+                return true;
+            }
+            if c == b'<' && i + 3 < len && matches!(bytes[i + 3], b'=' | b'!') {
+                return true;
+            }
+        }
+        if b == b'{' {
+            if let Some(close) = quantifier_brace_end(&bytes[i..]) {
+                let inner = &pattern[i + 1..i + close];
+                for part in inner.split(',') {
+                    if let Ok(n) = part.parse::<usize>() {
+                        if n > 50 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn compile_matcher(
+    pattern: &str,
+    source: &str,
+    flags: &str,
+    ignore_case: bool,
+    multiline: bool,
+    dot_all: bool,
+    unicode: bool,
+) -> Result<CompiledMatcher, SandboxError> {
+    if needs_backtrack_engine(pattern, multiline) {
+        let bt = BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)?;
+        return Ok(CompiledMatcher::Backtrack(bt));
+    }
+
+    let translated = translate_js_pattern(pattern, ignore_case, multiline, dot_all, unicode)?;
+    let config = Config::new()
+        .nfa_size_limit(Some(REGEX_SIZE_LIMIT))
+        .dfa_size_limit(Some(REGEX_SIZE_LIMIT))
+        .hybrid_cache_capacity(REGEX_SIZE_LIMIT);
+    match Builder::new().configure(config).build(&translated) {
+        Ok(regex) => {
+            let group_info = regex.group_info();
+            let pid = regex_automata::PatternID::ZERO;
+            let mut named_groups = Vec::new();
+            for (idx, name_opt) in group_info.pattern_names(pid).enumerate() {
+                if let Some(name) = name_opt {
+                    named_groups.push((name.to_string(), idx));
+                }
+            }
+            Ok(CompiledMatcher::Automata {
+                regex,
+                named_groups,
+            })
+        }
+        Err(err) => {
+            // Fall back to bounded backtracking for valid JS patterns that hit NFA size limit
+            // or syntax nuances that regex-automata refuses.
+            if let Ok(bt) =
+                BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)
+            {
+                return Ok(CompiledMatcher::Backtrack(bt));
+            }
+            Err(SandboxError::SyntaxError(format!(
+                "Invalid regular expression: /{source}/{flags}: {err}"
+            )))
+        }
+    }
+}
+
 /// Translates ECMAScript regex syntax into Rust `regex-syntax` accepted by
-/// `regex-automata::meta::Regex`.
+/// `regex-automata::meta::Regex`, matching ECMAScript ASCII `\w`/`\d`/`\b`,
+/// JS LineTerminator `.`, and non-unicode identity escapes (`#14459` Finding 1).
 fn translate_js_pattern(
     pattern: &str,
     ignore_case: bool,
     multiline: bool,
     dot_all: bool,
+    unicode: bool,
 ) -> Result<String, SandboxError> {
-    let mut out = String::with_capacity(pattern.len() + 16);
+    let mut out = String::with_capacity(pattern.len() + 32);
+    // Use `(?-u)` when unicode flag is absent so `.`, `\b`, `\w`, `\d` stay ASCII-exact
+    // (we expand `\w`, `\d`, `\s`, `\b` explicitly below to match ECMAScript precisely).
     if ignore_case || multiline || dot_all {
         out.push_str("(?");
         if ignore_case {
@@ -401,6 +573,44 @@ fn translate_js_pattern(
             match next {
                 b'/' => {
                     out.push('/');
+                    i += 2;
+                }
+                // ECMAScript `\w` / `\W` / `\d` / `\D` are ASCII-only (unlike Rust's Unicode `\w`).
+                b'w' => {
+                    out.push_str(if in_class {
+                        "A-Za-z0-9_"
+                    } else {
+                        "[A-Za-z0-9_]"
+                    });
+                    i += 2;
+                }
+                b'W' => {
+                    out.push_str(if in_class {
+                        "(?-u:\\W)"
+                    } else {
+                        "[^A-Za-z0-9_]"
+                    });
+                    i += 2;
+                }
+                b'd' => {
+                    out.push_str(if in_class { "0-9" } else { "[0-9]" });
+                    i += 2;
+                }
+                b'D' => {
+                    out.push_str(if in_class { "(?-u:\\D)" } else { "[^0-9]" });
+                    i += 2;
+                }
+                b'b' if !in_class => {
+                    out.push_str("(?-u:\\b)");
+                    i += 2;
+                }
+                b'B' if !in_class => {
+                    out.push_str("(?-u:\\B)");
+                    i += 2;
+                }
+                // Prevent Rust regex-syntax from treating `\<` / `\>` as word boundaries!
+                b'<' | b'>' => {
+                    out.push(char::from(next));
                     i += 2;
                 }
                 b'0' if i + 2 >= len || !bytes[i + 2].is_ascii_digit() => {
@@ -443,14 +653,14 @@ fn translate_js_pattern(
                             continue;
                         }
                     }
-                    out.push_str("\\u");
+                    out.push_str(if unicode { "\\u" } else { "u" });
                     i += 2;
                 }
-                // Identity escapes of ASCII letters that regex-syntax rejects (e.g. `\-` or `\_`)
+                // Identity escapes of ASCII letters that regex-syntax rejects (or gives special meaning)
                 b'a' | b'e' | b'g' | b'h' | b'j' | b'k' | b'l' | b'm' | b'o' | b'q' | b'y'
                 | b'z' | b'A' | b'C' | b'E' | b'F' | b'G' | b'H' | b'I' | b'J' | b'K' | b'L'
                 | b'M' | b'N' | b'O' | b'Q' | b'R' | b'T' | b'U' | b'V' | b'X' | b'Y' | b'Z'
-                    if in_class =>
+                    if !unicode || in_class =>
                 {
                     out.push(char::from(next));
                     i += 2;
@@ -466,6 +676,12 @@ fn translate_js_pattern(
         }
 
         if !in_class {
+            // ECMAScript `.` without `/s` excludes all 4 JS LineTerminators (`\n`, `\r`, `\u2028`, `\u2029`).
+            if b == b'.' && !dot_all {
+                out.push_str("[^\\n\\r\\u{2028}\\u{2029}]");
+                i += 1;
+                continue;
+            }
             // Empty character classes in JS: `[]` matches nothing, `[^]` matches anything.
             if b == b'[' && i + 1 < len && bytes[i + 1] == b']' {
                 out.push_str("[^\\x00-\\u{10ffff}]");
