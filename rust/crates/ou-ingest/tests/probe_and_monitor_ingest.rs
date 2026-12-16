@@ -48,6 +48,30 @@ async fn send(
 }
 
 #[tokio::test]
+async fn the_requests_running_in_each_lane_are_read_as_oneuptime_s_own_metrics(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_runtime::app_metrics::probe;
+    let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    let held = state
+        .scheduling_limiter
+        .try_acquire(ProbeSchedulingLane::MonitorTest)
+        .ok_or("expected slot")?;
+    let lanes = |running: [f64; 3]| {
+        ["work", "monitor-list", "monitor-tests"]
+            .iter()
+            .zip(running)
+            .map(|(lane, value)| (value, vec![("lane".to_string(), (*lane).to_string())]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(probe::SCHEDULING_RUNNING.read_now(), lanes([0.0, 0.0, 1.0]));
+    // A request finds a slot or is answered busy at once: none waits.
+    assert_eq!(probe::SCHEDULING_WAITING.read_now(), lanes([0.0, 0.0, 0.0]));
+    drop(held);
+    assert_eq!(probe::SCHEDULING_RUNNING.read_now(), lanes([0.0, 0.0, 0.0]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_and_scheduling(
 ) -> TestResult {
     // Mode 3 opening-bytes JSON parser (both field orders, escapes, unicode, rejects extra first key / control char)
@@ -269,6 +293,12 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
     assert_eq!(
         serde_json::from_slice::<Value>(&b_empty)?,
         json!({"data": [], "count": 0, "skip": 0, "limit": 10})
+    );
+    // Each busy answer is counted in OneUptime's own metrics, by lane and reason.
+    assert_eq!(
+        ou_runtime::app_metrics::probe::SCHEDULING_REFUSED_COUNT
+            .sum_of(&[("lane", "monitor-list"), ("reason", "queue-full")]),
+        2.0
     );
     drop(held_slot);
     assert_eq!(jobs.snapshot().len(), 2);
