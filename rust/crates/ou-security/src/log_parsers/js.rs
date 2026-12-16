@@ -561,6 +561,27 @@ fn parse_legacy_date(text: &str) -> Option<DateTime<Utc>> {
     Some(Utc.from_utc_datetime(&naive) - chrono::Duration::minutes(offset_minutes))
 }
 
+/// `decodeURIComponent(text)`, `None` where it throws (a `%` not followed by two hex digits,
+/// or escapes that are no UTF-8).
+pub(crate) fn js_decode_uri_component(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = text.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+
+    String::from_utf8(decoded).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
