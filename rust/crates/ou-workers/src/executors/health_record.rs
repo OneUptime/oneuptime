@@ -559,7 +559,7 @@ pub async fn send_digest(
     let history = health_history::read_history(
         &deps.pool,
         WEEKLY_HEALTH_DIGEST_DAYS + 1,
-        ("UTC".to_string(), chrono_tz::Tz::UTC),
+        ("UTC".to_string(), ou_tz::Tz::UTC),
         now,
         false,
     )

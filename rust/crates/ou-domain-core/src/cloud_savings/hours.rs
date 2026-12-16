@@ -8,7 +8,7 @@
 //! belongs to the day it starts on.
 
 use chrono::{DateTime, Datelike, Days, LocalResult, NaiveDate, TimeZone, Timelike, Utc};
-use chrono_tz::{Tz, TZ_VARIANTS};
+use ou_tz::{Tz, TZ_VARIANTS};
 use serde_json::Value;
 
 /// The zone a schedule's hours are read in when it names none.
@@ -270,10 +270,10 @@ mod tests {
     #[test]
     fn timezone_is_matched_without_case() {
         assert_eq!(
-            read_timezone("europe/berlin"),
-            Some(chrono_tz::Europe::Berlin)
+            read_timezone("europe/berlin").map(Tz::name),
+            Some("Europe/Berlin")
         );
-        assert_eq!(read_timezone(" UTC "), Some(chrono_tz::UTC));
+        assert_eq!(read_timezone(" UTC "), Some(ou_tz::UTC));
         assert_eq!(read_timezone("Mars/Base"), None);
     }
 

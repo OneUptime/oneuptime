@@ -1223,7 +1223,7 @@ fn register_model_hooks_inner(
         incidents = incidents.with_postgres(pool.clone());
     }
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
-    ou_ai::hooks::register_model_hooks(registry)?;
+    ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
     ou_domain_core::hooks::register_model_hooks_with_billing(
         registry,
@@ -1232,6 +1232,9 @@ fn register_model_hooks_inner(
         project_billing,
     )?;
     register_network_hooks(registry)?;
+    // Network rules, hidden map nodes and site status history; infrastructure tables.
+    ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
+    ou_domain_core::infra_hooks::register_infra_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
@@ -1249,7 +1252,8 @@ fn register_model_hooks_inner(
             deps.cache
                 .clone()
                 .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
-        ),
+        )
+        .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry)?;
@@ -1272,6 +1276,10 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
         .with_app_version(env.app_version())
+        .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
+            env,
+            &mut Vec::new(),
+        ))
 }
 
 /// What the workflow models' hooks need: the app's database, and notices

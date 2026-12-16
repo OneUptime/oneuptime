@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
 use ou_config::EnvSource;
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
 
@@ -44,6 +45,9 @@ pub struct ModelHookDeps {
     /// The release this server runs (`APP_VERSION`, else the build's), for
     /// what a hook writes to the change log; the build's when unset.
     pub app_version: Option<String>,
+    /// What switches products off on the server beside what an admin saved (`SERVER_PRODUCTS`,
+    /// `DISABLE_TELEMETRY_INGESTION`): a write a hook refuses while its product is off asks it.
+    pub server_products: ServerProductsSource,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -104,6 +108,12 @@ impl ModelHookDeps {
     /// The same, running `app_version`.
     pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
         self.app_version = Some(app_version.into());
+        self
+    }
+
+    /// The same, with products switched off as `server_products` and what an admin saved say.
+    pub fn with_server_products(mut self, server_products: ServerProductsSource) -> Self {
+        self.server_products = server_products;
         self
     }
 }

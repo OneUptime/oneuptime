@@ -209,7 +209,6 @@ x-common-runtime-variables: &common-runtime-variables
   VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-}}
   VALKEY_PORT: ${VALKEY_PORT:-${REDIS_PORT:-}}
   VALKEY_DB: ${VALKEY_DB:-${REDIS_DB:-}}
-  VALKEY_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   VALKEY_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   VALKEY_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
   # TLS with no CA, certificate or key (#12856); no image before it reads it.
@@ -224,7 +223,6 @@ x-common-runtime-variables: &common-runtime-variables
   REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-}}
   REDIS_PORT: ${VALKEY_PORT:-${REDIS_PORT:-}}
   REDIS_DB: ${VALKEY_DB:-${REDIS_DB:-}}
-  REDIS_IP_FAMILY: ${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}
   REDIS_TLS_CA: ${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}
   REDIS_TLS_SENTINEL_MODE: ${VALKEY_TLS_SENTINEL_MODE:-${REDIS_TLS_SENTINEL_MODE:-}}
 
@@ -356,12 +354,12 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_MCP_OAUTH: ${DISABLE_MCP_OAUTH:-false}
   DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS: ${DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS:-false}
 
+
   # Outbound timeouts (ms) when OneUptime AI calls External MCP servers.
   # Defaulted so an existing config.env upgraded in place gets the defaults.
   EXTERNAL_MCP_CONNECT_TIMEOUT_MS: ${EXTERNAL_MCP_CONNECT_TIMEOUT_MS:-20000}
   EXTERNAL_MCP_LIST_TIMEOUT_MS: ${EXTERNAL_MCP_LIST_TIMEOUT_MS:-30000}
   EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: ${EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS:-300000}
-
   # Browser source map upload / symbolication limits. Blank means "use the
   # built-in default", so a config.env upgraded in place keeps today's
   # behaviour. maxFilesPerRequest and maxFileSizeBytes can only be lowered --
@@ -619,6 +617,7 @@ x-settings-by-name: &settings-by-name
   INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_WINDOW_SECONDS:
   INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_IP_PER_WINDOW:
   INCIDENT_FORM_SUBMIT_RATE_LIMIT_WINDOW_SECONDS:
+  INGEST_SNAPSHOT_THROTTLE_MS:
   IOT_INVENTORY_STALE_MINUTES:
   IP_WHITELIST:
   K8S_INVENTORY_STALE_MINUTES:

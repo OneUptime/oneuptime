@@ -27,7 +27,6 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
-use chrono_tz::Tz;
 use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
 use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PRODUCT_NAME};
 use ou_auth::crypto_tokens::{
@@ -68,6 +67,7 @@ use ou_notifications::telephony_config::{
     load_server_telephony_config_with_pool,
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_tz::Tz;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
 use serde_json::{json, Map, Value};
