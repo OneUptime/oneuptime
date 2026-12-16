@@ -261,8 +261,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 timeout_stuck_runbook_executions(&self.deps, &ctx.deadline).await?
             }
             "Runner:UpdateLiveStatus" => {
-                let run = runner_status::update_runner_live_status(&self.deps, &ctx.deadline)
-                    .await?;
+                let run =
+                    runner_status::update_runner_live_status(&self.deps, &ctx.deadline).await?;
                 // The Kubernetes and resource AI agents' bridges are swept offline here too.
                 let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
                 run.moved().saturating_add(swept)

@@ -67,10 +67,12 @@ async fn runner(
 
 /// The subjects of the emails written to `email`, oldest first.
 async fn emails_to(pool: &PgPool, email: &str) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(r#"SELECT subject FROM "EmailLog" WHERE "toEmail" = $1 ORDER BY "createdAt""#)
-        .bind(email)
-        .fetch_all(pool)
-        .await
+    sqlx::query_scalar(
+        r#"SELECT subject FROM "EmailLog" WHERE "toEmail" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(email)
+    .fetch_all(pool)
+    .await
 }
 
 async fn standing(
@@ -94,7 +96,13 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     let owner = person(&pool, project, "runner-owner@example.com").await?;
     person(&pool, project, "bystander@example.com").await?;
     let now = Utc::now();
-    let edge = runner(&pool, Some(project), "Edge runner", now - ChronoDuration::minutes(10)).await?;
+    let edge = runner(
+        &pool,
+        Some(project),
+        "Edge runner",
+        now - ChronoDuration::minutes(10),
+    )
+    .await?;
     sqlx::query(
         r#"INSERT INTO "RunnerOwnerUser" (version, "projectId", "runnerId", "userId") VALUES (1, $1, $2, $3)"#,
     )
@@ -105,7 +113,11 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     .await?;
 
     let run = update_runner_live_status_at(&deps, &JobDeadline::none(), now).await?;
-    assert_eq!((run.marked_disconnected, run.went_offline), (1, 1), "{run:?}");
+    assert_eq!(
+        (run.marked_disconnected, run.went_offline),
+        (1, 1),
+        "{run:?}"
+    );
     let (status, marked) = standing(&pool, edge).await?;
     assert_eq!(status.as_deref(), Some("disconnected"));
     assert!(marked.is_some());
@@ -116,18 +128,24 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     assert!(emails_to(&pool, "bystander@example.com").await?.is_empty());
 
     // Still away a minute later: nobody is told again.
-    let run = update_runner_live_status_at(&deps, &JobDeadline::none(), now + ChronoDuration::minutes(1))
-        .await?;
+    let run = update_runner_live_status_at(
+        &deps,
+        &JobDeadline::none(),
+        now + ChronoDuration::minutes(1),
+    )
+    .await?;
     assert_eq!(run.moved(), 0, "{run:?}");
     assert_eq!(emails_to(&pool, "runner-owner@example.com").await?.len(), 1);
 
     // Back: its heartbeats say it runs now, and it was found silent over six minutes ago.
     let back_at = now + ChronoDuration::minutes(7);
-    sqlx::query(r#"UPDATE "Runner" SET "lastAlive" = $2, "connectionStatus" = 'connected' WHERE _id = $1"#)
-        .bind(edge)
-        .bind(back_at)
-        .execute(&pool)
-        .await?;
+    sqlx::query(
+        r#"UPDATE "Runner" SET "lastAlive" = $2, "connectionStatus" = 'connected' WHERE _id = $1"#,
+    )
+    .bind(edge)
+    .bind(back_at)
+    .execute(&pool)
+    .await?;
     let run = update_runner_live_status_at(
         &deps,
         &JobDeadline::none(),
@@ -180,7 +198,13 @@ async fn project_owners_stand_in_global_runners_tell_nobody_and_runner_work_off_
     .execute(&pool)
     .await?;
     let now = Utc::now();
-    let unowned = runner(&pool, Some(project), "Unowned runner", now - ChronoDuration::minutes(9)).await?;
+    let unowned = runner(
+        &pool,
+        Some(project),
+        "Unowned runner",
+        now - ChronoDuration::minutes(9),
+    )
+    .await?;
     let global = runner(&pool, None, "Global runner", now - ChronoDuration::days(3)).await?;
 
     let run = update_runner_live_status_at(&deps, &JobDeadline::none(), now).await?;
@@ -199,13 +223,26 @@ async fn project_owners_stand_in_global_runners_tell_nobody_and_runner_work_off_
     )
     .execute(&pool)
     .await?;
-    let quiet = runner(&pool, Some(project), "Quiet runner", now - ChronoDuration::minutes(8)).await?;
+    let quiet = runner(
+        &pool,
+        Some(project),
+        "Quiet runner",
+        now - ChronoDuration::minutes(8),
+    )
+    .await?;
     let run = update_runner_live_status_at(&deps, &JobDeadline::none(), now).await?;
     assert!(run.is_runner_work_off, "{run:?}");
-    assert_eq!((run.marked_disconnected, run.went_offline), (1, 0), "{run:?}");
+    assert_eq!(
+        (run.marked_disconnected, run.went_offline),
+        (1, 0),
+        "{run:?}"
+    );
     let (status, marked) = standing(&pool, quiet).await?;
     assert_eq!((status.as_deref(), marked), (Some("disconnected"), None));
-    assert_eq!(emails_to(&pool, "project-owner@example.com").await?.len(), 1);
+    assert_eq!(
+        emails_to(&pool, "project-owner@example.com").await?.len(),
+        1
+    );
     Ok(())
 }
 

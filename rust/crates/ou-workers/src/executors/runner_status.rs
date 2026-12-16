@@ -142,7 +142,8 @@ pub fn decide(runner: &RunnerRead, look: &RunnerLook) -> Option<RunnerOfflineEpi
         > look.now - ChronoDuration::minutes(RUNNER_BACK_ONLINE_HEARTBEAT_WITHIN_IN_MINUTES);
     let was_marked_long_enough_ago = marked_offline_at
         <= look.now - ChronoDuration::minutes(RUNNER_BACK_ONLINE_AFTER_IN_MINUTES);
-    (is_heartbeating && was_marked_long_enough_ago).then_some(RunnerOfflineEpisodeAction::BackOnline)
+    (is_heartbeating && was_marked_long_enough_ago)
+        .then_some(RunnerOfflineEpisodeAction::BackOnline)
 }
 
 /// What one run did.
@@ -605,21 +606,49 @@ pub async fn update_runner_live_status_at(
     let mut reads = RunReads::default();
 
     if can_mark_offline {
-        walk_pass(deps, deadline, Pass::StillConnectedButSilent, &look, &mut reads, &mut run)
-            .await?;
+        walk_pass(
+            deps,
+            deadline,
+            Pass::StillConnectedButSilent,
+            &look,
+            &mut reads,
+            &mut run,
+        )
+        .await?;
     }
     if is_runner_work_off(deps).await {
         run.is_runner_work_off = true;
         return Ok(run);
     }
     if can_mark_offline {
-        walk_pass(deps, deadline, Pass::GlobalSilentNotMarked, &look, &mut reads, &mut run)
-            .await?;
-        walk_pass(deps, deadline, Pass::ProjectSilentNotMarked, &look, &mut reads, &mut run)
-            .await?;
-    }
-    walk_pass(deps, deadline, Pass::MarkedAndHeartbeatedSince, &look, &mut reads, &mut run)
+        walk_pass(
+            deps,
+            deadline,
+            Pass::GlobalSilentNotMarked,
+            &look,
+            &mut reads,
+            &mut run,
+        )
         .await?;
+        walk_pass(
+            deps,
+            deadline,
+            Pass::ProjectSilentNotMarked,
+            &look,
+            &mut reads,
+            &mut run,
+        )
+        .await?;
+    }
+    walk_pass(
+        deps,
+        deadline,
+        Pass::MarkedAndHeartbeatedSince,
+        &look,
+        &mut reads,
+        &mut run,
+    )
+    .await?;
     Ok(run)
 }
 
