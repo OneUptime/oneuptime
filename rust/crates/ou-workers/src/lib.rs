@@ -5,6 +5,7 @@
 //! Built natively on PostgreSQL (`ou-jobs`) and `ou-cache` with zero BullMQ or
 //! Redis queue code and zero `unsafe` blocks.
 
+pub mod affected_resources;
 pub mod backlog;
 pub mod bullmq_cutover;
 pub mod catalog;
@@ -14,6 +15,7 @@ pub mod driver;
 pub mod execution;
 pub mod not_ported;
 pub mod owner_dispatch;
+pub mod owner_words;
 mod pg_queue;
 pub mod process_registry;
 pub mod queue_inspector;
@@ -41,6 +43,7 @@ pub mod executors {
     pub mod on_call;
     pub mod owner_notifications;
     pub mod platform_jobs;
+    pub mod retention;
     pub mod scheduled_maintenance;
     pub mod server_alert_destinations;
     pub mod server_alert_subjects;

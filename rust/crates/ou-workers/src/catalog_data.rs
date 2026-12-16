@@ -1324,7 +1324,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Node's `PURGE_TIME_BUDGET_MS + 10 * 60 * 1000`: the run's 20 minutes of draining,
+        // then one batch of each table left and the one in flight.
+        timeout_ms: 1800000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -1337,7 +1339,9 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Node's `PURGE_TIME_BUDGET_MS + 10 * 60 * 1000`: the run's 20 minutes of draining,
+        // then one batch of each table left and the one in flight.
+        timeout_ms: 1800000,
         allow_overlap: false,
         is_enterprise: false,
     },
