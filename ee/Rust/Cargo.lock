@@ -2487,6 +2487,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "yaml-rust2",

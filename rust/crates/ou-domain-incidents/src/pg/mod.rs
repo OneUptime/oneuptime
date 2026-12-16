@@ -169,19 +169,34 @@ mod tests {
     fn an_encrypted_column_is_read_with_the_secret_and_a_plain_one_as_it_is(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let secret = "first-secret";
-        let stored = ou_crypto::encrypt("https://calendar.example/feed.ics", secret);
+        let feed = "https://calendar.example/feed.ics";
+        let stored = ou_crypto::encrypt(feed, secret);
         assert_eq!(
             decrypted(Some(stored.clone()), secret, None).as_deref(),
-            Some("https://calendar.example/feed.ics")
+            Some(feed)
         );
         assert_eq!(
-            decrypted(Some(stored.clone()), "new-secret", Some(secret)).as_deref(),
-            Some("https://calendar.example/feed.ics")
+            decrypted(Some(stored), "new-secret", Some(secret)).as_deref(),
+            Some(feed)
         );
+        // Under a wrong secret, about one salt in 256 leaves a last block whose padding
+        // still reads as valid, and the value is then a few bytes of noise rather than
+        // empty, as with Node's `Encryption.decrypt`. This salt is not one of them.
+        let salted = ou_crypto::encrypt_with_salt(feed, secret, b"saltsalt");
         assert_eq!(
-            decrypted(Some(stored), "other-secret", None).as_deref(),
+            decrypted(Some(salted), "other-secret", None).as_deref(),
             Some("")
         );
+        // Whatever the salt, a wrong secret never reads the value.
+        for first in 0..=u8::MAX {
+            let salt = [first, 1, 2, 3, 4, 5, 6, 7];
+            let stored = ou_crypto::encrypt_with_salt(feed, secret, &salt);
+            assert_ne!(
+                decrypted(Some(stored), "other-secret", None).as_deref(),
+                Some(feed),
+                "salt {salt:?}"
+            );
+        }
         assert_eq!(
             decrypted(Some("plain".to_string()), secret, None).as_deref(),
             Some("plain")
