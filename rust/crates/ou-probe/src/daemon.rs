@@ -9,6 +9,8 @@
 //! - Monitor polling (`/monitor/list`), interactive test polling (`/monitor-test/list`),
 //!   batched result delivery (`ProbeResponseBatcher`), periodic `/alive` heartbeats,
 //!   and optional passive receivers (SNMP Trap, Syslog, NetFlow/IPFIX/sFlow)
+//! - The log level a master admin raised for the global probes, as each `/alive` answer
+//!   says it (#12835)
 //! - Clean graceful drain via `ou_runtime::ShutdownSignal`.
 
 use crate::agentless::AgentlessCoordinator;
@@ -49,6 +51,7 @@ use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
+use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
 use rand::Rng;
 use serde_json::{json, Value};
@@ -136,6 +139,9 @@ pub struct ProbeDaemon {
     started_at: Instant,
     /// How long it waits before trying to register again (`registration::wait`).
     registration_wait: fn(u32, &ProbeClientError, DateTime<Utc>) -> Duration,
+    /// The logs a raise for the global probes reaches: this process's (`None`), or a
+    /// test's.
+    raised_logs: Option<LogLevelSwitch>,
 }
 
 impl ProbeDaemon {
@@ -198,6 +204,7 @@ impl ProbeDaemon {
             instance_id: Uuid::new_v4().to_string(),
             started_at: Instant::now(),
             registration_wait: registration::wait,
+            raised_logs: None,
         })
     }
 
@@ -351,6 +358,23 @@ impl ProbeDaemon {
     ) -> Self {
         self.registration_wait = wait;
         self
+    }
+
+    /// Applies the raises to `switch`'s logs rather than this process's (for tests).
+    #[cfg(test)]
+    fn with_raised_logs(mut self, switch: LogLevelSwitch) -> Self {
+        self.raised_logs = Some(switch);
+        self
+    }
+
+    /// Logs at the level an `/alive` answer says now (Node's `Alive.ts`, #12835): one a
+    /// master admin raised for the global probes, until it ends, or `LOG_LEVEL`.
+    fn follow_raised_log_level(&self, answer: &Value) -> RaiseApplied {
+        let raise = RaisedLogLevel::from_answer(answer);
+        match &self.raised_logs {
+            Some(switch) => switch.apply(raise.as_ref()),
+            None => apply_raised_log_level(raise.as_ref()),
+        }
     }
 
     /// Registers the probe, or checks its ID in, until OneUptime answers, as the Node probe's
@@ -1297,6 +1321,7 @@ impl ProbeDaemon {
                                             .pending_work
                                             .update_from_alive_response(&resp.json, now_epoch_ms());
                                         wakeups.notify_features(&woken);
+                                        daemon.follow_raised_log_level(&resp.json);
                                     }
                                     Err(err) => {
                                         let reason = alive_failure_reason(&err);
@@ -1735,6 +1760,7 @@ mod tests {
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tracing::level_filters::LevelFilter;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2012,6 +2038,60 @@ mod tests {
         let words = "ICMP ping binary (/bin/ping) was not found. Install iputils-ping or use the official OneUptime probe image.";
         let degraded = said(daemon.diagnostics(Utc::now()));
         assert_eq!(degraded, (json!(false), json!(words), json!(true)));
+        Ok(())
+    }
+
+    /// A heartbeat answered with a raise for the global probes logs at it, and one answered
+    /// without logs at `LOG_LEVEL` again, as Node's `Alive.ts` (#12835).
+    #[tokio::test]
+    async fn a_heartbeat_answered_with_a_raise_logs_at_it() -> TestResult {
+        let now = Utc::now();
+        let raise = RaisedLogLevel::new("probe", "DEBUG", now, 30, None);
+        let raised = Arc::new(AtomicBool::new(true));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/probe-ingest/alive",
+            post({
+                let raised = Arc::clone(&raised);
+                let answered = Arc::clone(&answered);
+                let answer = raise.answer();
+                move || async move {
+                    answered.fetch_add(1, Ordering::SeqCst);
+                    if raised.load(Ordering::SeqCst) {
+                        Json(json!({ "status": "ok", "raisedLogLevel": answer }))
+                    } else {
+                        Json(json!({ "status": "ok" }))
+                    }
+                }
+            }),
+        );
+        let base = format!("http://{}", serve(app).await?);
+        let cfg = daemon_config(&base, &[])?;
+        let exec = executor_asking(&cfg, Vec::new());
+        let (logs, _filter) = LogLevelSwitch::new("info");
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
+            .with_intervals(Duration::from_secs(60), Duration::from_millis(30))
+            .with_passive_receivers(false)
+            .with_raised_logs(logs.clone());
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+
+        wait_until(&|| logs.current_level() == LevelFilter::DEBUG).await?;
+        assert_eq!(
+            logs.applied().map(|held| held.service),
+            Some("probe".to_string())
+        );
+        raised.store(false, Ordering::SeqCst);
+        let seen = answered.load(Ordering::SeqCst);
+        wait_until(&|| answered.load(Ordering::SeqCst) > seen + 1).await?;
+        assert_eq!(logs.current_level(), LevelFilter::INFO);
+        assert_eq!(logs.applied(), None);
+
+        shutdown.trigger(&gate);
+        let stopped = joined(run).await??;
+        assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
         Ok(())
     }
 

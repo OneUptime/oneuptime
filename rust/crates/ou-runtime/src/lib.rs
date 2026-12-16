@@ -3,6 +3,9 @@
 //! - `/status`, `/status/live`, `/status/ready`, `/health`, `/ready`, `/app-name`, `/version`
 //! - Prometheus `/metrics` exposition
 //! - Tracing initialization and graceful shutdown drain coordination
+//! - A log level raised for a while from the Admin Dashboard ([`log_level`])
+
+pub mod log_level;
 
 use axum::{
     extract::{Request, State},
@@ -20,6 +23,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::Registry;
 
 /// Current lifecycle phase of a service's `StartupGate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,21 +565,34 @@ pub fn init_tracing(json_logs: bool) {
 pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
     let rust_log = std::env::var("RUST_LOG").ok();
     let log_level = std::env::var("LOG_LEVEL").ok();
-    let (filter, warning) = log_filter(rust_log.as_deref(), log_level.as_deref());
+    let (directives, warning) = log_filter_directives(rust_log.as_deref(), log_level.as_deref());
+    init_tracing_with(json_logs, stream, &directives);
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
+}
+
+/// Sets up this process's logs once, as text or JSON lines on `stream`, letting through
+/// what the `EnvFilter` `directives` do - and, while a raise holds, more
+/// ([`log_level::apply_raised_log_level`]): they are filtered through the process's
+/// [`log_level::LogLevelSwitch`]. A later call changes nothing.
+pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
     let writer = match stream {
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
         LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
     };
-    let logs = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(writer);
-    let _ = if json_logs {
-        logs.json().try_init()
+    let (switch, filter) = log_level::LogLevelSwitch::new(directives);
+    let logs = tracing_subscriber::fmt::layer().with_writer(writer);
+    let installed = if json_logs {
+        Registry::default()
+            .with(filter)
+            .with(logs.json())
+            .try_init()
     } else {
-        logs.try_init()
+        Registry::default().with(filter).with(logs).try_init()
     };
-    if let Some(warning) = warning {
-        tracing::warn!("{warning}");
+    if installed.is_ok() {
+        log_level::install_log_level_switch(switch);
     }
 }
 
@@ -590,14 +609,25 @@ pub fn log_filter(
     rust_log: Option<&str>,
     log_level: Option<&str>,
 ) -> (tracing_subscriber::EnvFilter, Option<String>) {
-    if let Some(filter) = rust_log
+    let (directives, warning) = log_filter_directives(rust_log, log_level);
+    let filter = tracing_subscriber::EnvFilter::try_new(&directives)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    (filter, warning)
+}
+
+/// [`log_filter`]'s filter as `EnvFilter` directives, with its warning.
+pub fn log_filter_directives(
+    rust_log: Option<&str>,
+    log_level: Option<&str>,
+) -> (String, Option<String>) {
+    if let Some(directives) = rust_log
         .filter(|directives| !directives.trim().is_empty())
-        .and_then(|directives| tracing_subscriber::EnvFilter::try_new(directives).ok())
+        .filter(|directives| tracing_subscriber::EnvFilter::try_new(directives).is_ok())
     {
-        return (filter, None);
+        return (directives.to_string(), None);
     }
     let Some(raw) = log_level.filter(|raw| !raw.trim().is_empty()) else {
-        return (tracing_subscriber::EnvFilter::new("info"), None);
+        return ("info".to_string(), None);
     };
     let directive = match raw.trim().to_uppercase().as_str() {
         "DEBUG" => "debug",
@@ -607,14 +637,14 @@ pub fn log_filter(
         "OFF" => "off",
         _ => {
             return (
-                tracing_subscriber::EnvFilter::new("info"),
+                "info".to_string(),
                 Some(format!(
                     "Invalid environment variable LOG_LEVEL=\"{raw}\" (expected one of {LOG_LEVELS}, in any case). Logging at INFO instead."
                 )),
             );
         }
     };
-    (tracing_subscriber::EnvFilter::new(directive), None)
+    (directive.to_string(), None)
 }
 
 #[cfg(test)]

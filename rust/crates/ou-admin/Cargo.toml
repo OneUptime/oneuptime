@@ -22,6 +22,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-jobs.workspace = true
+ou-runtime.workspace = true
 ou-security.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true

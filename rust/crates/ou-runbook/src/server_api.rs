@@ -34,8 +34,10 @@ use axum::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flate2::read::MultiGzDecoder;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
+use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{InteractionProps, UserType};
+use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
     seconds_until_window_end, window_index_for, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
@@ -468,8 +470,10 @@ pub struct RunbookServerState {
     telemetry_ingest_keys: RwLock<Vec<TelemetryIngestKeyRecord>>,
     /// In-memory Cloud AI Agent (`ouca_`) keys for unit tests without PostgreSQL.
     cloud_ai_agent_keys: RwLock<Vec<(String, CloudAiAgentAuthResult)>>,
-    /// Raised diagnostic log level for Global Runners.
-    raised_log_level: RwLock<Option<String>>,
+    /// Where the log level a master admin raised for the global Runner is
+    /// kept (`log-level-runner`, Node's `RaisedLogLevelStore`): the cache
+    /// every replica shares. `None` answers no raise.
+    raised_log_levels: Option<Arc<dyn CacheBackend>>,
     /// Pending DB-agent data-observability work items per agent ID.
     db_agent_work: RwLock<HashMap<Uuid, Vec<DatabaseAgentWorkItem>>>,
     /// Collected DB-agent data-observability results.
@@ -498,6 +502,7 @@ impl std::fmt::Debug for RunbookServerState {
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_rate_limit_store", &self.rate_limit_store.is_some())
             .field("rate_limit_prefix", &self.rate_limit_prefix)
+            .field("has_raised_log_levels", &self.raised_log_levels.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -522,7 +527,7 @@ impl RunbookServerState {
             external_mcp_servers: RwLock::new(HashMap::new()),
             telemetry_ingest_keys: RwLock::new(Vec::new()),
             cloud_ai_agent_keys: RwLock::new(Vec::new()),
-            raised_log_level: RwLock::new(None),
+            raised_log_levels: None,
             db_agent_work: RwLock::new(HashMap::new()),
             db_agent_results: RwLock::new(Vec::new()),
             legacy_agents_seen: RwLock::new(HashSet::new()),
@@ -635,9 +640,32 @@ impl RunbookServerState {
         ));
     }
 
-    /// Sets the raised diagnostic log level returned to Global Runners.
-    pub fn set_raised_log_level(&self, level: Option<String>) {
-        *self.raised_log_level.write() = level;
+    /// Answers global Runners' heartbeats with the log level a master admin
+    /// raised for them, kept in `cache` (`log-level-runner`) while it holds.
+    pub fn with_raised_log_levels(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.raised_log_levels = Some(cache);
+        self
+    }
+
+    /// Whether global Runners' heartbeats are answered with the raised log level.
+    pub fn has_raised_log_levels(&self) -> bool {
+        self.raised_log_levels.is_some()
+    }
+
+    /// The log level a master admin raised for the global Runner, while it
+    /// holds (Node's `RaisedLogLevelStore.answerFor(Runner)`): none when the
+    /// cache does not answer within a quarter of a second, so a heartbeat is
+    /// never held up by it.
+    async fn raised_log_level_for_runners(&self, now: DateTime<Utc>) -> Option<RaisedLogLevel> {
+        let cache = self.raised_log_levels.as_ref()?;
+        let key = format!("{RAISED_LOG_LEVEL_KEY_PREFIX}runner");
+        let stored = tokio::time::timeout(Duration::from_millis(250), cache.get(&key))
+            .await
+            .ok()?
+            .ok()??;
+        let value = serde_json::from_str::<Value>(&stored).ok()?;
+        RaisedLogLevel::parse(&value)
+            .filter(|raise| raise.service == "runner" && raise.is_active(now))
     }
 
     /// Sets pending DB-agent work items for a Resource AI agent.
@@ -2530,8 +2558,8 @@ async fn handle_runner_heartbeat(
                 ..caps
             },
         });
-        if let Some(level) = state.raised_log_level.read().clone() {
-            answer["raisedLogLevel"] = json!(level);
+        if let Some(raise) = state.raised_log_level_for_runners(now).await {
+            answer["raisedLogLevel"] = raise.answer();
         }
         answer
     } else {

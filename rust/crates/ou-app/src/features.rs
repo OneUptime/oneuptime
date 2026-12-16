@@ -29,7 +29,7 @@ use axum::response::Response;
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
 use ou_admin::admin_configuration::AdminConfigSnapshot;
-use ou_admin::admin_log_level::DynamicLogLevelController;
+use ou_admin::admin_log_level::{DynamicLogLevelController, RaisedLogsOf};
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
@@ -78,6 +78,7 @@ use ou_runbook::{
     PgRunbookServerState, RunbookStep, RunbookStepExecutionState, RunnerJobResult,
     ServerSecurityConfig, WorkerStepExecutor,
 };
+use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
@@ -141,6 +142,9 @@ pub struct Context<'a> {
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
     /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
     pub email_event_secrets: EmailEventSecrets,
+    /// The log levels raised for a while from the Admin Dashboard, read every 10
+    /// seconds and applied to this process's logs (#12835).
+    pub log_levels: &'a Arc<DynamicLogLevelController>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -192,6 +196,9 @@ struct BackgroundHandles {
     worker_driver: Option<JoinHandle<Result<WorkerRunReport, WorkerError>>>,
     otlp_shutdown: Option<watch::Sender<bool>>,
     otlp_tasks: Vec<JoinHandle<()>>,
+    /// The raised log levels' refresh, every 10 seconds: stopped as the server
+    /// stops, since it has nothing to finish.
+    log_level_refresh: Option<JoinHandle<()>>,
 }
 
 impl Drop for BackgroundHandles {
@@ -200,6 +207,9 @@ impl Drop for BackgroundHandles {
         // tests), signal OTLP tasks to flush and exit rather than leaking.
         if let Some(tx) = self.otlp_shutdown.take() {
             let _ = tx.send(true);
+        }
+        if let Some(refresh) = self.log_level_refresh.take() {
+            refresh.abort();
         }
     }
 }
@@ -231,6 +241,9 @@ pub struct Started {
     background: Arc<Mutex<BackgroundHandles>>,
     /// One-time boot synchronization of custom role permission copies (`#14487`).
     custom_roles_synced: OnceCell<()>,
+    /// The log levels raised from the Admin Dashboard, read now and every 10
+    /// seconds from then on (Node's `RaisedLogLevelStore.start`).
+    log_levels: OnceCell<Arc<DynamicLogLevelController>>,
 }
 
 impl Composition {
@@ -297,6 +310,21 @@ impl Composition {
                 Ok::<_, String>(resolver)
             })
             .await?;
+        // The log level a master admin raised for a while for this kind of
+        // service (#12835): read now and every 10 seconds, so it takes effect
+        // without a restart, and goes back by itself.
+        let log_levels = self
+            .started
+            .log_levels
+            .get_or_init(|| async {
+                let controller = Arc::new(self.log_level_controller());
+                let refresh = tokio::spawn(
+                    Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
+                );
+                self.started.background.lock().await.log_level_refresh = Some(refresh);
+                controller
+            })
+            .await;
         let realtime = self
             .started
             .realtime
@@ -413,6 +441,7 @@ impl Composition {
             otlp: otlp.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
+            log_levels,
         };
         let _mqtt_broker = self
             .started
@@ -430,6 +459,26 @@ impl Composition {
             })
             .await?;
         Ok(mount(&context))
+    }
+
+    /// The raised log levels of this process: it is the kinds of service its role
+    /// is (`raisedLogLevelServicesOf`), applied to its own logs, at `LOG_LEVEL`
+    /// when none holds.
+    fn log_level_controller(&self) -> DynamicLogLevelController {
+        let mut warnings = Vec::new();
+        let runs_queue_workers = self.config.enabled_features.contains(&FeatureSet::Workers)
+            && !self
+                .env
+                .parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+        let base_log_level = self
+            .env
+            .get_non_empty("LOG_LEVEL")
+            .unwrap_or_else(|| "INFO".to_string());
+        DynamicLogLevelController::new(
+            base_log_level,
+            services_of(self.config.role.as_str(), runs_queue_workers),
+            RaisedLogsOf::ThisProcess,
+        )
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -631,6 +680,9 @@ async fn drain_handles(
     let mut report = BackgroundDrainReport::default();
     let (worker_driver, otlp_shutdown, otlp_tasks) = {
         let mut bg = background.lock().await;
+        if let Some(refresh) = bg.log_level_refresh.take() {
+            refresh.abort();
+        }
         (
             bg.worker_driver.take(),
             bg.otlp_shutdown.take(),
@@ -1060,9 +1112,6 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Arc::new(WrongClusterKeyLimit::new(Arc::clone(&limits))),
         client_ip,
     );
-    let base_log_level = env
-        .get_non_empty("LOG_LEVEL")
-        .unwrap_or_else(|| "INFO".to_string());
     let state = AdminState::new(
         context.datastores.postgres.clone(),
         AdminSettings {
@@ -1084,11 +1133,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
-    .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
+    .with_log_level_controller(Arc::clone(context.log_levels))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
     .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
+    builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
 
 /// The identity router's name in the report.
@@ -2408,8 +2458,14 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         Some(context.auth.clone()),
         Some(limits),
         "runbook:",
+        context.datastores.cache_backend(),
     );
+    let wiring = vec![(
+        "answers_raised_log_levels",
+        pg_runbook.server_state().has_raised_log_levels(),
+    )];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
+    builder.wired(RUNBOOK_ROUTER, wiring);
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use axum::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::{
     build_router, clamp_claim_timeout_ms, generate_webhook_secret_key, AiCommandQuotaKind,
@@ -20,6 +21,7 @@ use ou_runbook::{
     ServerSecurityConfig, StartRunbookRequest, WorkerStepExecutor as _, DEFAULT_CLAIM_TIMEOUT_MS,
     MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
 };
+use ou_runtime::log_level::RaisedLogLevel;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -822,16 +824,28 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     let project_id = Uuid::new_v4();
     engine.set_project_secret(project_id, "TOP_SECRET", "never-for-ai-or-k8s-secret");
 
-    let state = Arc::new(RunbookServerState::with_security(
-        engine.clone(),
-        ServerSecurityConfig {
-            wrong_key_max_attempts: 2,
-            wrong_key_lockout_secs: 120,
-            ..ServerSecurityConfig::default()
-        },
-    ));
+    // The global Runner's log level, raised by a master admin.
+    let raised_log_levels = Arc::new(LocalCacheBackend::new(64));
+    let raise = RaisedLogLevel::new("runner", "DEBUG", Utc::now(), 30, None);
+    raised_log_levels
+        .set(
+            "log-level-runner",
+            serde_json::to_string(&raise)?,
+            Duration::from_secs(1_800),
+        )
+        .await?;
+    let state = Arc::new(
+        RunbookServerState::with_security(
+            engine.clone(),
+            ServerSecurityConfig {
+                wrong_key_max_attempts: 2,
+                wrong_key_lockout_secs: 120,
+                ..ServerSecurityConfig::default()
+            },
+        )
+        .with_raised_log_levels(raised_log_levels),
+    );
     state.add_telemetry_ingest_key("ingest-key-valid-123", project_id);
-    state.set_raised_log_level(Some("debug".to_string()));
 
     // Global Runner (only JS, never AI commands, uploads bounded logs)
     let global_id = Uuid::new_v4();
@@ -931,7 +945,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(st_hb, StatusCode::OK);
     assert_eq!(hb_body["isGlobalRunner"], true);
     assert_eq!(hb_body["capabilities"]["canRunAiCommands"], false);
-    assert_eq!(hb_body["raisedLogLevel"], "debug");
+    assert_eq!(hb_body["raisedLogLevel"], raise.answer());
     assert_eq!(
         state
             .get_runner(global_id)

@@ -11,7 +11,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
@@ -188,6 +188,7 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
         Some(Arc::clone(&auth) as Arc<dyn AuthResolver>),
         Some(Arc::clone(&rate_limit_store)),
         rl_prefix,
+        Arc::new(LocalCacheBackend::new(64)),
     );
     let store = pg_server.store();
     let router = pg_server.router();
@@ -891,6 +892,23 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
     .execute(&pool)
     .await?;
 
+    // A master admin raised the global Runner's log level, as Node keeps it.
+    let raised_log_levels = Arc::new(LocalCacheBackend::new(64));
+    let now = Utc::now();
+    let raise = ou_runtime::log_level::RaisedLogLevel::new(
+        "runner",
+        "DEBUG",
+        now,
+        30,
+        Some(Uuid::new_v4().to_string()),
+    );
+    raised_log_levels
+        .set(
+            "log-level-runner",
+            serde_json::to_string(&raise)?,
+            Duration::from_secs(30 * 60),
+        )
+        .await?;
     let store =
         Arc::new(PgRunbookStore::new(pool).with_encryption_secrets(encryption_secret, None));
     let state = PgRunbookServerState::with_store(
@@ -900,6 +918,7 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
         None,
         None,
         "runbook:",
+        raised_log_levels,
     );
     let router = state.router();
 
@@ -918,6 +937,9 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
     .await?;
     assert_eq!(status, StatusCode::OK, "heartbeat body: {body}");
     assert_eq!(body["isGlobalRunner"], json!(true));
+    // The answer carries the raise as Node's `answerFor` does: who raised it stays here.
+    assert_eq!(body["raisedLogLevel"], raise.answer());
+    assert_eq!(body["raisedLogLevel"]["raisedByUserId"], Value::Null);
     Ok(())
 }
 
@@ -1126,6 +1148,7 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
         None,
         None,
         "runbook-w3:",
+        Arc::new(LocalCacheBackend::new(64)),
     );
     let router = server.router();
 

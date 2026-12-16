@@ -19,6 +19,7 @@ use crate::server_api::{
 use crate::variables::{RunbookVariableRecord, RunbookVariableReference, RunbookVariableScope};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
@@ -3117,8 +3118,9 @@ impl PgRunbookStore {
 
 /// Complete PostgreSQL + Valkey + `AuthResolver`-backed Runbook server state assembly.
 ///
-/// Wires [`PgRunbookStore`], [`PgRunbookQueueDispatcher`], `AuthResolver`, and `RateLimitStore`
-/// cleanly into [`RunbookServerState`] and [`crate::server_api::build_router`].
+/// Wires [`PgRunbookStore`], [`PgRunbookQueueDispatcher`], `AuthResolver`, `RateLimitStore`
+/// and the cache the raised log levels are kept in cleanly into [`RunbookServerState`] and
+/// [`crate::server_api::build_router`].
 #[derive(Debug, Clone)]
 pub struct PgRunbookServerState {
     store: Arc<PgRunbookStore>,
@@ -3133,6 +3135,7 @@ impl PgRunbookServerState {
         pool: PgPool,
         auth_resolver: Option<Arc<dyn AuthResolver>>,
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
+        raised_log_levels: Arc<dyn CacheBackend>,
     ) -> Self {
         Self::with_options(
             pool,
@@ -3141,6 +3144,7 @@ impl PgRunbookServerState {
             auth_resolver,
             rate_limit_store,
             "runbook:",
+            raised_log_levels,
         )
     }
 
@@ -3153,6 +3157,7 @@ impl PgRunbookServerState {
         auth_resolver: Option<Arc<dyn AuthResolver>>,
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
         rate_limit_prefix: impl Into<String>,
+        raised_log_levels: Arc<dyn CacheBackend>,
     ) -> Self {
         Self::with_store(
             Arc::new(PgRunbookStore::new(pool)),
@@ -3161,11 +3166,14 @@ impl PgRunbookServerState {
             auth_resolver,
             rate_limit_store,
             rate_limit_prefix,
+            raised_log_levels,
         )
     }
 
     /// Constructs a [`PgRunbookServerState`] around a caller-configured [`PgRunbookStore`]
-    /// (for example with explicit encryption secrets).
+    /// (for example with explicit encryption secrets). Global Runners' heartbeats are
+    /// answered with the log level a master admin raised for them, kept in
+    /// `raised_log_levels` (the cache every replica shares).
     pub fn with_store(
         store: Arc<PgRunbookStore>,
         worker_executor: Arc<dyn WorkerStepExecutor>,
@@ -3173,6 +3181,7 @@ impl PgRunbookServerState {
         auth_resolver: Option<Arc<dyn AuthResolver>>,
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
         rate_limit_prefix: impl Into<String>,
+        raised_log_levels: Arc<dyn CacheBackend>,
     ) -> Self {
         let queue = Arc::new(PgRunbookQueueDispatcher::new(PgJobQueue::new(
             store.pool().clone(),
@@ -3182,7 +3191,8 @@ impl PgRunbookServerState {
         );
 
         let mut state = RunbookServerState::with_security(engine.clone(), security)
-            .with_pg_store(store.clone());
+            .with_pg_store(store.clone())
+            .with_raised_log_levels(raised_log_levels);
         if let Some(resolver) = auth_resolver {
             state = state.with_auth_resolver(resolver);
         }
