@@ -310,17 +310,12 @@ impl PgRunbookStore {
     /// `ENCRYPTION_SECRET_PREVIOUS` via `ou_config::EnvSource` when set.
     pub fn new(pool: PgPool) -> Self {
         let env = EnvSource::from_process_env().unwrap_or_default();
-        let encryption_secret = env
-            .get("ENCRYPTION_SECRET")
-            .or_else(|| env.get("ONEUPTIME_SECRET"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let previous_encryption_secret = env
-            .get("ENCRYPTION_SECRET_PREVIOUS")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+        let encryption_secret = env.encryption_secret().or_else(|| {
+            env.get("ONEUPTIME_SECRET")
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
+        let previous_encryption_secret = env.previous_encryption_secret();
         Self {
             pool,
             encryption_secret,

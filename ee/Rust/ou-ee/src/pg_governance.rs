@@ -1561,9 +1561,9 @@ impl PgGovernanceStore {
     fn encryption_secrets(&self) -> (String, Option<String>) {
         let env = self.backup_env.read();
         let current = env
-            .get_non_empty("ENCRYPTION_SECRET")
+            .encryption_secret()
             .unwrap_or_else(|| "secret".to_string());
-        let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let previous = env.previous_encryption_secret();
         (current, previous)
     }
 

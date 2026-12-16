@@ -504,10 +504,10 @@ impl OneUptimeEnterprise {
 
     fn update_scim_encryption_secret(&self, env: &EnvSource) -> (String, Option<String>) {
         let current = env
-            .get_non_empty("ENCRYPTION_SECRET")
+            .encryption_secret()
             .unwrap_or_else(|| "secret".to_string());
         *self.scim_encryption_secret.write() = current.clone();
-        let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let previous = env.previous_encryption_secret();
         (current, previous)
     }
 
