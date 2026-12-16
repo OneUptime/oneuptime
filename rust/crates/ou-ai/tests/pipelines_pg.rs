@@ -2284,7 +2284,19 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["pullRequestId"], first["pullRequestId"]);
-    let row: (String, Option<i32>, Option<i64>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String) = sqlx::query_as(
+    let row: (
+        String,
+        Option<i32>,
+        Option<i64>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    ) = sqlx::query_as(
         r#"SELECT "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState",
                   "repoOrganizationName", "repoName", "headRefName", "baseRefName",
                   "runnerVerificationStatus", "runnerVerificationSummary", "title"
@@ -2341,12 +2353,10 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     // One the worker could not record goes with its Completed status, and is recorded then;
     // one without its number, which cannot be told from one recorded already, is not.
     let mut unrecorded = record.clone();
-    unrecorded["pullRequestUrl"] =
-        json!("https://gitlab.example.com/acme/web/-/merge_requests/12");
+    unrecorded["pullRequestUrl"] = json!("https://gitlab.example.com/acme/web/-/merge_requests/12");
     unrecorded["pullRequestNumber"] = json!(12);
     let mut numberless = record.clone();
-    numberless["pullRequestUrl"] =
-        json!("https://gitlab.example.com/acme/web/-/merge_requests/13");
+    numberless["pullRequestUrl"] = json!("https://gitlab.example.com/acme/web/-/merge_requests/13");
     numberless
         .as_object_mut()
         .ok_or("record is an object")?

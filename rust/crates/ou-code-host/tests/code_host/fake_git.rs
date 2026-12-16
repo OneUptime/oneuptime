@@ -240,10 +240,7 @@ async fn answer(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                 {
-                    return json_answer(
-                        StatusCode::FORBIDDEN,
-                        json!({"message": "403 Forbidden"}),
-                    );
+                    return json_answer(StatusCode::FORBIDDEN, json!({"message": "403 Forbidden"}));
                 }
                 if token.ends_with("/404") {
                     return json_answer(StatusCode::NOT_FOUND, json!({"message": "404 Not Found"}));

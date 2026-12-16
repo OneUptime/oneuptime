@@ -23,16 +23,16 @@ use crate::code_fix::github_review::{
     NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
     REVIEW_COMMAND,
 };
-use crate::code_fix::pull_request_record::{self, ReportedPullRequest};
-use crate::code_fix::runner_token::{
-    github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
-    RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
-};
 use crate::code_fix::pull_request_opener::{
     self, is_branch_of_run, FixPullRequestRequest, ASKED_IN_ANOTHER_REPOSITORY_MESSAGE,
     GITHUB_APP_NOT_CONFIGURED_MESSAGE, GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE,
     NOT_THE_RUNS_BRANCH_MESSAGE, NO_TASK_MESSAGE, OPENS_NO_PULL_REQUEST_MESSAGE,
     REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
+};
+use crate::code_fix::pull_request_record::{self, ReportedPullRequest};
+use crate::code_fix::runner_token::{
+    github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
+    RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
 };
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService, AIRunLane,
@@ -70,14 +70,13 @@ use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
-    is_unowned_global_provider, AiAgentRecord, AiInsightAction, AiLogStore,
-    AiPipelineStore, AiRunRecord, AppendRunEventInput, ApprovalDecisionInput,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
-    CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
-    CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
-    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
-    RunCompletionUsage, UpsertConversationInput, UpsertExternalMcpServerInput,
-    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    is_unowned_global_provider, AiAgentRecord, AiInsightAction, AiLogStore, AiPipelineStore,
+    AiRunRecord, AppendRunEventInput, ApprovalDecisionInput, AutoRemediationSuggestionUpdate,
+    BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord,
+    CodeWorkerKind, CompleteInvestigationInput, CreateConversationMessageInput,
+    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
+    ProjectAiStore, PullRequestRecord, RunCompletionUsage, UpsertConversationInput,
+    UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -5928,7 +5927,9 @@ async fn is_cap_exempt(
     .bind(run_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| AiError::Internal(format!("Reading the task's pull requests failed: {error}")))?;
+    .map_err(|error| {
+        AiError::Internal(format!("Reading the task's pull requests failed: {error}"))
+    })?;
     Ok(working.is_some())
 }
 

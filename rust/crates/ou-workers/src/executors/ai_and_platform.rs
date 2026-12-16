@@ -5029,7 +5029,10 @@ mod tests {
         .bind(active_tok)
         .fetch_one(&pool)
         .await?;
-        assert!(!expired_revoked, "no token is marked revoked without GitLab");
+        assert!(
+            !expired_revoked,
+            "no token is marked revoked without GitLab"
+        );
         assert!(!active_revoked);
 
         // 2. SweepStaleToolImports clears apiKey on Failed and expires old ReadyToReview.

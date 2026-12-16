@@ -997,10 +997,7 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
             })?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
-            summary: format!(
-                "{}: {revoked} token(s) revoked or found ended",
-                spec.name
-            ),
+            summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
         })
     }
 }

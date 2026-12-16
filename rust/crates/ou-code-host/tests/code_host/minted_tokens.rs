@@ -62,16 +62,12 @@ async fn run(db: &Db, status: &str) -> Result<(Uuid, Uuid), Box<dyn std::error::
 }
 
 /// The repository `id` as the mint reads it.
-async fn mint_repository(
-    db: &Db,
-    id: Uuid,
-) -> Result<MintRepository, Box<dyn std::error::Error>> {
-    let (refused_at,): (Option<DateTime<Utc>>,) = sqlx::query_as(
-        r#"SELECT "mintedTokenRefusedAt" FROM "CodeRepository" WHERE "_id" = $1"#,
-    )
-    .bind(id)
-    .fetch_one(&db.pool)
-    .await?;
+async fn mint_repository(db: &Db, id: Uuid) -> Result<MintRepository, Box<dyn std::error::Error>> {
+    let (refused_at,): (Option<DateTime<Utc>>,) =
+        sqlx::query_as(r#"SELECT "mintedTokenRefusedAt" FROM "CodeRepository" WHERE "_id" = $1"#)
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await?;
     Ok(MintRepository {
         id,
         project_id: PROJECT,
@@ -181,7 +177,10 @@ async fn a_run_is_handed_a_token_gitlab_made_for_its_project_and_it_is_revoked_o
         .ok_or("GitLab was asked for a token")?;
     assert_eq!(made.path_and_query, "/api/v4/projects/101/access_tokens");
     let run_text = run_id.to_string();
-    assert_eq!(made.body["name"], format!("OneUptime AI fix {}", &run_text[..8]));
+    assert_eq!(
+        made.body["name"],
+        format!("OneUptime AI fix {}", &run_text[..8])
+    );
     assert_eq!(made.body["scopes"], json!(["write_repository"]));
     assert_eq!(made.body["access_level"], 30);
     assert_eq!(made.body["expires_at"], expires_on);
@@ -305,8 +304,7 @@ async fn a_refusal_is_kept_on_the_repository_and_cleared_once_gitlab_makes_one()
     *fake
         .gitlab_access_token_refusal
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) =
-        Some((403, json!({"message": "403 Forbidden"})));
+        .unwrap_or_else(PoisonError::into_inner) = Some((403, json!({"message": "403 Forbidden"})));
     let outcome = tokens
         .mint_for_run(
             &mint_repository(&db, repository_id).await?,
@@ -364,8 +362,8 @@ async fn a_refusal_is_kept_on_the_repository_and_cleared_once_gitlab_makes_one()
 }
 
 #[tokio::test]
-async fn a_token_that_could_not_be_recorded_is_revoked_at_once_and_never_handed_out(
-) -> TestResult {
+async fn a_token_that_could_not_be_recorded_is_revoked_at_once_and_never_handed_out() -> TestResult
+{
     let mut hooks = PgHookRegistry::new();
     hooks.register(MINTED_TOKEN_TABLE, Arc::new(RefusedCreates))?;
     let Some(db) = Db::fresh(hooks).await? else {

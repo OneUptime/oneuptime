@@ -55,7 +55,10 @@ pub fn truncate_body(body: &str) -> String {
 /// .getTransport` builds it: the egress guard, pinned addresses, no redirects. A global
 /// Runner reaches no private address - and no plain http - unless the server says it may
 /// for the repository; a project's own Runner may.
-pub fn guarded_transport(code_host: &RunnerCodeHost, is_global_runner: bool) -> Arc<dyn CodeHostTransport> {
+pub fn guarded_transport(
+    code_host: &RunnerCodeHost,
+    is_global_runner: bool,
+) -> Arc<dyn CodeHostTransport> {
     let may_reach_private_network = !is_global_runner || code_host.is_private_network_allowed;
     Arc::new(GuardedTransport::new(!may_reach_private_network))
 }
@@ -89,7 +92,10 @@ pub async fn open_on_code_host(
     let term = kind.pull_request_term();
     if !code_host.has_pull_requests
         || code_host.api_url.is_none()
-        || !matches!(kind, CodeRepositoryType::GitLab | CodeRepositoryType::Forgejo)
+        || !matches!(
+            kind,
+            CodeRepositoryType::GitLab | CodeRepositoryType::Forgejo
+        )
     {
         return Err(format!(
             "{} repositories get a pushed branch, not a pull request.",
@@ -230,7 +236,12 @@ pub async fn open_and_record_on_code_host(
         pull_request_url: opened.html_url,
         pull_request_number: Some(opened.number),
         pull_request_id: Some(opened.id),
-        description: Some(ask.body.chars().take(MAX_RECORDED_DESCRIPTION_LENGTH).collect()),
+        description: Some(
+            ask.body
+                .chars()
+                .take(MAX_RECORDED_DESCRIPTION_LENGTH)
+                .collect(),
+        ),
         title: ask.title,
         head_ref_name: head_branch.to_string(),
         base_ref_name: ask.base_branch.to_string(),
@@ -291,7 +302,11 @@ fn encode_component(value: &str) -> String {
 }
 
 /// A branch's page on the host, when its pages are known (`CodeHost.getBranchWebUrl`).
-pub fn branch_web_url(kind: CodeRepositoryType, web_url: Option<&str>, branch: &str) -> Option<String> {
+pub fn branch_web_url(
+    kind: CodeRepositoryType,
+    web_url: Option<&str>,
+    branch: &str,
+) -> Option<String> {
     let web = trim_trailing_slashes(web_url.unwrap_or_default());
     if web.is_empty() || branch.is_empty() {
         return None;
@@ -374,7 +389,11 @@ pub struct PushedBranch {
 impl PushedBranch {
     /// The branch `branch_name` pushed with `token`, from `base_branch_name`
     /// (`PushedBranches.create`).
-    pub fn create(token: &CodeFixRepositoryToken, branch_name: &str, base_branch_name: &str) -> Self {
+    pub fn create(
+        token: &CodeFixRepositoryToken,
+        branch_name: &str,
+        base_branch_name: &str,
+    ) -> Self {
         let kind = token.kind();
         let web_url = token
             .code_host

@@ -145,9 +145,9 @@ pub fn opens_pull_requests_through_server(body: &Map<String, Value>) -> bool {
     body.get(CODE_FIX_CAPABILITIES_FIELD)
         .and_then(Value::as_array)
         .is_some_and(|capabilities| {
-            capabilities
-                .iter()
-                .any(|capability| capability.as_str() == Some(SERVER_OPENS_PULL_REQUESTS_CAPABILITY))
+            capabilities.iter().any(|capability| {
+                capability.as_str() == Some(SERVER_OPENS_PULL_REQUESTS_CAPABILITY)
+            })
         })
 }
 
@@ -305,8 +305,9 @@ fn kept_off_refusal(
 ) -> Option<&'static str> {
     match kind {
         CodeRepositoryType::GitHub => None,
-        CodeRepositoryType::GitLab => minted_token_refused_at
-            .map(|_| GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL),
+        CodeRepositoryType::GitLab => {
+            minted_token_refused_at.map(|_| GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL)
+        }
         CodeRepositoryType::Forgejo | CodeRepositoryType::Git => {
             Some(GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL)
         }
@@ -388,12 +389,9 @@ impl CodeHosts {
             .db()
             .find_by(
                 table("CodeRepository")?,
-                [(
-                    "_id".to_string(),
-                    json!(request.repository_id.to_string()),
-                )]
-                .into_iter()
-                .collect(),
+                [("_id".to_string(), json!(request.repository_id.to_string()))]
+                    .into_iter()
+                    .collect(),
                 Some(
                     &REPOSITORY_COLUMNS
                         .iter()
@@ -447,8 +445,7 @@ impl CodeHosts {
         };
         let connection = read_connection(self.db(), project_id, connection_id).await?;
         let summary = summarize(&repository, project_id, None, connection.as_ref());
-        let (Some(mut connection), ConnectionState::Connected) = (connection, summary.state)
-        else {
+        let (Some(mut connection), ConnectionState::Connected) = (connection, summary.state) else {
             return Ok(RunnerTokenDecision::Refusal(not_reachable_message(Some(
                 &summary,
             ))));
@@ -561,7 +558,13 @@ impl CodeHosts {
                 };
                 let outcome = self
                     .minted_tokens()
-                    .mint_for_run(&mint_repository, &connection, run_id, worker_id, request.now)
+                    .mint_for_run(
+                        &mint_repository,
+                        &connection,
+                        run_id,
+                        worker_id,
+                        request.now,
+                    )
                     .await;
                 match outcome {
                     Err(MintError::CredentialRefused(_)) => {
@@ -655,7 +658,13 @@ mod tests {
             runner_update_target(Some("v18.8.0")),
             "OneUptime 18.8.0, the release this OneUptime runs"
         );
-        for version in [None, Some(""), Some("1.0.0"), Some("18.8.0-beta"), Some("dev")] {
+        for version in [
+            None,
+            Some(""),
+            Some("1.0.0"),
+            Some("18.8.0-beta"),
+            Some("dev"),
+        ] {
             assert_eq!(runner_update_target(version), "the latest release");
         }
         assert_eq!(

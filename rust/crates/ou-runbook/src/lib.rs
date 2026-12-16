@@ -40,12 +40,11 @@ pub use code_agent::{
     CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus, FixVerificationStatus,
     InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
     OpenPullRequestRequest, PullRequestMetadata, RecordPullRequestRequest, ReproductionPhaseState,
-    ReproductionStateMachine,
-    RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
-    SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec, TestWeakeningFinding,
-    TestWeakeningGuard, VerificationFailure, VerificationOutcome, WorkspaceTarget,
-    WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS, MAX_SANDBOX_CPUS,
-    MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB,
+    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
+    SandboxNetworkPolicy, SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec,
+    TestWeakeningFinding, TestWeakeningGuard, VerificationFailure, VerificationOutcome,
+    WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
+    MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB,
     MAX_VERIFICATION_REPAIR_ATTEMPTS, MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB,
     MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB, NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY,
     NO_COMMANDS_VERIFICATION_SUMMARY, RUNNER_CODE_FIX_CAPABILITIES,
@@ -63,8 +62,8 @@ pub use code_fix_git::{
     checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,
     parse_code_repositories, parse_repository_token, resolve_clean_remote_url, ClonedRepository,
     CodeFixRepositorySpec, CodeFixRepositoryToken, GitCredentialHandle, RunnerCodeHost,
-    AI_COMMIT_AUTHOR_EMAIL,
-    AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME, NO_HOOKS_OPTION, SUPPORTED_CODE_HOSTS,
+    AI_COMMIT_AUTHOR_EMAIL, AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME, NO_HOOKS_OPTION,
+    SUPPORTED_CODE_HOSTS,
 };
 pub use code_fix_log::{CodeFixTaskLog, CodeFixTaskLogger, TaskLogLine, TaskLogSeverity};
 pub use code_fix_task::{

@@ -483,7 +483,11 @@ impl Harness {
     }
 
     /// The Runner reports the run's end.
-    async fn report(&self, run_id: &str, status: &str) -> Result<StatusCode, Box<dyn std::error::Error>> {
+    async fn report(
+        &self,
+        run_id: &str,
+        status: &str,
+    ) -> Result<StatusCode, Box<dyn std::error::Error>> {
         let (status, _) = self
             .post(
                 "/api/ai-agent-task/update-task-status",
@@ -645,7 +649,10 @@ async fn a_server_only_a_runner_reaches_gets_its_merge_request_from_the_runner_n
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["serverOpensPullRequest"], json!(false));
     assert_eq!(reply["token"], json!(token()));
-    assert_eq!(reply["repositoryUrl"], json!(format!("{base}/acme/api.git")));
+    assert_eq!(
+        reply["repositoryUrl"],
+        json!(format!("{base}/acme/api.git"))
+    );
     assert_eq!(
         reply["codeHost"],
         json!({

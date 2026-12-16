@@ -168,13 +168,15 @@ pub async fn record(
         .base_ref_name
         .clone()
         .filter(|branch| !branch.is_empty());
-    pull_request.repo_organization_name = Some(repository.organization_name.clone())
-        .filter(|organization| !organization.is_empty());
+    pull_request.repo_organization_name =
+        Some(repository.organization_name.clone()).filter(|organization| !organization.is_empty());
     pull_request.repo_name =
         Some(repository.repository_name.clone()).filter(|name| !name.is_empty());
     pull_request.runner_verification_status = fields.runner_verification_status.clone();
-    pull_request.runner_verification_summary =
-        kept(fields.runner_verification_summary.as_deref(), MAX_TEXT_LENGTH);
+    pull_request.runner_verification_summary = kept(
+        fields.runner_verification_summary.as_deref(),
+        MAX_TEXT_LENGTH,
+    );
     let (recorded, created) = store.record_opened_pull_request(pull_request).await?;
     if created {
         store
@@ -259,7 +261,9 @@ mod tests {
 
     fn fields(value: Value) -> Result<ReportedPullRequest, String> {
         match value {
-            Value::Object(map) => ReportedPullRequest::read(&map).map_err(|error| error.to_string()),
+            Value::Object(map) => {
+                ReportedPullRequest::read(&map).map_err(|error| error.to_string())
+            }
             _ => Err("not an object".to_string()),
         }
     }
@@ -294,9 +298,18 @@ mod tests {
             })
         );
         for (missing, report) in [
-            ("codeRepositoryId", json!({"pullRequestUrl": "u", "title": "t"})),
-            ("pullRequestUrl", json!({"codeRepositoryId": "r", "title": "t"})),
-            ("title", json!({"codeRepositoryId": "r", "pullRequestUrl": "u", "title": ""})),
+            (
+                "codeRepositoryId",
+                json!({"pullRequestUrl": "u", "title": "t"}),
+            ),
+            (
+                "pullRequestUrl",
+                json!({"codeRepositoryId": "r", "title": "t"}),
+            ),
+            (
+                "title",
+                json!({"codeRepositoryId": "r", "pullRequestUrl": "u", "title": ""}),
+            ),
         ] {
             assert_eq!(fields(report), Err(format!("{missing} is required")));
         }

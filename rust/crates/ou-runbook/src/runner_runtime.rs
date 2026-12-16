@@ -4031,15 +4031,9 @@ pub async fn poll_code_fix_work_once(
     logger.finish().await;
 
     let status_message = (!message.is_empty()).then_some(message.as_str());
-    let reported = report_code_fix_final_status(
-        client,
-        &task_id,
-        status,
-        status_message,
-        &urls,
-        &unrecorded,
-    )
-    .await;
+    let reported =
+        report_code_fix_final_status(client, &task_id, status, status_message, &urls, &unrecorded)
+            .await;
     Ok(Some(CodeFixPollOutcome {
         task_id,
         task_type,

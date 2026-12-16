@@ -382,7 +382,10 @@ impl MintedTokens {
             ("aiRunId", json!(run_text)),
             ("workerId", json!(worker_id.to_string())),
             ("codeRepositoryId", json!(repository.id.to_string())),
-            ("codeRepositoryConnectionId", json!(connection_id.to_string())),
+            (
+                "codeRepositoryConnectionId",
+                json!(connection_id.to_string()),
+            ),
             ("provider", json!(CodeRepositoryType::GitLab.as_str())),
             ("hostProjectId", json!(project)),
             ("hostTokenId", json!(made.id)),
@@ -400,9 +403,7 @@ impl MintedTokens {
             tracing::error!(
                 "Could not record the token GitLab made for run {run_text}; revoking it rather than handing it out: {error}"
             );
-            if let Err(revoke_error) = gitlab
-                .revoke_project_access_token(&project, &made.id)
-                .await
+            if let Err(revoke_error) = gitlab.revoke_project_access_token(&project, &made.id).await
             {
                 tracing::error!(
                     "Could not revoke the token GitLab made for run {run_text} either; it ends on its own on {expires_on}: {revoke_error}"

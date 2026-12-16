@@ -75,9 +75,7 @@ async fn record(State(recorder): State<Recorder>, request: Request) -> (StatusCo
 }
 
 async fn serve(recorder: &Recorder) -> Result<String, Box<dyn std::error::Error>> {
-    let app = Router::new()
-        .fallback(record)
-        .with_state(recorder.clone());
+    let app = Router::new().fallback(record).with_state(recorder.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
@@ -213,8 +211,8 @@ async fn a_gitlab_merge_request_is_opened_with_the_token_and_recorded_with_what_
 }
 
 #[tokio::test]
-async fn a_forgejo_pull_request_is_opened_with_the_token_in_an_authorization_header(
-) -> TestResult {
+async fn a_forgejo_pull_request_is_opened_with_the_token_in_an_authorization_header() -> TestResult
+{
     let forgejo = Recorder::answering(
         201,
         json!({ "id": 31, "number": 4, "html_url": "https://forgejo.example.com/team/app/pulls/4" }),
@@ -284,8 +282,9 @@ async fn a_record_oneuptime_did_not_take_is_kept_for_the_completed_report_and_th
         opened.url,
         "https://gitlab.example.com/team/app/-/merge_requests/7"
     );
-    let unrecorded: RecordPullRequestRequest =
-        opened.unrecorded.ok_or("the record that failed was not kept")?;
+    let unrecorded: RecordPullRequestRequest = opened
+        .unrecorded
+        .ok_or("the record that failed was not kept")?;
     assert_eq!(unrecorded.pull_request_number, Some(7));
     assert_eq!(unrecorded.code_repository_id, REPOSITORY_ID);
     assert_eq!(unrecorded.head_ref_name, BRANCH);
@@ -300,8 +299,8 @@ async fn a_record_oneuptime_did_not_take_is_kept_for_the_completed_report_and_th
 }
 
 #[tokio::test]
-async fn a_merge_request_gitlab_refuses_fails_the_run_saying_so_and_records_nothing(
-) -> TestResult {
+async fn a_merge_request_gitlab_refuses_fails_the_run_saying_so_and_records_nothing() -> TestResult
+{
     let gitlab = Recorder::answering(
         409,
         json!({ "message": ["Another open merge request already exists for this source branch"] }),
@@ -324,7 +323,9 @@ async fn a_merge_request_gitlab_refuses_fails_the_run_saying_so_and_records_noth
     )
     .await;
 
-    let message = refused.err().ok_or("a refused merge request was taken as opened")?;
+    let message = refused
+        .err()
+        .ok_or("a refused merge request was taken as opened")?;
     assert!(
         message.contains(&format!(
             "but no merge request was opened: Failed to open the merge request: one is already open for {BRANCH}"

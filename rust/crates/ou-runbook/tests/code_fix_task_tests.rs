@@ -563,7 +563,8 @@ async fn a_git_repository_gets_its_branch_pushed_and_the_task_says_where_to_open
     assert_eq!(status["pullRequestUrls"], Value::Null, "{status}");
     let message = status["statusMessage"].as_str().unwrap_or_default();
     assert!(
-        message.starts_with("Pushed 1 branch(es) for a pull request to be opened on the Git server."),
+        message
+            .starts_with("Pushed 1 branch(es) for a pull request to be opened on the Git server."),
         "{message}"
     );
     assert!(message.contains("Fixed divide-by-zero."), "{message}");
