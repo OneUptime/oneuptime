@@ -6,6 +6,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
@@ -24,12 +25,25 @@ pub struct SecurityDataHookDeps {
     pub postgres: Option<PgPool>,
     /// Valkey.
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Where the dashboard is, for the links a feed item writes.
+    pub dashboard_url: DashboardUrl,
 }
 
 impl SecurityDataHookDeps {
-    /// The hooks' reach: `postgres` and `cache`.
+    /// The hooks' reach: `postgres` and `cache`, with the dashboard where Node's is when nothing
+    /// is set.
     pub fn new(postgres: Option<PgPool>, cache: Option<Arc<dyn CacheBackend>>) -> Self {
-        Self { postgres, cache }
+        Self {
+            postgres,
+            cache,
+            dashboard_url: DashboardUrl::default(),
+        }
+    }
+
+    /// The same, with the dashboard at `dashboard_url`.
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = dashboard_url;
+        self
     }
 }
 
@@ -38,6 +52,7 @@ impl std::fmt::Debug for SecurityDataHookDeps {
         f.debug_struct("SecurityDataHookDeps")
             .field("postgres", &self.postgres.is_some())
             .field("cache", &self.cache.is_some())
+            .field("dashboard_url", &self.dashboard_url.as_str())
             .finish()
     }
 }
@@ -354,7 +369,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\" }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(

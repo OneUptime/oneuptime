@@ -26,7 +26,7 @@
 
 mod access;
 pub(crate) mod brief;
-mod context;
+pub(crate) mod context;
 mod filter;
 mod fix_runs;
 mod gate;
