@@ -614,7 +614,7 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
     let store = &turn.deps.store;
     turn.emit(event("RunStarted")).await;
 
-    // A project that cannot be read runs with no AI context and the default limits.
+    // A project whose AI context cannot be read is answered without it.
     let settings = store
         .project_ai_settings(request.project_id)
         .await
