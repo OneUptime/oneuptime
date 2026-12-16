@@ -15,6 +15,7 @@ mod oncall;
 mod twilio;
 
 pub use incidents::PgIncidentsStore;
+pub(crate) use oncall::mark_schedules_off_on_holiday_calendars;
 pub use oncall::PgOnCallStore;
 pub use twilio::{PgTwilioAccounts, ServerTwilioEnvironment};
 

@@ -464,13 +464,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Receiving gaps are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/receiving-gaps",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",
@@ -518,20 +511,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Sending a status page's report is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/status-page/test-email-report",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
-        answer: "Service dependency charts are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry/service-dependency-timeseries",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
-        answer: "Service operational status is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry/service-operational-status",
         ],
         issue: 14518,
     },

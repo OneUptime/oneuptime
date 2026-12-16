@@ -1837,14 +1837,8 @@ impl ModelHooks for HolidayCalendarHooks {
                         "Failed deleting calendar-link-imported holidays on calendar link change"
                     );
                 }
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicySchedule"
-                       SET "rosterRefreshDueAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "holidayCalendarId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(cal_id)
-                .execute(pool)
-                .await
+                if let Err(err) =
+                    crate::pg::mark_schedules_off_on_holiday_calendars(pool, &[cal_id]).await
                 {
                     tracing::error!(
                         calendar_id = %cal_id,
@@ -1889,14 +1883,10 @@ impl HolidayHooks {
         if calendar_ids.is_empty() {
             return;
         }
-        if let Err(err) = sqlx::query(
-            r#"UPDATE "OnCallDutyPolicySchedule"
-               SET "rosterRefreshDueAt" = NOW(), "updatedAt" = NOW()
-               WHERE "holidayCalendarId" = ANY($1) AND "deletedAt" IS NULL"#,
-        )
-        .bind(calendar_ids)
-        .execute(pool)
-        .await
+        // The schedules whose layers are off on these calendars (a schedule has no calendar
+        // of its own), as Node's `HolidayService.tellCalendarsChanged` finds them.
+        if let Err(err) =
+            crate::pg::mark_schedules_off_on_holiday_calendars(pool, calendar_ids).await
         {
             tracing::error!(
                 error = %err,

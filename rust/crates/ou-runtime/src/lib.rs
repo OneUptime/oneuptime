@@ -3,6 +3,9 @@
 //! - `/status`, `/status/live`, `/status/ready`, `/health`, `/ready`, `/app-name`, `/version`
 //! - Prometheus `/metrics` exposition
 //! - Tracing initialization and graceful shutdown drain coordination
+//! - OneUptime's metrics about itself ([`app_metrics`]), served at `/metrics` and sent over OTLP
+
+pub mod app_metrics;
 
 use axum::{
     extract::{Request, State},
@@ -214,8 +217,10 @@ impl RuntimeState {
              oneuptime_uptime_seconds{{app=\"{app}\"}} {uptime_secs:.3}\n\
              # HELP oneuptime_process_rss_bytes Resident set size in bytes.\n\
              # TYPE oneuptime_process_rss_bytes gauge\n\
-             oneuptime_process_rss_bytes{{app=\"{app}\"}} {rss_bytes}\n",
-            app = self.app_name
+             oneuptime_process_rss_bytes{{app=\"{app}\"}} {rss_bytes}\n\
+             {recorded}",
+            app = self.app_name,
+            recorded = app_metrics::prometheus_text()
         )
     }
 }
@@ -744,6 +749,7 @@ mod tests {
         let ver_body = read_body(version).await;
         assert!(ver_body.contains("18.7.0") && ver_body.contains("abc1234"));
 
+        app_metrics::probe::INGEST_DROPPED_COUNT.add(2.0, &[("reason", "queue_full")]);
         let metrics = app
             .clone()
             .oneshot(Request::builder().uri("/metrics").body(Body::empty())?)
@@ -752,6 +758,11 @@ mod tests {
         let metrics_text = read_body(metrics).await;
         assert!(metrics_text.contains("oneuptime_ready{app=\"api\"} 1"));
         assert!(metrics_text.contains("oneuptime_http_requests_total{app=\"api\"} 3"));
+        // With them, OneUptime's own metrics this process recorded.
+        assert!(
+            metrics_text.contains("probe_ingest_dropped_count_total{reason=\"queue_full\"} 2\n"),
+            "{metrics_text}"
+        );
 
         // Shutdown flips the gate to ShuttingDown; a signal taken afterwards resolves at once
         let shutdown = ShutdownController::default();
