@@ -1,0 +1,799 @@
+//! A claimed code-fix task run end to end against a recording OneUptime and real git
+//! repositories (Node's `packages/Runner/TaskHandlers` and `Utils/TaskLogger.ts`):
+//! failed look-ups end in Error and ask for no pull request; the agent is given the
+//! GitHub request, issue, discussion and diff; the change is built and tested before
+//! the pull request, which says how that went; a revision lands on the pull request's
+//! branch and a review reads its head; every repository is worked; each step reaches the
+//! task's log as it happens.
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::{Json, Router};
+use ou_config::EnvSource;
+use ou_runbook::{
+    parse_review, poll_code_fix_work_once, CodeFixBackendClient, CodeFixPollOutcome,
+    RunnerCapabilitySet, RunnerConfig, RunnerHeartbeatReply, RunnerStanding, NO_REPOSITORY_MESSAGE,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Instant;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const TASK_ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const REPO_A: &str = "6f1e9a3c-0b7e-4c51-9a55-3f0d2a8b4c11";
+const REPO_B: &str = "9b2d4e6f-1a3c-4e5f-8a7b-2c4d6e8f0a12";
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let out = Command::new("git").current_dir(cwd).args(args).output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A bare repository on `main` holding `src/lib.rs`, and a second branch when asked.
+fn bare_repo(
+    root: &Path,
+    name: &str,
+    extra_branch: Option<(&str, &str, &str)>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let bare = root.join(format!("{name}.git"));
+    let seed = root.join(format!("{name}-seed"));
+    fs::create_dir_all(&bare)?;
+    fs::create_dir_all(seed.join("src"))?;
+    git(&bare, &["init", "--bare"])?;
+    git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    git(&seed, &["init"])?;
+    git(&seed, &["checkout", "-b", "main"])?;
+    fs::write(
+        seed.join("src/lib.rs"),
+        "pub fn divide(a: i32, b: i32) -> i32 {\n    a / b\n}\n",
+    )?;
+    let commit = [
+        "-c",
+        "user.name=Seed",
+        "-c",
+        "user.email=seed@example.com",
+        "commit",
+        "-m",
+    ];
+    git(&seed, &["add", "-A"])?;
+    git(&seed, &[&commit[..], &["initial"][..]].concat())?;
+    git(&seed, &["remote", "add", "origin", &bare.to_string_lossy()])?;
+    git(&seed, &["push", "origin", "main"])?;
+    if let Some((branch, file, content)) = extra_branch {
+        git(&seed, &["checkout", "-b", branch])?;
+        fs::write(seed.join(file), content)?;
+        git(&seed, &["add", "-A"])?;
+        git(&seed, &[&commit[..], &["pull request work"][..]].concat())?;
+        git(&seed, &["push", "origin", branch])?;
+    }
+    Ok(bare)
+}
+
+/// A OneUptime that answers each path as scripted, the model with the next scripted
+/// reply, and records every request with when it came.
+#[derive(Clone, Default)]
+struct Mock {
+    answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
+    repo_urls: Arc<Mutex<HashMap<String, String>>>,
+    llm: Arc<Mutex<VecDeque<Value>>>,
+    calls: Arc<Mutex<Vec<(String, Value, u128)>>>,
+    started: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Mock {
+    fn answer(&self, path: &str, status: u16, body: Value) -> &Self {
+        self.answers.lock().insert(path.to_string(), (status, body));
+        self
+    }
+
+    fn calls_to(&self, path: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .iter()
+            .filter(|(p, _, _)| p == path)
+            .map(|(_, body, _)| body.clone())
+            .collect()
+    }
+
+    fn log_lines(&self) -> Vec<String> {
+        self.calls_to("/api/ai-agent-task-log/create-log")
+            .iter()
+            .filter_map(|body| body["message"].as_str().map(ToOwned::to_owned))
+            .collect()
+    }
+
+    fn timeline(&self) -> String {
+        self.calls
+            .lock()
+            .iter()
+            .map(|(path, _, ms)| format!("{ms:>6}ms {path}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+async fn mock_handler(State(mock): State<Mock>, req: Request) -> (StatusCode, Json<Value>) {
+    let path = req.uri().path().to_string();
+    let bytes = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let elapsed = mock
+        .started
+        .lock()
+        .get_or_insert_with(Instant::now)
+        .elapsed()
+        .as_millis();
+    mock.calls
+        .lock()
+        .push((path.clone(), body.clone(), elapsed));
+    let ok = |value: Value| (StatusCode::OK, Json(value));
+    if let Some((status, answer)) = mock.answers.lock().get(&path).cloned() {
+        return (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(answer),
+        );
+    }
+    match path.as_str() {
+        "/api/ai-agent-data/llm-completion" => ok(mock
+            .llm
+            .lock()
+            .pop_front()
+            .unwrap_or_else(|| json!({ "content": "Done.", "toolCalls": [] }))),
+        "/api/ai-agent-data/get-repository-token" => {
+            let repo = body["codeRepositoryId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let url = mock
+                .repo_urls
+                .lock()
+                .get(&repo)
+                .cloned()
+                .unwrap_or_default();
+            ok(json!({
+                "token": "ghs_test_token",
+                "repositoryUrl": url,
+                "organizationName": "acme",
+                "repositoryName": repo,
+                "serverOpensPullRequest": true
+            }))
+        }
+        "/api/ai-agent-data/open-pull-request" => ok(json!({
+            "success": true,
+            "isNew": true,
+            "pullRequestUrl": format!(
+                "https://github.com/acme/{}/pull/7",
+                body["codeRepositoryId"].as_str().unwrap_or_default()
+            )
+        })),
+        "/api/ai-agent-data/post-github-review" => {
+            ok(json!({ "reviewUrl": "https://github.com/acme/app/pull/5#review-1" }))
+        }
+        _ => ok(json!({})),
+    }
+}
+
+async fn serve(mock: &Mock) -> Result<String, Box<dyn std::error::Error>> {
+    let app = Router::new()
+        .fallback(mock_handler)
+        .with_state(mock.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(base_url)
+}
+
+async fn run_once(
+    mock: &Mock,
+    temp: &Path,
+) -> Result<CodeFixPollOutcome, Box<dyn std::error::Error>> {
+    let base_url = serve(mock).await?;
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", &base_url);
+    let runner_id = Uuid::new_v4().to_string();
+    env.set("ONEUPTIME_RUNNER_ID", runner_id.clone());
+    env.set("ONEUPTIME_RUNNER_KEY", "test-runner-key");
+    env.set("TMPDIR", temp.display().to_string());
+    let config = RunnerConfig::from_env(&env)?;
+    let standing = RunnerStanding::new(&config);
+    standing.note_heartbeat(&RunnerHeartbeatReply {
+        capabilities: Some(RunnerCapabilitySet {
+            can_run_runbooks: true,
+            can_run_code_fix_tasks: true,
+            can_run_ai_commands: false,
+        }),
+        is_global_runner: Some(false),
+        raised_log_level: None,
+    });
+    let client = CodeFixBackendClient::new(&base_url, runner_id, "test-runner-key")?;
+    Ok(poll_code_fix_work_once(&client, &config, &standing)
+        .await?
+        .ok_or("no task was claimed")?)
+}
+
+fn pending(mock: &Mock, task_type: &str) {
+    mock.answer(
+        "/api/ai-agent-task/get-pending-task",
+        200,
+        json!({ "task": { "id": TASK_ID, "projectId": "p1", "taskType": task_type } }),
+    );
+}
+
+fn repository(id: &str, test_command: Option<&str>) -> Value {
+    json!({
+        "id": id,
+        "organizationName": "acme",
+        "repositoryName": id,
+        "mainBranchName": "main",
+        "testCommand": test_command,
+    })
+}
+
+fn edit_divide() -> Value {
+    json!({
+        "content": "Guarding the divisor.",
+        "toolCalls": [{
+            "id": "c1",
+            "name": "edit_file",
+            "arguments": {
+                "path": "src/lib.rs",
+                "old_text": "    a / b",
+                "new_text": "    if b == 0 { 0 } else { a / b }"
+            }
+        }]
+    })
+}
+
+fn final_status(mock: &Mock) -> Value {
+    mock.calls_to("/api/ai-agent-task/update-task-status")
+        .last()
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn a_repository_look_up_that_fails_ends_the_task_in_error_and_asks_for_no_pull_request(
+) -> TestResult {
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({ "exception": { "message": "division by zero", "stackTrace": "at src/lib.rs:2" } }),
+    )
+    .answer(
+        "/api/ai-agent-data/get-code-repositories",
+        500,
+        json!({ "message": "database is down" }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+
+    assert_eq!(outcome.reported_status, "Error", "{}", mock.timeline());
+    let status = final_status(&mock);
+    assert_eq!(status["status"], json!("Error"));
+    let message = status["statusMessage"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("Could not read the task's code repositories"),
+        "{message}"
+    );
+    assert!(message.contains("database is down"), "{message}");
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+    assert!(mock
+        .calls_to("/api/ai-agent-data/llm-completion")
+        .is_empty());
+    // The task's page says what happened, before the status that ends it.
+    let lines = mock.log_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Task failed: Could not read the task's code repositories")),
+        "{lines:?}"
+    );
+    let calls = mock.calls.lock().clone();
+    let last_log = calls
+        .iter()
+        .rposition(|(p, _, _)| p == "/api/ai-agent-task-log/create-log");
+    let last_status = calls
+        .iter()
+        .rposition(|(p, _, _)| p == "/api/ai-agent-task/update-task-status");
+    assert!(last_log < last_status, "{}", mock.timeline());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_with_no_repository_ends_in_error_never_completed() -> TestResult {
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "ImproveLogging");
+    mock.answer(
+        "/api/ai-agent-data/get-instrumentation-task-details",
+        200,
+        json!({ "title": "Checkout logs are thin", "taskContext": {}, "repositories": [] }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error");
+    assert_eq!(
+        final_status(&mock)["statusMessage"],
+        json!(NO_REPOSITORY_MESSAGE)
+    );
+    assert!(mock
+        .calls_to("/api/ai-agent-data/get-repository-token")
+        .is_empty());
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+
+    // A details look-up that fails ends the same way, with the server's reason.
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "ImproveLogging");
+    mock.answer(
+        "/api/ai-agent-data/get-instrumentation-task-details",
+        404,
+        json!({ "message": "Run not found" }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error");
+    let message = final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        message.contains("Could not read the task's details") && message.contains("Run not found"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_task_type_is_an_error_not_an_exception_fix() -> TestResult {
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "PaintTheShed");
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error");
+    assert_eq!(
+        final_status(&mock)["statusMessage"],
+        json!("No handler registered for task type: PaintTheShed")
+    );
+    assert!(mock
+        .calls_to("/api/ai-agent-data/get-exception-details")
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_repository_gets_a_tested_pull_request_from_nodes_branch_and_the_log_follows_each_step(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare_a = bare_repo(root.path(), "a", None)?;
+    let bare_b = bare_repo(root.path(), "b", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare_a.display()));
+    mock.repo_urls
+        .lock()
+        .insert(REPO_B.to_string(), format!("file://{}", bare_b.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({ "exception": { "message": "division by zero", "stackTrace": "at src/lib.rs:2", "exceptionType": "ArithmeticError" } }),
+    )
+    .answer(
+        "/api/ai-agent-data/get-code-repositories",
+        200,
+        json!({ "repositories": [
+            repository(REPO_A, Some("grep -q 'b == 0' src/lib.rs")),
+            repository(REPO_B, Some("grep -q 'b == 0' src/lib.rs")),
+        ] }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Fixed divide-by-zero in a.", "toolCalls": [] }));
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Fixed divide-by-zero in b.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+
+    let branch = "oneuptime-fix-exception-0f8fad5b";
+    let prs = mock.calls_to("/api/ai-agent-data/open-pull-request");
+    assert_eq!(prs.len(), 2, "one pull request per repository");
+    for (pr, repo) in prs.iter().zip([REPO_A, REPO_B]) {
+        assert_eq!(pr["codeRepositoryId"], json!(repo));
+        assert_eq!(pr["headBranch"], json!(branch));
+        assert_eq!(pr["baseBranch"], json!("main"));
+        assert_eq!(pr["runnerVerificationStatus"], json!("Passed"));
+        assert_eq!(pr["changedFiles"], json!(["src/lib.rs"]));
+        let body = pr["body"].as_str().unwrap_or_default();
+        assert!(body.contains("## ✅ Verification"), "{body}");
+        assert!(body.contains("test all passed"), "{body}");
+    }
+    for bare in [&bare_a, &bare_b] {
+        let pushed = git(bare, &["show", &format!("{branch}:src/lib.rs")])?;
+        assert!(pushed.contains("if b == 0"), "{pushed}");
+    }
+    assert_eq!(
+        final_status(&mock)["pullRequestUrls"],
+        json!([
+            format!("https://github.com/acme/{REPO_A}/pull/7"),
+            format!("https://github.com/acme/{REPO_B}/pull/7")
+        ])
+    );
+
+    // The agent read everything the server sent about the exception.
+    let first_prompt =
+        mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+    assert!(first_prompt.contains("ArithmeticError"), "{first_prompt}");
+    assert!(first_prompt.contains("at src/lib.rs:2"));
+
+    // Each step reached the task's log while the task ran: the first lines before the
+    // first model call, the verification before the pull request, the end before the status.
+    let calls = mock.calls.lock().clone();
+    let position = |path: &str, needle: &str| {
+        calls.iter().position(|(p, body, _)| {
+            p == path
+                && (needle.is_empty()
+                    || body["message"].as_str().is_some_and(|m| m.contains(needle)))
+        })
+    };
+    let log = "/api/ai-agent-task-log/create-log";
+    let starting = position(log, "Starting Fix Exception for task type: FixException");
+    let first_llm = position("/api/ai-agent-data/llm-completion", "");
+    let verifying = position(log, "Verifying the fix (test)");
+    let first_pr = position("/api/ai-agent-data/open-pull-request", "");
+    assert!(
+        starting.is_some() && starting < first_llm,
+        "{}",
+        mock.timeline()
+    );
+    assert!(
+        verifying.is_some() && verifying < first_pr,
+        "{}",
+        mock.timeline()
+    );
+    let lines = mock.log_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("[INFORMATION] [Fix Exception] Cloning repository acme/")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("Tool edit_file ran")),
+        "{lines:?}"
+    );
+    let tool_line = mock
+        .calls_to(log)
+        .into_iter()
+        .find(|body| body["toolName"] == json!("edit_file"))
+        .ok_or("no tool line")?;
+    assert_eq!(tool_line["toolArguments"]["path"], json!("src/lib.rs"));
+    assert!(
+        lines.iter().all(|l| !l.contains("ghs_test_token")),
+        "the token never reaches the log"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failing_tests_are_repaired_first_and_a_pull_request_that_still_fails_says_so() -> TestResult
+{
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({ "exception": { "message": "division by zero" } }),
+    )
+    .answer(
+        "/api/ai-agent-data/get-code-repositories",
+        200,
+        json!({ "repositories": [repository(REPO_A, Some("echo 'assertion failed: total' && exit 3"))] }),
+    );
+    mock.llm.lock().push_back(edit_divide());
+    let outcome = run_once(&mock, temp.path()).await?;
+
+    // Two repair passes were asked for, each with the failure, before the pull request.
+    let completions = mock.calls_to("/api/ai-agent-data/llm-completion");
+    let repairs: Vec<&Value> = completions
+        .iter()
+        .filter(|call| call["messages"].to_string().contains("FAILED verification"))
+        .collect();
+    assert_eq!(repairs.len(), 2, "{}", mock.timeline());
+    assert!(repairs[0]["messages"]
+        .to_string()
+        .contains("assertion failed: total"));
+
+    // As Node: the pull request opens so the work is not lost, labeled as failed, and the
+    // server is told (it keeps such a fix from merging on its own).
+    let prs = mock.calls_to("/api/ai-agent-data/open-pull-request");
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0]["runnerVerificationStatus"], json!("Failed"));
+    let summary = prs[0]["runnerVerificationSummary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        summary.starts_with("Verification FAILED: the test command"),
+        "{summary}"
+    );
+    let body = prs[0]["body"].as_str().unwrap_or_default();
+    assert!(body.contains("## ⚠️ Verification failed"), "{body}");
+    assert!(body.contains("exited with code 3"), "{body}");
+    assert_eq!(outcome.reported_status, "Completed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_github_issue_reaches_the_agent_with_the_request_and_the_discussion() -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubIssueFix");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "taskType": "GitHubIssueFix",
+            "commandType": "fix",
+            "instruction": "please guard the divisor in divide()",
+            "triggeredByLogin": "octocat",
+            "repository": repository(REPO_A, None),
+            "issue": { "number": 41, "title": "divide panics on zero", "body": "Calling divide(1, 0) crashes the API.", "labels": ["bug"] },
+            "pullRequest": null,
+            "comments": [
+                { "authorLogin": "hubot", "isBot": true, "body": "I am a bot", "createdAt": "" },
+                { "authorLogin": "maria", "isBot": false, "body": "It happens on every empty cart.", "createdAt": "" }
+            ]
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Guarded the divisor.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+
+    let prompt = mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+    for expected in [
+        "please guard the divisor in divide()",
+        "@octocat",
+        "Calling divide(1, 0) crashes the API.",
+        "divide panics on zero",
+        "Labels: bug",
+        "It happens on every empty cart.",
+    ] {
+        assert!(
+            prompt.contains(expected),
+            "missing {expected:?} in {prompt}"
+        );
+    }
+    assert!(
+        !prompt.contains("I am a bot"),
+        "a bot's comment is left out"
+    );
+
+    let prs = mock.calls_to("/api/ai-agent-data/open-pull-request");
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0]["headBranch"], json!("oneuptime-issue-41-0f8fad5b"));
+    assert_eq!(prs[0]["title"], json!("fix: divide panics on zero (#41)"));
+    assert!(prs[0]["body"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Closes #41"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_revision_lands_on_the_pull_requests_own_branch_and_opens_no_new_pull_request(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(
+        root.path(),
+        "a",
+        Some((
+            "feature/cart",
+            "src/cart.rs",
+            "pub fn total() -> i32 { 1 }\n",
+        )),
+    )?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubPullRequestRevision");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "instruction": "return 2 from total()",
+            "triggeredByLogin": "reviewer",
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 5, "title": "Cart totals", "body": "Adds totals.", "headRefName": "feature/cart", "baseRefName": "main", "isFromFork": false, "changedFilesCount": 1, "additions": 1, "deletions": 0 },
+            "files": [{ "filename": "src/cart.rs", "status": "added", "additions": 1, "deletions": 0, "patch": "+pub fn total() -> i32 { 1 }" }]
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(json!({
+            "content": "Changing the total.",
+            "toolCalls": [{ "id": "c1", "name": "edit_file", "arguments": { "path": "src/cart.rs", "old_text": "{ 1 }", "new_text": "{ 2 }" } }]
+        }));
+        llm.push_back(json!({ "content": "total() now returns 2.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+
+    // The commit is on the pull request's branch, on top of its work.
+    assert!(git(&bare, &["show", "feature/cart:src/cart.rs"])?.contains("{ 2 }"));
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "main..feature/cart"])?.trim(),
+        "2"
+    );
+    let branches = git(&bare, &["branch", "--list"])?;
+    assert!(!branches.contains("oneuptime"), "no new branch: {branches}");
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+    let prompt = mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+    assert!(
+        prompt.contains("return 2 from total()") && prompt.contains("+pub fn total() -> i32 { 1 }"),
+        "{prompt}"
+    );
+    let message = final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        message.starts_with("Pushed a revision to pull request #5 (1 file(s) changed)."),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_reads_the_pull_requests_head_and_posts_its_line_comments() -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(
+        root.path(),
+        "a",
+        Some((
+            "feature/cart",
+            "src/cart.rs",
+            "pub fn total() -> i32 { 1 }\n",
+        )),
+    )?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubPullRequestReview");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 5, "title": "Cart totals", "body": "", "headRefName": "feature/cart", "baseRefName": "main" }
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(json!({
+            "content": "Reading the change.",
+            "toolCalls": [{ "id": "c1", "name": "read_file", "arguments": { "path": "src/cart.rs" } }]
+        }));
+        llm.push_back(json!({
+            "content": "total() is hard-coded.\n\n```json\n{\"comments\": [{\"path\": \"src/cart.rs\", \"line\": 1, \"body\": \"Hard-coded total.\"}, {\"path\": \"\", \"line\": 0, \"body\": \"dropped\"}]}\n```",
+            "toolCalls": []
+        }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+
+    // The file exists only on the pull request's branch: the review read its head.
+    let second = mock.calls_to("/api/ai-agent-data/llm-completion")[1]["messages"].to_string();
+    assert!(second.contains("pub fn total() -> i32 { 1 }"), "{second}");
+    let reviews = mock.calls_to("/api/ai-agent-data/post-github-review");
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0]["body"], json!("total() is hard-coded."));
+    assert_eq!(
+        reviews[0]["comments"],
+        json!([{ "path": "src/cart.rs", "line": 1, "body": "Hard-coded total." }])
+    );
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_that_cannot_be_posted_is_an_error() -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(
+        root.path(),
+        "a",
+        Some(("feature/cart", "src/cart.rs", "x\n")),
+    )?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubPullRequestReview");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 5, "headRefName": "feature/cart", "baseRefName": "main" }
+        }),
+    )
+    .answer(
+        "/api/ai-agent-data/post-github-review",
+        400,
+        json!({ "message": "The GitHub App cannot write to this repository." }),
+    );
+    mock.llm
+        .lock()
+        .push_back(json!({ "content": "Looks fine.", "toolCalls": [] }));
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error");
+    let message = final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        message.contains("could not be posted") && message.contains("cannot write"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_review_without_a_json_block_is_all_text() {
+    assert_eq!(parse_review("  Fine.  "), ("Fine.".to_string(), Vec::new()));
+    let (body, comments) =
+        parse_review("```json\n[{\"path\": \"a.rs\", \"line\": 3, \"body\": \"x\"}]\n```");
+    assert_eq!(body, ou_runbook::code_fix_task::EMPTY_REVIEW_BODY);
+    assert_eq!(
+        comments,
+        vec![json!({ "path": "a.rs", "line": 3, "body": "x" })]
+    );
+    let (body, comments) = parse_review("Text\n```json\nnot json\n```");
+    assert_eq!(body, "Text\n```json\nnot json\n```");
+    assert!(comments.is_empty());
+}
