@@ -358,17 +358,8 @@ const READS_CLICKHOUSE: &str =
 /// before it could run them. None is listed; a call of one is answered with an error the agent
 /// can read - never a success, as nothing is done (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Incident & alert response, setup health, cross-domain reads (WorkflowTools, CallReadTool,
-    // MoveInList)
-    "acknowledge_incident",
-    "resolve_incident",
-    "add_incident_note",
-    "acknowledge_alert",
-    "resolve_alert",
-    "add_alert_note",
+    // Setup health (WorkflowTools)
     "get_setup_health",
-    "oneuptime_call_read_tool",
-    "oneuptime_move_in_list",
     // Data Observability (WorkflowTools)
     "get_data_table_freshness",
     "get_data_table_lineage",
@@ -1191,10 +1182,105 @@ impl McpCatalog {
                 "crudApiPath": ch.crud_api_path,
                 "defaultSortColumn": ch.default_sort_column,
                 "enableMcp": ch.enable_mcp,
+                "toolsNotOfferedYet": format!("Its list_ and count_ tools are not offered: {READS_CLICKHOUSE} It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."),
                 "columns": cols
             }));
         }
         None
+    }
+
+    /// The table a resource's name names, in any form (`IncidentSeverity`, `Incident Severity`,
+    /// `incident_severities`), or the name of one of its tools (`list_incidents`)
+    /// (`findResource`).
+    pub fn resolve_resource(&self, name: &str) -> Option<&'static str> {
+        let wanted = crate::workflow_tools::tool_name_form(name);
+        if wanted.is_empty() {
+            return None;
+        }
+        let named = |names: &[&str]| {
+            names
+                .iter()
+                .any(|n| crate::workflow_tools::tool_name_form(n) == wanted)
+        };
+        if let Some(table) = self
+            .find_tool(&wanted)
+            .and_then(|t| t.table_name.as_deref())
+        {
+            if let Some(pg) = pg_tables().iter().find(|t| t.table_name == table) {
+                return Some(pg.table_name);
+            }
+        }
+        if let Some(pg) = pg_tables().iter().filter(|t| t.enable_mcp).find(|t| {
+            named(&[
+                t.table_name,
+                t.singular_name,
+                t.plural_name,
+                api_singular_name(t.singular_name),
+            ])
+        }) {
+            return Some(pg.table_name);
+        }
+        ch_tables()
+            .iter()
+            .filter(|t| t.enable_mcp)
+            .find(|t| {
+                let plural = sanitize_tool_suffix(t.plural_name);
+                named(&[t.table_name, t.singular_name, t.plural_name])
+                    || wanted == format!("list_{plural}")
+                    || wanted == format!("count_{plural}")
+            })
+            .map(|t| t.table_name)
+    }
+
+    /// `oneuptime_describe_resource`'s answer: the fields of the resource `resource` names (or,
+    /// as this server took it before, `tableName`).
+    pub fn describe_resource_answer(
+        &self,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, String> {
+        let name = arguments
+            .get("resource")
+            .or_else(|| arguments.get("tableName"));
+        name.and_then(Value::as_str)
+            .and_then(|wanted| self.resolve_resource(wanted))
+            .and_then(|table| self.describe_resource(table))
+            .ok_or_else(|| {
+                format!(
+                    "Unknown resource {}. Use oneuptime_list_resources to see the resources.",
+                    name.map_or_else(|| "undefined".to_owned(), Value::to_string)
+                )
+            })
+    }
+
+    /// `oneuptime_list_resources`' answer: the resources whose tools this server offers, and the
+    /// telemetry whose tools it does not offer yet, with why.
+    pub fn list_resources_answer(&self) -> Value {
+        let pg: Vec<&str> = pg_tables()
+            .iter()
+            .filter(|t| t.enable_mcp)
+            .map(|t| t.table_name)
+            .collect();
+        let ch: Vec<&str> = ch_tables()
+            .iter()
+            .filter(|t| t.enable_mcp)
+            .map(|t| t.table_name)
+            .collect();
+        json!({
+            "postgresTables": pg,
+            "telemetryNotOfferedYet": {
+                "tables": ch,
+                "why": format!("Their list_ and count_ tools are not offered: {READS_CLICKHOUSE} It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."),
+            },
+        })
+    }
+
+    /// The toolsets other than `core` and `all` that list `tool` (`getToolsetsForTool`).
+    pub fn domain_toolsets_of(&self, tool: &McpToolDescriptor) -> Vec<&'static str> {
+        AVAILABLE_TOOLSETS
+            .iter()
+            .copied()
+            .filter(|t| *t != "core" && *t != "all" && in_domain_toolset(tool, t))
+            .collect()
     }
 }
 
@@ -1535,9 +1621,10 @@ fn static_tool(
     }
 }
 
-/// The hand-written tools this server offers: the four helpers, each run by the backend. Node's
-/// other hand-written tools are not offered until they are ported ([`TOOLS_NOT_OFFERED_YET`]),
-/// so that none answers that it did what it did not do (#14465).
+/// The hand-written tools this server offers: the helpers, `oneuptime_call_read_tool` (run by the
+/// server) and the incident, alert and list tools of `workflow_tools` (run by the backend).
+/// Node's other hand-written tools are not offered until they are ported
+/// ([`TOOLS_NOT_OFFERED_YET`]), so that none answers that it did what it did not do (#14465).
 fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     let empty_obj = json!({ "type": "object", "properties": {} });
 
@@ -1559,9 +1646,18 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
         static_tool(
             "oneuptime_describe_resource",
             "Describe Resource",
-            "Inspect columns and permissions of a OneUptime table.",
+            "Get the fields of one OneUptime resource: what each means, and how to filter, sort and select on it. Use it before filtering or sorting a list_ or count_ tool, or to understand a field of a create_ or update_ tool.",
             McpToolAccess::Public,
-            json!({ "type": "object", "properties": { "tableName": { "type": "string" } }, "required": ["tableName"] }),
+            json!({
+                "type": "object",
+                "properties": {
+                    "resource": {
+                        "type": "string",
+                        "description": "The resource, or any of its tools. Examples: \"Incident\", \"list_incidents\".",
+                    },
+                },
+                "required": ["resource"],
+            }),
         ),
         static_tool(
             "oneuptime_whoami",
@@ -1570,8 +1666,37 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
             McpToolAccess::Read,
             empty_obj,
         ),
+        static_tool(
+            CALL_READ_TOOL_NAME,
+            "Call Read-Only Tool",
+            "Call any project read-only tool outside core (get_*, list_*, count_*). Discover names with oneuptime_list_resources and fields with oneuptime_describe_resource. Refuses writes.",
+            McpToolAccess::Read,
+            json!({
+                "type": "object",
+                "properties": {
+                    "tool": {
+                        "type": "string",
+                        "description": "Read-only tool name, such as list_security_events or get_runbook.",
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "Arguments for the target tool.",
+                        "additionalProperties": true,
+                    },
+                },
+                "required": ["tool"],
+                "additionalProperties": false,
+            }),
+        ),
     ]
+    .into_iter()
+    .chain(crate::workflow_tools::workflow_tool_descriptors())
+    .collect()
 }
+
+/// `oneuptime_call_read_tool` (`CALL_READ_TOOL_NAME`): runs a read-only tool outside the
+/// toolsets a client listed.
+pub const CALL_READ_TOOL_NAME: &str = "oneuptime_call_read_tool";
 
 // ============================================================================
 // 4. Restricted-Column Retry Loop (Up to 10 Retries) & Tool Execution Backend
@@ -1863,26 +1988,10 @@ impl McpToolBackend for InMemoryMcpBackend {
                 }));
             }
             "oneuptime_list_resources" => {
-                let pg: Vec<&str> = pg_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                let ch: Vec<&str> = ch_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                return Ok(json!({ "postgresTables": pg, "clickhouseTables": ch }));
+                return Ok(catalog.list_resources_answer());
             }
             "oneuptime_describe_resource" => {
-                let tbl = arguments
-                    .get("tableName")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "tableName is required".to_string())?;
-                return catalog
-                    .describe_resource(tbl)
-                    .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
+                return catalog.describe_resource_answer(arguments);
             }
             "oneuptime_whoami" => {
                 let projects: Vec<Value> = ctx
