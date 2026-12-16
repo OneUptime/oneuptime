@@ -279,8 +279,9 @@ impl Endpoints {
 
     /// Every cloud answered at `base` (a test's fake cloud): AWS's services under
     /// `{base}/aws/{service}/{region}/`, Entra under `{base}/azure-login`, Resource Manager
-    /// under `{base}/azure`, Google's token under `{base}/gcp-token` and Compute Engine
-    /// under `{base}/gcp`.
+    /// under `{base}/azure`, Google's token under `{base}/gcp-token`, Compute Engine
+    /// under `{base}/gcp`, BigQuery under `{base}/gcp-bigquery` and Resource Manager under
+    /// `{base}/gcp-resource-manager`.
     pub fn local(base: impl Into<String>) -> Self {
         Self {
             local_base: Some(base.into().trim_end_matches('/').to_string()),
@@ -342,6 +343,22 @@ impl Endpoints {
         match &self.local_base {
             Some(base) => format!("{base}/gcp"),
             None => "https://compute.googleapis.com/compute/v1".to_string(),
+        }
+    }
+
+    /// BigQuery's API (v2), where a billing export is queried.
+    pub fn gcp_bigquery(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-bigquery"),
+            None => "https://bigquery.googleapis.com/bigquery/v2".to_string(),
+        }
+    }
+
+    /// Resource Manager's API (v3), where an organization's projects are searched.
+    pub fn gcp_resource_manager(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-resource-manager"),
+            None => "https://cloudresourcemanager.googleapis.com/v3".to_string(),
         }
     }
 }
