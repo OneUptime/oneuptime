@@ -144,6 +144,8 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 # Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
 x509-parser = "0.18"
 webpki-roots = "0.26"
+# What a host collector config is, read as YAML before OneUptime sends it to hosts (ou-ingest host_collector::policy).
+yaml-rust2 = { version = "0.13", default-features = false }
 yrs = "0.28"
 
 ou-admin = { version = "18.7.0", path = "crates/ou-admin" }

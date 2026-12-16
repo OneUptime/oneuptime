@@ -25,14 +25,13 @@ use crate::secondary_decoders::{
     mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
     try_decode_firehose_otlp10_metrics, wrap_scope_logs, DEFAULT_SECONDARY_RETENTION_DAYS,
 };
-use crate::secondary_stores::{
-    default_host_collector_config, AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace,
-};
+use crate::host_collector;
+use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
     parse_multipart_form, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
-    write_rows_http, ProtoReader, ProtoWriter, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    write_rows_http, ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -78,13 +77,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
 
-/// OpAMP server capabilities advertised in `ServerToAgent.capabilities` (field 7):
-/// `AcceptsStatus (0x01) | OffersRemoteConfig (0x02) | OffersConnectionSettings (0x20)`.
-pub const ONEUPTIME_OPAMP_SERVER_CAPABILITIES: u64 = 0x23;
-
-/// Settings file added alongside every OpAMP remote config (`OpAmpExchange.ts`).
-pub const HOST_COLLECTOR_OPAMP_SETTINGS_FILE: &str = "oneuptime-opamp.yaml";
-const HOST_COLLECTOR_OPAMP_SETTINGS_YAML: &str = "# Added by OneUptime to every config it sends: the collector does not\n# report the config it runs back to OneUptime, with its values filled in.\nextensions:\n  opamp:\n    capabilities:\n      reports_effective_config: false\n";
+pub use crate::host_collector::opamp::{
+    HOST_COLLECTOR_OPAMP_SETTINGS_FILE, ONEUPTIME_OPAMP_SERVER_CAPABILITIES,
+};
 
 /// Standard large ingest body limit (50 MiB).
 pub const LARGE_BODY_LIMIT: usize = 50 * 1024 * 1024;
@@ -4952,125 +4947,89 @@ async fn opamp_ingest(
 
     let decoded = decode_body_http(&headers, &body, OPAMP_MAX_BYTES, OPAMP_MAX_BYTES, false)?;
 
-    // Parse OpAMP AgentToServer protobuf (field 1: bytes instance_uid, field 2: uint64 sequence_num)
-    let mut reader = ProtoReader::new(&decoded);
-    let mut instance_uid: Vec<u8> = Vec::new();
-    let mut sequence_num: u64 = 0;
-    while reader.has_remaining() {
-        let (field, wt) = reader.read_tag().map_err(|_| {
-            json_error(
-                StatusCode::BAD_REQUEST,
-                "Malformed OpAMP AgentToServer protobuf.",
-            )
-        })?;
-        match (field, wt) {
-            (1, 2) => {
-                instance_uid = reader
-                    .read_bytes()
-                    .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Truncated instance_uid."))?
-                    .to_vec();
-            }
-            (2, 0) => {
-                sequence_num = reader
-                    .read_varint()
-                    .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Truncated sequence_num."))?;
-            }
-            _ => {
-                reader
-                    .skip_field(wt)
-                    .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Malformed OpAMP field."))?;
-            }
+    // HostCollectorAgent.handleMessage: bytes that are not an AgentToServer are answered 400,
+    // with an OpAMP error the supervisor can read.
+    let message = match host_collector::opamp::decode_agent_to_server(&decoded) {
+        Ok(message) => message,
+        Err(_) => {
+            let refusal = host_collector::opamp::opamp_error_response(
+                &[],
+                host_collector::opamp::NOT_AN_AGENT_TO_SERVER_MESSAGE,
+            );
+            return Ok(opamp_response(StatusCode::BAD_REQUEST, &refusal));
         }
-    }
+    };
 
-    if instance_uid.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "OpAMP AgentToServer requires non-empty instance_uid.",
-        ));
-    }
-
-    let mut capabilities: u64 = ONEUPTIME_OPAMP_SERVER_CAPABILITIES;
-    let mut remote_config: Option<(String, Option<String>)> = None;
-    if let Some(ref feed_store) = state.feed_store {
-        let resp_data = feed_store
-            .record_opamp(&policy.project_id, &decoded, &instance_uid, sequence_num)
+    let response = if let Some(ref feed_store) = state.feed_store {
+        feed_store
+            .exchange_opamp(&policy.project_id, &message)
             .await
             .map_err(|err| {
                 tracing::warn!(
                     project_id = %policy.project_id,
                     error = %err,
-                    "opamp persistence failed"
+                    "opamp exchange failed"
                 );
                 json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     UNEXPLAINED_SERVER_ERROR_MESSAGE,
                 )
-            })?;
-        capabilities = resp_data.capabilities;
-        if let Some(yaml) = resp_data.remote_config_yaml {
-            remote_config = Some((yaml, resp_data.remote_config_hash));
-        }
+            })?
     } else {
         state.record_side_effect(
             "opamp",
             &policy.project_id,
             json!({
-                "instanceUid": hex::encode(&instance_uid),
-                "sequenceNum": sequence_num,
+                "instanceUid": hex::encode(&message.instance_uid),
+                "sequenceNum": message.sequence_num,
             }),
         );
-        // Deliver default collector config even when no DB feed store is attached (#14469 #3).
-        let (def_yaml, def_hash) = default_host_collector_config("any", false, false);
-        remote_config = Some((def_yaml, Some(def_hash)));
-    }
+        stateless_opamp_response(&message)
+    };
+    Ok(opamp_response(StatusCode::OK, &response))
+}
 
-    // Encode OpAMP `ServerToAgent` per `opamp.proto` (`#14469` #3):
-    //   field 1 (bytes, wt=2):  instance_uid
-    //   field 3 (msg,   wt=2):  remote_config (AgentRemoteConfig { config=1, config_hash=2 (32 raw SHA-256 bytes) })
-    //   field 7 (u64,   wt=0):  capabilities
-    let mut writer = ProtoWriter::new();
-    writer.write_bytes_field(1, &instance_uid);
-    if let Some((yaml, config_hash)) = remote_config {
-        let mut config_map = ProtoWriter::new();
-        // Entry 1: primary host collector config (key = "").
-        let mut main_file = ProtoWriter::new();
-        main_file.write_bytes_field(1, yaml.as_bytes());
-        main_file.write_bytes_field(2, b"text/yaml");
-        let mut main_entry = ProtoWriter::new();
-        main_entry.write_bytes_field(1, b"");
-        main_entry.write_bytes_field(2, &main_file.into_bytes());
-        config_map.write_bytes_field(1, &main_entry.into_bytes());
-
-        // Entry 2: `oneuptime-opamp.yaml` settings file (disables effective config leak).
-        let mut settings_file = ProtoWriter::new();
-        settings_file.write_bytes_field(1, HOST_COLLECTOR_OPAMP_SETTINGS_YAML.as_bytes());
-        settings_file.write_bytes_field(2, b"text/yaml");
-        let mut settings_entry = ProtoWriter::new();
-        settings_entry.write_bytes_field(1, HOST_COLLECTOR_OPAMP_SETTINGS_FILE.as_bytes());
-        settings_entry.write_bytes_field(2, &settings_file.into_bytes());
-        config_map.write_bytes_field(1, &settings_entry.into_bytes());
-
-        let base_hash_hex = config_hash
-            .filter(|h| hex::decode(h.trim()).is_ok_and(|b| b.len() == 32))
-            .unwrap_or_else(|| crate::wire::sha256_hex(yaml.as_bytes()));
-        let sent_hash_hex = crate::wire::sha256_hex(
-            format!("{HOST_COLLECTOR_OPAMP_SETTINGS_YAML}\n{base_hash_hex}").as_bytes(),
-        );
-        let raw_hash_bytes = hex::decode(&sent_hash_hex).unwrap_or_else(|_| vec![0u8; 32]);
-
-        let mut remote_cfg = ProtoWriter::new();
-        remote_cfg.write_bytes_field(1, &config_map.into_bytes());
-        remote_cfg.write_bytes_field(2, &raw_hash_bytes);
-        writer.write_bytes_field(3, &remote_cfg.into_bytes());
-    }
-    writer.write_varint_field(7, capabilities);
-    Ok((
-        StatusCode::OK,
+/// A `ServerToAgent`, as protobuf.
+fn opamp_response(status: StatusCode, message: &host_collector::opamp::ServerToAgent) -> Response {
+    (
+        status,
         [(header::CONTENT_TYPE, "application/x-protobuf")],
-        Bytes::from(writer.into_bytes()),
+        Bytes::from(host_collector::opamp::encode_server_to_agent(message)),
     )
-        .into_response())
+        .into_response()
+}
+
+/// The answer without a database to keep hosts in (the ingest run on its own, in tests and
+/// local rigs): the exchange of a host OneUptime knows nothing about, with OneUptime's default
+/// for the system the supervisor reports.
+fn stateless_opamp_response(
+    message: &host_collector::opamp::AgentToServer,
+) -> host_collector::opamp::ServerToAgent {
+    use host_collector::opamp::{
+        describe_agent, exchange_with_host_collector, opamp_error_response,
+        opamp_instance_uid_text, DesiredConfig, HostCollectorAgentState, INSTANCE_UID_MESSAGE,
+        NO_HOST_NAME_MESSAGE,
+    };
+    if opamp_instance_uid_text(&message.instance_uid).is_none() {
+        return opamp_error_response(&message.instance_uid, INSTANCE_UID_MESSAGE);
+    }
+    let description = describe_agent(message);
+    if description.as_ref().is_some_and(|d| d.host_name.is_none()) {
+        return opamp_error_response(&message.instance_uid, NO_HOST_NAME_MESSAGE);
+    }
+    let yaml = host_collector::defaults::default_host_collector_config(
+        description.as_ref().and_then(|d| d.os_type),
+        description
+            .as_ref()
+            .and_then(|d| d.host_features)
+            .unwrap_or(host_collector::defaults::UNKNOWN_HOST_FEATURES),
+    );
+    exchange_with_host_collector(
+        &HostCollectorAgentState::default(),
+        message,
+        &DesiredConfig::of_yaml(yaml),
+    )
+    .response
 }
 
 async fn dsyms_upload(

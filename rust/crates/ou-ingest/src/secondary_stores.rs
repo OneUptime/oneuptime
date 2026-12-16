@@ -15,16 +15,17 @@
 //!   Android agent log sessions (`Host`, `HostLogSession`).
 
 use crate::auth::ProductAnalyticsAppPolicy;
+use crate::host_collector::opamp::{AgentToServer, ServerToAgent};
+use crate::host_collector::store::HostCollectorAgentStore;
 use crate::replay_policy::{
     PgSessionReplayPolicySource, SessionReplayGate, SessionReplayPolicyRefusal,
     SessionReplayPolicySource,
 };
 use crate::replay_valkey::{ReplayValkey, ValkeyReplay};
-use crate::wire::{sha256_hex, ProtoReader};
+use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
-use ou_db_pg::Slug;
 use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -315,19 +316,6 @@ impl From<sqlx::Error> for FeedStoreError {
     }
 }
 
-/// Server response data produced by [`SecondaryFeedStore::record_opamp`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpAmpResponseData {
-    /// Server capabilities bitmask (default `0x03` = `AcceptsStatus | OffersRemoteConfig`).
-    pub capabilities: u64,
-    /// Optional resolved collector configuration YAML for the host.
-    pub remote_config_yaml: Option<String>,
-    /// Optional resolved collector configuration hash for the host.
-    pub remote_config_hash: Option<String>,
-    /// Resolved or newly created `"Host"._id`.
-    pub host_id: Option<String>,
-}
-
 /// Async persistence backend for specialized telemetry feeds in `secondary.rs`.
 #[async_trait]
 pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
@@ -361,15 +349,14 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
         payload: &Value,
     ) -> Result<(), FeedStoreError>;
 
-    /// Handles an OpAMP `AgentToServer` exchange, updating `"Host"` collector state and
-    /// resolving any applicable `"HostCollectorConfig"`.
-    async fn record_opamp(
+    /// Answers one OpAMP `AgentToServer` of a host's supervisor: files the host, takes in what
+    /// it reports, and answers with the config it should run when it needs it
+    /// (`HostCollectorAgent.respondToMessage`).
+    async fn exchange_opamp(
         &self,
         project_id: &str,
-        raw_message: &[u8],
-        instance_uid: &[u8],
-        sequence_num: u64,
-    ) -> Result<OpAmpResponseData, FeedStoreError>;
+        message: &AgentToServer,
+    ) -> Result<ServerToAgent, FeedStoreError>;
 
     /// Exchanges Android agent log session status reports and returns open / recently-cancelled
     /// sessions for `host_name` from `"Host"` and `"HostLogSession"`.
@@ -799,93 +786,6 @@ impl PgSecondaryFeedStore {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    async fn find_or_create_host_for_opamp(
-        &self,
-        project_id: &str,
-        instance_uid_text: &str,
-        details: &ParsedOpAmpDetails,
-        now: DateTime<Utc>,
-    ) -> Result<(Uuid, Option<Uuid>, Option<String>), sqlx::Error> {
-        // 1. Try existing host by collectorInstanceUid.
-        if let Some(row) = sqlx::query(
-            r#"SELECT "_id" AS id, "collectorConfigId" AS config_id, "osType" AS os_type
-               FROM "Host"
-               WHERE "projectId" = $1::uuid
-                 AND "collectorInstanceUid" = $2
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(instance_uid_text)
-        .fetch_optional(&self.pool)
-        .await?
-        {
-            return Ok((
-                row.try_get("id")?,
-                row.try_get("config_id")?,
-                row.try_get("os_type")?,
-            ));
-        }
-
-        // 2. Try existing host by hostIdentifier (case-insensitive).
-        let identifier = details
-            .host_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(instance_uid_text);
-        let identifier_short = truncate_chars(identifier, 100);
-
-        if let Some(row) = sqlx::query(
-            r#"SELECT "_id" AS id, "collectorConfigId" AS config_id, "osType" AS os_type
-               FROM "Host"
-               WHERE "projectId" = $1::uuid
-                 AND LOWER("hostIdentifier") = LOWER($2)
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(&identifier_short)
-        .fetch_optional(&self.pool)
-        .await?
-        {
-            return Ok((
-                row.try_get("id")?,
-                row.try_get("config_id")?,
-                row.try_get("os_type")?,
-            ));
-        }
-
-        // 3. Create new Host row (matching HostCollectorAgent auto-registration on first poll).
-        let new_id = Uuid::new_v4();
-        let slug = Slug::get_slug(&identifier_short, Some(100));
-        let os_clean = details.os_type.as_deref().map(|s| truncate_chars(s, 100));
-        let arch_clean = details.host_arch.as_deref().map(|s| truncate_chars(s, 100));
-        let ver_clean = details
-            .agent_version
-            .as_deref()
-            .map(|s| truncate_chars(s, 100));
-
-        sqlx::query(
-            r#"INSERT INTO "Host"
-                 ("_id", "projectId", "name", "slug", "hostIdentifier", "otelCollectorStatus", "lastSeenAt", "osType", "hostArch", "agentVersion", "collectorInstanceUid", "collectorRegisteredAt", "collectorLastContactAt", "version", "createdByActorType")
-               VALUES ($1, $2::uuid, $3, $4, $3, 'connected', $5, $6, $7, $8, $9, $5, $5, 1, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(project_id)
-        .bind(&identifier_short)
-        .bind(&slug)
-        .bind(now)
-        .bind(&os_clean)
-        .bind(&arch_clean)
-        .bind(&ver_clean)
-        .bind(truncate_chars(instance_uid_text, 100))
-        .execute(&self.pool)
-        .await?;
-
-        Ok((new_id, None, os_clean))
     }
 }
 
@@ -1397,128 +1297,14 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         Ok(())
     }
 
-    async fn record_opamp(
+    async fn exchange_opamp(
         &self,
         project_id: &str,
-        raw_message: &[u8],
-        instance_uid: &[u8],
-        _sequence_num: u64,
-    ) -> Result<OpAmpResponseData, FeedStoreError> {
-        let now = Utc::now();
-        let instance_uid_text = format_opamp_instance_uid(instance_uid);
-        let parsed = parse_opamp_agent_details(raw_message);
-
-        let (host_id, pinned_config_id, host_os_type) = self
-            .find_or_create_host_for_opamp(project_id, &instance_uid_text, &parsed, now)
-            .await?;
-
-        sqlx::query(
-            r#"UPDATE "Host"
-               SET "collectorInstanceUid" = $2,
-                   "collectorLastContactAt" = $3,
-                   "collectorRegisteredAt" = COALESCE("collectorRegisteredAt", $3),
-                   "lastSeenAt" = $3,
-                   "otelCollectorStatus" = 'connected',
-                   "osType" = COALESCE($4, "osType"),
-                   "hostArch" = COALESCE($5, "hostArch"),
-                   "agentVersion" = COALESCE($6, "agentVersion"),
-                   "isCollectorHealthy" = COALESCE($7, "isCollectorHealthy"),
-                   "updatedAt" = now(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#,
-        )
-        .bind(host_id)
-        .bind(truncate_chars(&instance_uid_text, 100))
-        .bind(now)
-        .bind(parsed.os_type.as_deref().map(|s| truncate_chars(s, 100)))
-        .bind(parsed.host_arch.as_deref().map(|s| truncate_chars(s, 100)))
-        .bind(
-            parsed
-                .agent_version
-                .as_deref()
-                .map(|s| truncate_chars(s, 100)),
-        )
-        .bind(parsed.healthy)
-        .execute(&self.pool)
-        .await?;
-
-        // Resolve applicable HostCollectorConfig (pinned config first, else first matching OS config).
-        let effective_os = parsed
-            .os_type
-            .as_deref()
-            .or(host_os_type.as_deref())
-            .unwrap_or("linux")
-            .to_ascii_lowercase();
-
-        let config_row = if let Some(cfg_id) = pinned_config_id {
-            sqlx::query(
-                r#"SELECT "configYaml" AS config_yaml, "configHash" AS config_hash
-                   FROM "HostCollectorConfig"
-                   WHERE "_id" = $1 AND "projectId" = $2::uuid AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(cfg_id)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
-            .await?
-        } else {
-            sqlx::query(
-                r#"SELECT "configYaml" AS config_yaml, "configHash" AS config_hash
-                   FROM "HostCollectorConfig"
-                   WHERE "projectId" = $1::uuid
-                     AND LOWER("osType") = $2
-                     AND "deletedAt" IS NULL
-                   ORDER BY "order" ASC NULLS LAST, "createdAt" ASC
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(&effective_os)
-            .fetch_optional(&self.pool)
-            .await?
-        };
-
-        let (remote_config_yaml, remote_config_hash) = match config_row {
-            Some(row) => {
-                let yaml = row
-                    .try_get::<Option<String>, _>("config_yaml")?
-                    .filter(|s| !s.trim().is_empty());
-                let hash = row
-                    .try_get::<Option<String>, _>("config_hash")?
-                    .filter(|s| !s.trim().is_empty());
-                match yaml {
-                    Some(y) => {
-                        let resolved_hash = hash.unwrap_or_else(|| sha256_hex(y.as_bytes()));
-                        (Some(y), Some(resolved_hash))
-                    }
-                    None => {
-                        let (def_yaml, def_hash) = default_host_collector_config(
-                            &effective_os,
-                            parsed.has_journald.unwrap_or(false),
-                            parsed.has_systemd.unwrap_or(false),
-                        );
-                        (Some(def_yaml), Some(def_hash))
-                    }
-                }
-            }
-            None => {
-                // Wire `HostCollectorAgent.getDesiredConfig` defaults so fresh installs receive a
-                // complete collector config even before any project `HostCollectorConfig` exists (#14469 #3).
-                let (def_yaml, def_hash) = default_host_collector_config(
-                    &effective_os,
-                    parsed.has_journald.unwrap_or(false),
-                    parsed.has_systemd.unwrap_or(false),
-                );
-                (Some(def_yaml), Some(def_hash))
-            }
-        };
-
-        Ok(OpAmpResponseData {
-            // AcceptsStatus (0x01) | OffersRemoteConfig (0x02) | OffersConnectionSettings (0x20)
-            capabilities: 0x23,
-            remote_config_yaml,
-            remote_config_hash,
-            host_id: Some(host_id.to_string()),
-        })
+        message: &AgentToServer,
+    ) -> Result<ServerToAgent, FeedStoreError> {
+        Ok(HostCollectorAgentStore::new(self.pool.clone())
+            .respond(project_id, message)
+            .await?)
     }
 
     async fn exchange_android_log_sessions(
@@ -1893,283 +1679,6 @@ fn deterministic_run_id(raw: &str) -> String {
         &hex[17..20],
         &hex[20..32]
     )
-}
-
-fn format_opamp_instance_uid(uid: &[u8]) -> String {
-    if uid.len() == 16 {
-        if let Ok(uuid) = Uuid::from_slice(uid) {
-            return uuid.to_string();
-        }
-    }
-    hex::encode(uid)
-}
-
-#[derive(Debug, Default)]
-struct ParsedOpAmpDetails {
-    host_name: Option<String>,
-    os_type: Option<String>,
-    host_arch: Option<String>,
-    agent_version: Option<String>,
-    healthy: Option<bool>,
-    has_journald: Option<bool>,
-    has_systemd: Option<bool>,
-}
-
-/// Builds OneUptime's default OTel Collector YAML and its SHA-256 hex digest for
-/// hosts whose project has no matching `HostCollectorConfig` (`HostCollectorDefaultConfig.ts`
-/// + `HostCollectorAgent.getDesiredConfig`, `#14469` #3).
-pub fn default_host_collector_config(
-    os_type: &str,
-    journald: bool,
-    systemd: bool,
-) -> (String, String) {
-    const HOST_METRICS_RECEIVER: &str = "\
-  host_metrics:
-    collection_interval: 30s
-    scrapers:
-      cpu:
-        metrics:
-          system.cpu.utilization:
-            enabled: true
-          system.cpu.logical.count:
-            enabled: true
-      memory:
-        metrics:
-          system.memory.utilization:
-            enabled: true
-      disk:
-        exclude:
-          devices: [\"^(loop|ram|zram)[0-9]+$\"]
-          match_type: regexp
-      filesystem:
-        exclude_fs_types:
-          fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
-          match_type: strict
-        metrics:
-          system.filesystem.utilization:
-            enabled: true
-      load:
-      network:
-        exclude:
-          interfaces:
-            - \"^(lo[0-9]*|cbr0|[0-9a-f]{15})$\"
-            - \"^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)\"
-          match_type: regexp
-      paging:
-      system:
-      processes:
-      process:
-        mute_process_name_error: true
-        mute_process_exe_error: true
-        mute_process_io_error: true
-        mute_process_user_error: true
-        metrics:
-          process.cpu.utilization:
-            enabled: true
-          process.cpu.time:
-            enabled: false
-        resource_attributes:
-          process.command_line:
-            enabled: false
-          process.executable.path:
-            enabled: false";
-
-    const PROCESSORS_AND_EXPORTERS: &str = "\
-processors:
-  memory_limiter:
-    check_interval: 1s
-    limit_mib: 512
-    spike_limit_mib: 128
-  resource_detection:
-    detectors: [system, env]
-    system:
-      hostname_sources: [os]
-      resource_attributes:
-        host.name:
-          enabled: true
-        host.id:
-          enabled: true
-        host.arch:
-          enabled: true
-        host.ip:
-          enabled: true
-        host.mac:
-          enabled: true
-        os.type:
-          enabled: true
-        os.description:
-          enabled: true
-        os.version:
-          enabled: true
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
-exporters:
-  otlp_http/oneuptime:
-    endpoint: ${env:ONEUPTIME_OTLP_ENDPOINT}
-    headers:
-      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
-    retry_on_failure:
-      enabled: true
-      initial_interval: 5s
-      max_interval: 30s
-      max_elapsed_time: 120s";
-
-    let yaml = match os_type.trim().to_ascii_lowercase().as_str() {
-        "linux" => {
-            let mut receivers = vec![HOST_METRICS_RECEIVER.to_string()];
-            let mut metrics_receivers = vec!["host_metrics"];
-            if journald {
-                receivers.push("  journald:\n    priority: info".to_string());
-            }
-            if systemd {
-                receivers.push("  systemd:\n    collection_interval: 30s".to_string());
-                metrics_receivers.push("systemd");
-            }
-            let logs_pipeline = if journald {
-                "\n    logs:\n      receivers: [journald]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]"
-            } else {
-                ""
-            };
-            format!(
-                "# OneUptime's default config for Linux hosts.\nreceivers:\n{}\n\n{}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [{}]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]{}\n",
-                receivers.join("\n\n"),
-                PROCESSORS_AND_EXPORTERS,
-                metrics_receivers.join(", "),
-                logs_pipeline,
-            )
-        }
-        "darwin" | "macos" => format!(
-            "# OneUptime's default config for macOS hosts.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n  file_log/system:\n    include:\n      - /var/log/install.log\n      - /var/log/wifi.log\n    start_at: end\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n    logs:\n      receivers: [file_log/system]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
-        ),
-        "windows" => format!(
-            "# OneUptime's default config for Windows hosts.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n  windows_event_log/system:\n    channel: System\n    start_at: end\n\n  windows_event_log/application:\n    channel: Application\n    start_at: end\n\n  windows_service:\n    collection_interval: 30s\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics, windows_service]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n    logs:\n      receivers: [windows_event_log/system, windows_event_log/application]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
-        ),
-        _ => format!(
-            "# A config for hosts on any system: host metrics only.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
-        ),
-    };
-    let hash = sha256_hex(yaml.as_bytes());
-    (yaml, hash)
-}
-
-/// Extracts `agent_description` identifying/non-identifying attributes (field 3)
-/// and `health` (field 6) from an OpAMP `AgentToServer` protobuf message.
-fn parse_opamp_agent_details(raw: &[u8]) -> ParsedOpAmpDetails {
-    let mut details = ParsedOpAmpDetails::default();
-    let mut reader = ProtoReader::new(raw);
-    while reader.has_remaining() {
-        let Ok((field, wt)) = reader.read_tag() else {
-            break;
-        };
-        match (field, wt) {
-            // AgentToServer.agent_description (field 3, length-delimited)
-            (3, 2) => {
-                if let Ok(desc_bytes) = reader.read_bytes() {
-                    parse_opamp_agent_description(desc_bytes, &mut details);
-                }
-            }
-            // AgentToServer.health (field 6, length-delimited)
-            (6, 2) => {
-                if let Ok(health_bytes) = reader.read_bytes() {
-                    details.healthy = parse_opamp_health(health_bytes);
-                }
-            }
-            _ => {
-                if reader.skip_field(wt).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    details
-}
-
-fn parse_opamp_agent_description(bytes: &[u8], out: &mut ParsedOpAmpDetails) {
-    let mut reader = ProtoReader::new(bytes);
-    while reader.has_remaining() {
-        let Ok((field, wt)) = reader.read_tag() else {
-            break;
-        };
-        // identifying_attributes = field 1, non_identifying_attributes = field 2
-        if matches!(field, 1 | 2) && wt == 2 {
-            if let Ok(kv_bytes) = reader.read_bytes() {
-                if let Some((key, val)) = parse_opamp_kv(kv_bytes) {
-                    match key.as_str() {
-                        "host.name" if out.host_name.is_none() => out.host_name = Some(val),
-                        "os.type" if out.os_type.is_none() => out.os_type = Some(val),
-                        "host.arch" if out.host_arch.is_none() => out.host_arch = Some(val),
-                        "service.version" if out.agent_version.is_none() => {
-                            out.agent_version = Some(val);
-                        }
-                        "oneuptime.host.journald" if out.has_journald.is_none() => {
-                            out.has_journald = Some(val.eq_ignore_ascii_case("true"));
-                        }
-                        "oneuptime.host.systemd" if out.has_systemd.is_none() => {
-                            out.has_systemd = Some(val.eq_ignore_ascii_case("true"));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        } else if reader.skip_field(wt).is_err() {
-            break;
-        }
-    }
-}
-
-fn parse_opamp_kv(bytes: &[u8]) -> Option<(String, String)> {
-    let mut reader = ProtoReader::new(bytes);
-    let mut key: Option<String> = None;
-    let mut val: Option<String> = None;
-    while reader.has_remaining() {
-        let (field, wt) = reader.read_tag().ok()?;
-        match (field, wt) {
-            (1, 2) => {
-                let b = reader.read_bytes().ok()?;
-                key = std::str::from_utf8(b).ok().map(ToString::to_string);
-            }
-            (2, 2) => {
-                let any_bytes = reader.read_bytes().ok()?;
-                let mut any_reader = ProtoReader::new(any_bytes);
-                while any_reader.has_remaining() {
-                    let (af, awt) = any_reader.read_tag().ok()?;
-                    if af == 1 && awt == 2 {
-                        let sb = any_reader.read_bytes().ok()?;
-                        val = std::str::from_utf8(sb).ok().map(ToString::to_string);
-                    } else if any_reader.skip_field(awt).is_err() {
-                        break;
-                    }
-                }
-            }
-            _ => {
-                reader.skip_field(wt).ok()?;
-            }
-        }
-    }
-    match (key, val) {
-        (Some(k), Some(v)) if !k.is_empty() && !v.is_empty() => Some((k, v)),
-        _ => None,
-    }
-}
-
-fn parse_opamp_health(bytes: &[u8]) -> Option<bool> {
-    let mut reader = ProtoReader::new(bytes);
-    let mut healthy = None;
-    while reader.has_remaining() {
-        let Ok((field, wt)) = reader.read_tag() else {
-            break;
-        };
-        if field == 1 && wt == 0 {
-            if let Ok(v) = reader.read_varint() {
-                healthy = Some(v != 0);
-            }
-        } else if reader.skip_field(wt).is_err() {
-            break;
-        }
-    }
-    healthy
 }
 
 /// Maximum log session duration in minutes (`HOST_LOG_SESSION_MAX_DURATION_MINUTES`).
