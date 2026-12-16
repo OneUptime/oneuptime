@@ -23,6 +23,8 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+# The certificate people get at HOST, read with Node's words for a refusal.
+ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-ops.workspace = true
 ou-runtime.workspace = true
@@ -37,6 +39,8 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# Opens HOST as a browser does, to read the certificate it serves.
+tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -46,7 +50,6 @@ x509-parser.workspace = true
 http-body-util.workspace = true
 log.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-http-kit.workspace = true
 ou-testkit.workspace = true
 rcgen.workspace = true
 tower.workspace = true
