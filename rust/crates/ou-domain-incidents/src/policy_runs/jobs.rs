@@ -14,6 +14,7 @@ use crate::policy_runs::page_again::{
     page_again_after_ack_timeout, PageAgainDeps, PAGE_AGAIN_AFTER_ACK_TIMEOUT,
 };
 use crate::policy_runs::run_message::RunMessageConfig;
+use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
     run_backfill_notification_rules_for_new_severities, run_refresh_handoff_time,
     run_send_shift_reminders, run_tell_layer_changes, run_weekly_readiness_digest,
@@ -29,11 +30,13 @@ use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
+use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -680,22 +683,24 @@ impl DomainJobExecutor for RefreshHandoffTime {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
-        let mail = self.deps.effective_mail_service();
+        let notifications = UserNotificationService::from_executor_deps(&self.deps);
+        let public_base_url = self.deps.public_base_url();
+        let locks = Semaphore::from_backend(self.deps.valkey.as_deref());
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let count = run_refresh_handoff_time(
-            &self.deps.pool,
-            oncall_store.as_ref(),
-            Some(&mail),
-            &self.deps.public_base_url(),
-            Utc::now(),
-            &has_passed,
-        )
-        .await
-        .map_err(failed)?;
+        let handoff = HandoffDeps {
+            pool: &self.deps.pool,
+            oncall_store: oncall_store.as_ref(),
+            notifications: &notifications,
+            public_base_url: &public_base_url,
+            locks: &locks,
+        };
+        let count = run_refresh_handoff_time(&handoff, Utc::now(), &has_passed)
+            .await
+            .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
-            summary: format!("{REFRESH_HANDOFF_TIME}: refreshed {count} schedule(s)"),
+            summary: format!("{REFRESH_HANDOFF_TIME}: looked at {count} schedule(s)"),
         })
     }
 }
@@ -744,19 +749,21 @@ impl DomainJobExecutor for TellLayerChanges {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
-        let mail = self.deps.effective_mail_service();
+        let notifications = UserNotificationService::from_executor_deps(&self.deps);
+        let public_base_url = self.deps.public_base_url();
+        let locks = Semaphore::from_backend(self.deps.valkey.as_deref());
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let count = run_tell_layer_changes(
-            &self.deps.pool,
-            oncall_store.as_ref(),
-            Some(&mail),
-            &self.deps.public_base_url(),
-            Utc::now(),
-            &has_passed,
-        )
-        .await
-        .map_err(failed)?;
+        let handoff = HandoffDeps {
+            pool: &self.deps.pool,
+            oncall_store: oncall_store.as_ref(),
+            notifications: &notifications,
+            public_base_url: &public_base_url,
+            locks: &locks,
+        };
+        let count = run_tell_layer_changes(&handoff, Utc::now(), &has_passed)
+            .await
+            .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!("{TELL_LAYER_CHANGES}: refreshed {count} schedule(s)"),
