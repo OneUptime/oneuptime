@@ -95,6 +95,21 @@ pub(crate) fn js_lower(text: &str) -> String {
     text.to_lowercase()
 }
 
+/// `text.toLowerCase().indexOf(needle)`: where JavaScript finds `needle` in the lowered text,
+/// in UTF-16 units - the position Node then reads the text itself at
+/// ([`byte_offset_of_units`]). The two differ only where lowering lengthens a character
+/// (`İ` lowers to two).
+pub(crate) fn js_lower_index_of(text: &str, needle: &str) -> Option<usize> {
+    let lower = js_lower(text);
+    let at = lower.find(needle)?;
+
+    Some(if lower.is_ascii() {
+        at
+    } else {
+        js_len(lower.get(..at).unwrap_or(""))
+    })
+}
+
 /// `String(n)` for a number: JavaScript's shortest round-trip form (`1e+21`, `0.000001`,
 /// `1e-7`, `123.456`, `-0` as `0`).
 pub(crate) fn js_number_to_string(value: f64) -> String {
@@ -561,6 +576,27 @@ fn parse_legacy_date(text: &str) -> Option<DateTime<Utc>> {
     Some(Utc.from_utc_datetime(&naive) - chrono::Duration::minutes(offset_minutes))
 }
 
+/// `decodeURIComponent(text)`, `None` where it throws (a `%` not followed by two hex digits,
+/// or escapes that are no UTF-8).
+pub(crate) fn js_decode_uri_component(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = text.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+
+    String::from_utf8(decoded).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,5 +673,14 @@ mod tests {
         assert_eq!(js_prefix("a😀b", 3), "a😀");
         assert_eq!(js_suffix("abcdef", 2), "ef");
         assert_eq!(js_trim("\u{feff} x \u{3000}"), "x");
+    }
+
+    #[test]
+    fn a_lowered_texts_index_is_counted_as_javascript_counts_it() {
+        assert_eq!(js_lower_index_of("A FROM b", " from "), Some(1));
+        // `İ` lowers to two characters, so JavaScript finds the word one further on.
+        assert_eq!(js_lower_index_of("İ from x", " from "), Some(2));
+        assert_eq!(js_lower_index_of("😀 from x", " from "), Some(2));
+        assert_eq!(js_lower_index_of("nothing here", " from "), None);
     }
 }

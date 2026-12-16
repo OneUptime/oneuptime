@@ -655,6 +655,60 @@ pub fn from_finding_message(
         .collect()
 }
 
+/// What an outage of one of the server's own subjects is keyed by at a
+/// destination (`getOutageEventKey`).
+pub fn outage_event_key(subject: ServerAlertSubject) -> String {
+    format!("outage:{}", subject.name())
+}
+
+/// The event a message about one of the server's own subjects is
+/// (`ServerAlertDestinationEvents.fromSubjectMessage`): opened, a reminder,
+/// or cleared, in the message's words.
+pub fn from_subject_message(
+    message: &SubjectEventMessage<'_>,
+    server: &str,
+    links: &DestinationLinks,
+    now: DateTime<Utc>,
+) -> DestinationEvent {
+    let event = if message.is_working {
+        DestinationEventType::Cleared
+    } else if message.is_reminder {
+        DestinationEventType::Reminder
+    } else {
+        DestinationEventType::Opened
+    };
+    DestinationEvent {
+        event,
+        finding_key: outage_event_key(message.subject),
+        level: InstallationHealthLevel::Fix,
+        title: message.title.to_string(),
+        words: message.body.to_string(),
+        fix: String::new(),
+        admin_url: links.health_url(),
+        guide_url: None,
+        server: server.to_string(),
+        at: iso(now),
+        opened_at: message.since.map(str::to_string),
+    }
+}
+
+/// A message about one of the server's own subjects, as a destination is told it.
+#[derive(Debug, Clone, Copy)]
+pub struct SubjectEventMessage<'a> {
+    /// What it is about.
+    pub subject: ServerAlertSubject,
+    /// It works again.
+    pub is_working: bool,
+    /// It fails still, a day on.
+    pub is_reminder: bool,
+    /// Since when master admins were first told it fails.
+    pub since: Option<&'a str>,
+    /// Its title.
+    pub title: &'a str,
+    /// Its words.
+    pub body: &'a str,
+}
+
 /// The event a destination's test sends (`getTestEvent`).
 pub fn test_event(server: &str, links: &DestinationLinks, now: DateTime<Utc>) -> DestinationEvent {
     DestinationEvent {
@@ -2263,6 +2317,14 @@ impl<'a> TellDestinations<'a> {
     pub async fn tell_findings(&mut self, message: &FindingAlertMessage, title: &str) -> bool {
         let events = from_finding_message(message, &self.server, &self.links, self.now);
         self.tell(ServerAlertSubject::HealthFindings, title, &events)
+            .await
+    }
+
+    /// A message about one of the server's own subjects
+    /// (`TellDestinations.tellSubject`): whether any destination took it.
+    pub async fn tell_subject(&mut self, message: &SubjectEventMessage<'_>) -> bool {
+        let event = from_subject_message(message, &self.server, &self.links, self.now);
+        self.tell(message.subject, message.title, std::slice::from_ref(&event))
             .await
     }
 

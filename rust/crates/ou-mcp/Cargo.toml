@@ -50,5 +50,8 @@ http-body-util.workspace = true
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# get_setup_health is tested against the Setup Health routes it calls, on a PostgreSQL
+# database of the tests' own.
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents", features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

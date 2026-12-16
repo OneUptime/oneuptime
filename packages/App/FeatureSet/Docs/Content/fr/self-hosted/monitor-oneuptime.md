@@ -490,7 +490,7 @@ Les journaux, métriques, traces et le reste que OneUptime ingère pour ses proj
 
 Les sondes enregistrent celles-ci, sauf les métriques `probe.scheduling.*`, `probe.dispatch.lag` et `probe.monitor_test.wait`, qu'enregistrent les serveurs `app` qui distribuent leur travail aux sondes.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
