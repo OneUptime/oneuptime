@@ -297,6 +297,83 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
     }
   });
 
+  /*
+   * Rust Test's off-site check (rust.yml, check-and-test) runs backup.sh,
+   * restore.sh and `oneuptime backup` with IMAGE_REGISTRY empty, so they run
+   * rclone by its Docker Hub name. The job pulls that tag from mirror.gcr.io
+   * and tags it under that name before anything runs it, so nothing pulls it
+   * from Docker Hub, whose anonymous pulls are capped per runner IP (#14398).
+   * The tag must be the one the scripts and ou-ops pin: any other and they
+   * pull theirs from Docker Hub after all.
+   */
+  test("Rust Test's off-site check runs rclone as mirror.gcr.io serves it", () => {
+    const pinned = /^BACKUP_OFFSITE_IMAGE="(rclone\/rclone:[^"]+)"$/m.exec(
+      read("Scripts/Install/BackupOffsite.sh"),
+    );
+    const pinnedInRust = /pub const RCLONE_IMAGE: &str = "([^"]+)";/.exec(
+      read("rust/crates/ou-ops/src/offsite.rs"),
+    );
+    expect(pinned).not.toBeNull();
+    expect(pinnedInRust).not.toBeNull();
+    const image = pinned[1];
+    expect(pinnedInRust[1]).toBe(image);
+
+    const [, job] = jobsOf("rust.yml").find(([jobId]) => {
+      return jobId === "check-and-test";
+    });
+    // A step's shell, without comments or blank lines.
+    const linesOf = (step) => {
+      return stepCommand(step)
+        .split("\n")
+        .map((line) => {
+          return line.trim();
+        })
+        .filter((line) => {
+          return line && !line.startsWith("#");
+        });
+    };
+    // The steps that copy backups off the server: only they run rclone.
+    const offsite = job.steps.filter((step) => {
+      return stepCommand(step).includes("BACKUP_OFFSITE_DESTINATION=");
+    });
+    expect(offsite.length).toBeGreaterThan(0);
+    for (const step of offsite) {
+      const lines = linesOf(step);
+      const pull = lines.indexOf(`docker pull --quiet mirror.gcr.io/${image}`);
+      const tag = lines.indexOf(`docker tag mirror.gcr.io/${image} ${image}`);
+      const firstRun = lines.findIndex((line, index) => {
+        return (
+          index !== pull &&
+          index !== tag &&
+          /rclone\/rclone|backup\.sh|restore\.sh|\$oneuptime"? (backup|restore)/.test(
+            line,
+          )
+        );
+      });
+      expect({ step: step.name, pull: pull >= 0, tag: tag > pull }).toEqual({
+        step: step.name,
+        pull: true,
+        tag: true,
+      });
+      expect({
+        step: step.name,
+        firstRun: lines[firstRun],
+        afterTheTag: firstRun > tag,
+      }).toEqual({
+        step: step.name,
+        firstRun: lines[firstRun],
+        afterTheTag: true,
+      });
+    }
+    const lines = job.steps.flatMap(linesOf);
+    // Every rclone the job names is that tag, from the mirror or as tagged.
+    for (const line of lines) {
+      for (const named of line.match(/[\w./-]*rclone\/rclone:[\w.-]+/g) || []) {
+        expect([image, `mirror.gcr.io/${image}`]).toContain(named);
+      }
+    }
+  });
+
   test("the action runs the mirror script", () => {
     const action = yaml.load(read(MIRROR_ACTION_FILE));
     expect(action.runs.using).toBe("composite");
