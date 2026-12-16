@@ -1616,17 +1616,11 @@ pub(crate) async fn shown_incidents(
                 vec![
                     Filter::IsAnyOf("incidentId", shown_incident_ids.clone()),
                     Filter::Is("projectId", project_id),
+                    Filter::HasText("incidentSeverityChangedToName"),
                 ],
                 POSTED_AT_DESC,
             ))
             .await?
-            .into_iter()
-            .filter(|row| {
-                row.get("incidentSeverityChangedToName")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| !name.is_empty())
-            })
-            .collect::<Vec<_>>()
     } else {
         Vec::new()
     };

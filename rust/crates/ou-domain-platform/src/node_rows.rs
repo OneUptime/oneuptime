@@ -86,6 +86,8 @@ pub enum Filter {
     Flag(&'static str, bool),
     /// The column is not set (`QueryHelper.isNull`).
     IsNull(&'static str),
+    /// The column holds non-empty text; applied before the read's limit.
+    HasText(&'static str),
     /// The column is not true: false, or not set - how Node's privacy
     /// filters read `isPrivate` for a reader outside the project.
     IsNotTrue(&'static str),

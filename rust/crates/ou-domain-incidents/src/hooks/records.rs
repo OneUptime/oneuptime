@@ -871,7 +871,11 @@ impl ModelHooks for RecordHooks {
                                 && data
                                     .get("incidentSeverityId")
                                     .and_then(read_id)
-                                    .is_some_and(|id| severity_before.get(&rec_id_str) != Some(&id))
+                                    .is_some_and(|id| {
+                                        severity_before
+                                            .get(&rec_id_str)
+                                            .is_none_or(|old| !old.eq_ignore_ascii_case(&id))
+                                    })
                             {
                                 // A new severity can match a rule that opened no run before.
                                 or_logged(
@@ -4707,7 +4711,7 @@ async fn post_severity_change(
     let Some(after) = data.get("incidentSeverityId").and_then(read_id) else {
         return false;
     };
-    if before == Some(after.as_str()) {
+    if before.is_some_and(|before| before.eq_ignore_ascii_case(&after)) {
         return false;
     }
     let names = read(
@@ -4728,7 +4732,7 @@ async fn post_severity_change(
     let name = |id: &str| {
         names
             .iter()
-            .find(|row| id_of(row, "_id") == id)
+            .find(|row| id_of(row, "_id").eq_ignore_ascii_case(id))
             .and_then(|row| row.get("name"))
             .and_then(Value::as_str)
             .map(str::to_string)

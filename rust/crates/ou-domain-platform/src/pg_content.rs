@@ -124,6 +124,9 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
         Filter::IsNull(column) => {
             query.push(format!(" AND t0.{} IS NULL", ident(column)));
         }
+        Filter::HasText(column) => {
+            query.push(format!(" AND t0.{} <> ''", ident(column)));
+        }
         Filter::IsNotTrue(column) => {
             let column = ident(column);
             query.push(format!(" AND (t0.{column} IS NULL OR t0.{column} = FALSE)"));
