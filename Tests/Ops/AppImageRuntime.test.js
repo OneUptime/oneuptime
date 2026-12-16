@@ -206,6 +206,9 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
    * is set).
    */
   function request(method, route, options = {}) {
+    // Linux curl cannot reopen Node's stderr socket through /dev/stderr.
+    const headerFile = path.join(directory, "response-headers");
+    fs.writeFileSync(headerFile, "");
     const result = spawnSync(
       "curl",
       [
@@ -213,7 +216,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
         "--max-time",
         "60",
         "-D",
-        "/dev/stderr",
+        headerFile,
         ...(options.follow ? ["-L"] : []),
         "-X",
         method,
@@ -235,7 +238,6 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
       { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
     const stdout = result.stdout || "";
-    const stderr = result.stderr || "";
     const marker = stdout.lastIndexOf(STATUS_MARKER);
 
     return {
@@ -245,7 +247,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
           : Number(stdout.slice(marker + STATUS_MARKER.length).trim()),
       body: marker === -1 ? stdout : stdout.slice(0, marker),
       // As sent: a cookie's value is case-sensitive.
-      headers: stderr,
+      headers: fs.readFileSync(headerFile, "utf8"),
     };
   }
 
