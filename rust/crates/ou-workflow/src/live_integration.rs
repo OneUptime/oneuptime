@@ -13,6 +13,7 @@ use bytes::Bytes;
 use chrono::Utc;
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method};
+use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
@@ -116,16 +117,13 @@ impl PgWorkspaceAuthLoader {
     /// Creates a new PostgreSQL workspace auth loader, reading `ENCRYPTION_SECRET`
     /// and `ENCRYPTION_SECRET_PREVIOUS` from the process environment when present.
     pub fn new(pool: PgPool) -> Self {
-        let non_empty = |k: &str| {
-            std::env::var(k)
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
+        // Through `EnvSource`, so a key read from `ENCRYPTION_SECRET_FILE` is
+        // the key, as it is everywhere else.
+        let env = EnvSource::from_process_env().unwrap_or_default();
         Self {
             pool,
-            encryption_secret: non_empty("ENCRYPTION_SECRET"),
-            previous_encryption_secret: non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            encryption_secret: env.encryption_secret(),
+            previous_encryption_secret: env.previous_encryption_secret(),
         }
     }
 

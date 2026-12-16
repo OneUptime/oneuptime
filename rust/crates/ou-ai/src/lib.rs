@@ -51,6 +51,7 @@ pub mod rejected_parameter;
 pub mod remediation;
 pub mod run_limits;
 pub mod run_queue;
+pub mod run_transcript;
 pub mod service;
 pub mod store;
 pub mod telemetry;

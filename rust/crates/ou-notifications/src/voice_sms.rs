@@ -27,6 +27,7 @@ use ou_markdown::{
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client, RequestBuilder, Response};
+#[cfg(unix)]
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1807,28 +1808,44 @@ fn read_as_node_does(path: &Path) -> Result<Vec<u8>, String> {
 /// syscall 'path'`, an error Node has no name for being said by its number,
 /// as libuv says it.
 fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
-    let said = Errno::from_io_error(error)
-        .and_then(|errno| {
-            NODE_ERRNO_WORDS
-                .iter()
-                .find(|(known, _, _)| *known == errno)
-        })
-        .map_or_else(
-            || {
-                let number = error.raw_os_error().unwrap_or_default();
-                format!("Unknown system error -{number}: Unknown system error -{number}")
-            },
-            |(_, code, words)| format!("{code}: {words}"),
-        );
+    let said = node_errno_words(error).map_or_else(
+        || {
+            let number = error.raw_os_error().unwrap_or_default();
+            format!("Unknown system error -{number}: Unknown system error -{number}")
+        },
+        |(code, words)| format!("{code}: {words}"),
+    );
     match path {
         Some(path) => format!("{said}, {syscall} '{}'", path.display()),
         None => format!("{said}, {syscall}"),
     }
 }
 
-/// The errors Node names (`util.getSystemErrorMap()`, on Linux): each one's
-/// errno, code, and what libuv says of it.
-const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
+/// Node's code for the errno of `error`, and what libuv says of it, when
+/// Node names it.
+#[cfg(unix)]
+fn node_errno_words(error: &io::Error) -> Option<(&'static str, &'static str)> {
+    let errno = Errno::from_io_error(error)?;
+    NODE_ERRNO_WORDS
+        .iter()
+        .find(|(known, _, _)| *known == errno)
+        .map(|(_, code, words)| (*code, *words))
+}
+
+/// Off Unix an error of the file system is no errno, and the server runs on
+/// Unix alone: each is said by its number.
+#[cfg(not(unix))]
+fn node_errno_words(_error: &io::Error) -> Option<(&'static str, &'static str)> {
+    None
+}
+
+/// The errors Node names (`util.getSystemErrorMap()`): each one's errno, code,
+/// and what libuv says of it. Each system numbers them its own way, and an
+/// error a system has no errno for has no entry there: EUNATCH, ENONET and
+/// EREMOTEIO are Linux's alone, and FreeBSD and OpenBSD have no ENODATA
+/// (#14564).
+#[cfg(unix)]
+const NODE_ERRNO_WORDS: &[(Errno, &str, &str)] = &[
     (Errno::PERM, "EPERM", "operation not permitted"),
     (Errno::NOENT, "ENOENT", "no such file or directory"),
     (Errno::SRCH, "ESRCH", "no such process"),
@@ -1868,8 +1885,11 @@ const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
     (Errno::NOSYS, "ENOSYS", "function not implemented"),
     (Errno::NOTEMPTY, "ENOTEMPTY", "directory not empty"),
     (Errno::LOOP, "ELOOP", "too many symbolic links encountered"),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     (Errno::UNATCH, "EUNATCH", "protocol driver not attached"),
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     (Errno::NODATA, "ENODATA", "no data available"),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     (Errno::NONET, "ENONET", "machine is not on the network"),
     (Errno::PROTO, "EPROTO", "protocol error"),
     (
@@ -1938,6 +1958,7 @@ const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
     (Errno::HOSTDOWN, "EHOSTDOWN", "host is down"),
     (Errno::HOSTUNREACH, "EHOSTUNREACH", "host is unreachable"),
     (Errno::ALREADY, "EALREADY", "connection already in progress"),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     (Errno::REMOTEIO, "EREMOTEIO", "remote I/O error"),
     (Errno::CANCELED, "ECANCELED", "operation canceled"),
 ];
@@ -4262,6 +4283,7 @@ mod tests {
 
     /// A file Node's TwilioHttpClient cannot read fails every send with Node's
     /// words, its `fs.readFileSync`'s, and sends nothing.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_ca_bundle_that_cannot_be_read_fails_every_send_with_nodes_words(
     ) -> Result<(), TestError> {
@@ -4271,7 +4293,6 @@ mod tests {
         std::fs::write(at("ca.pem"), "not a certificate\n")?;
         std::os::unix::fs::symlink(at("b"), at("a"))?;
         std::os::unix::fs::symlink(at("a"), at("b"))?;
-        let _listening = std::os::unix::net::UnixListener::bind(at("socket"))?;
         let long = "x".repeat(300);
         let mut cases = vec![
             (
@@ -4307,14 +4328,20 @@ mod tests {
                 at(&long).into(),
                 format!("ENAMETOOLONG: name too long, open '{}'", shown(&long)),
             ),
-            (
+        ];
+        // Linux opens no socket (ENXIO); other systems refuse it otherwise.
+        #[cfg(target_os = "linux")]
+        let _listening = {
+            let listening = std::os::unix::net::UnixListener::bind(at("socket"))?;
+            cases.push((
                 at("socket").into(),
                 format!(
                     "ENXIO: no such device or address, open '{}'",
                     shown("socket")
                 ),
-            ),
-        ];
+            ));
+            listening
+        };
         // A file this user may not read, unless the user may read any.
         std::fs::write(at("locked.pem"), "x")?;
         std::fs::set_permissions(
@@ -4346,6 +4373,7 @@ mod tests {
     /// What Node's fs says of an error: its code and libuv's words for it, or,
     /// for one it has no name for, its number, as Node said of EBADFD (77 on
     /// Linux) reading /dev/net/tun.
+    #[cfg(unix)]
     #[test]
     fn an_error_is_said_as_nodes_fs_says_it() {
         assert_eq!(
@@ -4357,6 +4385,28 @@ mod tests {
             node_fs_error(&busy, "open", Some(Path::new("/ca.pem"))),
             "EBUSY: resource busy or locked, open '/ca.pem'"
         );
+    }
+
+    /// On Linux every error Node names on Linux is named, those only Linux
+    /// has among them (#14564), by their numbers on x86-64 and Arm.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn linux_names_every_error_node_names_on_linux() {
+        assert_eq!(NODE_ERRNO_WORDS.len(), 67);
+        for (number, said) in [
+            (49, "EUNATCH: protocol driver not attached"),
+            (61, "ENODATA: no data available"),
+            (64, "ENONET: machine is not on the network"),
+            (121, "EREMOTEIO: remote I/O error"),
+        ] {
+            assert_eq!(
+                node_fs_error(&io::Error::from_raw_os_error(number), "read", None),
+                format!("{said}, read")
+            );
+        }
     }
 
     /// The file is read once per path, as Node keeps what it read: a client is

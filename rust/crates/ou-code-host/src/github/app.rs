@@ -5,8 +5,9 @@
 //! - an installation token for one repository, with only the permissions a call needs
 //!   (`getRepositoryAccessToken`), minted for the repository's id when GitHub no longer
 //!   knows it by the name OneUptime keeps (`findInstallationRepositoryId`);
-//! - with it, a code fix's pull request opened (`openFixPullRequest`), and a review posted
-//!   on a pull request (`createPullRequestReview`).
+//! - with it, a code fix's pull request opened (`openFixPullRequest`), a review posted on a
+//!   pull request (`createPullRequestReview`), and an issue or pull request read with its
+//!   changed files and comments ([`conversation`]).
 //!
 //! Nothing here answers for GitHub: what GitHub refuses, or does not answer, fails the call
 //! with what it said.
@@ -20,6 +21,8 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
+
+pub mod conversation;
 
 /// GitHub's REST API.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";

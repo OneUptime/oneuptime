@@ -5,8 +5,10 @@
 //! anything behind a proxy that inspects TLS, would be refused. So a client
 //! made with `Client::builder()` is the argument of `trusting_process_roots`
 //! (or of `trusting_only`, given roots of its own to trust in their place),
-//! or turns reqwest's roots off at once to trust only the ones it adds,
-//! unless its TLS is set up apart, and is made no other way.
+//! or turns reqwest's roots off at once to trust only the ones it adds, or is
+//! given at once a TLS config of its own (`use_preconfigured_tls`, as with
+//! `node_tls_config`, which trusts this process's roots), unless its TLS is
+//! set up apart, and is made no other way.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -84,9 +86,12 @@ fn untrusting_clients(place: &str, text: &str) -> Vec<String> {
             let wrapped = ["trusting_process_roots(", "trusting_only("]
                 .iter()
                 .any(|wrap| before.ends_with(wrap));
-            // Its own roots alone: reqwest's are turned off at once.
+            // Its own roots alone: reqwest's are turned off at once, or a TLS
+            // config of its own is given at once, so reqwest's are never used.
             let after = code[at + "Client::builder()".len()..].trim_start();
-            let own_roots = after.starts_with(".tls_built_in_root_certs(false)");
+            let own_roots = [".tls_built_in_root_certs(false)", ".use_preconfigured_tls("]
+                .iter()
+                .any(|own| after.starts_with(own));
             !wrapped && !own_roots && !SET_UP_APART.contains(&place)
         })
         .collect();
@@ -150,6 +155,13 @@ fn a_client_trusting_reqwests_roots_alone_is_found() {
     assert!(untrusting_clients("x/src/a.rs", alone).is_empty());
     let later = "reqwest::Client::builder().timeout(t).tls_built_in_root_certs(false)\n";
     assert_eq!(untrusting_clients("x/src/a.rs", later), ["x/src/a.rs:1"]);
+    let preconfigured = "match reqwest::Client::builder()\n        .use_preconfigured_tls(tls)\n";
+    assert!(untrusting_clients("x/src/a.rs", preconfigured).is_empty());
+    let preconfigured_later = "reqwest::Client::builder().timeout(t).use_preconfigured_tls(tls)\n";
+    assert_eq!(
+        untrusting_clients("x/src/a.rs", preconfigured_later),
+        ["x/src/a.rs:1"]
+    );
     assert!(untrusting_clients("crates/ou-db-ch/src/client.rs", made).is_empty());
     assert_eq!(
         untrusting_clients(
