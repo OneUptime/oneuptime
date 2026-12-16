@@ -70,7 +70,10 @@ async fn create_status_page(
     let created = service
         .create(table, row, &InteractionProps::root(), Vec::new())
         .await?;
-    Ok(created.record["_id"].as_str().unwrap_or_default().to_string())
+    Ok(created.record["_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
 }
 
 async fn create_subscriber(
