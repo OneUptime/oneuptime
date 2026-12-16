@@ -27,6 +27,7 @@ flowchart TB
 ## پیش از شروع
 
 - **Node.js و npm**، یک نسخهٔ LTS فعلی، برای نصب CLI.
+- **رایانه‌ای که CLI برای آن ساخته شده است**: لینوکس روی x64 یا arm64 با glibc 2.38 یا جدیدتر (مانند Ubuntu 24.04، Debian 13، Fedora 39 یا RHEL 10 و نسخه‌های بعدی)، macOS روی Intel یا Apple silicon، یا Windows روی x64. Alpine Linux و دیگر سیستم‌های لینوکس بدون glibc هنوز پشتیبانی نمی‌شوند.
 - **یک کلید API از پروژهٔ شما.** آن را در **تنظیمات پروژه** > **پیشرفته** > **کلیدهای API** با **ساخت کلید API** بسازید: [یک کلید API بسازید](/docs/api-reference/api-reference#یک-کلید-api-بسازید) را ببینید.
 - **در OneUptime Cloud، طرح Growth یا بالاتر.** کلیدهای API یک پروژه فقط روی آن کار می‌کنند: [کلیدهای API و SCIM پایین‌تر از طرحشان](/docs/api-reference/api-reference#کلیدهای-api-و-scim-پایینتر-از-طرحشان) را ببینید.
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+بسته هنگام نصب، CLI ساخته‌شده برای رایانهٔ شما را از انتشار OneUptime در GitHub دانلود می‌کند و آن را با checksumی که در بسته است بررسی می‌کند. پشت یک پراکسی، از پراکسی‌ای می‌گذرد که `HTTPS_PROXY` یا تنظیم `https-proxy` در npm نام می‌برد، و به میزبان‌هایی که `NO_PROXY` فهرست می‌کند مستقیم می‌رسد. بدون دسترسی به GitHub، `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` را برابر آینه‌ای بگذارید که فایل‌های `oneuptime-cli-*` آن انتشار را دارد، یا `ONEUPTIME_CLI_BINARY_PATH` را برابر CLIای که خودتان ساخته‌اید.
 
 CLI همراه با OneUptime منتشر می‌شود و همان شمارهٔ نسخه را دارد. در OneUptime خودمیزبان، CLI هم‌نسخهٔ OneUptime خود را نصب کنید تا دستورهایش با رکوردهای سرور شما جور باشند:
 

@@ -19,8 +19,8 @@ use ou_domain_platform::not_served::ZOOM_EVENTS_NOT_SET_UP;
 use ou_domain_platform::oauth_state::BROWSER_BINDING_COOKIE_NAME;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryImporterClient, InMemoryPlatformStore,
-    PlatformConfig, PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryPlatformStore, PlatformConfig,
+    PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::video_call_oauth::{
     hmac_sha256_hex, sign_zoom_event, LiveVideoCallOAuthProvider, VideoCallAppCredentials,
@@ -402,7 +402,6 @@ async fn video_call_oauth_full_roundtrips_and_zoom_webhooks_on_live_postgres() -
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(LiveVideoCallOAuthProvider::new(oauth_cfg)),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(state);
     let owner = user_headers(&user_id_str, &project_id_str);

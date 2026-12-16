@@ -1,0 +1,1286 @@
+{
+  "findings": {
+    "address-mismatch": {
+      "title": "Address",
+      "words": "You opened OneUptime at {{openedAt}} (HOST {{openedHost}}, HTTP_PROTOCOL {{openedProtocol}}), but HOST is {{host}} and HTTP_PROTOCOL is {{httpProtocol}}, so links in emails and SMS point to {{linksAt}}.",
+      "fix": "If people open OneUptime at {{openedAt}}, set HOST to {{openedHost}} and HTTP_PROTOCOL to {{openedProtocol}}: in config.env, then run npm start, on Docker Compose; as host and httpProtocol in the Helm values, then run helm upgrade, on Kubernetes. Otherwise, open OneUptime at {{linksAt}}.",
+      "guide": "/docs/installation/self-hosting-guide#turn-on-https",
+      "fixOn": {
+        "docker-compose-quickstart": "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. Otherwise, open OneUptime at {{linksAt}}."
+      }
+    },
+    "audit-log-entries-not-stored": {
+      "title": "Audit log",
+      "words": "At least {{entries}} could not be stored in ClickHouse. Each is kept until it is retried or discarded.",
+      "fix": "Once ClickHouse accepts inserts, retry them on the first page of OneUptime Health.",
+      "guide": "/docs/self-hosted/oneuptime-health#audit-log-entries-not-stored"
+    },
+    "background-jobs-failing": {
+      "title": "Background jobs",
+      "words": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
+      "fix": "Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.",
+      "guide": "/docs/self-hosted/architecture#when-background-jobs-keep-failing"
+    },
+    "chart-configuration": {
+      "title": "Helm chart",
+      "words": "OneUptime could not read what the Helm chart found wrong with your values (the ConfigMap <release>-chart-findings, mounted into the app pod), so the warnings helm install and helm upgrade print are not on this page.",
+      "fix": "Run helm upgrade, or sync the application in Argo CD, so the chart writes them again, then check again. Until then, kubectl get configmap <release>-chart-findings -o yaml shows them.",
+      "guide": "/docs/installation/kubernetes#what-the-chart-warns-about"
+    },
+    "clickhouse": {
+      "title": "ClickHouse",
+      "words": "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved.",
+      "fix": "Check that ClickHouse is running, and read its log for the reason.",
+      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-does-not-answer"
+    },
+    "clickhouse-disk": {
+      "title": "ClickHouse disk",
+      "words": "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
+      "fix": "On Docker Compose, run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, or on Kubernetes, give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      "fixOn": {
+        "docker-compose-quickstart": "Remove the images of earlier OneUptime releases that no container uses first: Docker usually keeps its images on ClickHouse's disk, docker system df shows how much room they take, and docker image prune removes those left with no tag. If that frees too little, grow the disk of the server compose.quickstart.yml runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health."
+      }
+    },
+    "clickhouse-disk-forecast": {
+      "title": "ClickHouse disk",
+      "words": "ClickHouse's disk {{disk}} fills in about {{days}}, around {{date}}, at {{rate}} a day: it has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry.",
+      "fix": "Give the disk more space, or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "guide": "/docs/self-hosted/clickhouse-disk#when-it-fills"
+    },
+    "clickhouse-distribution-queue": {
+      "title": "ClickHouse distributed inserts",
+      "words": "ClickHouse holds {{files}} of telemetry for {{table}} that it could not pass on to its shards, after {{errors}} failed tries. That telemetry is not saved until they go through.",
+      "fix": "Read last_exception in system.distribution_queue for the reason, and fix what it names: a shard that is down, a read-only table, a full disk. ClickHouse then sends the files by itself; SYSTEM FLUSH DISTRIBUTED on the table sends them at once.",
+      "guide": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry"
+    },
+    "clickhouse-failed-mutations": {
+      "title": "ClickHouse mutations",
+      "words": "ClickHouse has failed mutations in system.mutations ({{count}}), which can block background merges and retention deletes.",
+      "fix": "Under Mutations and merges on the ClickHouse page of OneUptime Health, read why each mutation failed and fix that, often a full disk. Then kill one that cannot succeed with the statement shown there.",
+      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-mutations"
+    },
+    "clickhouse-insert-backpressure": {
+      "title": "ClickHouse insert backpressure",
+      "words": "ClickHouse is refusing telemetry inserts, so ingestion workers are paused under backpressure.",
+      "fix": "Check the disk under ClickHouse capacity, and the merges running and the insert settings under Mutations and merges, on the ClickHouse page of OneUptime Health.",
+      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-insert-backpressure"
+    },
+    "clickhouse-inserts-refused": {
+      "title": "ClickHouse refused inserts",
+      "words": "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. That telemetry was not saved.",
+      "fix": "Read ClickHouse's log for the error, and fix what it names.",
+      "guide": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry"
+    },
+    "clickhouse-keeper-unreachable": {
+      "title": "ClickHouse Keeper",
+      "words": "ClickHouse cannot reach Keeper, so its tables turn read-only and it refuses every telemetry insert.",
+      "fix": "Check that Keeper is running and has room on its disk: on a single server it runs inside ClickHouse and keeps its log on ClickHouse's disk. Read ClickHouse's log for the Keeper error.",
+      "guide": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry"
+    },
+    "clickhouse-replicas-read-only": {
+      "title": "ClickHouse read-only tables",
+      "words": "{{readOnly}} ({{tables}}). ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+      "fix": "Free ClickHouse's disk if it is full, and check that Keeper is running: on a single server it runs inside ClickHouse. Then run SYSTEM RESTART REPLICA on each read-only table in clickhouse-client (SELECT database, table FROM system.replicas WHERE is_readonly lists them). If ClickHouse says a table's metadata in Keeper is lost, run SYSTEM RESTORE REPLICA on it.",
+      "guide": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry"
+    },
+    "clickhouse-schema-drift": {
+      "title": "ClickHouse schema",
+      "words": "ClickHouse's {{table}}.{{column}} is {{actual}}, where the model of {{version}} has {{expected}}. The ClickHouse schema sync adds what is missing but never changes a column's type, so it stays so until a data migration changes it.",
+      "fix": "No data migration of {{version}} is left to change it. Open an issue on OneUptime's GitHub with what the Migrations page lists under Database migrations: changing a ClickHouse column, or rebuilding a view, is a data migration's job.",
+      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-schema"
+    },
+    "clickhouse-too-many-parts": {
+      "title": "ClickHouse active parts",
+      "words": "ClickHouse partition {{partition}} in {{table}} has {{parts}} active parts. ClickHouse rejects inserts at 300 parts.",
+      "fix": "Enable telemetry batching or fan-in writes, or give ClickHouse more CPU and disk I/O for merges.",
+      "guide": "/docs/self-hosted/oneuptime-health#clickhouse-active-parts"
+    },
+    "clock-skew": {
+      "title": "Clocks disagree",
+      "words": "The clock of the OneUptime app that checked is {{amount}} ahead of {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
+      "fix": "Turn on time sync, with chrony or systemd-timesyncd, on the host that runs OneUptime on Docker Compose or on every node on Kubernetes, and on {{datastore}}'s host if it runs elsewhere.",
+      "guide": "/docs/self-hosted/oneuptime-health#clocks-disagree"
+    },
+    "clock-skew-unchecked": {
+      "title": "Clock comparison",
+      "words": "OneUptime could not read the clocks of its datastores, so it could not check that they agree with its own.",
+      "fix": "Read the app's log for the AdminHealth error, then check again.",
+      "guide": "/docs/self-hosted/oneuptime-health#checks-that-could-not-run"
+    },
+    "cluster-check": {
+      "title": "Seen from the cluster",
+      "words": "In the cluster, diagnose.sh found: {{findings}}",
+      "fix": "Run diagnose.sh against the cluster: it says what to do about each finding.",
+      "guide": "/docs/self-hosted/oneuptime-health#seen-from-the-host-or-the-cluster"
+    },
+    "cluster-checks-overdue": {
+      "title": "Seen from the cluster",
+      "words": "The Helm chart's doctor CronJob runs every {{every}}, but has not reported since {{time}}, so what only the cluster sees is not checked: OneUptime's pods, its Jobs and its volumes.",
+      "fix": "Read its last runs: kubectl get jobs -l app.kubernetes.io/component=doctor, then kubectl logs job/<job>. To stop it, set doctor.schedule.enabled to false in your Helm values and run helm upgrade.",
+      "guide": "/docs/self-hosted/oneuptime-health#no-report-from-the-scheduled-doctor"
+    },
+    "custom-channel-failing": {
+      "title": "Custom channel",
+      "words": "Pages through custom channel {{name}} have failed since {{since}} ({{reason}}), so they don't arrive.",
+      "fix": "Check the service at the channel's URL, then select Send test on the Custom Channels page in the Admin Dashboard, under Settings.",
+      "guide": "/docs/self-hosted/oneuptime-health#custom-channel"
+    },
+    "database-newer-than-app": {
+      "title": "Database migrations",
+      "words": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know.",
+      "fix": "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
+      "guide": "/docs/installation/upgrading",
+      "fixOn": {
+        "docker-compose-quickstart": "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again: set APP_TAG in .env beside compose.quickstart.yml back to its channel (release, or enterprise-release) if it names an older version, then download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. Or restore the backup taken before the upgrade: this version may fail where the newer one changed the database."
+      }
+    },
+    "database-tls-unverified": {
+      "title": "PostgreSQL TLS certificate",
+      "words": "OneUptime connects to PostgreSQL over TLS but does not check its certificate (DATABASE_SSL_REJECT_UNAUTHORIZED is not true), even against a CA it was given: whoever can get between them can pose as the database and read what OneUptime sends it.",
+      "fix": "Have OneUptime check the certificate: DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env on Docker Compose, externalPostgres.ssl.verify: true in the Helm values on Kubernetes. Give the CA that signed it too, unless a public CA did.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-tls-certificate",
+      "fixOn": {
+        "docker-compose": "Set DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env, with the CA that signed the certificate in DATABASE_SSL_CA unless a public CA did, and run npm start.",
+        "docker-compose-quickstart": "Set DATABASE_SSL_REJECT_UNAUTHORIZED=true in .env beside compose.quickstart.yml, with the CA that signed the certificate in DATABASE_SSL_CA unless a public CA did, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Set externalPostgres.ssl.verify: true in the Helm values, with the CA that signed the certificate in externalPostgres.ssl.ca unless a public CA did, and run helm upgrade."
+      }
+    },
+    "datastore-version-end-of-life": {
+      "title": "Datastore version",
+      "words": "{{datastore}} {{version}} reaches end of life on {{date}}, after which it gets no fixes, security fixes included. {{recommended}} is the version to move to.",
+      "fix": "Back up, then run npm run upgrade-postgres on Docker Compose, move the chart's PostgreSQL to CloudNativePG with postgresOperator.cnpg.migrateFrom: standalone on Kubernetes, or upgrade a database of your own as its provider describes.",
+      "guide": "/docs/installation/upgrading#datastore-versions",
+      "fixOn": {
+        "docker-compose": "Back up, then run npm run upgrade-postgres, or upgrade a database of your own as its provider describes.",
+        "docker-compose-quickstart": "Back up, then upgrade a database of your own as its provider describes. The quickstart's own PostgreSQL is the version compose.quickstart.yml names: the quickstart has no command that moves its data to a newer version.",
+        "kubernetes": "Move the chart's PostgreSQL to CloudNativePG with postgresOperator.cnpg.migrateFrom: standalone, or upgrade a database of your own as its provider describes."
+      }
+    },
+    "datastore-version-unsupported": {
+      "title": "Datastore version",
+      "words": "{{datastore}} {{version}} is older than {{minimum}}, the oldest version OneUptime runs on. {{recommended}} is the version to move to.",
+      "fix": "Back up, then move {{datastore}} as the upgrade guide describes.",
+      "guide": "/docs/installation/upgrading#datastore-versions"
+    },
+    "datastore-version-untested": {
+      "title": "Datastore version",
+      "words": "{{datastore}} {{version}} is newer than {{tested}}, the newest version OneUptime is tested on.",
+      "fix": "Nothing to do while OneUptime works as it should. If something fails, run {{datastore}} {{tested}}.",
+      "guide": "/docs/installation/upgrading#datastore-versions"
+    },
+    "email-bounce-rate-high": {
+      "title": "Email bounces",
+      "words": "{{bounces}} bounced for good in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose bounce rate reaches 5%.",
+      "fix": "Settings > Emails lists the addresses the mail service refused, and a project's Email Log marks each email that bounced: take those addresses off status page subscribers and notification methods. At 10%, Amazon SES may pause the account, and then every email fails.",
+      "guide": "/docs/self-hosted/oneuptime-health#email-bounces-and-spam-complaints"
+    },
+    "email-complaint-rate-high": {
+      "title": "Email spam complaints",
+      "words": "Recipients marked {{complaints}} as spam in the last 24 hours, {{rate}}% of the {{sent}} the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+      "fix": "Send status page emails only to subscribers who asked for them, and keep unsubscribing one click away. At 0.5%, Amazon SES may pause the account, and then every email fails.",
+      "guide": "/docs/self-hosted/oneuptime-health#email-bounces-and-spam-complaints"
+    },
+    "encryption-secret-mismatch": {
+      "title": "Encryption secret",
+      "words": "ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.",
+      "fix": "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).",
+      "guide": "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+      "fixOn": {
+        "docker-compose-quickstart": "Set ENCRYPTION_SECRET back to the value it had when the data was written: the quickstart keeps it in its server-secrets volume, which oneuptime-secrets.tar backs up (tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET prints it). Put that value in ENCRYPTION_SECRET in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d --force-recreate app ingress."
+      }
+    },
+    "encryption-secret-unchecked": {
+      "title": "Encryption secret",
+      "words": "OneUptime could not check whether ENCRYPTION_SECRET is the key this database was encrypted with.",
+      "fix": "Make sure PostgreSQL answers and every migration has run, then open this page again.",
+      "guide": "/docs/self-hosted/oneuptime-health#checks-that-could-not-run"
+    },
+    "enterprise-license-expiring": {
+      "title": "Enterprise license",
+      "words": "The OneUptime Enterprise license has expired or is invalid, so Enterprise features are restricted.",
+      "fix": "Renew or update your license under Settings > License in the Admin Dashboard.",
+      "guide": "/docs/self-hosted/oneuptime-health#enterprise-license"
+    },
+    "extended-sending-channel-failing": {
+      "title": "Messaging channel",
+      "words": "{{channel}} notifications are failing: {{error}}",
+      "fix": "Verify the {{channel}} credentials and configuration in the Admin Dashboard under Settings.",
+      "guide": "/docs/self-hosted/oneuptime-health#messaging-channel"
+    },
+    "global-probe-behind": {
+      "title": "Global probes",
+      "words": "{{probe}} is behind: since {{time}}, its monitors have waited more than a minute past their check time, so they are checked less often than set.",
+      "fix": "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
+      "guide": "/docs/probe/custom-probe#a-probe-is-behind",
+      "fixOn": {
+        "docker-compose": "Give the probe more CPU and memory, or let it check more monitors at once: raise GLOBAL_PROBE_1_MONITORING_WORKERS in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
+        "docker-compose-quickstart": "Give the probe more CPU and memory, or let it check more monitors at once: raise GLOBAL_PROBE_1_MONITORING_WORKERS in .env beside compose.quickstart.yml if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values."
+      }
+    },
+    "global-probe-devices-behind": {
+      "title": "Global probes",
+      "words": "{{probe}} is behind on its network devices: since {{time}}, they have waited more than a minute past their poll time, so they are polled less often than set.",
+      "fix": "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
+      "guide": "/docs/probe/custom-probe#a-probe-is-behind",
+      "fixOn": {
+        "docker-compose": "Let the probe poll more devices at once, and give it the CPU to match: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
+        "docker-compose-quickstart": "Let the probe poll more devices at once, and give it the CPU to match: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values."
+      }
+    },
+    "global-probe-disconnected": {
+      "title": "Global probes",
+      "words": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.",
+      "fix": "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
+      "guide": "/docs/self-hosted/oneuptime-health#a-global-probe-stopped-reporting"
+    },
+    "global-probe-release": {
+      "title": "Global probe release",
+      "words": "Global probe {{probe}} runs {{probeRelease}}; this OneUptime runs {{serverRelease}}.",
+      "fix": "Update the probe to {{serverRelease}}: npm run update on Docker Compose, helm upgrade on Kubernetes, or pull oneuptime/probe:{{serverRelease}} and start it again for a probe you started yourself.",
+      "guide": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings",
+      "fixOn": {
+        "docker-compose-quickstart": "Download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d to update probe-1, the probe the quickstart runs. A probe you started yourself: pull oneuptime/probe:{{serverRelease}} and start it again."
+      }
+    },
+    "global-runner-silent": {
+      "title": "Global Runners",
+      "words": "{{runner}} has not heartbeated since {{time}}: runbook steps that use global Runners wait and then fail.",
+      "fix": "Start the Runner's container again on its host, and read its log for the reason. If the Runner is gone for good, delete it on the Global Runners page.",
+      "guide": "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating"
+    },
+    "host-check": {
+      "title": "Seen from the host",
+      "words": "On the server, npm run doctor found: {{findings}}",
+      "fix": "Run npm run doctor on the server: it says what to do about each finding.",
+      "guide": "/docs/self-hosted/oneuptime-health#seen-from-the-host-or-the-cluster"
+    },
+    "host-checks-overdue": {
+      "title": "Seen from the host",
+      "words": "npm run doctor runs on the server every {{every}}, but has not reported since {{time}}, so what only the server sees is not checked: its containers, its disk and the certificate people get.",
+      "fix": "On the server, run npm run doctor -- --report: it says why it cannot report. Then run npm start, which puts its schedule back, or set DOCTOR_SCHEDULE=off in config.env and run npm start to stop it.",
+      "guide": "/docs/self-hosted/oneuptime-health#no-report-from-the-scheduled-doctor"
+    },
+    "inbound-email-secret-missing": {
+      "title": "Incoming email",
+      "words": "INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder, so OneUptime refuses every email delivered to the inbound domain: none reaches an Incoming Email monitor or a workflow.",
+      "fix": "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in config.env and run npm start (Docker Compose), or as inboundEmail.webhookSecret in your Helm values and run helm upgrade (Kubernetes).",
+      "guide": "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
+      "fixOn": {
+        "docker-compose-quickstart": "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
+      }
+    },
+    "insecure-tls-bypass": {
+      "title": "TLS certificate verification",
+      "words": "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate verification for all outbound HTTPS connections.",
+      "fix": "Remove NODE_TLS_REJECT_UNAUTHORIZED=0, and have OneUptime trust your own certificate authority instead: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+      "guide": "/docs/self-hosted/oneuptime-health#tls-certificate-verification",
+      "fixOn": {
+        "docker-compose": "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from the Docker Compose override file that sets it: config.env passes it to no container. To trust your own certificate authority, name its PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env, then run npm start.",
+        "docker-compose-quickstart": "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from the Compose file that sets it, a compose.quickstart.yml you changed or a file you add with -f: .env passes it to no container. To trust your own certificate authority, name its PEM file in TRUSTED_CA_CERTIFICATES_FILE in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade."
+      }
+    },
+    "invalid-environment-config": {
+      "title": "Environment configuration",
+      "words": "Invalid environment variable values fell back to defaults: {{vars}}.",
+      "fix": "Fix them in config.env and run npm start (Docker Compose), or in your Helm values and run helm upgrade (Kubernetes).",
+      "guide": "/docs/self-hosted/oneuptime-health#environment-configuration",
+      "fixOn": {
+        "docker-compose": "Fix the formatting of those environment variables in config.env, then run npm start.",
+        "docker-compose-quickstart": "Fix the formatting of those environment variables in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Fix the formatting of those environment variables in your Helm values, then apply them with helm upgrade."
+      }
+    },
+    "live-updates-cut-off": {
+      "title": "Live updates",
+      "words": "A live updates connection from this browser to {{path}} was closed after {{duration}}: something between this browser and OneUptime, such as a proxy, closes connections that stay open, so pages stop updating until they reconnect.",
+      "fix": "Have the proxy keep WebSocket connections to {{path}} open for longer than a minute, as the proxy guide shows.",
+      "guide": "/docs/self-hosted/oneuptime-health#live-updates",
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#configure-the-proxy",
+        "kubernetes": "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser"
+      }
+    },
+    "live-updates-long-polling-only": {
+      "title": "Live updates",
+      "words": "A proxy in front of OneUptime blocks WebSockets: none of the {{connections}} opened in the last day had a WebSocket, so pages use long-polling, which is slower and needs each page's requests to reach the same App server.",
+      "fix": "Have the proxy pass on the Upgrade and Connection headers for /realtime/: in Nginx, proxy_http_version 1.1;, proxy_set_header Upgrade $http_upgrade; and proxy_set_header Connection \"upgrade\"; Caddy, Traefik, HAProxy and cloud load balancers pass them on unless told otherwise.",
+      "guide": "/docs/self-hosted/oneuptime-health#live-updates",
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#configure-the-proxy",
+        "kubernetes": "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser"
+      }
+    },
+    "live-updates-unreachable": {
+      "title": "Live updates",
+      "words": "This browser could not open a live updates connection to {{address}}, over WebSocket or long-polling, so pages do not update on their own.",
+      "fix": "Check that the proxy in front of OneUptime passes requests for {{address}} on to OneUptime, as the proxy guide shows.",
+      "guide": "/docs/self-hosted/oneuptime-health#live-updates",
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#configure-the-proxy",
+        "kubernetes": "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser"
+      }
+    },
+    "live-updates-websocket-blocked": {
+      "title": "Live updates",
+      "words": "Live updates cannot use WebSocket from this browser: a proxy in front of OneUptime does not forward the Upgrade header for {{path}}. Pages use long-polling meanwhile, which is slower and needs each page's requests to reach the same App server.",
+      "fix": "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
+      "guide": "/docs/self-hosted/oneuptime-health#live-updates",
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#configure-the-proxy",
+        "kubernetes": "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser"
+      }
+    },
+    "master-admin-without-2fa": {
+      "title": "Two-factor authentication",
+      "words": "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
+      "fix": "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Or require it of every master admin in the Admin Dashboard, under Settings > Authentication, and each of them sets it up at their next sign-in. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+      "guide": "/docs/self-hosted/oneuptime-health#two-factor-authentication-for-master-admins"
+    },
+    "migration-failed": {
+      "title": "Database migrations",
+      "words": "The database migration {{name}} failed on {{time}}: {{reason}}",
+      "fix": "Fix what the error names, then restart OneUptime so the migration runs again.",
+      "guide": "/docs/installation/upgrading#run-the-migrations-again",
+      "fixOn": {
+        "docker-compose": "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs -- app.",
+        "docker-compose-quickstart": "Fix what the error names, then restart OneUptime so the migration runs again: docker compose -f compose.quickstart.yml restart app. The app's log: docker compose -f compose.quickstart.yml logs app.",
+        "kubernetes": "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1."
+      }
+    },
+    "migrations-pending": {
+      "title": "Database migrations",
+      "words": "Database migrations are still running: {{count}} left. They run while OneUptime starts.",
+      "fix": "Wait a few minutes. If they do not finish, restart OneUptime and read the app's log.",
+      "guide": "/docs/installation/upgrading#run-the-migrations-again",
+      "fixOn": {
+        "docker-compose": "Wait a few minutes. If they do not finish, read the app's log with npm run logs -- app, then restart OneUptime: npm stop, then npm start.",
+        "docker-compose-quickstart": "Wait a few minutes. If they do not finish, read the app's log with docker compose -f compose.quickstart.yml logs app, then restart OneUptime: docker compose -f compose.quickstart.yml restart app.",
+        "kubernetes": "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync."
+      }
+    },
+    "network-dns-failed": {
+      "title": "DNS",
+      "words": "The DNS servers this server uses ({{resolvers}}) gave no address for {{hosts}}, so OneUptime cannot connect there.",
+      "fix": "Check that the DNS servers OneUptime's containers ask ({{resolvers}}, from /etc/resolv.conf) can resolve {{hosts}}.",
+      "guide": "/docs/self-hosted/private-network-access#other-outbound-connections"
+    },
+    "network-proxy-failed": {
+      "title": "Network",
+      "words": "The outbound proxy did not connect OneUptime to {{host}} on port {{port}} ({{error}}).",
+      "fix": "Check that the outbound proxy set in HTTPS_PROXY lets OneUptime's server reach {{host}} on port {{port}}.",
+      "guide": "/docs/self-hosted/private-network-access#other-outbound-connections"
+    },
+    "network-tls-failed": {
+      "title": "Network",
+      "words": "OneUptime reached {{host}}, but does not trust the certificate it was shown, issued by {{issuer}}: something on this network, such as a proxy, may be intercepting TLS.",
+      "fix": "If this network inspects TLS, have OneUptime trust its certificate authority: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes. Otherwise check that {{host}} is the right address.",
+      "guide": "/docs/self-hosted/private-network-access#other-outbound-connections",
+      "fixOn": {
+        "docker-compose": "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in config.env and run npm start. Otherwise check that {{host}} is the right address.",
+        "docker-compose-quickstart": "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in .env beside compose.quickstart.yml, as a path from the folder compose.quickstart.yml is in, then run docker compose -f compose.quickstart.yml up -d. Otherwise check that {{host}} is the right address.",
+        "kubernetes": "If this network inspects TLS, give its certificate authority in ssl.trustedCaBundle and run helm upgrade. Otherwise check that {{host}} is the right address."
+      }
+    },
+    "network-unreachable": {
+      "title": "Network",
+      "words": "OneUptime could not connect to {{host}} on port {{port}} ({{error}}).",
+      "fix": "Allow OneUptime's server to connect to {{host}} on port {{port}} in the firewall, the security group or the Kubernetes NetworkPolicy, or set HTTPS_PROXY to the outbound proxy this network requires.",
+      "guide": "/docs/self-hosted/private-network-access#other-outbound-connections"
+    },
+    "no-queue-workers": {
+      "title": "Queue workers",
+      "words": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
+      "fix": "Start a server that works the queues: one without DISABLE_QUEUE_WORKERS=true, such as the worker containers (COMPOSE_PROFILES=worker) or the worker pods (worker.enabled in the Helm values), and read its log for why it stopped.",
+      "guide": "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+      "fixOn": {
+        "docker-compose-quickstart": "In .env beside compose.quickstart.yml, set DISABLE_QUEUE_WORKERS=false and leave WORKER_QUEUES out, so the app works every queue itself: the quickstart runs no worker containers. Then run docker compose -f compose.quickstart.yml up -d."
+      }
+    },
+    "not-receiving": {
+      "title": "Not receiving",
+      "words": "OneUptime was not receiving data from {{from}} to {{to}}, for {{duration}}: no process could take it in and store it, as during a restart or an upgrade.",
+      "fix": "Nothing needs to change if it was a restart or an upgrade. Otherwise read the app's log and the datastores' logs from that time.",
+      "guide": "/docs/monitor/when-oneuptime-is-not-receiving"
+    },
+    "on-call-pages-failing": {
+      "title": "On-call pages",
+      "words": "{{pages}} failed to deliver in the last hour: {{reasons}}.",
+      "fix": "Open Delivery under OneUptime Health to see what each code means and how many projects it affects, then fix the settings or the provider account it names: the server's under Settings, a project's own in that project.",
+      "guide": "/docs/self-hosted/oneuptime-health#on-call-pages-failing"
+    },
+    "on-call-policy-runs-not-started": {
+      "title": "On-call policies",
+      "words": "{{runs}} did not start in the last hour, and paged nobody.",
+      "fix": "The app and worker logs name each policy, the incident, alert or episode it was for, and why: look for \"could not be started\". That record's on-call tab shows the runs that did start.",
+      "guide": "/docs/self-hosted/oneuptime-health#on-call-policies-that-do-not-start"
+    },
+    "outage-notifications-reach-nobody": {
+      "title": "Outage notifications reach nobody",
+      "words": "When this server's email stops working, no master admin is told: none has a device push reaches, and no number is texted.",
+      "fix": "Sign in to the OneUptime app as a master admin, or give a number to text under Outage Notifications on the Emails page in the Admin Dashboard, under Settings. Send Test there says what each way did.",
+      "guide": "/docs/self-hosted/oneuptime-health#outage-notifications-reach-nobody"
+    },
+    "own-checks-not-running": {
+      "title": "OneUptime's own checks",
+      "words": "OneUptime's own background checks have not run since {{time}}, so no alert or capacity email can be sent.",
+      "fix": "They run as background jobs. Fix the queue workers first when they are listed here; otherwise restart the servers that work the queues, and read their log for \"Queue job failed\".",
+      "guide": "/docs/self-hosted/architecture#when-no-server-works-the-queues"
+    },
+    "postgres": {
+      "title": "PostgreSQL",
+      "words": "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+      "fix": "Check that PostgreSQL is running, and read its log for the reason.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-does-not-answer"
+    },
+    "postgres-blocked-queries": {
+      "title": "PostgreSQL lock waits",
+      "words": "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}.",
+      "fix": "Under Lock waits on the PostgreSQL page of OneUptime Health, find the query that holds the lock, and end it with the statement shown there, unless it is running a migration: never end a session that runs a migration, let it finish.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-lock-waits"
+    },
+    "postgres-connections": {
+      "title": "PostgreSQL connections",
+      "words": "PostgreSQL is using {{active}} of {{max}} connections ({{percent}}%), risking connection refusal under load.",
+      "fix": "Enable PgBouncer (pgbouncer.enabled: true in Helm or --profile pgbouncer in Compose), or raise max_connections and lower DATABASE_MAX_OPEN_CONNECTIONS.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-connections",
+      "fixOn": {
+        "docker-compose": "Run PgBouncer: start the pgbouncer profile of docker-compose.scale.yml, with DATABASE_HOST=pgbouncer and DATABASE_PORT=6432 in config.env. Or raise POSTGRES_MAX_CONNECTIONS in config.env.",
+        "docker-compose-quickstart": "Raise POSTGRES_MAX_CONNECTIONS in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Enable PgBouncer (pgbouncer.enabled: true in your Helm values), or raise PostgreSQL's max_connections and lower deployment.databaseMaxOpenConnections."
+      }
+    },
+    "postgres-disk": {
+      "title": "PostgreSQL disk",
+      "words": "PostgreSQL's volume is {{percent}}% full: {{used}} of {{total}}. When it fills, PostgreSQL refuses every write, and OneUptime stops working.",
+      "fix": "Give PostgreSQL's disk more room: on Kubernetes, raise postgresql.primary.persistence.size in your Helm values (postgresOperator.cnpg.persistence.size with CloudNativePG) and run helm upgrade; on Docker Compose, free space on the server's disk or grow it. An external PostgreSQL's disk is grown where it runs.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-disk",
+      "fixOn": {
+        "docker-compose": "Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.",
+        "docker-compose-quickstart": "Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.",
+        "kubernetes": "Raise postgresql.primary.persistence.size in your Helm values (postgresOperator.cnpg.persistence.size with CloudNativePG) and run helm upgrade: the volume grows in place when its StorageClass allows volume expansion. An external PostgreSQL's disk is grown where it runs."
+      }
+    },
+    "postgres-long-transaction": {
+      "title": "PostgreSQL long transactions",
+      "words": "A PostgreSQL transaction has been open for {{open}}, so vacuum cannot remove the rows it may still see.",
+      "fix": "Find it in pg_stat_activity by its xact_start, and end it with pg_terminate_backend() unless it is a backup or a OneUptime migration: let those finish.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-long-transactions"
+    },
+    "postgres-pool-exhausted": {
+      "title": "PostgreSQL connection pool",
+      "words": "OneUptime's PostgreSQL pool was full as this check began and as it ended: all {{max}} connections this process may open were in use, and {{waiting}} waited for one.",
+      "fix": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in config.env, or deployment.databaseMaxOpenConnections in the Helm values, within PostgreSQL's max_connections.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-connection-pool",
+      "fixOn": {
+        "docker-compose": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in config.env, within PostgreSQL's max_connections (POSTGRES_MAX_CONNECTIONS), then run npm start.",
+        "docker-compose-quickstart": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in .env beside compose.quickstart.yml, within PostgreSQL's max_connections (POSTGRES_MAX_CONNECTIONS), then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise deployment.databaseMaxOpenConnections, or the component's own databaseMaxOpenConnections, in your Helm values, within PostgreSQL's max_connections, then run helm upgrade."
+      }
+    },
+    "postgres-read-replica": {
+      "title": "PostgreSQL read replica",
+      "words": "The PostgreSQL read replica is unreachable, so read traffic is falling back to the primary database.",
+      "fix": "Check DATABASE_READ_REPLICA_HOST, network reachability and the replica's logs.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-read-replica"
+    },
+    "postgres-slot-retaining-wal": {
+      "title": "PostgreSQL replication slot",
+      "words": "Replication slot {{slot}}, which nothing uses, keeps {{retained}} of WAL on PostgreSQL's disk, and keeps more until it is used again or dropped.",
+      "fix": "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-replication-slot"
+    },
+    "postgres-startup-params-stripped": {
+      "title": "PostgreSQL session settings",
+      "words": "An external connection pooler stripped PostgreSQL startup settings such as lock_timeout or jit=off, leaving queries without safety timeouts.",
+      "fix": "Set lock_timeout and jit = off via ALTER ROLE or ALTER DATABASE, or add options to PgBouncer ignore_startup_parameters.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-session-settings"
+    },
+    "postgres-table-bloat": {
+      "title": "PostgreSQL table bloat",
+      "words": "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and has not been vacuumed for {{since}}.",
+      "fix": "Run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them, and check that autovacuum is on and keeping up.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-table-bloat"
+    },
+    "postgres-wraparound": {
+      "title": "PostgreSQL transaction ID age",
+      "words": "PostgreSQL transaction ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes.",
+      "fix": "Verify autovacuum is enabled and keeping up, and run VACUUM FREEZE on the oldest tables.",
+      "guide": "/docs/self-hosted/oneuptime-health#postgresql-transaction-id-age"
+    },
+    "probe-clock-skew": {
+      "title": "Probe clock",
+      "words": "Probe {{probe}}'s clock is {{amount}} behind OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much.",
+      "fix": "Turn on NTP (chrony, systemd-timesyncd) on its host.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-clock"
+    },
+    "probe-disagreement": {
+      "title": "Probe agreement",
+      "words": "Probe {{probe}} failed {{percent}}% of its checks of {{monitors}} in the last 10 minutes while other probes saw the same monitors up.",
+      "fix": "Compare what this probe can reach with what the other probes can: its firewall rules, proxy, DNS resolver and routes to those monitors' addresses.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-agreement"
+    },
+    "probe-egress-lost": {
+      "title": "Probe internet access",
+      "words": "Probe {{probe}} lost its internet access at {{time}} ({{error}}). Until it is back, it holds the results of failed checks of public addresses, so their monitors keep their status: {{monitors}} so far.",
+      "fix": "Restore the probe's way out to the internet: its firewall rules, proxy (HTTP_PROXY, HTTPS_PROXY), DNS resolver and NAT gateway. Its checks of private addresses are still judged.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-internet-access"
+    },
+    "probe-icmp-unavailable": {
+      "title": "Probe ICMP pings",
+      "words": "Probe {{probe}} cannot send native ICMP pings: {{reason}}",
+      "fix": "Grant CAP_NET_RAW or set net.ipv4.ping_group_range on the probe container so ping monitors use native ICMP.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-icmp-pings"
+    },
+    "probe-inverted-batching": {
+      "title": "Probe batching",
+      "words": "Probe {{probe}} runs {{workers}} monitoring workers with a fetch limit of {{fetchLimit}}, multiplying monitor claim load on PostgreSQL.",
+      "fix": "Raise PROBE_MONITOR_FETCH_LIMIT (for example 50) and lower PROBE_MONITORING_WORKERS to keep throughput with fewer database queries.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-batching"
+    },
+    "probe-playwright-unavailable": {
+      "title": "Probe synthetic browser",
+      "words": "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}",
+      "fix": "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-synthetic-browser"
+    },
+    "probe-replica-degraded": {
+      "title": "Probe replica health",
+      "words": "Probe {{probe}} has degraded replicas experiencing batcher drops, saturated check queues or event-loop stalls.",
+      "fix": "See which of its copies, and what each is short of, under Probe replicas on the Global Probes page of OneUptime Health.",
+      "guide": "/docs/self-hosted/oneuptime-health#probe-replica-health"
+    },
+    "probe-work-refused": {
+      "title": "Probe scheduling",
+      "words": "Since {{time}}, most of the probes' requests for work have been answered busy by {{replicas}}, which refused {{probes}} their work: their monitors are checked late, or not at all.",
+      "fix": "Restart the App replicas it names, and look in their log for the Probe alarm lines. If they are only short of slots, raise PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: /metrics/probe-scheduling shows how each replica hands out probe work.",
+      "guide": "/docs/probe/custom-probe#a-probe-is-behind"
+    },
+    "process-event-loop-blocked": {
+      "title": "Process event loop",
+      "words": "The {{role}} process on {{host}} was blocked for {{stall}} at a time in each of its last three reports, so its requests and jobs waited.",
+      "fix": "Read its log around those times for the request or job that held it. If it is busy all the time, run more replicas of it or give it more CPU.",
+      "guide": "/docs/self-hosted/architecture#when-a-process-keeps-restarting"
+    },
+    "process-heap-pressure": {
+      "title": "Process memory",
+      "words": "The {{role}} process on {{host}} used more than 90% of its heap ({{used}} of {{limit}}) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
+      "fix": "Give the process more memory: its Node.js heap and its container's memory limit.",
+      "guide": "/docs/self-hosted/architecture#when-a-process-keeps-restarting"
+    },
+    "process-mixed-versions": {
+      "title": "Mixed versions",
+      "words": "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}.",
+      "fix": "On Docker Compose, run npm start, so every container is recreated on the release config.env names. On Kubernetes, find why the new pods do not replace the old ones (kubectl rollout status deployment, kubectl describe pod), then run helm upgrade again.",
+      "guide": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings",
+      "fixOn": {
+        "docker-compose-quickstart": "Run the update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d, so every container is recreated on the release compose.quickstart.yml names (APP_TAG). docker compose -f compose.quickstart.yml ps shows the image each container runs."
+      }
+    },
+    "process-restarting": {
+      "title": "Process restarts",
+      "words": "The {{role}} process on {{host}} restarted {{restarts}} in the last hour. Its last run ended without a clean shutdown.",
+      "fix": "Read what the process logged before it stopped, in its container's or its pod's log.",
+      "guide": "/docs/self-hosted/architecture#when-a-process-keeps-restarting"
+    },
+    "process-role-missing": {
+      "title": "Missing processes",
+      "words": "No {{role}} process has reported since {{time}}, and the last ones did not stop cleanly: {{hosts}}.",
+      "fix": "Check that its containers or pods are running (docker compose ps on Docker Compose, kubectl get pods on Kubernetes), and read their log for why they stopped.",
+      "guide": "/docs/self-hosted/architecture#when-a-process-keeps-restarting",
+      "fixOn": {
+        "docker-compose-quickstart": "Check that its containers are running (docker compose -f compose.quickstart.yml ps), and read their log for why they stopped: docker compose -f compose.quickstart.yml logs app."
+      }
+    },
+    "process-settings-differ": {
+      "title": "Settings differ between pods",
+      "words": "Since {{time}}, these settings have differed between OneUptime's server processes: {{settings}}. Each process acts on its own value: what one encrypts with its ENCRYPTION_SECRET, another cannot read.",
+      "fix": "Give each of them the same value in every process: once in config.env on Docker Compose, then npm start; once for every component in your Helm values on Kubernetes, then helm upgrade.",
+      "guide": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings",
+      "fixOn": {
+        "docker-compose-quickstart": "Set each of them once, in .env beside compose.quickstart.yml, take it out of compose.quickstart.yml or any compose file you add with -f where one service sets it, and run docker compose -f compose.quickstart.yml up -d --force-recreate so every container is recreated with it."
+      }
+    },
+    "proxy-blocks-grpc": {
+      "title": "Proxy",
+      "words": "A gRPC call to {{address}} was answered with HTTP {{status}} and no gRPC status: the proxy in front of OneUptime does not pass OTLP over gRPC on, so exporters cannot send it there. OTLP over HTTP at /otlp works.",
+      "fix": "If exporters send OTLP over gRPC to this address, have the proxy speak HTTP/2 and pass the /opentelemetry.proto.collector. paths on to OneUptime's port 4317 as HTTP/2 without TLS, as the guide shows. Otherwise there is nothing to change: OTLP over HTTP at /otlp works.",
+      "guide": "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime",
+      "fixOn": {
+        "docker-compose-quickstart": "If exporters send OTLP over gRPC to this address, open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml (4317 for a proxy on another machine), then run docker compose -f compose.quickstart.yml up -d. Have the proxy speak HTTP/2 and pass the /opentelemetry.proto.collector. paths on to that port as HTTP/2 without TLS, as the guide shows. Otherwise there is nothing to change: OTLP over HTTP at /otlp works."
+      }
+    },
+    "proxy-blocks-websocket": {
+      "title": "Proxy",
+      "words": "A proxy in front of OneUptime does not pass WebSocket connections on: a WebSocket request for {{path}} at {{address}} reached OneUptime without its Upgrade header. Live updates fall back to long-polling, which is slower and needs each page's requests to reach the same App server.",
+      "fix": "Have the proxy pass on the Upgrade and Connection headers for /realtime/: in Nginx, proxy_http_version 1.1;, proxy_set_header Upgrade $http_upgrade; and proxy_set_header Connection \"upgrade\"; Caddy, Traefik, HAProxy and cloud load balancers pass them on unless told otherwise.",
+      "guide": "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime"
+    },
+    "proxy-drops-forwarded-proto": {
+      "title": "Proxy",
+      "words": "A proxy in front of OneUptime drops X-Forwarded-Proto: OneUptime took an HTTPS request to {{address}} for plain HTTP. Links it writes for status pages start with http://, the sign-in cookies of status pages and dashboards on custom domains are not kept on HTTPS, and Twilio's calls to incoming call policies are refused.",
+      "fix": "Have the proxy send X-Forwarded-Proto: https. Caddy, Traefik and cloud load balancers send it; in Nginx, add proxy_set_header X-Forwarded-Proto $scheme; where it passes requests on to OneUptime.",
+      "guide": "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime"
+    },
+    "proxy-limits-request-size": {
+      "title": "Proxy",
+      "words": "A proxy in front of OneUptime refused a request of {{size}} to {{address}} ({{answer}}). OneUptime takes requests of up to 50 MB, so larger attachments, probes' screenshots and telemetry batches fail.",
+      "fix": "Raise the proxy's limit on request bodies to 50 MB: client_max_body_size 50M; in Nginx, the nginx.ingress.kubernetes.io/proxy-body-size: 50m annotation with ingress-nginx, LimitRequestBody 52428800 in Apache. Caddy, Traefik and HAProxy set no limit unless told to.",
+      "guide": "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime"
+    },
+    "proxy-rewrites-host": {
+      "title": "Proxy",
+      "words": "A proxy in front of OneUptime changes the host name: a request to {{address}} reached OneUptime as {{seen}}, so people who open {{address}} are told OneUptime is not set up for that address, and signing in fails.",
+      "fix": "Have the proxy pass on the Host header the browser sent: Nginx with proxy_set_header Host $host; and Apache with ProxyPreserveHost On. Caddy, Traefik and cloud load balancers pass it on unless told otherwise.",
+      "guide": "/docs/self-hosted/oneuptime-health#the-proxy-in-front-of-oneuptime"
+    },
+    "queue-backlog": {
+      "title": "Background jobs",
+      "words": "{{count}} jobs are waiting in the {{queue}} queue, so the workers are behind.",
+      "fix": "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
+      "guide": "/docs/self-hosted/architecture#when-no-server-works-the-queues"
+    },
+    "queue-valkey": {
+      "title": "Queue Valkey",
+      "words": "Queue Valkey does not answer, so background jobs, telemetry ingestion and probe updates stop.",
+      "fix": "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-does-not-answer"
+    },
+    "realtime-connection-errors": {
+      "title": "Live updates",
+      "words": "{{connections}} to {{path}} failed in the last hour, so some pages do not update on their own.",
+      "fix": "Check the proxy in front of OneUptime against the proxy guide: it forwards the Upgrade and Connection headers for {{path}}, and keeps each page's long-polling requests on one App server.",
+      "guide": "/docs/self-hosted/oneuptime-health#live-updates",
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#configure-the-proxy",
+        "kubernetes": "/docs/installation/kubernetes#live-updates-do-not-reach-the-browser"
+      }
+    },
+    "receiving-unchecked": {
+      "title": "Downtime and lost telemetry",
+      "words": "OneUptime could not read its record of when it was not receiving and when it lost telemetry, so neither was checked.",
+      "fix": "Read the app's log for the AdminHealth error, then check again.",
+      "guide": "/docs/monitor/when-oneuptime-is-not-receiving"
+    },
+    "retention-not-applied": {
+      "title": "Telemetry past its retention",
+      "words": "ClickHouse still keeps {{bytes}} of telemetry it should have deleted at least two days ago, in these tables and partitions: {{tables}}. Its disk fills faster than the retention settings allow.",
+      "fix": "ClickHouse deletes expired telemetry in its background merges, which a nearly full disk or a failed mutation stops: fix those first. Then have ClickHouse apply the retention to each partition past it, oldest first, in clickhouse-client, and follow that in system.mutations: {{materialize}}. To free the room at once, drop the partition instead: {{drop}}.",
+      "guide": "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention"
+    },
+    "scheduled-job-failing": {
+      "title": "Scheduled jobs",
+      "words": "The scheduled job {{job}} failed its last {{runs}}. The last error: {{error}}",
+      "fix": "Read the log of the servers that work the queues for the job's name: each failed run logs its error. Fix what the error names, and the job's next run tries again.",
+      "guide": "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing"
+    },
+    "scheduled-job-not-running": {
+      "title": "Scheduled jobs",
+      "words": "The scheduled job {{job}} has not run since {{time}}: three of its intervals have passed without a run.",
+      "fix": "Restart the servers that work the queues, the app or the worker containers or pods: each puts the schedules back as it starts. If a job still does not run, read their log for its name.",
+      "guide": "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing"
+    },
+    "scheduled-job-skipped": {
+      "title": "Scheduled jobs",
+      "words": "The scheduled job {{job}} was skipped its last {{runs}} because its previous run was still going, so it runs less often than its schedule says.",
+      "fix": "A run takes longer than the job's schedule allows. Read the log of the servers that work the queues for why, such as a slow database, and give them more memory and CPU.",
+      "guide": "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing"
+    },
+    "scheduled-jobs-overdue": {
+      "title": "Scheduled jobs",
+      "words": "The {{queue}} queue has {{jobs}} due more than five minutes ago, so no server is taking its jobs.",
+      "fix": "Restart the servers that work the queues, the app or the worker containers or pods, and read their log for \"Queue worker error\".",
+      "guide": "/docs/self-hosted/architecture#when-no-server-works-the-queues"
+    },
+    "self-heartbeat-not-taken": {
+      "title": "Heartbeat",
+      "words": "The heartbeat URL did not answer at {{time}}, so whoever watches this server from outside does not hear from it.",
+      "fix": "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
+      "guide": "/docs/installation/docker-compose#watch-oneuptime-from-outside",
+      "fixOn": {
+        "docker-compose-quickstart": "Check that SELF_HEARTBEAT_URL in .env beside compose.quickstart.yml is your Incoming Request monitor's URL, and that this server can reach it."
+      },
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#watch-oneuptime-from-outside",
+        "kubernetes": "/docs/installation/kubernetes#watch-oneuptime-from-outside"
+      }
+    },
+    "shared-visitor-addresses": {
+      "title": "Shared visitor address",
+      "words": "Multiple users are signing in from the same private proxy address ({{ip}}), which breaks per-client rate limits and IP allowlists.",
+      "fix": "Docker Compose behind a proxy of your own: make the proxy the only way in to OneUptime first (with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only), then set TRUSTED_PROXY_HOPS=2 in config.env. Docker Compose without one: turn IPv6 on for OneUptime's network. Kubernetes: set nginx.service.externalTrafficPolicy: Local in your Helm values, or, behind your own ingress controller, externalTrafficPolicy: Local on the controller's own Service.",
+      "guide": "/docs/self-hosted/oneuptime-health#shared-visitor-address",
+      "fixOn": {
+        "docker-compose": "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in config.env, one more for each further proxy such as a CDN, and run npm start. Without a proxy of your own, turn IPv6 on for OneUptime's network instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set INGRESS_PROXY_PROTOCOL=true and INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in config.env and run npm start.",
+        "docker-compose-quickstart": "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in .env beside compose.quickstart.yml, one more for each further proxy such as a CDN, then run docker compose -f compose.quickstart.yml up -d. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set INGRESS_PROXY_PROTOCOL=true, INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES and GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848 in .env, then run docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses and run helm upgrade."
+      },
+      "guideOn": {
+        "docker-compose": "/docs/installation/docker-compose#visitor-addresses",
+        "kubernetes": "/docs/self-hosted/oneuptime-health#shared-visitor-address"
+      }
+    },
+    "shipped-cluster-key": {
+      "title": "Cluster key",
+      "words": "ONEUPTIME_SECRET is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it from every caller: a script or integration that calls OneUptime with it fails.",
+      "fix": "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as oneuptimeSecret in your Helm values and run helm upgrade (Kubernetes).",
+      "guide": "/docs/self-hosted/secrets#oneuptime_secret",
+      "fixOn": {
+        "docker-compose-quickstart": "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one) in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads it."
+      }
+    },
+    "shipped-datastore-password": {
+      "title": "Datastore passwords",
+      "words": "These datastore passwords still hold a value shipped in the OneUptime repository, which is public: {{settings}}.",
+      "fix": "With Docker Compose, npm start gives the ClickHouse and Valkey it runs a random password; change PostgreSQL's in PostgreSQL first, then set the same value in config.env and run npm start. On Kubernetes, and for a datastore OneUptime does not run, change the password on the datastore first, then in your Helm values or config.env.",
+      "guide": "/docs/self-hosted/secrets#datastore-passwords",
+      "fixOn": {
+        "docker-compose-quickstart": "Set a new random value (openssl rand -hex 32 makes one) for each in .env beside compose.quickstart.yml: the ClickHouse and Valkey the quickstart runs take theirs at every start, and PostgreSQL takes DATABASE_PASSWORD only when it creates its database, so change PostgreSQL's in PostgreSQL first. Then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart. For a datastore OneUptime does not run, change the password on the datastore first, then in .env."
+      }
+    },
+    "shipped-encryption-secret": {
+      "title": "Encryption secret",
+      "words": "ENCRYPTION_SECRET is still unset or set to a placeholder shipped in the repository, so encrypted credentials use a public key.",
+      "fix": "On an install that already stores credentials, rotate it with npm run rotate-encryption-secret (Docker Compose) or the rotation Job (Kubernetes): changing the value alone makes stored credentials unreadable.",
+      "guide": "/docs/self-hosted/secrets#rotate-encryption_secret",
+      "fixOn": {
+        "docker-compose": "Run npm run rotate-encryption-secret -- --apply: it sets a new random ENCRYPTION_SECRET in config.env and encrypts what is stored again with it. Changing the value by hand makes stored credentials unreadable.",
+        "docker-compose-quickstart": "The quickstart has no command that rotates ENCRYPTION_SECRET: a rotation runs OneUptime with a new key in ENCRYPTION_SECRET and the old one in ENCRYPTION_SECRET_PREVIOUS, then encrypts every stored value again with the new key, as only the full install's rotation does. Changing the value in .env beside compose.quickstart.yml alone makes stored credentials unreadable.",
+        "kubernetes": "Set encryptionSecret to a new random key and encryptionSecretRotation.previousSecret to a Secret that holds the old one, upgrade, then set encryptionSecretRotation.runJob to true and upgrade again. Changing encryptionSecret alone makes stored credentials unreadable."
+      }
+    },
+    "shipped-probe-key": {
+      "title": "Global probe registration",
+      "words": "REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository, so OneUptime refuses it and no probe can register as a global probe.",
+      "fix": "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.",
+      "guide": "/docs/self-hosted/secrets#register_probe_key",
+      "fixOn": {
+        "docker-compose-quickstart": "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one) in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads it. Give every global probe you run elsewhere the same value."
+      }
+    },
+    "startup-migration-failed": {
+      "title": "Startup migration",
+      "words": "The startup migration {{name}} failed on {{time}}, so what it applies from the environment did not apply. The error: {{reason}}",
+      "fix": "Fix what the error names, in config.env on Docker Compose or in your values on Kubernetes for a setting, then start OneUptime again: it runs its startup migrations each time it starts.",
+      "guide": "/docs/self-hosted/oneuptime-health#startup-migration",
+      "fixOn": {
+        "docker-compose-quickstart": "Fix what the error names, in .env beside compose.quickstart.yml for a setting, then run docker compose -f compose.quickstart.yml up -d, or docker compose -f compose.quickstart.yml restart app if no setting changed: OneUptime runs its startup migrations each time it starts."
+      }
+    },
+    "telemetry-fire-and-forget": {
+      "title": "Telemetry writes",
+      "words": "TELEMETRY_WAIT_FOR_ASYNC_INSERT is off, so OneUptime acknowledges telemetry, audit log entries and metrics before ClickHouse has stored them: a write ClickHouse refuses, or holds when it stops, is lost.",
+      "fix": "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, or set telemetryWaitForAsyncInsert to true in your Helm values, so each write is acknowledged once ClickHouse has stored it.",
+      "guide": "/docs/installation/upgrading#settings-whose-default-changed",
+      "fixOn": {
+        "docker-compose": "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env and run npm start, so each write is acknowledged once ClickHouse has stored it.",
+        "docker-compose-quickstart": "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so each write is acknowledged once ClickHouse has stored it.",
+        "kubernetes": "Set telemetryWaitForAsyncInsert to true in your Helm values and run helm upgrade, so each write is acknowledged once ClickHouse has stored it."
+      }
+    },
+    "telemetry-lost": {
+      "title": "Lost telemetry",
+      "words": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored.",
+      "fix": "Read the other findings here and the app's log from that time for the reason.",
+      "guide": "/docs/monitor/when-oneuptime-is-not-receiving"
+    },
+    "telemetry-refused-all": {
+      "title": "Telemetry refused",
+      "words": "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
+      "fix": "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
+      "guide": "/docs/self-hosted/oneuptime-health#telemetry-refused",
+      "fixOn": {
+        "docker-compose-quickstart": "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. Then find why the queue holds so much: the app, which works the queues, being behind, or ClickHouse refusing what it stores."
+      }
+    },
+    "telemetry-refused-more-projects": {
+      "title": "A project's telemetry refused",
+      "words": "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
+      "fix": "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
+      "guide": "/docs/self-hosted/oneuptime-health#telemetry-refused"
+    },
+    "telemetry-refused-project": {
+      "title": "A project's telemetry refused",
+      "words": "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
+      "fix": "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
+      "guide": "/docs/self-hosted/oneuptime-health#telemetry-refused",
+      "fixOn": {
+        "docker-compose-quickstart": "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the app, which works the queues, is behind: give its server more CPU and memory. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
+      }
+    },
+    "telemetry-refused-unchecked": {
+      "title": "Telemetry refusals",
+      "words": "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
+      "fix": "Read the app's log for the AdminHealth error, then check again.",
+      "guide": "/docs/self-hosted/oneuptime-health#checks-that-could-not-run"
+    },
+    "tls-certificate-expiry": {
+      "title": "TLS certificate",
+      "words": "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections.",
+      "fix": "Check the domain's DNS record and that port 80 reaches this server from the internet. Each order logs Let's Encrypt's reason in the app or worker logs: look for CoreSSL for HOST, or for the domain.",
+      "guide": "/docs/self-hosted/oneuptime-health#tls-certificate"
+    },
+    "tls-served-certificate": {
+      "title": "TLS certificate",
+      "words": "People who open https://{{address}} get a certificate browsers do not trust, issued by {{issuer}} ({{reason}}).",
+      "fix": "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
+      "guide": "/docs/installation/self-hosting-guide#turn-on-https"
+    },
+    "trusted-ca-certificate-expiry": {
+      "title": "Your own certificate authority",
+      "words": "{{subject}}, a certificate authority OneUptime trusts as your own, expired on {{expiresAt}}, so OneUptime refuses the servers it signed.",
+      "fix": "Put its renewed certificate in the bundle OneUptime trusts, then restart OneUptime: the file TRUSTED_CA_CERTIFICATES_FILE names in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+      "guide": "/docs/self-hosted/oneuptime-health#your-own-certificate-authority",
+      "fixOn": {
+        "docker-compose": "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, then restart OneUptime: npm stop, then npm start.",
+        "docker-compose-quickstart": "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in .env beside compose.quickstart.yml, then restart OneUptime: docker compose -f compose.quickstart.yml restart.",
+        "kubernetes": "Put its renewed certificate in ssl.trustedCaBundle and run helm upgrade. With an existing ConfigMap or Secret, restart OneUptime's pods afterwards: they read it when they start."
+      }
+    },
+    "trusted-ca-certificates-unreadable": {
+      "title": "Your own certificate authority",
+      "words": "OneUptime could not read the file of certificate authorities it was given to trust ({{reason}}), so it refuses the servers your own certificate authority signed.",
+      "fix": "Point the setting at a readable PEM file of your certificate authorities, then restart OneUptime: TRUSTED_CA_CERTIFICATES_FILE in config.env on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
+      "guide": "/docs/self-hosted/oneuptime-health#your-own-certificate-authority",
+      "fixOn": {
+        "docker-compose": "Put your certificate authorities' certificates, as PEM, in the file TRUSTED_CA_CERTIFICATES_FILE names in config.env, and let everyone read it (chmod 644). Then restart OneUptime: npm stop, then npm start.",
+        "docker-compose-quickstart": "Put your certificate authorities' certificates, as PEM, in the file TRUSTED_CA_CERTIFICATES_FILE names in .env beside compose.quickstart.yml, and let everyone read it (chmod 644). Then restart OneUptime: docker compose -f compose.quickstart.yml restart.",
+        "kubernetes": "Check that ssl.trustedCaBundle names a ConfigMap or Secret that holds your certificate authorities under its key, then run helm upgrade and restart OneUptime's pods."
+      }
+    },
+    "twilio-callbacks-not-reaching": {
+      "title": "Twilio callbacks are not reaching this server",
+      "words": "{{sms}} sent in the last day got no delivery status from Twilio, the newest sent on {{time}}. SMS stay at Sending, and pressing 1 to acknowledge an on-call call does not work.",
+      "fix": "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio reaches it at.",
+      "guide": "/docs/self-hosted/twilio-integration#publish-callbacks-from-a-private-deployment",
+      "fixOn": {
+        "docker-compose": "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in config.env name the address Twilio reaches it at.",
+        "docker-compose-quickstart": "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in .env beside compose.quickstart.yml name the address Twilio reaches it at.",
+        "kubernetes": "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that host and httpProtocol in your Helm values name the address Twilio reaches it at."
+      }
+    },
+    "twilio-callbacks-refused": {
+      "title": "Twilio callbacks refused",
+      "words": "OneUptime refused {{refused}} from Twilio in the last day, the last on {{time}}, so those SMS stay at Sending. It said: {{reason}}",
+      "fix": "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env, or host and httpProtocol in your Helm values, name the address Twilio calls.",
+      "guide": "/docs/self-hosted/twilio-integration#3-configure-network-access",
+      "fixOn": {
+        "docker-compose": "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in config.env name the address Twilio calls.",
+        "docker-compose-quickstart": "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in .env beside compose.quickstart.yml name the address Twilio calls.",
+        "kubernetes": "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that host and httpProtocol in your Helm values name the address Twilio calls."
+      }
+    },
+    "unchecked": {
+      "title": "Checks that could not run",
+      "words": "Could not be checked: {{error}}",
+      "fix": "Read the app's log for the reason, then check again.",
+      "guide": "/docs/self-hosted/oneuptime-health#checks-that-could-not-run"
+    },
+    "update-available": {
+      "title": "Version",
+      "words": "This server runs OneUptime {{current}}. {{latest}} is out.",
+      "fix": "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
+      "guide": "/docs/installation/upgrading",
+      "fixOn": {
+        "docker-compose": "Back up, then update with npm run update.",
+        "docker-compose-quickstart": "Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d.",
+        "kubernetes": "Back up, then update with helm repo update and helm upgrade."
+      },
+      "guideOn": {
+        "docker-compose": "/docs/installation/upgrading",
+        "docker-compose-quickstart": "/docs/installation/docker-compose#update-the-quickstart",
+        "kubernetes": "/docs/installation/upgrading"
+      }
+    },
+    "upgrade-in-progress": {
+      "title": "Upgrade",
+      "words": "Upgrading to {{target}}: migration {{index}} of {{total}} ({{name}}) has run for {{elapsed}}. OneUptime keeps serving on {{current}} until it finishes.",
+      "fix": "Nothing to do while it runs: OneUptime moves to {{target}} once its migrations are applied. Follow it under Database migrations on the Migrations page.",
+      "guide": "/docs/installation/upgrading"
+    },
+    "upgrade-stuck": {
+      "title": "Upgrade",
+      "words": "The upgrade to {{target}} stopped: its database migration {{name}} failed on {{time}}, so OneUptime still runs {{current}}. The error: {{reason}}",
+      "fix": "Fix what the error names, then run the upgrade again: on Kubernetes, delete the failed migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
+      "guide": "/docs/installation/upgrading#run-the-migrations-again",
+      "fixOn": {
+        "docker-compose-quickstart": "Fix what the error names, then run the update again: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. OneUptime runs the migration again when it starts."
+      }
+    },
+    "valkey": {
+      "title": "Valkey",
+      "words": "Valkey does not answer, so background jobs and live updates stop.",
+      "fix": "Check that Valkey is running, and read its log for the reason.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-does-not-answer"
+    },
+    "valkey-eviction-policy": {
+      "title": "Valkey eviction policy",
+      "words": "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so it silently evicts BullMQ job state and cron locks.",
+      "fix": "Set maxmemory-policy noeviction in your Valkey configuration so background jobs and locks are never evicted.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-eviction-policy"
+    },
+    "valkey-evictions": {
+      "title": "Valkey key evictions",
+      "words": "{{instance}} has evicted {{count}} keys, dropping BullMQ jobs, rate-limit counters or distributed locks.",
+      "fix": "Set maxmemory-policy noeviction and raise Valkey maxmemory so keys are never evicted.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-key-evictions"
+    },
+    "valkey-memory": {
+      "title": "Valkey memory",
+      "words": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
+      "fix": "Raise Valkey maxmemory, or isolate background queues onto a dedicated VALKEY_QUEUE_HOST instance.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-memory"
+    },
+    "valkey-persistence-failed": {
+      "title": "Valkey persistence",
+      "words": "{{instance}} failed to save to disk, which can trigger MISCONF errors and block all writes.",
+      "fix": "Check disk space, permissions and memory overcommit on the Valkey host, and read its log for the save error.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-persistence"
+    },
+    "valkey-rejected-connections": {
+      "title": "Valkey rejected connections",
+      "words": "{{instance}} rejected {{count}} client connections because it reached its client limit.",
+      "fix": "Raise maxclients in your Valkey configuration, or reduce app and worker replica fan-out.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-rejected-connections"
+    },
+    "valkey-restarted": {
+      "title": "Valkey restarted",
+      "words": "{{instance}} restarted at {{restartedAt}} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.",
+      "fix": "Have Valkey keep its queued jobs across a restart: on Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start; on Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-restarted",
+      "fixOn": {
+        "docker-compose": "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs -- valkey) for why it restarted.",
+        "docker-compose-quickstart": "Set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (docker compose -f compose.quickstart.yml logs valkey) for why it restarted.",
+        "kubernetes": "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted."
+      }
+    },
+    "workspace-app-failing": {
+      "title": "Slack and Microsoft Teams",
+      "words": "The {{app}} app is only partly set up, so it does not fully work in any project. Not set: {{setting}}.",
+      "fix": "Set {{setting}} in config.env or your Helm values, then restart OneUptime.",
+      "guide": "/docs/self-hosted/oneuptime-health#slack-and-microsoft-teams",
+      "fixOn": {
+        "docker-compose-quickstart": "Set {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "postgres",
+      "title": "PostgreSQL"
+    },
+    {
+      "check": "clickhouse",
+      "title": "ClickHouse"
+    },
+    {
+      "check": "valkey",
+      "title": "Valkey"
+    },
+    {
+      "check": "queue-valkey",
+      "title": "Queue Valkey"
+    },
+    {
+      "check": "valkey-health",
+      "title": "Valkey health"
+    },
+    {
+      "check": "postgres-health",
+      "title": "PostgreSQL health"
+    },
+    {
+      "check": "clickhouse-health",
+      "title": "ClickHouse health"
+    },
+    {
+      "check": "migrations",
+      "title": "Database migrations"
+    },
+    {
+      "check": "clickhouse-disk",
+      "title": "ClickHouse disk"
+    },
+    {
+      "check": "queues",
+      "title": "Background jobs"
+    },
+    {
+      "check": "queue-workers",
+      "title": "Queue workers"
+    },
+    {
+      "check": "scheduled-jobs",
+      "title": "Scheduled jobs"
+    },
+    {
+      "check": "queue-job-failures",
+      "title": "Background jobs that failed"
+    },
+    {
+      "check": "own-checks",
+      "title": "OneUptime's own checks"
+    },
+    {
+      "check": "processes",
+      "title": "Server processes"
+    },
+    {
+      "check": "self-heartbeat",
+      "title": "Heartbeat"
+    },
+    {
+      "check": "host-checks",
+      "title": "Reports from the host and the cluster"
+    },
+    {
+      "check": "realtime-connections",
+      "title": "Live updates"
+    },
+    {
+      "check": "receiving",
+      "title": "Downtime and lost telemetry"
+    },
+    {
+      "check": "telemetry-refusals",
+      "title": "Telemetry refusals"
+    },
+    {
+      "check": "clocks",
+      "title": "Clock comparison"
+    },
+    {
+      "check": "global-probes",
+      "title": "Global probes"
+    },
+    {
+      "check": "probe-fleet",
+      "title": "Probe replica health"
+    },
+    {
+      "check": "shared-visitor-addresses",
+      "title": "Shared visitor address"
+    },
+    {
+      "check": "global-runners",
+      "title": "Global Runners"
+    },
+    {
+      "check": "runtime-config",
+      "title": "Environment configuration"
+    },
+    {
+      "check": "tls-certificates",
+      "title": "TLS certificate"
+    },
+    {
+      "check": "enterprise-license",
+      "title": "Enterprise license"
+    },
+    {
+      "check": "extended-sending-channels",
+      "title": "Messaging channel"
+    },
+    {
+      "check": "twilio-callbacks",
+      "title": "Twilio callbacks"
+    },
+    {
+      "check": "custom-channels",
+      "title": "Custom channel"
+    },
+    {
+      "check": "notification-delivery",
+      "title": "Notification delivery"
+    },
+    {
+      "check": "version",
+      "title": "Version"
+    },
+    {
+      "check": "server-setup",
+      "title": "Server setup"
+    }
+  ],
+  "uncheckedWords": {
+    "connections-unlisted": "Could not be checked: Valkey did not list its connections (CLIENT LIST), so whether a server takes jobs from each queue is not known. Some managed Valkey and Redis services never list them.",
+    "datastore-down": "Could not be checked, as {{datastore}} does not answer.",
+    "failed": "Could not be checked: {{error}}",
+    "replicas-unanswered": "Could not be checked on {{replicas}}, which did not answer.",
+    "timed-out": "Could not be checked: no answer within {{seconds}}."
+  },
+  "uncheckedFix": {
+    "failed": "Read the app's log for the reason, then check again.",
+    "replicasUnanswered": "Check that every ClickHouse replica is running, and read its log for the reason.",
+    "timedOut": "Check that the datastores it reads are not overloaded, then check again."
+  },
+  "clickhouseDiskFix": {
+    "docker-compose": "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+    "docker-compose-quickstart": "Remove the images of earlier OneUptime releases that no container uses first: Docker usually keeps its images on ClickHouse's disk, docker system df shows how much room they take, and docker image prune removes those left with no tag. If that frees too little, grow the disk of the server compose.quickstart.yml runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+    "kubernetes": "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health."
+  },
+  "actionDoneWords": {
+    "encryptionSecretAdopted": "ENCRYPTION_SECRET is now the key this database is encrypted with. Take ALLOW_ENCRYPTION_SECRET_MISMATCH out and restart OneUptime: from then on it checks this key at every start.",
+    "encryptionSecretAlreadyTheKey": "ENCRYPTION_SECRET already is the key this database is encrypted with: nothing was changed.",
+    "migrationsAlreadyRunning": "The pending migrations are already running. See how they go under Latest migration run on the Migrations page.",
+    "migrationsRunning": "The pending migrations are running. See how they go under Latest migration run on the Migrations page.",
+    "mutationKilled": "Mutation {{mutation}} of {{database}}.{{table}} killed.",
+    "mutationNotFailing": "Mutation {{mutation}} of {{database}}.{{table}} is no longer failing: it finished or was killed in the meantime, and nothing was killed.",
+    "notAnswered": "The server did not say what it did.",
+    "processEnded": "PostgreSQL process {{pid}} ended.",
+    "processNotBlocking": "PostgreSQL process {{pid}} no longer holds a lock any query waits on, so it was left running.",
+    "pruningOn": "Automatic pruning is on. Once a ClickHouse disk is {{trigger}}% full, OneUptime deletes its oldest telemetry until it is {{target}}% full.",
+    "testEmailNotSent": "The test email was not sent."
+  },
+  "actionWords": {
+    "adopt-encryption-secret": {
+      "label": "Adopt ENCRYPTION_SECRET",
+      "confirm": "Make the ENCRYPTION_SECRET this server runs with the key this database is encrypted with? Do this only when the key the data was written with is lost for good: what that key encrypted stays unreadable, and is listed once this is done, for you to enter again. If you can still find that key, set ENCRYPTION_SECRET back to it instead."
+    },
+    "enable-clickhouse-pruning": {
+      "label": "Turn On Automatic Pruning",
+      "confirm": "Automatic pruning deletes the oldest telemetry once a ClickHouse disk is as full as the pruning trigger, until it is down to the pruning target."
+    },
+    "kill-clickhouse-mutation": {
+      "label": "Kill Mutation",
+      "confirm": "Kill mutation {{mutation}} of {{database}}.{{table}}? ClickHouse stops it for good: the parts it has not changed stay as they are, and the mutations after it on the table can run."
+    },
+    "rerun-pending-migrations": {
+      "label": "Run Pending Migrations",
+      "confirm": "Run the pending migrations now? This server runs them as it does when it starts, one at a time. On a large database that can take a while."
+    },
+    "retry-failed-jobs": {
+      "label": "Retry Failed Jobs",
+      "confirm": "Retry the failed jobs the {{queue}} queue keeps? Each runs once more, now. Fix what made them fail first, or they fail again."
+    },
+    "send-test-email": {
+      "label": "Send Test Email",
+      "confirm": "Send a test email to {{email}}? It goes out through this server's email settings, as every email OneUptime sends does."
+    },
+    "terminate-postgres-backend": {
+      "label": "End Blocking Query",
+      "confirm": "End PostgreSQL process {{pid}}? Its connection closes and its transaction is rolled back, so the queries that wait on its locks can run. What it was doing is lost."
+    }
+  },
+  "actionAuditWords": {
+    "encryptionSecretAdopted": "{{who}} made the ENCRYPTION_SECRET this server runs with the key the database is encrypted with, from OneUptime Health. Stored values that do not decrypt with it: {{undecryptable}}.",
+    "failed": "{{who}} ran {{action}} from OneUptime Health, and it failed: {{reason}}",
+    "migrationsStarted": "{{who}} ran the pending migrations from OneUptime Health, on this server.",
+    "mutationKilled": "{{who}} killed mutation {{mutation}} of {{database}}.{{table}} in ClickHouse from OneUptime Health.",
+    "noReason": "No reason was given.",
+    "processEnded": "{{who}} ended PostgreSQL process {{pid}}, which held a lock other queries waited on, from OneUptime Health.",
+    "pruningOn": "{{who}} turned on automatic pruning of ClickHouse from OneUptime Health: it starts once a disk is {{trigger}}% full, and deletes the oldest telemetry until it is {{target}}% full.",
+    "testEmailAccepted": "{{who}} sent a test email to {{email}} from OneUptime Health, and {{sentThrough}} took it.",
+    "testEmailNotSetUp": "{{who}} sent a test email to {{email}} from OneUptime Health, and nothing was sent: {{reason}}",
+    "testEmailRefused": "{{who}} sent a test email to {{email}} from OneUptime Health, and {{sentThrough}} refused it: {{reason}}",
+    "theMailServer": "the mail server"
+  },
+  "adminPaths": {
+    "capacity": "/admin/health/capacity",
+    "clickhouse": "/admin/health/clickhouse",
+    "configuration": "/admin/settings/configuration",
+    "customChannels": "/admin/settings/custom-channels",
+    "delivery": "/admin/health/delivery",
+    "globalProbes": "/admin/settings/probes",
+    "globalRunners": "/admin/settings/global-runners",
+    "license": "/admin/settings/license",
+    "migrations": "/admin/health/migrations",
+    "overview": "/admin/health",
+    "postgres": "/admin/health/postgres",
+    "probes": "/admin/health/probes",
+    "processes": "/admin/health/processes",
+    "queues": "/admin/health/queues",
+    "redis": "/admin/health/redis",
+    "scheduledJobs": "/admin/health/scheduled-jobs",
+    "setup": "/admin/setup",
+    "telegram": "/admin/settings/telegram",
+    "versions": "/admin/health/versions",
+    "whatsapp": "/admin/settings/whatsapp"
+  },
+  "guides": {
+    "address": "/docs/installation/self-hosting-guide#turn-on-https",
+    "auditLogEntriesNotStored": "/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored",
+    "backgroundJobsFailing": "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
+    "changedDefaults": "/docs/installation/upgrading#settings-whose-default-changed",
+    "clickhouseDiskForecast": "/docs/self-hosted/clickhouse-disk#when-it-fills",
+    "clickhouseRefusesTelemetry": "/docs/self-hosted/clickhouse-disk#when-clickhouse-refuses-telemetry",
+    "clickhouseRetention": "/docs/self-hosted/clickhouse-disk#telemetry-past-its-retention",
+    "datastorePasswords": "/docs/self-hosted/secrets#datastore-passwords",
+    "datastoreVersions": "/docs/installation/upgrading#datastore-versions",
+    "encryptionSecretMismatch": "/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database",
+    "globalRunners": "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
+    "inboundEmailSecret": "/docs/self-hosted/sendgrid-inbound-email#configure-oneuptime",
+    "network": "/docs/self-hosted/private-network-access#other-outbound-connections",
+    "oneuptimeSecret": "/docs/self-hosted/secrets#oneuptime_secret",
+    "probeBehind": "/docs/probe/custom-probe#a-probe-is-behind",
+    "processes": "/docs/self-hosted/architecture#when-a-process-keeps-restarting",
+    "proxy": "/docs/installation/docker-compose#configure-the-proxy",
+    "queueWorkers": "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+    "registerProbeKey": "/docs/self-hosted/secrets#register_probe_key",
+    "runMigrationsAgain": "/docs/installation/upgrading#run-the-migrations-again",
+    "scheduledJobs": "/docs/self-hosted/architecture#when-a-scheduled-job-stops-or-keeps-failing",
+    "selfHeartbeat": "/docs/installation/docker-compose#watch-oneuptime-from-outside",
+    "selfHeartbeatOnKubernetes": "/docs/installation/kubernetes#watch-oneuptime-from-outside",
+    "tlsCertificates": "/docs/installation/self-hosting-guide#turn-on-https",
+    "twilioCallbacksNotReaching": "/docs/self-hosted/twilio-integration#publish-callbacks-from-a-private-deployment",
+    "twilioCallbacksRefused": "/docs/self-hosted/twilio-integration#3-configure-network-access",
+    "updateTheQuickstart": "/docs/installation/docker-compose#update-the-quickstart",
+    "upgrading": "/docs/installation/upgrading",
+    "versions": "/docs/self-hosted/architecture#when-parts-of-oneuptime-run-different-releases-or-settings"
+  },
+  "words": {
+    "backgroundJobsFailing.one": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
+    "backgroundJobsFailing.several": "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}",
+    "globalProbeDisconnected.fewer": "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
+    "globalProbeDisconnected.unchecked": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
+    "globalProbeDisconnected.unused": "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
+    "instanceHealthLogWho.aMasterAdmin": "A master admin",
+    "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
+    "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
+    "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
+    "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running."
+  },
+  "sentences": {
+    "databaseMigratedBy": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know, and OneUptime {{version}} ran on it from {{time}}.",
+    "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
+    "unusedGlobalProbeFix": "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it."
+  },
+  "plurals": {
+    "migrations": {
+      "one": "{{count}} migration",
+      "other": "{{count}} migrations"
+    },
+    "monitorsCheckedByNoOtherProbe": {
+      "one": "{{count}} monitor is checked by no other probe",
+      "other": "{{count}} monitors are checked by no other probe"
+    },
+    "monitorsCheckedFromFewerProbes": {
+      "one": "{{count}} monitor is checked from fewer probes than set",
+      "other": "{{count}} monitors are checked from fewer probes than set"
+    },
+    "queueJobFailures": {
+      "one": "{{count}} job failed",
+      "other": "{{count}} jobs failed"
+    },
+    "scheduledJobs": {
+      "one": "{{count}} scheduled job",
+      "other": "{{count}} scheduled jobs"
+    }
+  },
+  "presetTitles": {
+    "everything": "Everything",
+    "incident-response": "Incident response",
+    "monitoring-and-status-pages": "Monitoring and status pages"
+  },
+  "limits": {
+    "queueBacklog": 1000,
+    "clickhouseDiskWarnFreePercent": 20,
+    "clickhouseDiskFixFreePercent": 10,
+    "queueJobFailuresFailingCount": 10,
+    "queueJobFailuresRecentMs": 900000,
+    "globalProbeLeftBehindAfterMs": 2592000000
+  }
+}

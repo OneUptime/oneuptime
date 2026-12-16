@@ -157,16 +157,7 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows 統合認証
 
-Microsoft SQL Server では、**認証** で **Windows 統合認証** を選ぶと、プローブのプロセスの ID で信頼された接続を開きます。フォームには **ユーザー名** と **パスワード** が表示されなくなり、どちらもドライバーには渡されません。プローブにはドメインが信頼する ID が必要なので、この認証モードではセルフホストのプローブを使ってください。
-
-| プローブの実行環境 | 設定する内容 |
-|---|---|
-| **Windows** | 読み取り専用の SQL Server ログインを持つドメインアカウントで、プローブのサービスを実行します。 |
-| **Linux または macOS** | SQL Server のドメイン用に Kerberos を構成し、プローブのプロセスに有効なチケットを与えます (たとえば keytab を使います)。公式の Linux 版プローブイメージには、Microsoft ODBC Driver 18、unixODBC、Kerberos クライアントが含まれています。Kerberos の構成とチケットキャッシュをコンテナーにマウントし、プローブのプロセスから読めるようにして、場所がデフォルトでない場合は `KRB5_CONFIG` または `KRB5CCNAME` を設定してください。 |
-
-プローブには、それを実行するホストにインストールされた Microsoft ODBC Driver for SQL Server が必要です。公式のプローブイメージには **ODBC Driver 18** が含まれています。セルフホストのプローブやカスタムプローブを実行する場合、プローブはホストに登録されている最新の `ODBC Driver N for SQL Server` を自動的に検出して使います (たとえば、インストールされているのが Driver 17 ならそれを使います)。Driver 18 でなければならないわけではありません。特定のドライバーに固定するには、プローブの環境変数 `SQL_SERVER_ODBC_DRIVER` にドライバーの正確な名前 (例: `ODBC Driver 17 for SQL Server`) を設定します。
-
-SQL Server には適切な `MSSQLSvc` のサービスプリンシパル名が必要で、プローブとドメインコントローラーの時計は同期している必要があります。また、プローブはそのサービスプリンシパル名がカバーするホスト名で SQL Server を名前解決し、到達できなければなりません。信頼された ID には、監視クエリに必要なデータベース権限だけを付与してください。
+Microsoft SQL Server では、**認証** に **Windows 統合認証** があり、ユーザー名とパスワードの代わりにプローブのプロセスの ID で信頼された接続を開きます。このリリースのプローブは、まだこの方法でサインインできません。チェックは `Windows Integrated Authentication is not available in this probe build` で失敗し、プローブに Kerberos チケットがない場合は `Windows Integrated Authentication requires a valid Kerberos ticket on the probe` で失敗します。それまでは、**ユーザー名とパスワード** で読み取り専用の SQL Server ログインをモニターに設定してください。
 
 ## クエリを書く
 
@@ -274,7 +265,7 @@ OneUptime は、構成をプローブに渡す前にサーバー側でシーク�
 :::
 
 :::details Windows 統合認証が失敗する
-プローブには Microsoft ODBC Driver for SQL Server と、ドメインが信頼する ID が必要です。公式のプローブイメージを使うかドライバーをインストールしてから、[Windows 統合認証](#windows-統合認証) の設定を確認してください。
+このリリースのプローブは、まだ Windows アカウントで SQL Server にサインインできません。[Windows 統合認証](#windows-統合認証) を参照してください。**ユーザー名とパスワード** で読み取り専用の SQL Server ログインをモニターに設定してください。
 :::
 
 ## 次のステップ
