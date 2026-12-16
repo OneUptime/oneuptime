@@ -6963,6 +6963,9 @@ pub struct CoreDomainState {
     /// How the emails about an account - a password link - reach its
     /// mailbox. Nothing is delivered until a deployment wires its delivery.
     pub account_mailer: Arc<dyn AccountMailer>,
+    /// The Outage Notifications card's tests: its Send Test and an alert
+    /// destination's. Refused until a deployment wires the server's senders.
+    pub server_alert_tests: Arc<dyn ou_workers::executors::server_alert_test::ServerAlertTests>,
     /// Network controller prober.
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
@@ -7134,6 +7137,9 @@ impl CoreDomainState {
             probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
             account_mailer: Arc::new(InMemoryAccountMailer::new()),
+            server_alert_tests: Arc::new(
+                ou_workers::executors::server_alert_test::NotServedServerAlertTests,
+            ),
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             billing_provider: None,
@@ -7253,6 +7259,9 @@ impl CoreDomainState {
             probe_notifier,
             github_client,
             account_mailer: Arc::new(UndeliveredAccountMailer),
+            server_alert_tests: Arc::new(
+                ou_workers::executors::server_alert_test::NotServedServerAlertTests,
+            ),
             controller_prober,
             cloud_client,
             billing_provider: None,

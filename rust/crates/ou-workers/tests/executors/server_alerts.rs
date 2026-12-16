@@ -1,0 +1,916 @@
+//! The Outage Notifications card's alert destinations and its Send Test
+//! (#14593, #14399), against stand-ins of every receiver - never a real
+//! provider:
+//! - a destination's test is posted as Node posts it: a webhook signed, in
+//!   Node's body; PagerDuty and Opsgenie opened and resolved at once; another
+//!   OneUptime asked through its API; Slack and Teams one message - and what
+//!   a receiver refused is said in its words;
+//! - `ServerAlerts:TellMasterAdmins` tells each destination every finding,
+//!   keeps what PagerDuty has open in `serverAlertState`'s `destinations`,
+//!   and resolves again what a destination did not take when it cleared;
+//! - a message never goes through one of the server's own channels that
+//!   cannot send now;
+//! - the Send Test texts through the server's SMS gateway and emails the
+//!   Admin Notification Email and the admin who pressed it.
+
+use crate::fixtures::{deps, TestResult};
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::Router;
+use chrono::{Duration, Utc};
+use ou_admin::health_catalogue::finding;
+use ou_admin::health_findings::CHECKS_MADE;
+use ou_admin::health_history::{record_check, HealthCheck};
+use ou_admin::status_health::InstallationHealthLevel;
+use ou_config::setup::InstallKind;
+use ou_config::EnvSource;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::executors::finding_alerts::{
+    self, ServerAlertChannel, ServerAlertSenders, ServerSenders, NO_MASTER_ADMIN_DEVICE,
+};
+use ou_workers::executors::server_alert_destinations::{
+    read_destinations, DestinationEndpoints, DestinationLinks, DestinationPoster,
+    ServerAlertDestination, ServerAlertDestinationSender,
+};
+use ou_workers::executors::server_alert_test::{
+    send_server_alert_test, test_answer, ServerAlertTestResult, NOT_AN_EMAIL, NOT_A_NUMBER,
+    NO_OWN_EMAIL,
+};
+use ou_workers::executors::server_sending_states::PUSH_TURNED_OFF;
+use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+const SECRET: &str = "a webhook's shared secret";
+
+// ============================================================================
+// A receiver that keeps what it is sent
+// ============================================================================
+
+/// One request a stand-in was sent.
+#[derive(Debug, Clone)]
+struct Received {
+    method: Method,
+    /// The path and query.
+    path: String,
+    headers: HeaderMap,
+    raw: Vec<u8>,
+    body: Value,
+}
+
+impl Received {
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+}
+
+type Answer = Box<dyn FnMut(&Received) -> (StatusCode, Value) + Send>;
+
+#[derive(Clone)]
+struct StandIn {
+    received: Arc<Mutex<Vec<Received>>>,
+    answer: Arc<Mutex<Answer>>,
+}
+
+impl StandIn {
+    fn take(&self) -> Vec<Received> {
+        std::mem::take(&mut *self.received.lock())
+    }
+
+    fn answer_with(&self, answer: impl FnMut(&Received) -> (StatusCode, Value) + Send + 'static) {
+        *self.answer.lock() = Box::new(answer);
+    }
+}
+
+async fn keep(
+    State(stand_in): State<StandIn>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, axum::Json<Value>) {
+    let received = Received {
+        method,
+        path: uri
+            .path_and_query()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        headers,
+        raw: body.to_vec(),
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    };
+    let (status, answer) = (stand_in.answer.lock())(&received);
+    stand_in.received.lock().push(received);
+    (status, axum::Json(answer))
+}
+
+/// A receiver at `http://127.0.0.1:<port>` answering 200 `{}` until told otherwise.
+async fn stand_in() -> Result<(StandIn, String), std::io::Error> {
+    let stand_in = StandIn {
+        received: Arc::new(Mutex::new(Vec::new())),
+        answer: Arc::new(Mutex::new(Box::new(|_: &Received| {
+            (StatusCode::OK, json!({}))
+        }))),
+    };
+    let app = Router::new().fallback(keep).with_state(stand_in.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((stand_in, format!("http://{address}")))
+}
+
+// ============================================================================
+// The server
+// ============================================================================
+
+/// The server's deps: status.example.com, its webhooks allowed to reach this
+/// machine, and its email through `mailbox`.
+fn server(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
+    let (base, _cache) = deps(pool, Vec::new());
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(service)),
+        Arc::new(Transports(Arc::clone(mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://status.example.com/admin".to_owned(),
+    ));
+    base.with_env(EnvSource::from_pairs([
+        ("HOST", "status.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+        ("ENCRYPTION_SECRET", "an encryption secret"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+    ]))
+    .with_mail_service(mail)
+}
+
+/// Sends to the destinations as the server does, but at once on a retry, and
+/// PagerDuty, Opsgenie, Slack and Teams at `base`.
+fn sender(deps: &ExecutorDeps, base: &str) -> ServerAlertDestinationSender {
+    ServerAlertDestinationSender::new(deps)
+        .with_poster(
+            DestinationPoster::from_env(&deps.env)
+                .with_retry_delays([StdDuration::ZERO, StdDuration::ZERO]),
+        )
+        .with_endpoints(DestinationEndpoints {
+            pagerduty: [
+                format!("{base}/pagerduty/v2/enqueue"),
+                format!("{base}/pagerduty-eu/v2/enqueue"),
+            ],
+            opsgenie: [
+                format!("{base}/opsgenie/v2/alerts"),
+                format!("{base}/opsgenie-eu/v2/alerts"),
+            ],
+        })
+        .with_chat_hosts_unchecked()
+}
+
+fn destination(entry: Value) -> Result<ServerAlertDestination, String> {
+    read_destinations(Some(&json!([entry])))
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("a destination of {entry}"))
+}
+
+fn links() -> DestinationLinks {
+    DestinationLinks {
+        origin: "https://status.example.com".to_string(),
+        is_enterprise_edition: false,
+    }
+}
+
+/// The server's settings row, its email set up.
+async fn global_config(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com',
+               "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn create_master_admin(pool: &PgPool, email: &str) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"INSERT INTO "User" (version, email, slug, "isMasterAdmin")
+           VALUES (1, $1, $2, TRUE) RETURNING _id"#,
+    )
+    .bind(email)
+    .bind(format!("admin-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await
+}
+
+async fn server_alert_state(pool: &PgPool) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "serverAlertState" FROM "GlobalConfig" WHERE _id = $1"#)
+        .bind(Uuid::nil())
+        .fetch_one(pool)
+        .await
+}
+
+// ============================================================================
+// Email and push, kept
+// ============================================================================
+
+/// A mail server that keeps what it is handed.
+#[derive(Debug, Default)]
+struct Mailbox {
+    sent: Mutex<Vec<EmailMessage>>,
+}
+
+#[derive(Debug)]
+struct Transports(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for Transports {
+    fn provider_name(&self) -> &'static str {
+        "ServerAlertsTestMailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.sent.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Transports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<StdDuration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Transports(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Transports(Arc::clone(&self.0)))
+    }
+}
+
+/// Senders that keep the pushes and emails of the job's own channels.
+#[derive(Debug, Default)]
+struct KeptSenders {
+    pushes: Mutex<Vec<String>>,
+    emails: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ServerAlertSenders for KeptSenders {
+    async fn push(&self, title: &str, _body: &str, _click_action: &str) -> bool {
+        self.pushes.lock().push(title.to_string());
+        true
+    }
+
+    async fn sms(&self, _to: &str, _text: &str) -> bool {
+        false
+    }
+
+    async fn email(&self, to: &str, _title: &str, _body: &str) -> bool {
+        self.emails.lock().push(to.to_string());
+        true
+    }
+}
+
+// ============================================================================
+// A destination's test
+// ============================================================================
+
+#[tokio::test]
+async fn a_webhook_s_test_is_signed_and_in_node_s_body() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    let hook = destination(json!({
+        "id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/the-path-secret"), "secret": SECRET,
+    }))?;
+    let sender = sender(&deps, &base);
+    let now = Utc::now();
+
+    let result = sender
+        .send_test(&hook, "status.example.com", &links(), now)
+        .await;
+    assert_eq!((result.took, result.said.clone()), (true, None));
+    assert_eq!(result.to_json(), json!({"took": true, "said": null}));
+    let received = receiver.take();
+    assert_eq!(
+        received.len(),
+        1,
+        "a webhook is never resolved: {received:?}"
+    );
+    let post = &received[0];
+    assert_eq!(post.method, Method::POST);
+    assert_eq!(post.path, "/hooks/the-path-secret");
+    assert_eq!(post.header("content-type"), "application/json");
+    assert_eq!(post.header("user-agent"), "OneUptime-Webhook/1.0");
+    assert_eq!(post.header("x-oneuptime-event"), "server-alert.test");
+    assert!(ou_http_kit::verify_sha256_signature(
+        SECRET,
+        &post.raw,
+        post.header("x-oneuptime-signature")
+    ));
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(
+        post.body,
+        json!({
+            "event": "test",
+            "findingKey": format!("test-{}", now.timestamp_millis()),
+            "level": "warn",
+            "title": "Test of an alert destination on status.example.com",
+            "words": "This is a test from the Outage Notifications card. Nothing is wrong, and it is resolved at once.",
+            "fix": "",
+            "adminUrl": "https://status.example.com/admin/health",
+            "guideUrl": null,
+            "server": "status.example.com",
+            "at": at,
+            "openedAt": at,
+        })
+    );
+
+    // A refusal is said in the receiver's words, its address never whole;
+    // a server error is tried again, twice.
+    receiver.answer_with(|_| (StatusCode::BAD_REQUEST, json!({"message": "Bad signature"})));
+    let refused = sender
+        .send_test(&hook, "status.example.com", &links(), now)
+        .await;
+    assert_eq!(
+        refused.to_json(),
+        json!({"took": false, "said": "The receiver answered 400: Bad signature"})
+    );
+    assert_eq!(receiver.take().len(), 1);
+    receiver.answer_with(|_| (StatusCode::SERVICE_UNAVAILABLE, json!({})));
+    let down = sender
+        .send_test(&hook, "status.example.com", &links(), now)
+        .await;
+    assert_eq!(down.said.as_deref(), Some("The receiver answered 503."));
+    assert_eq!(receiver.take().len(), 3);
+
+    // Nothing reaches this machine where the server's settings do not let it.
+    let strict = ServerAlertDestinationSender::new(
+        &deps
+            .clone()
+            .with_env(EnvSource::from_pairs([("HOST", "status.example.com")])),
+    );
+    let blocked = strict
+        .send_test(&hook, "status.example.com", &links(), now)
+        .await;
+    assert_eq!(
+        blocked.said.as_deref(),
+        Some("Alert destination URL points to a private, loopback, or link-local address and is not allowed.")
+    );
+    assert!(receiver.take().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pagerduty_and_opsgenie_open_the_test_and_resolve_it_at_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    let sender = sender(&deps, &base);
+    let now = Utc::now();
+    let dedup = format!(
+        "oneuptime:status.example.com:test-{}",
+        now.timestamp_millis()
+    );
+
+    let pagerduty = destination(json!({
+        "id": "pd", "kind": "pagerDuty", "name": "PD", "key": "routing-key", "region": "eu",
+    }))?;
+    let result = sender
+        .send_test(&pagerduty, "status.example.com", &links(), now)
+        .await;
+    assert_eq!(result.to_json(), json!({"took": true, "said": null}));
+    let received = receiver.take();
+    let paths: Vec<&str> = received.iter().map(|one| one.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/pagerduty-eu/v2/enqueue", "/pagerduty-eu/v2/enqueue"]
+    );
+    let trigger = &received[0].body;
+    assert_eq!(trigger["routing_key"], "routing-key");
+    assert_eq!(trigger["event_action"], "trigger");
+    assert_eq!(trigger["dedup_key"], dedup);
+    assert_eq!(trigger["payload"]["severity"], "info");
+    assert_eq!(trigger["payload"]["source"], "status.example.com");
+    assert_eq!(
+        trigger["client_url"],
+        "https://status.example.com/admin/health"
+    );
+    assert_eq!(
+        received[1].body,
+        json!({"routing_key": "routing-key", "event_action": "resolve", "dedup_key": dedup})
+    );
+
+    let opsgenie = destination(json!({
+        "id": "og", "kind": "opsgenie", "name": "OG", "key": "genie-key",
+    }))?;
+    let result = sender
+        .send_test(&opsgenie, "status.example.com", &links(), now)
+        .await;
+    assert!(result.took, "{result:?}");
+    let received = receiver.take();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0].path, "/opsgenie/v2/alerts");
+    assert_eq!(received[0].header("authorization"), "GenieKey genie-key");
+    assert_eq!(received[0].body["alias"], dedup);
+    assert_eq!(received[0].body["priority"], "P5");
+    assert_eq!(received[0].body["tags"], json!(["oneuptime-server"]));
+    assert_eq!(
+        received[1].path,
+        format!(
+            "/opsgenie/v2/alerts/oneuptime%3Astatus.example.com%3Atest-{}/close?identifierType=alias",
+            now.timestamp_millis()
+        )
+    );
+    // Resolved as it clears, as Node resolves its test.
+    assert_eq!(
+        received[1].body,
+        json!({
+            "source": "OneUptime (status.example.com)",
+            "note": "Cleared: Test of an alert destination on status.example.com",
+        })
+    );
+
+    // Opened, but the resolve refused: taken, saying so.
+    receiver.answer_with(|received| {
+        if received.body["event_action"] == "resolve" {
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"message": "Invalid routing key"}),
+            )
+        } else {
+            (StatusCode::ACCEPTED, json!({"status": "success"}))
+        }
+    });
+    let result = sender
+        .send_test(&pagerduty, "status.example.com", &links(), now)
+        .await;
+    assert_eq!(
+        result.to_json(),
+        json!({
+            "took": true,
+            "said": "The test was opened, but could not be resolved: The receiver answered 400: Invalid routing key",
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_oneuptime_is_asked_through_its_api_with_the_project_s_key() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    receiver.answer_with(|received| {
+        let answer = match received.path.as_str() {
+            "/api/alert-severity/get-list" => json!({"data": [{"_id": "severity-1", "order": 1}]}),
+            "/api/label/get-list" => json!({"data": []}),
+            "/api/label" => json!({"_id": "label-1"}),
+            "/api/alert" => json!({"_id": {"_type": "ObjectID", "value": "alert-1"}}),
+            "/api/alert-state/get-list" => json!({"data": [{"_id": "resolved-1"}]}),
+            _ => json!({"_id": "timeline-1"}),
+        };
+        (StatusCode::OK, answer)
+    });
+    let remote = destination(json!({
+        "id": "remote", "kind": "remoteOneUptime", "name": "Cloud", "url": format!("{base}/"),
+        "key": "project-api-key", "onCallPolicyId": "policy-1",
+    }))?;
+    let result = sender(&deps, &base)
+        .send_test(&remote, "status.example.com", &links(), Utc::now())
+        .await;
+    assert_eq!(result.to_json(), json!({"took": true, "said": null}));
+    let received = receiver.take();
+    let paths: Vec<&str> = received.iter().map(|one| one.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "/api/alert-severity/get-list",
+            "/api/label/get-list",
+            "/api/label",
+            "/api/alert",
+            "/api/alert-state/get-list",
+            "/api/alert-state-timeline",
+        ]
+    );
+    assert!(received
+        .iter()
+        .all(|one| one.header("apikey") == "project-api-key"));
+    assert_eq!(received[2].body["data"]["name"], "oneuptime-server");
+    let alert = &received[3].body["data"];
+    assert_eq!(
+        alert["title"],
+        "Test of an alert destination on status.example.com (status.example.com)"
+    );
+    assert_eq!(alert["alertSeverityId"], "severity-1");
+    assert_eq!(alert["labels"], json!([{"_id": "label-1"}]));
+    assert_eq!(alert["onCallDutyPolicies"], json!([{"_id": "policy-1"}]));
+    assert_eq!(
+        received[5].body,
+        json!({"data": {"alertId": "alert-1", "alertStateId": "resolved-1"}})
+    );
+
+    // A project with no severity opens nothing, and says why.
+    receiver.answer_with(|_| (StatusCode::OK, json!({"data": []})));
+    let result = sender(&deps, &base)
+        .send_test(&remote, "status.example.com", &links(), Utc::now())
+        .await;
+    assert_eq!(
+        result.said.as_deref(),
+        Some("The project has no alert severity to open the alert at.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_and_teams_are_posted_one_message() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    let sender = sender(&deps, &base);
+    for kind in ["slack", "microsoftTeams"] {
+        let chat = destination(json!({
+            "id": kind, "kind": kind, "name": "Channel", "url": format!("{base}/chat/{kind}/the-secret"),
+        }))?;
+        let result = sender
+            .send_test(&chat, "status.example.com", &links(), Utc::now())
+            .await;
+        assert_eq!(
+            result.to_json(),
+            json!({"took": true, "said": null}),
+            "{kind}"
+        );
+        let received = receiver.take();
+        assert_eq!(received.len(), 1, "{kind}: {received:?}");
+        let text = received[0].body.to_string();
+        assert!(
+            text.contains("Test of an alert destination on status.example.com")
+                && text.contains("https://status.example.com/admin/health"),
+            "{kind}: {text}"
+        );
+    }
+
+    // A channel's address is its credential: never said back.
+    receiver.answer_with(|_| (StatusCode::NOT_FOUND, json!({"error": "no_service"})));
+    let slack = destination(json!({
+        "id": "slack", "kind": "slack", "name": "Channel", "url": format!("{base}/chat/slack/the-secret"),
+    }))?;
+    let result = sender
+        .send_test(&slack, "status.example.com", &links(), Utc::now())
+        .await;
+    assert_eq!(
+        result.to_json(),
+        json!({"took": false, "said": "no_service"})
+    );
+    // On a server, only Slack's own hooks are posted to.
+    let live = ServerAlertDestinationSender::new(&deps);
+    let result = live
+        .send_test(&slack, "status.example.com", &links(), Utc::now())
+        .await;
+    assert_eq!(
+        result.said.as_deref(),
+        Some("Slack Webhook URL must start with https://hooks.slack.com/services/")
+    );
+    Ok(())
+}
+
+// ============================================================================
+// The job
+// ============================================================================
+
+fn check(checked_at: chrono::DateTime<Utc>, found: &[&str]) -> HealthCheck {
+    HealthCheck {
+        checked_at,
+        findings: found
+            .iter()
+            .map(|id| finding(id, InstallationHealthLevel::Fix, InstallKind::DockerCompose).build())
+            .collect(),
+        checked: CHECKS_MADE.iter().map(|made| (*made).to_string()).collect(),
+        unchecked: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    let stored = json!([
+        {"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET},
+        {"id": "pd", "kind": "pagerDuty", "name": "PD", "key": "routing-key"},
+    ]);
+    // Kept encrypted, as the Admin Dashboard keeps it; push turned off, and
+    // nothing set up for email.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "serverAlertDestinations" = $2, "disablePushNotifications" = TRUE,
+               "serverAlertState" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(ou_crypto::encrypt(
+        &stored.to_string(),
+        "an encryption secret",
+    ))
+    .bind(json!({"email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z"}}))
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    for at in [now - Duration::minutes(5), now] {
+        record_check(&pool, &check(at, &["self-heartbeat-not-taken"])).await?;
+    }
+    let senders = KeptSenders::default();
+    let sender = sender(&deps, &base);
+    let told = finding_alerts::tell_master_admins_with(&deps, &senders, &sender, now).await?;
+    assert_eq!(told, 1);
+    // Push is turned off and the email is not set up: neither is tried.
+    assert!(senders.pushes.lock().is_empty());
+    assert!(senders.emails.lock().is_empty());
+    let received = receiver.take();
+    assert_eq!(received.len(), 2, "{received:?}");
+    let hook = received
+        .iter()
+        .find(|one| one.path == "/hooks/in")
+        .ok_or("the webhook was told")?;
+    assert_eq!(hook.header("x-oneuptime-event"), "server-alert.opened");
+    assert_eq!(hook.body["findingKey"], "self-heartbeat-not-taken");
+    assert_eq!(hook.body["level"], "fix");
+    assert!(ou_http_kit::verify_sha256_signature(
+        SECRET,
+        &hook.raw,
+        hook.header("x-oneuptime-signature")
+    ));
+    let trigger = received
+        .iter()
+        .find(|one| one.path == "/pagerduty/v2/enqueue")
+        .ok_or("PagerDuty was told")?;
+    assert_eq!(trigger.body["event_action"], "trigger");
+    assert_eq!(trigger.body["payload"]["severity"], "critical");
+    assert_eq!(
+        trigger.body["dedup_key"],
+        "oneuptime:status.example.com:self-heartbeat-not-taken"
+    );
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["email"]["told"], "failing");
+    assert_eq!(
+        state["findings"]["self-heartbeat-not-taken"]["told"],
+        "failing"
+    );
+    let open = &state["destinations"]["pd"]["self-heartbeat-not-taken"];
+    assert!(open["openedAt"].is_string(), "{state}");
+    // A webhook keeps nothing open.
+    assert!(state["destinations"].get("hook").is_none(), "{state}");
+
+    // It clears; PagerDuty does not take the resolve: kept, to resolve again.
+    let cleared_at = now + Duration::minutes(5);
+    for at in [cleared_at, cleared_at + Duration::minutes(5)] {
+        record_check(&pool, &check(at, &[])).await?;
+    }
+    receiver.answer_with(|received| {
+        if received.body["event_action"] == "resolve" {
+            (StatusCode::INTERNAL_SERVER_ERROR, json!({}))
+        } else {
+            (StatusCode::OK, json!({}))
+        }
+    });
+    let later = cleared_at + Duration::minutes(6);
+    assert_eq!(
+        finding_alerts::tell_master_admins_with(&deps, &senders, &sender, later).await?,
+        1
+    );
+    let received = receiver.take();
+    assert!(received
+        .iter()
+        .any(|one| one.header("x-oneuptime-event") == "server-alert.cleared"));
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(
+        state["destinations"]["pd"]["self-heartbeat-not-taken"]["isResolvePending"],
+        true
+    );
+    assert_eq!(
+        state["findings"]["self-heartbeat-not-taken"]["told"],
+        "working"
+    );
+
+    // The next look resolves it again first; taken, nothing is kept open.
+    receiver.answer_with(|_| (StatusCode::ACCEPTED, json!({})));
+    finding_alerts::tell_master_admins_with(&deps, &senders, &sender, later + Duration::minutes(1))
+        .await?;
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(
+        received[0].body,
+        json!({
+            "routing_key": "routing-key",
+            "event_action": "resolve",
+            "dedup_key": "oneuptime:status.example.com:self-heartbeat-not-taken",
+        })
+    );
+    let state = server_alert_state(&pool).await?;
+    assert!(state.get("destinations").is_none(), "{state}");
+    assert_eq!(state["email"]["told"], "failing");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_goes_only_through_the_server_s_channels_that_can_send_now() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    create_master_admin(&pool, "admin@example.com").await?;
+    global_config(&pool).await?;
+    let now = Utc::now();
+    for at in [now - Duration::minutes(5), now] {
+        record_check(&pool, &check(at, &["self-heartbeat-not-taken"])).await?;
+    }
+    // Push untested and the email set up: a push, which took it, so no
+    // master admin is emailed.
+    let senders = KeptSenders::default();
+    let sender = ServerAlertDestinationSender::new(&deps);
+    assert_eq!(
+        finding_alerts::tell_master_admins_with(&deps, &senders, &sender, now).await?,
+        1
+    );
+    assert_eq!(senders.pushes.lock().len(), 1);
+    assert!(senders.emails.lock().is_empty());
+
+    // Push turned off, and the email failing: nothing can carry what opens
+    // next, so nothing is tried, and it waits for a channel.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "disablePushNotifications" = TRUE,
+               "serverSendingHealth" = '{"email": {"failingSince": "2026-12-16T00:00:00.000Z"}}'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let later = now + Duration::minutes(10);
+    for at in [later - Duration::minutes(5), later] {
+        record_check(
+            &pool,
+            &check(at, &["self-heartbeat-not-taken", "background-jobs-failing"]),
+        )
+        .await?;
+    }
+    let senders = KeptSenders::default();
+    assert_eq!(
+        finding_alerts::tell_master_admins_with(&deps, &senders, &sender, later).await?,
+        0
+    );
+    assert!(senders.pushes.lock().is_empty());
+    assert!(senders.emails.lock().is_empty());
+    let state = server_alert_state(&pool).await?;
+    assert!(
+        state["findings"].get("background-jobs-failing").is_none(),
+        "{state}"
+    );
+    Ok(())
+}
+
+// ============================================================================
+// The Send Test
+// ============================================================================
+
+#[tokio::test]
+async fn the_send_test_texts_emails_and_says_what_each_way_did() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = server(&pool, &mailbox);
+    let (gateway, base) = stand_in().await?;
+    global_config(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "serverAlertPhoneNumber" = '+1 415 555 0100', "isServerAlertPushOn" = TRUE,
+               "adminNotificationEmail" = ' Ops@Example.com ',
+               "callAndSmsProvider" = 'Gateway', "callAndSmsGatewayUrl" = $2,
+               "callAndSmsGatewaySecret" = 'gateway-secret'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(format!("{base}/gateway"))
+    .execute(&pool)
+    .await?;
+
+    let senders = ServerSenders::new(&deps);
+    let results = send_server_alert_test(&deps, &senders, Some("Admin@Example.com")).await?;
+    assert_eq!(
+        results,
+        vec![
+            ServerAlertTestResult {
+                channel: ServerAlertChannel::Push,
+                took: false,
+                said: Some(NO_MASTER_ADMIN_DEVICE.to_string()),
+            },
+            ServerAlertTestResult {
+                channel: ServerAlertChannel::Sms,
+                took: true,
+                said: None,
+            },
+            ServerAlertTestResult {
+                channel: ServerAlertChannel::Email,
+                took: true,
+                said: None,
+            },
+            ServerAlertTestResult {
+                channel: ServerAlertChannel::MasterAdmins,
+                took: true,
+                said: None,
+            },
+        ]
+    );
+    let texts = gateway.take();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!(texts[0].path, "/gateway");
+    assert_eq!(texts[0].body["event"], "sms");
+    assert_eq!(texts[0].body["to"], "+14155550100");
+    assert_eq!(
+        texts[0].body["message"],
+        "A test from status.example.com: master admins are told this way when its email, probes or datastores stop working."
+    );
+    let emails = std::mem::take(&mut *mailbox.sent.lock());
+    let recipients: Vec<&str> = emails.iter().map(|email| email.to.as_str()).collect();
+    assert_eq!(recipients, ["ops@example.com", "admin@example.com"]);
+    assert!(emails
+        .iter()
+        .all(|email| email.subject == "Test outage notification from status.example.com"));
+    assert_eq!(
+        test_answer(&results)["results"][1],
+        json!({"channel": "sms", "took": true, "said": null})
+    );
+
+    // Push turned off, a number and an address that are none, and nobody
+    // signed in with an email: each says why, and nothing goes out.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "disablePushNotifications" = TRUE, "serverAlertPhoneNumber" = 'call me',
+               "adminNotificationEmail" = 'not-an-email'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let results = send_server_alert_test(&deps, &senders, None).await?;
+    let said: Vec<(&str, bool, Option<&str>)> = results
+        .iter()
+        .map(|result| (result.channel.name(), result.took, result.said.as_deref()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("push", false, Some(PUSH_TURNED_OFF)),
+            ("sms", false, Some(NOT_A_NUMBER)),
+            ("email", false, Some(NOT_AN_EMAIL)),
+            ("masterAdmins", false, Some(NO_OWN_EMAIL)),
+        ]
+    );
+    assert!(gateway.take().is_empty());
+    assert!(mailbox.sent.lock().is_empty());
+    Ok(())
+}
