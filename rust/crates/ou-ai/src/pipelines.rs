@@ -3,33 +3,51 @@
 //! Auto-Remediation, Security AI, Code-Fix Server APIs, Billing/Usage, LLM Providers,
 //! and External MCP Servers.
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::agentic::InMemoryObservabilityExecutor;
 use crate::agentic::{
-    AgenticStepRunRequest, AgenticStepRunner, InMemoryObservabilityExecutor, LlmCompletionBackend,
-    ObservabilityToolExecutor,
+    AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
 };
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use crate::billing::AiBilling;
+use crate::code_fix::github_review::{
+    parse_review_comments, GitHubTaskContext, BODY_REQUIRED_MESSAGE, MAX_REVIEW_BODY_LENGTH,
+    NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
+    REVIEW_COMMAND,
+};
+use crate::code_fix::pull_request_opener::{
+    self, is_branch_of_run, FixPullRequestRequest, ASKED_IN_ANOTHER_REPOSITORY_MESSAGE,
+    GITHUB_APP_NOT_CONFIGURED_MESSAGE, GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE,
+    NOT_THE_RUNS_BRANCH_MESSAGE, NO_TASK_MESSAGE, OPENS_NO_PULL_REQUEST_MESSAGE,
+    REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
+};
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
     LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
     AI_ALERT_INVESTIGATION_FEATURE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
     AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
-    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    AI_INCIDENT_INVESTIGATION_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::investigation::{
-    release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
-    run_agentic_investigation,
+    investigation_llm_backend, release_first_responder_holds_in_pg,
+    resolve_project_llm_provider_config, run_agentic_investigation,
 };
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
-    LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmType, SystemDnsLookup,
+    LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmError, LlmType,
+    SystemDnsLookup, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
+};
+use crate::project_llm_backend::ProjectLlmBackend;
+use crate::provider_test::{
+    describe_test_failure, provider_id_of, provider_test_config, provider_to_test,
+    test_llm_provider, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::remediation::{
@@ -37,19 +55,19 @@ use crate::remediation::{
     evaluate_rules_for_alert, evaluate_rules_for_incident, is_valid_plan_fingerprint,
     post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
+use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
-    AiPipelineStore, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
+    AiPipelineStore, AiRunRecord, AppendRunEventInput, ApprovalDecisionInput,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixRepositoryRecord, CompleteInvestigationInput, CreateConversationMessageInput,
-    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus,
-    OpenPullRequestInput, ProjectAiStore, PullRequestRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
+    ProjectAiStore, PullRequestRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
-    ToolCallerContext,
+    ProjectScopedToolExecutor, ToolCallerContext,
 };
 use crate::AiError;
 use async_trait::async_trait;
@@ -61,6 +79,9 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
 use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_code_host::github::app::{GitHubApp, PullRequestReview};
+use ou_code_host::kind::CodeRepositoryType;
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::{is_forbidden_hostname, PinnedDnsResolver};
 use ou_telemetry::exception::sha256_hex;
@@ -693,6 +714,16 @@ pub struct AiState {
     first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
     /// Optional read-only ClickHouse query client used by telemetry AI tools.
     clickhouse_client: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The project's AI service (Node's `AIService.executeWithLogging`): when set, every model
+    /// call of these pipelines goes through it, so it uses the provider set for the project (or
+    /// the server's), the daily limits and lane budgets, AI credits only for OneUptime's own
+    /// provider, and an AI Log row; the server's composition always sets it.
+    project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The LLM providers with their keys, for `POST /llm-provider/test`.
+    llm_provider_store: Option<Arc<dyn LlmProviderStore>>,
+    /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
+    /// reviews as; without one, both are refused, saying so.
+    github_app: Option<Arc<GitHubApp>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -702,9 +733,30 @@ impl std::fmt::Debug for AiState {
             .field("default_provider", &self.default_provider)
             .field("pipeline_store", &self.pipeline_store)
             .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .field("has_github_app", &self.github_app.is_some())
             .field("require_auth", &self.require_auth)
+            .field("has_project_llm", &self.project_llm.is_some())
+            .field(
+                "has_closed_loop_publisher",
+                &self.closed_loop_publisher.is_some(),
+            )
+            .field("has_clickhouse_client", &self.clickhouse_client.is_some())
             .finish()
     }
+}
+
+/// The observability tools of a state without PostgreSQL: the in-memory stand-in in test
+/// builds, and an honest refusal in a server build (#14408).
+#[cfg(any(test, feature = "testkit"))]
+fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
+    Arc::new(InMemoryObservabilityExecutor::with_defaults())
+}
+
+/// The observability tools of a state without PostgreSQL: the in-memory stand-in in test
+/// builds, and an honest refusal in a server build (#14408).
+#[cfg(not(any(test, feature = "testkit")))]
+fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
+    Arc::new(crate::agentic::UnavailableObservabilityExecutor)
 }
 
 impl AiState {
@@ -739,8 +791,12 @@ impl AiState {
         llm_backend: Arc<dyn LlmCompletionBackend>,
         pipeline_store: Arc<dyn AiPipelineStore>,
     ) -> Self {
-        let obs: Arc<dyn ObservabilityToolExecutor> =
-            Arc::new(InMemoryObservabilityExecutor::with_defaults());
+        // On PostgreSQL the tools read the project's real records (and its telemetry once a
+        // ClickHouse client is attached), never a stand-in (#14408).
+        let obs: Arc<dyn ObservabilityToolExecutor> = match pipeline_store.pg_pool() {
+            Some(pool) => Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None)),
+            None => observability_executor_without_postgres(),
+        };
         let agentic_runner = Arc::new(AgenticStepRunner::new(
             Arc::clone(&llm_backend),
             Arc::clone(&obs),
@@ -767,7 +823,30 @@ impl AiState {
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
             clickhouse_client: None,
+            project_llm: None,
+            llm_provider_store: None,
+            github_app: None,
         }
+    }
+
+    /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.
+    pub fn with_llm_provider_store(mut self, store: Arc<dyn LlmProviderStore>) -> Self {
+        self.llm_provider_store = Some(store);
+        self
+    }
+
+    /// Sends every model call of these pipelines through the project's AI service (Node's
+    /// `AIService.executeWithLogging`): the provider set for the project or the server, Enable
+    /// AI, the daily limits and lane budgets, AI credits only for OneUptime's own provider, and
+    /// an AI Log row for each call (#14462, #14466).
+    pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
+        self.project_llm = Some(project_llm);
+        self
+    }
+
+    /// Whether model calls go through the project's AI service.
+    pub fn has_project_llm(&self) -> bool {
+        self.project_llm.is_some()
     }
 
     /// Replaces the pipeline persistence store on this `AiState`.
@@ -854,9 +933,23 @@ impl AiState {
         self
     }
 
-    /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse.
+    /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse;
+    /// on PostgreSQL the observability tools of agentic runs read it too.
     pub fn with_clickhouse_client(mut self, client: Arc<dyn ClickHouseQueryClient>) -> Self {
+        if let Some(pool) = self.pipeline_store.pg_pool() {
+            let executor: Arc<dyn ObservabilityToolExecutor> = Arc::new(
+                ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&client))),
+            );
+            self = self.with_observability_executor(executor);
+        }
         self.clickhouse_client = Some(client);
+        self
+    }
+
+    /// Opens code fixes' pull requests and posts AI reviews on GitHub as `app`, the
+    /// OneUptime GitHub App (`/api/ai-agent-data/open-pull-request`, `/post-github-review`).
+    pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
+        self.github_app = Some(app);
         self
     }
 
@@ -904,6 +997,15 @@ impl AiState {
         incident_id: Option<&str>,
         alert_id: Option<&str>,
     ) -> Result<(), AiError> {
+        if let Some(project_llm) = &self.project_llm {
+            // Enable AI is checked before any work starts; credits, daily limits and lane
+            // budgets are checked by the AI service at each model call, where it knows the
+            // provider (credits only for OneUptime's own) and the call's lane (#14466).
+            let project_uuid = Uuid::parse_str(project_id.trim())
+                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+            project_llm.assert_project_ai_enabled(project_uuid).await?;
+            return Ok(());
+        }
         let now = Utc::now();
         if let (Some(live_billing), Some(project_store)) = (&self.live_billing, &self.project_store)
         {
@@ -1140,14 +1242,42 @@ impl AiState {
         incident_id: Option<&str>,
         alert_id: Option<&str>,
     ) -> Result<String, AiError> {
-        self.gate_ai_call(project_id, feature, incident_id, alert_id)
-            .await?;
-        let started_at = Utc::now();
         let safe_prompt = ToolResultSerializer::redact_and_omit_embedded_data(
             prompt,
             RedactionOptions::default(),
         )
         .text;
+        if let Some(project_llm) = &self.project_llm {
+            let project_uuid = Uuid::parse_str(project_id.trim())
+                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+            let mut request = AiLogRequest::new(
+                project_uuid,
+                feature,
+                vec![
+                    LLMMessage::system(
+                        "You are OneUptime AI SRE assistant. Be concise and factual.",
+                    ),
+                    LLMMessage::user(safe_prompt),
+                ],
+            );
+            request.incident_id = incident_id.and_then(|id| Uuid::parse_str(id.trim()).ok());
+            request.alert_id = if request.incident_id.is_some() {
+                None
+            } else {
+                alert_id.and_then(|id| Uuid::parse_str(id.trim()).ok())
+            };
+            request.temperature = Some(0.2);
+            request.max_tokens = Some(1_024);
+            request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
+            request.request_retries = Some(0);
+            request.protect_request_parameters = true;
+            request.store_error_details = false;
+            let answer = project_llm.execute_with_logging(request).await?;
+            return Ok(answer.content);
+        }
+        self.gate_ai_call(project_id, feature, incident_id, alert_id)
+            .await?;
+        let started_at = Utc::now();
         let provider_cfg = self.resolve_provider_config(project_id).await;
         let fallback_model = provider_cfg.llm_type.default_model().to_string();
         let req = LLMCompletionRequest {
@@ -1825,8 +1955,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai-insight/verdict", post(ai_insight_verdict))
         .route("/ai-insight/resolve", post(ai_insight_resolve))
         .route("/ai-insight/reopen", post(ai_insight_reopen))
-        .route("/ai-insight/triage-run", post(ai_insight_triage))
-        .route("/ai-insight/triage-try-again", post(ai_insight_triage))
+        .route("/ai-insight/triage-run", post(ai_insight_triage_run))
+        .route(
+            "/ai-insight/triage-try-again",
+            post(ai_insight_triage_try_again),
+        )
         .route(
             "/ai-insight/deploy-regression-revert",
             post(crate::insights_api::ai_insight_deploy_regression_revert),
@@ -2102,8 +2235,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai-insight/verdict", post(ai_insight_verdict))
         .route("/ai-insight/resolve", post(ai_insight_resolve))
         .route("/ai-insight/reopen", post(ai_insight_reopen))
-        .route("/ai-insight/triage-run", post(ai_insight_triage))
-        .route("/ai-insight/triage-try-again", post(ai_insight_triage))
+        .route("/ai-insight/triage-run", post(ai_insight_triage_run))
+        .route(
+            "/ai-insight/triage-try-again",
+            post(ai_insight_triage_try_again),
+        )
         .route(
             "/ai-insight/deploy-regression-revert",
             post(crate::insights_api::ai_insight_deploy_regression_revert),
@@ -2672,7 +2808,12 @@ async fn investigation_start(
     };
     let id = started_run.id;
 
-    let provider_cfg = state.resolve_provider_config(&project_id).await;
+    // With the project's AI service, the provider is the one it picks at each call.
+    let provider_cfg = if state.project_llm.is_some() {
+        ProjectLlmBackend::request_provider_config()
+    } else {
+        state.resolve_provider_config(&project_id).await
+    };
     let acting_user_uuid =
         effective_user_id(&body, caller.as_ref()).and_then(|s| Uuid::parse_str(&s).ok());
 
@@ -2687,10 +2828,22 @@ async fn investigation_start(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(&subject_id),
     ) {
+        let llm_backend = match &state.project_llm {
+            Some(project_llm) => investigation_llm_backend(
+                Arc::clone(project_llm),
+                project_uuid,
+                subject_kind,
+                subject_uuid,
+                run_uuid,
+                acting_user_uuid,
+                None,
+            ),
+            None => Arc::clone(&state.llm_backend),
+        };
         match run_agentic_investigation(
             pool,
             state.clickhouse_client.clone(),
-            Arc::clone(&state.llm_backend),
+            llm_backend,
             provider_cfg,
             run_uuid,
             project_uuid,
@@ -3336,80 +3489,115 @@ async fn ai_insight_reopen(
     Ok(Json(json!({ "insightId": insight.id, "status": status })))
 }
 
-async fn ai_insight_triage(
+/// `AIInsightService.MAX_TRIAGE_RUN_EVENTS`: the newest steps of a triage the panel shows.
+const MAX_TRIAGE_RUN_EVENTS: usize = 500;
+
+/// `AiRunRefusalCode.InsightNotFoundOrNoAccess`.
+const INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
+    "AI insight not found (or you do not have access to it).";
+
+/// Why `/ai-insight/triage-try-again` starts nothing: the triage runner is not ported.
+pub const INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE: &str =
+    "Triaging an AI insight again is not served by this OneUptime server yet.";
+
+/// The insight of `insightId`, once the caller may read it (`findAccessibleInsight`).
+async fn accessible_insight(
+    state: &AiState,
+    caller: Option<&InteractionProps>,
+    body: &Map<String, Value>,
+) -> Result<crate::store::AiInsightRecord, AiError> {
+    let insight_id = opt_str(body, "insightId")
+        .ok_or_else(|| AiError::BadData("insightId is required.".to_string()))?;
+    let insight = state
+        .pipeline_store
+        .get_insight(insight_id)
+        .await?
+        .ok_or_else(|| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    authorize_resource_project(
+        Some(body),
+        caller,
+        &insight.project_id,
+        PipelineAccess::Read,
+    )
+    .map_err(|_| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    Ok(insight)
+}
+
+/// A date as `BaseModel.toJSON` writes it.
+fn json_date(at: DateTime<Utc>) -> Value {
+    json!({ "_type": "DateTime", "value": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) })
+}
+
+/// `POST /ai-insight/triage-run` (Node's `AIInsightAPI`): the insight's triage run and its
+/// newest steps, read only - an insight without one answers `{ run: null, events: [] }`. It
+/// never starts a model call, however often the panel asks.
+async fn ai_insight_triage_run(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let explicit_insight_id = opt_str(&body, "insightId");
-    if let Some(iid) = explicit_insight_id {
-        if let Some(insight) = state.pipeline_store.get_insight(iid).await? {
-            authorize_resource_project(
-                Some(&body),
-                caller.as_ref(),
-                &insight.project_id,
-                PipelineAccess::Write,
-            )?;
-        }
-    }
-    let insight_id = explicit_insight_id.unwrap_or("insight");
-    let triage = state
-        .generate_text(
-            &project_id,
-            AI_INSIGHT_TRIAGE_FEATURE,
-            &format!("Triage AI insight {insight_id}"),
-            None,
-            None,
-        )
-        .await?;
-    if let Some(iid) = explicit_insight_id {
-        state
-            .pipeline_store
-            .apply_insight_action(
-                iid,
-                AiInsightAction::RecordTriage {
-                    triage_ai_run_id: None,
-                    summary_markdown: triage.clone(),
-                },
-            )
-            .await?;
-    }
-    let classification = opt_str(&body, "classification").unwrap_or("code-fault");
-    if classification.eq_ignore_ascii_case("code-fault") {
-        let mut details = Map::new();
-        details.insert(
-            "insightId".to_string(),
-            Value::String(insight_id.to_string()),
-        );
-        details.insert(
-            "classification".to_string(),
-            Value::String("code-fault".to_string()),
-        );
-        state
-            .emit_closed_loop_event(ClosedLoopEventNotification {
-                event_type: "insight.code_fault".to_string(),
-                project_id,
-                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
-                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
-                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
-                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
-                pull_request_number: None,
-                pull_request_url: None,
-                severity: opt_str(&body, "severity")
-                    .map(ToString::to_string)
-                    .or_else(|| Some("medium".to_string())),
-                summary: triage.clone(),
-                details,
-                is_private_record: body
-                    .get("isPrivateRecord")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+    let insight = accessible_insight(&state, caller.as_ref(), &body).await?;
+    let empty = json!({
+        "run": null,
+        "events": [],
+        "hasEarlierEvents": false,
+        "mayTryAgain": false,
+    });
+    let Some(run_id) = insight.triage_ai_run_id.as_deref() else {
+        return Ok(Json(empty));
+    };
+    let Some(run) = state.pipeline_store.get_run(run_id).await? else {
+        return Ok(Json(empty));
+    };
+    let events = state.pipeline_store.list_run_events(&run.id).await?;
+    let has_earlier_events = events.len() > MAX_TRIAGE_RUN_EVENTS;
+    let newest = &events[events.len().saturating_sub(MAX_TRIAGE_RUN_EVENTS)..];
+    let events_json: Vec<Value> = newest
+        .iter()
+        .map(|event| {
+            json!({
+                "_id": event.id,
+                "sequence": event.sequence,
+                "eventType": event.event_type,
+                "toolName": event.tool_name,
+                "resultSummary": event.result_summary,
+                "createdAt": json_date(event.created_at),
             })
-            .await;
-    }
-    Ok(Json(json!({ "insightId": insight_id, "triage": triage })))
+        })
+        .collect();
+    Ok(Json(json!({
+        "run": {
+            "_id": run.id,
+            "status": run.status,
+            "startedAt": run.started_at.map(json_date),
+            "completedAt": run.completed_at.map(json_date),
+            "errorMessage": run.error_message,
+            "llmCallCount": run.llm_call_count,
+            "toolCallCount": run.tool_call_count,
+            "totalTokens": run.total_tokens,
+            "createdAt": json_date(run.created_at),
+        },
+        "events": events_json,
+        "hasEarlierEvents": has_earlier_events,
+        // Try again starts a new triage, which this server cannot run yet.
+        "mayTryAgain": false,
+    })))
+}
+
+/// `POST /ai-insight/triage-try-again`: refused in words, because the insight triage runner
+/// (Node's `InsightTriageRunner`) is not ported; never a model call without the insight's
+/// evidence.
+async fn ai_insight_triage_try_again(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    accessible_insight(&state, caller.as_ref(), &body).await?;
+    Err(AiError::BadData(
+        INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE.to_string(),
+    ))
 }
 
 async fn exception_create_task(
@@ -5241,6 +5429,11 @@ async fn code_fix_get_repository_token(
         .connection_provider
         .as_deref()
         .unwrap_or(&repo.repository_hosted_at);
+    // Only where this server opens the pull request itself: a GitHub repository, with the
+    // GitHub App configured. Elsewhere it opens none (`open-pull-request` refuses, saying so).
+    let server_opens_pull_request = state.github_app.is_some()
+        && CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str()))
+            == CodeRepositoryType::GitHub;
     Ok(Json(json!({
         "token": token,
         "expiresAt": expires_at,
@@ -5251,110 +5444,168 @@ async fn code_fix_get_repository_token(
             "type": host_type,
             "hostUrl": repo.connection_host_url,
         },
-        "serverOpensPullRequest": true,
+        "serverOpensPullRequest": server_opens_pull_request,
     })))
 }
 
+/// `POST /api/ai-agent-data/open-pull-request` (Node's `AIAgentDataAPI`): opens the pull
+/// request of a fix the worker pushed, as OneUptime, on the repository's host - with the
+/// GitHub App's installation, which never leaves the server - and records what the host
+/// answered. Nothing is recorded that the host did not open: where this server cannot open
+/// one, it says so and writes no row.
+///
+/// A worker opens one only for the run it claimed and still holds, in a repository of the
+/// run's project (a request from Code only in the repository it was asked in), from the
+/// branch the run pushed (named after it) into another, and one per repository: asked again,
+/// it answers with the one it opened.
 async fn code_fix_open_pr(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
-    let task_id = opt_str(&body, "taskId").map(ToString::to_string);
-    let run = if let Some(tid) = task_id.as_deref() {
-        state.pipeline_store.get_run(tid).await?
-    } else {
-        None
-    };
-    if let Some(ref run) = run {
-        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
+    let task_id = opt_str(&body, "taskId")
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AiError::BadData(NO_TASK_MESSAGE.to_string()))?;
+    let request = FixPullRequestRequest::read(&body)?;
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .filter(|run| run.run_type == "CodeFix")
+        .ok_or_else(|| AiError::BadData(TASK_NOT_FOUND_MESSAGE.to_string()))?;
+    authorize_agent_run(agent.as_ref(), &run, CodeFixRunAccess::Work)?;
+
+    let task_type = CodeFixTaskType::from_database_value(run.code_fix_task_type.as_deref());
+    if !task_type.opens_new_pull_request() {
+        return Err(AiError::BadData(OPENS_NO_PULL_REQUEST_MESSAGE.to_string()));
     }
-    let mut project_id = run
-        .as_ref()
-        .map(|r| r.project_id.clone())
-        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string));
-    if project_id.is_none() {
-        if let Some(tid) = task_id.as_deref() {
-            if let Some(task) = state.pipeline_store.get_code_fix_task(tid).await? {
-                project_id = Some(task.project_id);
-            }
+    let repository = state
+        .pipeline_store
+        .get_code_repository(&request.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| AiError::BadData(REPOSITORY_NOT_IN_PROJECT_MESSAGE.to_string()))?;
+    if CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref())
+        && !run
+            .code_repository_id
+            .as_deref()
+            .is_some_and(|asked_in| asked_in.eq_ignore_ascii_case(&repository.id))
+    {
+        return Err(AiError::BadData(
+            ASKED_IN_ANOTHER_REPOSITORY_MESSAGE.to_string(),
+        ));
+    }
+    if request.head_ref_name == request.base_ref_name
+        || !is_branch_of_run(&request.head_ref_name, &run.id)
+    {
+        return Err(AiError::BadData(NOT_THE_RUNS_BRANCH_MESSAGE.to_string()));
+    }
+
+    // One per repository: asked again (an answer the worker did not get), it is answered
+    // with the one it opened; asked for another branch, it is refused.
+    if let Some(recorded) = state
+        .pipeline_store
+        .find_recorded_pull_request(&run.id, &repository.id)
+        .await?
+    {
+        if recorded.head_ref_name.as_deref() != Some(request.head_ref_name.as_str()) {
+            return Err(AiError::BadData(format!(
+                "This task opened its pull request in this repository already, from another branch. {}",
+                recorded.pull_request_url.as_deref().unwrap_or_default()
+            )));
         }
+        let title = if recorded.title.is_empty() {
+            request.title.clone()
+        } else {
+            recorded.title
+        };
+        return Ok(Json(json!({
+            "success": true,
+            "pullRequestId": recorded.id,
+            "pullRequestUrl": recorded.pull_request_url.unwrap_or_default(),
+            "pullRequestNumber": recorded.pull_request_number,
+            "hostPullRequestId": recorded.pull_request_id,
+            "title": title,
+            "isNew": false,
+        })));
     }
-    let project_id = authorize_agent_project(agent.as_ref(), project_id.as_deref())?;
-    let code_repo_id = opt_str(&body, "codeRepositoryId")
-        .map(ToString::to_string)
-        .or_else(|| run.as_ref().and_then(|r| r.code_repository_id.clone()));
-    let repo_record = match code_repo_id.as_deref() {
-        Some(id) => state.pipeline_store.get_code_repository(id).await?,
-        None => None,
-    };
-    let (repo_org, repo_name, repo_display) = if let Some(r) = opt_str(&body, "repository") {
-        let (org, name) = split_repository(r);
-        (org.to_string(), name.to_string(), r.to_string())
-    } else if let Some(ref rec) = repo_record {
-        (
-            rec.organization_name.clone(),
-            rec.repository_name.clone(),
-            format!("{}/{}", rec.organization_name, rec.repository_name),
-        )
-    } else {
-        (
-            "default".to_string(),
-            "repo".to_string(),
-            "default/repo".to_string(),
-        )
-    };
-    let title = untrusted_line(opt_str(&body, "title").unwrap_or("AI Code Fix"), 100);
-    // Only bind `aiAgentId` when backed by an `"AIAgent"` row (real FK on `AIAgentTaskPullRequest`).
-    let acting_ai_agent_id = match agent.as_ref() {
+
+    let opened = pull_request_opener::open(
+        state.pipeline_store.as_ref(),
+        state.github_app.as_deref(),
+        &repository,
+        &request,
+    )
+    .await
+    .inspect_err(|error| {
+        tracing::warn!(
+            run_id = %run.id,
+            repository = %format!("{}/{}", repository.organization_name, repository.repository_name),
+            error = %error,
+            "No pull request was opened for the code fix"
+        );
+    })?;
+
+    let mut pull_request = PullRequestRecord::new_open(
+        Uuid::new_v4().to_string(),
+        run.project_id.clone(),
+        opened.title.clone(),
+    );
+    pull_request.ai_run_id = Some(run.id.clone());
+    // Only an `"AIAgent"` row is named (the column's foreign key): a Runner is no AI agent.
+    pull_request.ai_agent_id = match agent.as_ref() {
         Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
         None => opt_str(&body, "aiAgentId").map(ToString::to_string),
     };
-    let head_ref = opt_str(&body, "headRefName")
-        .or_else(|| opt_str(&body, "headBranch"))
-        .map(ToString::to_string);
-    let base_ref = opt_str(&body, "baseRefName")
-        .or_else(|| opt_str(&body, "baseBranch"))
-        .map(ToString::to_string);
-    let description = opt_str(&body, "description")
-        .or_else(|| opt_str(&body, "body"))
-        .map(ToString::to_string);
-    let cap = repo_record
-        .as_ref()
-        .and_then(|r| r.max_open_fix_pull_requests)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or_else(|| state.pr_cap.max_open_prs());
-    let pr = state
+    pull_request.code_repository_id = Some(repository.id.clone());
+    pull_request.pull_request_url = Some(opened.html_url.clone());
+    pull_request.pull_request_number = i32::try_from(opened.number).ok();
+    pull_request.pull_request_id = Some(opened.id);
+    pull_request.description = Some(request.body.chars().take(500).collect());
+    pull_request.head_ref_name = Some(request.head_ref_name.clone());
+    pull_request.base_ref_name = Some(request.base_ref_name.clone());
+    pull_request.repo_organization_name = Some(repository.organization_name.clone());
+    pull_request.repo_name = Some(repository.repository_name.clone());
+    let (recorded, created) = state
         .pipeline_store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id,
-                ai_run_id: task_id,
-                ai_agent_id: acting_ai_agent_id,
-                code_repository_id: code_repo_id,
-                repo_organization_name: repo_org,
-                repo_name,
-                title,
-                description,
-                head_ref_name: head_ref,
-                base_ref_name: base_ref,
-                pull_request_id: body.get("pullRequestId").and_then(Value::as_i64),
-            },
-            cap,
-        )
+        .record_opened_pull_request(pull_request)
         .await?;
-    let Some(pr) = pr else {
-        return Err(AiError::TooManyRequests(format!(
-            "open pull request cap reached for repository '{repo_display}'"
-        )));
-    };
+    if created {
+        let _ = state
+            .pipeline_store
+            .append_run_event(AppendRunEventInput {
+                id: None,
+                project_id: run.project_id.clone(),
+                ai_run_id: run.id.clone(),
+                event_type: "ActionExecuted".to_string(),
+                sequence: None,
+                tool_name: Some("open_pull_request".to_string()),
+                tool_arguments: None,
+                result_summary: Some(json!({
+                    "message": format!("Opened pull request: {} \u{2014} {}", opened.title, opened.html_url),
+                })),
+                content_payload: None,
+                citation_id: None,
+                user_id: None,
+            })
+            .await?;
+    }
+    tracing::info!(
+        run_id = %run.id,
+        pull_request = %opened.html_url,
+        is_new = opened.is_new,
+        "Opened the code fix's pull request"
+    );
     Ok(Json(json!({
-        "repository": repo_display,
-        "title": pr.title,
-        "pullRequestUrl": pr.pull_request_url,
-        "pullRequestNumber": pr.pull_request_number,
-        "pullRequestRecordId": pr.id
+        "success": true,
+        "pullRequestId": recorded.id,
+        "pullRequestUrl": opened.html_url,
+        "pullRequestNumber": opened.number,
+        "hostPullRequestId": opened.id,
+        "title": opened.title,
+        "isNew": opened.is_new,
     })))
 }
 
@@ -5431,6 +5682,11 @@ async fn code_fix_record_pr(
     })))
 }
 
+/// `POST /api/ai-agent-data/post-github-review` (Node's `AIAgentGitHubAPI`): posts the
+/// agent's review on the run's own pull request, on GitHub, as the OneUptime GitHub App.
+/// The repository and the pull request are the run's - the worker sends only words - and
+/// the review is a comment: it approves nothing and asks for no change. Where it cannot be
+/// posted, nothing claims it was.
 async fn code_fix_post_github_review(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -5439,78 +5695,83 @@ async fn code_fix_post_github_review(
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
-    let review_body =
-        opt_str(&body, "body").ok_or_else(|| AiError::BadData("body is required".to_string()))?;
-    let event = opt_str(&body, "event").unwrap_or("COMMENT");
-    if !matches!(event, "COMMENT" | "APPROVE" | "REQUEST_CHANGES") {
-        return Err(AiError::BadData(format!(
-            "Invalid review event '{event}'. Must be COMMENT, APPROVE, or REQUEST_CHANGES."
-        )));
-    }
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
-    let inline_comments_count = body
-        .get("comments")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    let safe_body = sanitize_untrusted_code_fix_text(review_body);
-    let review_url = run
-        .task_context
-        .as_ref()
-        .and_then(|c| c.get("pullRequest"))
-        .and_then(|pr| pr.get("htmlUrl"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    let _ = state
+    let task_type = run
+        .code_fix_task_type
+        .as_deref()
+        .filter(|value| CodeFixTaskType::is_valid_task_type(value))
+        .map(|value| CodeFixTaskType::from_database_value(Some(value)));
+    let github = GitHubTaskContext::read(run.task_context.as_ref())
+        .filter(|_| task_type.is_some_and(CodeFixTaskType::is_github_task_type))
+        .ok_or_else(|| AiError::BadData(NOT_A_GITHUB_TASK_MESSAGE.to_string()))?;
+    if state
         .pipeline_store
-        .append_run_event(AppendRunEventInput {
-            id: None,
-            project_id: run.project_id.clone(),
-            ai_run_id: run.id.clone(),
-            event_type: "GitHubReviewPosted".to_string(),
-            sequence: None,
-            tool_name: None,
-            tool_arguments: None,
-            result_summary: Some(json!({
-                "event": event,
-                "body": safe_body,
-                "inlineCommentsRequested": inline_comments_count,
-                "reviewUrl": review_url,
-            })),
-            content_payload: None,
-            citation_id: None,
-            user_id: None,
+        .get_code_repository(&github.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .is_none()
+    {
+        return Err(AiError::BadData(
+            REPOSITORY_NO_LONGER_CONNECTED_MESSAGE.to_string(),
+        ));
+    }
+    // The installation the run names must still be its project's: it may have been
+    // uninstalled or moved while the run was queued.
+    let bound = state
+        .pipeline_store
+        .project_github_installation_id(&run.project_id)
+        .await?;
+    if bound.as_deref() != Some(github.installation_id.as_str()) {
+        tracing::error!(
+            run_id = %run.id,
+            installation_id = %github.installation_id,
+            "Refusing to post a review: the run's GitHub App installation is not bound to its project"
+        );
+        return Err(AiError::BadData(
+            GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
+        ));
+    }
+    let pull_request_number = github
+        .pull_request_number
+        .filter(|_| {
+            task_type == Some(CodeFixTaskType::GitHubPullRequestReview)
+                && github.command_type == REVIEW_COMMAND
         })
-        .await?;
-    let mut outcome = run
-        .task_outcome
-        .clone()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    outcome.insert(
-        "githubReview".to_string(),
-        json!({
-            "event": event,
-            "inlineCommentsRequested": inline_comments_count,
-            "reviewUrl": review_url,
-        }),
+        .ok_or_else(|| AiError::BadData(NOT_A_REVIEW_MESSAGE.to_string()))?;
+    let review_body = body
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| AiError::BadData(BODY_REQUIRED_MESSAGE.to_string()))?;
+    let comments = parse_review_comments(body.get("comments"));
+    let app = state
+        .github_app
+        .as_deref()
+        .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_MESSAGE.to_string()))?;
+    let review_text: String = review_body.chars().take(MAX_REVIEW_BODY_LENGTH).collect();
+    let review_url = app
+        .create_pull_request_review(&PullRequestReview {
+            installation_id: &github.installation_id,
+            organization_name: &github.organization_name,
+            repository_name: &github.repository_name,
+            pull_request_number,
+            body: &review_text,
+            comments: &comments,
+        })
+        .await
+        .map_err(|error| AiError::BadData(error.to_string()))?;
+    tracing::info!(
+        run_id = %run.id,
+        pull_request = %format!(
+            "{}/{}#{pull_request_number}",
+            github.organization_name, github.repository_name
+        ),
+        "Posted an AI review"
     );
-    let _ = state
-        .pipeline_store
-        .update_run(
-            &run.id,
-            AiRunUpdate {
-                task_outcome: Some(Value::Object(outcome)),
-                last_heartbeat_at: Some(Utc::now()),
-                ..AiRunUpdate::default()
-            },
-        )
-        .await?;
     Ok(Json(json!({
         "success": true,
-        "taskId": run.id,
-        "event": event,
         "reviewUrl": review_url,
-        "inlineCommentsRequested": inline_comments_count,
+        "inlineCommentsRequested": comments.len(),
     })))
 }
 
@@ -5645,6 +5906,57 @@ async fn code_fix_llm_completion(
     let started_at = Utc::now();
     let messages = parse_runner_llm_messages(&body);
     let tools = parse_runner_llm_tools(&body, agent.as_ref());
+    if let Some(project_llm) = &state.project_llm {
+        // Node's `CodeFixAgentCompletion.execute`: the project's provider through the AI
+        // service, logged against the run and its incident or alert, the prompt kept out of the
+        // AI Log, embedded files kept for the coding agent, at most 16,384 output tokens a call.
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+        let mut request = AiLogRequest::new(project_uuid, AI_CODE_FIX_FEATURE, messages);
+        request.tools = tools;
+        request.max_tokens = Some(
+            body.get("maxTokens")
+                .and_then(Value::as_u64)
+                .filter(|max| *max > 0)
+                .map_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL, |max| {
+                    u32::try_from(max)
+                        .unwrap_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
+                        .min(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
+                }),
+        );
+        request.store_content_previews = false;
+        request.keep_embedded_data = true;
+        if let Some(run) = &run {
+            request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
+            // The provider the rule behind the run picked, when the project may use it; else
+            // the project's (`LlmProviderChoice.decideIfPicked`, `provider_for_chat`).
+            request.llm_provider_id = run
+                .llm_provider_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            request.incident_id = run
+                .triggered_by_incident_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            if request.incident_id.is_none() {
+                request.alert_id = run
+                    .triggered_by_alert_id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            }
+        }
+        let answer = project_llm.execute_with_logging(request).await?;
+        if let Some(ref run) = run {
+            let _ = state
+                .pipeline_store
+                .touch_run_heartbeat(&run.id, Utc::now())
+                .await;
+        }
+        return Ok(Json(code_fix_completion_answer(
+            answer.content,
+            answer.tool_calls.unwrap_or_default(),
+        )));
+    }
     let req = LLMCompletionRequest {
         messages,
         temperature: body
@@ -5687,9 +5999,20 @@ async fn code_fix_llm_completion(
             .touch_run_heartbeat(&run.id, Utc::now())
             .await;
     }
-    let tool_calls: Vec<Value> = resp
-        .tool_calls
-        .unwrap_or_default()
+    Ok(Json(code_fix_completion_answer(
+        resp.content,
+        resp.tool_calls.unwrap_or_default(),
+    )))
+}
+
+/// The most output tokens one completion of the coding agent may ask for
+/// (`MAX_TOKENS_PER_COMPLETION_CALL`).
+const CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL: u32 = 16_384;
+
+/// The answer of `/ai-agent-data/llm-completion`: Node's `stopReason` is `tool_use` when the
+/// model asked for tools and `stop` otherwise.
+fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> Value {
+    let tool_calls: Vec<Value> = tool_calls
         .into_iter()
         .map(|tc| {
             json!({
@@ -5699,26 +6022,21 @@ async fn code_fix_llm_completion(
             })
         })
         .collect();
-    let stop_reason = resp
-        .stop_reason
-        .map(|sr| serde_json::to_value(sr).unwrap_or_else(|_| json!("stop")))
-        .unwrap_or_else(|| {
-            if tool_calls.is_empty() {
-                json!("stop")
-            } else {
-                json!("tool_use")
-            }
-        });
-    Ok(Json(json!({
-        "content": resp.content,
+    let stop_reason = if tool_calls.is_empty() {
+        "stop"
+    } else {
+        "tool_use"
+    };
+    json!({
+        "content": content,
         "toolCalls": tool_calls,
         "stopReason": stop_reason,
         "message": {
             "role": "assistant",
-            "content": resp.content,
+            "content": content,
             "toolCalls": tool_calls,
         }
-    })))
+    })
 }
 
 async fn code_fix_telemetry_tools(
@@ -5895,75 +6213,43 @@ async fn llm_provider_global_llms(
     Ok(Json(json!({ "globalLlms": list })))
 }
 
+/// `POST /llm-provider/test` (Node's `LlmProviderAPI`): the provider named by `llmProviderId`,
+/// loaded with its key once the caller may change it, asked for a tool call (then a plain
+/// answer), then its Fast Model Name.
 async fn llm_provider_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let is_global_provider = body
-        .get("isGlobalProvider")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if is_global_provider {
-        // NEVER trust `isGlobalProvider: true` from non-master-admin or unauthenticated callers,
-        // because global providers widen SSRF policy to allow RFC 1918 cluster addresses.
-        let is_master_admin = caller
-            .as_ref()
-            .is_some_and(|p| (p.is_root || p.is_master_admin) && !p.is_read_only_credential);
-        if !is_master_admin {
-            return Err(AiError::Forbidden(
-                "Only master administrators can test global LLM providers.".to_string(),
-            ));
-        }
-    } else {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
-    }
-
-    let llm_type: LlmType = serde_json::from_value(
-        body.get("llmType")
-            .cloned()
-            .unwrap_or_else(|| Value::String("OpenAI".to_string())),
-    )
-    .map_err(|e| AiError::BadData(format!("invalid llmType: {e}")))?;
-
-    let cfg = LLMProviderConfig {
-        llm_type,
-        api_key: opt_str(&body, "apiKey").map(ToString::to_string),
-        base_url: opt_str(&body, "baseUrl").map(ToString::to_string),
-        model_name: opt_str(&body, "modelName").map(ToString::to_string),
-        is_global_provider,
-        request_timeout_in_seconds: body.get("requestTimeoutInSeconds").and_then(Value::as_u64),
-        azure_api_version: opt_str(&body, "azureApiVersion").map(ToString::to_string),
+    provider_id_of(&body)?;
+    let Some(store) = &state.llm_provider_store else {
+        return Err(AiError::BadData(
+            LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE.to_string(),
+        ));
     };
-    let endpoint = LLMClient::resolve_endpoint_url(&cfg)?;
-    let _pinned = validate_ssrf_url(
+    let provider = provider_to_test(store.as_ref(), caller.as_ref(), &body).await?;
+    // The address is checked before anything is sent (as since #14325): a project's provider
+    // may not reach a private, loopback or metadata address, and the model client checks it
+    // again on the pinned connection.
+    let config = provider_test_config(&provider)?;
+    let endpoint = LLMClient::resolve_endpoint_url(&config)?;
+    if let Err(refusal) = validate_ssrf_url(
         state.dns_lookup.as_ref(),
         &endpoint,
-        cfg.is_global_provider,
+        config.is_global_provider,
         "LLM provider URL",
     )
-    .await?;
-    let req = LLMCompletionRequest {
-        messages: vec![LLMMessage::user("ping")],
-        temperature: Some(0.0),
-        max_tokens: Some(16),
-        additional_params: None,
-        tools: None,
-        request_timeout_in_ms: None,
-        request_retries: Some(0),
-        protect_request_parameters: true,
-        include_provider_error_details: false,
-        prompt_cache_key: None,
-        llm_provider_config: cfg,
-    };
-    let resp = state.llm_backend.complete(&req).await?;
-    Ok(Json(json!({
-        "ok": true,
-        "endpoint": endpoint,
-        "modelName": resp.model_name,
-        "reply": resp.content
-    })))
+    .await
+    {
+        return Err(AiError::BadData(describe_test_failure(
+            &LlmError::SsrfBlocked(refusal.to_string()),
+            config.llm_type,
+        )));
+    }
+    Ok(Json(
+        test_llm_provider(state.llm_backend.as_ref(), &provider).await?,
+    ))
 }
 
 async fn external_mcp_server_test(

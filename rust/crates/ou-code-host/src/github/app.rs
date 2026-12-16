@@ -1,0 +1,694 @@
+//! What this server asks GitHub as the OneUptime GitHub App (Node's `GitHubUtil` and
+//! `GitHubConversation`), with what it never hands out:
+//!
+//! - the App's JWT, signed RS256 with its private key (`generateAppJWT`);
+//! - an installation token for one repository, with only the permissions a call needs
+//!   (`getRepositoryAccessToken`), minted for the repository's id when GitHub no longer
+//!   knows it by the name OneUptime keeps (`findInstallationRepositoryId`);
+//! - with it, a code fix's pull request opened (`openFixPullRequest`), and a review posted
+//!   on a pull request (`createPullRequestReview`).
+//!
+//! Nothing here answers for GitHub: what GitHub refuses, or does not answer, fails the call
+//! with what it said.
+
+use std::fmt;
+use std::time::Duration;
+
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde_json::{json, Map, Value};
+
+/// GitHub's REST API.
+pub const GITHUB_API_BASE: &str = "https://api.github.com";
+
+/// The REST API version every request asks for, as Node's `GitHubUtil` does.
+const GITHUB_API_VERSION: &str = "2022-11-28";
+
+/// How long one request to GitHub may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most redirects one request follows, each only to the server it asked
+/// (`sameServerRedirectsOnly`): GitHub answers a renamed repository's old address so.
+const MAX_REDIRECTS: usize = 5;
+
+/// How long the App's JWT is good for, in seconds: under GitHub's ten minutes, with the
+/// minute it is dated back for a clock that runs behind.
+const APP_JWT_LIFETIME_SECONDS: i64 = 540;
+
+/// The permissions of the token a fix's pull request is opened with, and a review posted
+/// with: the pull requests of the one repository, and its metadata, which GitHub requires
+/// of every installation token.
+pub const PULL_REQUEST_PERMISSIONS: &[(&str, &str)] =
+    &[("pull_requests", "write"), ("metadata", "read")];
+
+/// What a person reads when the App is no longer installed where the repository is
+/// (Node's `GitHubInstallationNotFoundError`).
+pub const INSTALLATION_NOT_FOUND_MESSAGE: &str = "GitHub App installation not found. The app may have been uninstalled from GitHub. Please reconnect with GitHub to reinstall the app.";
+
+/// What a person reads when GitHub answered a pull request with something that is none
+/// (Node's words).
+pub const NOT_A_PULL_REQUEST_MESSAGE: &str =
+    "GitHub answered with something that is not a pull request.";
+
+/// What `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()`.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// Why a call to GitHub did not do what it was for, worded for the person who asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitHubAppError {
+    /// This server cannot sign as the App: its private key cannot be read.
+    Key(String),
+    /// The App is no longer installed on the account ([`INSTALLATION_NOT_FOUND_MESSAGE`]).
+    InstallationNotFound,
+    /// GitHub was not reached, refused, or answered something other than what was asked.
+    Failed(String),
+}
+
+impl fmt::Display for GitHubAppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key(reason) => write!(
+                f,
+                "This server cannot sign requests to GitHub as the OneUptime GitHub App: {reason}"
+            ),
+            Self::InstallationNotFound => f.write_str(INSTALLATION_NOT_FOUND_MESSAGE),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for GitHubAppError {}
+
+/// What a fix's pull request is opened from and into (`openFixPullRequest`'s data).
+#[derive(Debug, Clone, Copy)]
+pub struct FixPullRequest<'a> {
+    /// The installation of the App the repository is reached through.
+    pub installation_id: &'a str,
+    /// The account the repository is in.
+    pub organization_name: &'a str,
+    /// The repository's name.
+    pub repository_name: &'a str,
+    /// The branch the fix is to be merged into.
+    pub base_branch_name: &'a str,
+    /// The branch the fix was pushed to.
+    pub head_branch_name: &'a str,
+    /// The pull request's title.
+    pub title: &'a str,
+    /// The pull request's description.
+    pub body: &'a str,
+}
+
+/// A pull request GitHub opened, or had open for the branch already
+/// (`GitHubOpenedFixPullRequest`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedPullRequest {
+    /// GitHub's id of the pull request (its number when GitHub answered none).
+    pub id: i64,
+    /// Its number in the repository.
+    pub number: i64,
+    /// Where a person reads it.
+    pub html_url: String,
+    /// Its title, as GitHub answered it.
+    pub title: String,
+    /// Whether this call opened it: `false` when one was open for the branch already.
+    pub is_new: bool,
+}
+
+/// One inline comment of a review: on a line of a file as the pull request changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewComment {
+    /// The file's path in the repository.
+    pub path: String,
+    /// The line, in the file as the pull request leaves it.
+    pub line: u64,
+    /// What is said of it.
+    pub body: String,
+}
+
+/// A review posted on a pull request (`createPullRequestReview`'s data).
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequestReview<'a> {
+    /// The installation of the App the repository is reached through.
+    pub installation_id: &'a str,
+    /// The account the repository is in.
+    pub organization_name: &'a str,
+    /// The repository's name.
+    pub repository_name: &'a str,
+    /// The pull request's number.
+    pub pull_request_number: i64,
+    /// The review's text.
+    pub body: &'a str,
+    /// Its inline comments; GitHub refusing them, the review is posted without them.
+    pub comments: &'a [ReviewComment],
+}
+
+/// What GitHub answered one request: its status, and its body (JSON when it is).
+#[derive(Debug)]
+struct Answer {
+    status: u16,
+    body: Value,
+}
+
+impl Answer {
+    fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// What GitHub said of a refusal (`describeGitHubError`): its message, then the details
+    /// of each error it lists, or its status when it said nothing.
+    fn describe(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(message) = self
+            .body
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+        {
+            parts.push(message.to_string());
+        }
+        if let Some(errors) = self.body.get("errors").and_then(Value::as_array) {
+            let details: Vec<String> = errors
+                .iter()
+                .map(|error| match error {
+                    Value::String(text) => text.clone(),
+                    other => match other.get("message").and_then(Value::as_str) {
+                        Some(message) => message.to_string(),
+                        None => ["field", "code"]
+                            .iter()
+                            .filter_map(|key| other.get(*key).and_then(Value::as_str))
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    },
+                })
+                .filter(|detail| !detail.is_empty())
+                .collect();
+            if !details.is_empty() {
+                parts.push(format!("({})", details.join("; ")));
+            }
+        }
+        if parts.is_empty() {
+            return format!("GitHub answered HTTP {}", self.status);
+        }
+        parts.join(" ")
+    }
+}
+
+/// A token GitHub minted, or the description of why it could not for what was named
+/// (HTTP 422: a repository the installation does not know by that name).
+enum Minted {
+    Token(String),
+    Unprocessable(String),
+}
+
+/// The OneUptime GitHub App, as this server signs and asks as it.
+#[derive(Clone)]
+pub struct GitHubApp {
+    app_id: String,
+    private_key: String,
+    api_base: String,
+    http: Result<reqwest::Client, String>,
+}
+
+impl fmt::Debug for GitHubApp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitHubApp")
+            .field("app_id", &self.app_id)
+            .field("private_key", &"<redacted>")
+            .field("api_base", &self.api_base)
+            .finish()
+    }
+}
+
+impl GitHubApp {
+    /// The App `app_id` (`GITHUB_APP_ID`) signs as with `private_key`
+    /// (`GITHUB_APP_PRIVATE_KEY`: PEM, or PEM in base64), or `None` without both: a server
+    /// with no GitHub App configured asks GitHub nothing as one.
+    pub fn from_settings(app_id: Option<&str>, private_key: Option<&str>) -> Option<Self> {
+        let app_id = app_id.map(str::trim).filter(|value| !value.is_empty())?;
+        let private_key = private_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?;
+        Some(Self::new(app_id, private_key))
+    }
+
+    /// The App `app_id`, signing with `private_key`, asking GitHub's REST API.
+    pub fn new(app_id: impl Into<String>, private_key: impl Into<String>) -> Self {
+        let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .timeout(REQUEST_TIMEOUT)
+            .user_agent("OneUptime-GitHub-App")
+            .redirect(same_server_redirects())
+            .build()
+            .map_err(|error| format!("The HTTP client for GitHub could not be built: {error}"));
+        Self {
+            app_id: app_id.into(),
+            private_key: private_key.into(),
+            api_base: GITHUB_API_BASE.to_string(),
+            http,
+        }
+    }
+
+    /// The same App, asking the REST API at `api_base` (a GitHub Enterprise Server, or a
+    /// test's server).
+    #[must_use]
+    pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = api_base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    fn http(&self) -> Result<&reqwest::Client, GitHubAppError> {
+        self.http
+            .as_ref()
+            .map_err(|reason| GitHubAppError::Failed(reason.clone()))
+    }
+
+    /// The App's JWT (`generateAppJWT`): RS256, issued a minute back for a clock that runs
+    /// behind, good for nine minutes.
+    pub fn app_jwt(&self) -> Result<String, GitHubAppError> {
+        let key = read_private_key(&self.private_key)?;
+        let now = chrono::Utc::now().timestamp();
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            json!({
+                "iat": now - 60,
+                "exp": now + APP_JWT_LIFETIME_SECONDS,
+                "iss": self.app_id,
+            })
+            .to_string(),
+        );
+        let signing_input = format!("{header}.{payload}");
+        let mut signature = vec![0_u8; key.public_modulus_len()];
+        key.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut signature,
+        )
+        .map_err(|_| GitHubAppError::Key("the private key could not sign.".to_string()))?;
+        Ok(format!(
+            "{signing_input}.{}",
+            URL_SAFE_NO_PAD.encode(&signature)
+        ))
+    }
+
+    /// Sends `request` with the headers every request to GitHub's REST API carries, and
+    /// reads what GitHub answered.
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        doing: &str,
+    ) -> Result<Answer, GitHubAppError> {
+        let response = request
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .send()
+            .await
+            .map_err(|error| {
+                GitHubAppError::Failed(format!("{doing} GitHub could not be reached: {error}"))
+            })?;
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok(Answer { status, body })
+    }
+
+    /// An installation token as `request` asks it (`getInstallationAccessToken`).
+    async fn mint(&self, installation_id: &str, request: &Value) -> Result<Minted, GitHubAppError> {
+        let jwt = self.app_jwt()?;
+        let url = format!(
+            "{}/app/installations/{}/access_tokens",
+            self.api_base,
+            encode(installation_id)
+        );
+        let doing =
+            format!("OneUptime asked GitHub for a token of installation {installation_id}, and");
+        let answer = self
+            .send(
+                self.http()?.post(url).bearer_auth(jwt).json(request),
+                &doing,
+            )
+            .await?;
+        if answer.status == 404 {
+            return Err(GitHubAppError::InstallationNotFound);
+        }
+        if answer.status == 422 {
+            return Ok(Minted::Unprocessable(answer.describe()));
+        }
+        if !answer.is_success() {
+            return Err(GitHubAppError::Failed(format!(
+                "GitHub refused a token for installation {installation_id}. {}",
+                answer.describe()
+            )));
+        }
+        answer
+            .body
+            .get("token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(|token| Minted::Token(token.to_string()))
+            .ok_or_else(|| {
+                GitHubAppError::Failed(format!(
+                    "GitHub answered no token for installation {installation_id}."
+                ))
+            })
+    }
+
+    /// A token of the installation for the one repository `organization_name/repository_name`
+    /// with `permissions` (`getRepositoryAccessToken`): named first, and when GitHub knows no
+    /// repository by that name (renamed since it was connected), by the id GitHub answers
+    /// for the name, read with a token that can read metadata alone. Either way the token
+    /// reaches that one repository, or none is minted.
+    pub async fn repository_token(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+        permissions: &[(&str, &str)],
+    ) -> Result<String, GitHubAppError> {
+        let permissions: Map<String, Value> = permissions
+            .iter()
+            .map(|(name, access)| ((*name).to_string(), json!(access)))
+            .collect();
+        let by_name = json!({
+            "permissions": permissions,
+            "repositories": [repository_name],
+        });
+        let refusal = match self.mint(installation_id, &by_name).await? {
+            Minted::Token(token) => return Ok(token),
+            Minted::Unprocessable(description) => description,
+        };
+        let Some(repository_id) = self
+            .find_repository_id(installation_id, organization_name, repository_name)
+            .await?
+        else {
+            return Err(GitHubAppError::Failed(format!(
+                "GitHub refused a token for {organization_name}/{repository_name}. {refusal}"
+            )));
+        };
+        let by_id = json!({
+            "permissions": permissions,
+            "repository_ids": [repository_id],
+        });
+        match self.mint(installation_id, &by_id).await? {
+            Minted::Token(token) => Ok(token),
+            Minted::Unprocessable(description) => Err(GitHubAppError::Failed(format!(
+                "GitHub refused a token for {organization_name}/{repository_name}. {description}"
+            ))),
+        }
+    }
+
+    /// The id of the repository GitHub answers for this name, as the installation reads it
+    /// (following a rename, as GitHub does), or `None` when it cannot read it
+    /// (`findInstallationRepositoryId`).
+    async fn find_repository_id(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+    ) -> Result<Option<i64>, GitHubAppError> {
+        let request = json!({ "permissions": { "metadata": "read" } });
+        let token = match self.mint(installation_id, &request).await? {
+            Minted::Token(token) => token,
+            Minted::Unprocessable(_) => return Ok(None),
+        };
+        let url = format!(
+            "{}/repos/{}/{}",
+            self.api_base,
+            encode(organization_name),
+            encode(repository_name)
+        );
+        let answer = self
+            .send(
+                self.http()?.get(url).bearer_auth(token),
+                "OneUptime asked GitHub which repository it names so, and",
+            )
+            .await?;
+        if !answer.is_success() {
+            return Ok(None);
+        }
+        Ok(answer
+            .body
+            .get("id")
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0))
+    }
+
+    /// Opens a code fix's pull request, ready for review (`openFixPullRequest`), with a token
+    /// of the installation for that one repository that can open pull requests and nothing
+    /// else, which never leaves this server. When GitHub says one is open for the branch
+    /// already (HTTP 422: asked again after an answer the worker did not get), the open one
+    /// is answered instead, so a fix opens one pull request however often it is asked.
+    pub async fn open_fix_pull_request(
+        &self,
+        request: &FixPullRequest<'_>,
+    ) -> Result<OpenedPullRequest, GitHubAppError> {
+        let token = self
+            .repository_token(
+                request.installation_id,
+                request.organization_name,
+                request.repository_name,
+                PULL_REQUEST_PERMISSIONS,
+            )
+            .await?;
+        let repository_api = format!(
+            "{}/repos/{}/{}",
+            self.api_base,
+            encode(request.organization_name),
+            encode(request.repository_name)
+        );
+        let doing = "OneUptime asked GitHub to open the pull request, and";
+        let answer = self
+            .send(
+                self.http()?
+                    .post(format!("{repository_api}/pulls"))
+                    .bearer_auth(&token)
+                    .json(&json!({
+                        "base": request.base_branch_name,
+                        "head": request.head_branch_name,
+                        "title": request.title,
+                        "body": request.body,
+                        "draft": false,
+                    })),
+                doing,
+            )
+            .await?;
+        if answer.is_success() {
+            return read_opened_pull_request(&answer.body, request.title, true);
+        }
+        let description = answer.describe();
+        if answer.status == 422 && description.to_lowercase().contains("already exists") {
+            let head = format!("{}:{}", request.organization_name, request.head_branch_name);
+            let open = self
+                .send(
+                    self.http()?
+                        .get(format!("{repository_api}/pulls"))
+                        .bearer_auth(&token)
+                        .query(&[
+                            ("head", head.as_str()),
+                            ("base", request.base_branch_name),
+                            ("state", "open"),
+                        ]),
+                    doing,
+                )
+                .await?;
+            if let Some(first) = open
+                .is_success()
+                .then_some(&open.body)
+                .and_then(Value::as_array)
+                .and_then(|pull_requests| pull_requests.first())
+            {
+                return read_opened_pull_request(first, request.title, false);
+            }
+        }
+        Err(GitHubAppError::Failed(format!(
+            "GitHub did not open the pull request. {description}"
+        )))
+    }
+
+    /// Posts a review on a pull request, as a comment - it approves nothing and asks for no
+    /// change (`createPullRequestReview`) - and answers where it is read. When GitHub refuses
+    /// its inline comments (HTTP 422: a line the pull request does not change), the review
+    /// is posted without them.
+    pub async fn create_pull_request_review(
+        &self,
+        review: &PullRequestReview<'_>,
+    ) -> Result<String, GitHubAppError> {
+        let token = self
+            .repository_token(
+                review.installation_id,
+                review.organization_name,
+                review.repository_name,
+                PULL_REQUEST_PERMISSIONS,
+            )
+            .await?;
+        let url = format!(
+            "{}/repos/{}/{}/pulls/{}/reviews",
+            self.api_base,
+            encode(review.organization_name),
+            encode(review.repository_name),
+            review.pull_request_number
+        );
+        let without_comments = json!({ "body": review.body, "event": "COMMENT" });
+        let with_comments = if review.comments.is_empty() {
+            without_comments.clone()
+        } else {
+            json!({
+                "body": review.body,
+                "event": "COMMENT",
+                "comments": review
+                    .comments
+                    .iter()
+                    .map(|comment| json!({
+                        "path": comment.path,
+                        "line": comment.line,
+                        "side": "RIGHT",
+                        "body": comment.body,
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        };
+        let doing = "OneUptime asked GitHub to post the review, and";
+        let mut answer = self
+            .send(
+                self.http()?
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .json(&with_comments),
+                doing,
+            )
+            .await?;
+        if !answer.is_success() && answer.status == 422 && !review.comments.is_empty() {
+            answer = self
+                .send(
+                    self.http()?
+                        .post(&url)
+                        .bearer_auth(&token)
+                        .json(&without_comments),
+                    doing,
+                )
+                .await?;
+        }
+        if !answer.is_success() {
+            return Err(GitHubAppError::Failed(format!(
+                "GitHub did not post the review. {}",
+                answer.describe()
+            )));
+        }
+        Ok(answer
+            .body
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+}
+
+/// A pull request as GitHub answered it (`readOpenedFixPullRequest`), or a refusal when it
+/// names no number or no address.
+fn read_opened_pull_request(
+    pull_request: &Value,
+    title: &str,
+    is_new: bool,
+) -> Result<OpenedPullRequest, GitHubAppError> {
+    let number = pull_request
+        .get("number")
+        .and_then(Value::as_i64)
+        .filter(|number| *number > 0);
+    let html_url = pull_request
+        .get("html_url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty());
+    let (Some(number), Some(html_url)) = (number, html_url) else {
+        return Err(GitHubAppError::Failed(
+            NOT_A_PULL_REQUEST_MESSAGE.to_string(),
+        ));
+    };
+    let id = pull_request
+        .get("id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .unwrap_or(number);
+    let title = pull_request
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|answered| !answered.is_empty())
+        .unwrap_or(title)
+        .to_string();
+    Ok(OpenedPullRequest {
+        id,
+        number,
+        html_url: html_url.to_string(),
+        title,
+        is_new,
+    })
+}
+
+/// The App's private key: PEM (PKCS#1 or PKCS#8, its line breaks written as `\n` or not),
+/// or PEM in base64.
+fn read_private_key(raw: &str) -> Result<RsaKeyPair, GitHubAppError> {
+    let trimmed = raw.trim();
+    let pem = if trimmed.contains("-----BEGIN") {
+        trimmed.replace("\\n", "\n")
+    } else {
+        let decoded = STANDARD.decode(trimmed).map_err(|_| {
+            GitHubAppError::Key("GITHUB_APP_PRIVATE_KEY is neither PEM nor base64.".to_string())
+        })?;
+        String::from_utf8(decoded).map_err(|_| {
+            GitHubAppError::Key("GITHUB_APP_PRIVATE_KEY in base64 is not PEM.".to_string())
+        })?
+    };
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    let der = STANDARD.decode(body).map_err(|_| {
+        GitHubAppError::Key("GITHUB_APP_PRIVATE_KEY holds no readable PEM.".to_string())
+    })?;
+    let key = if pem.contains("BEGIN RSA PRIVATE KEY") {
+        RsaKeyPair::from_der(&der)
+    } else {
+        RsaKeyPair::from_pkcs8(&der).or_else(|_| RsaKeyPair::from_der(&der))
+    };
+    key.map_err(|_| {
+        GitHubAppError::Key("GITHUB_APP_PRIVATE_KEY is not an RSA private key.".to_string())
+    })
+}
+
+/// `encodeURIComponent(value)`: a name as one segment of a path.
+fn encode(value: &str) -> String {
+    utf8_percent_encode(value, URI_COMPONENT).to_string()
+}
+
+/// Redirects followed only to the server asked, and only so many.
+fn same_server_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let same_server = attempt.previous().first().is_some_and(|first| {
+            first.scheme() == attempt.url().scheme()
+                && first.host_str() == attempt.url().host_str()
+                && first.port_or_known_default() == attempt.url().port_or_known_default()
+        });
+        if !same_server {
+            attempt.stop()
+        } else if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("GitHub redirected too many times.")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

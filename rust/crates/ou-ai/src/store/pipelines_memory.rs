@@ -23,9 +23,8 @@ use crate::store::pipelines::{
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixExceptionDetails, CodeFixRepositoryRecord,
     CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    CreateConversationMessageInput, OpenPullRequestInput, PullRequestRecord,
-    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 
 #[derive(Debug, Default)]
@@ -43,6 +42,8 @@ struct MemoryPipelineTables {
     code_fix_tasks: HashMap<String, CodeFixTaskRecord>,
     code_fix_order: Vec<String>,
     pull_requests: HashMap<String, PullRequestRecord>,
+    /// Each project's GitHub App installation (`Project.gitHubAppInstallationId`).
+    project_github_installations: HashMap<String, String>,
     ai_agents: HashMap<String, AiAgentRecord>,
     runners: HashMap<String, AiAgentRecord>,
     agent_heartbeats: HashMap<String, DateTime<Utc>>,
@@ -117,6 +118,22 @@ impl InMemoryAiPipelinesStore {
             .write()
             .code_repositories
             .insert(repo.id.clone(), repo);
+    }
+
+    /// Binds the project to a GitHub App installation (`Project.gitHubAppInstallationId`).
+    pub fn bind_project_github_installation(&self, project_id: &str, installation_id: &str) {
+        self.tables
+            .write()
+            .project_github_installations
+            .insert(project_id.to_string(), installation_id.to_string());
+    }
+
+    /// Every pull request recorded (`"AIAgentTaskPullRequest"`), oldest first.
+    pub fn recorded_pull_requests(&self) -> Vec<PullRequestRecord> {
+        let mut recorded: Vec<PullRequestRecord> =
+            self.tables.read().pull_requests.values().cloned().collect();
+        recorded.sort_by_key(|pr| pr.created_at);
+        recorded
     }
 
     /// Returns the last recorded approval decision for `approval_id`, if any.
@@ -1378,67 +1395,88 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(pr)
     }
 
-    async fn open_pull_request_if_under_cap(
+    async fn record_opened_pull_request(
         &self,
-        input: OpenPullRequestInput,
-        max_open_prs: usize,
-    ) -> Result<Option<PullRequestRecord>, DbError> {
+        mut pr: PullRequestRecord,
+    ) -> Result<(PullRequestRecord, bool), DbError> {
         let mut tables = self.tables.write();
-        let open_count = tables
-            .pull_requests
-            .values()
-            .filter(|pr| {
-                pr.pull_request_state == "open"
-                    && pr.repo_organization_name.as_deref() == Some(&input.repo_organization_name)
-                    && pr.repo_name.as_deref() == Some(&input.repo_name)
-                    && input
-                        .project_id
-                        .as_deref()
-                        .is_none_or(|pid| pr.project_id == pid)
-            })
-            .count();
-        if open_count >= max_open_prs.max(1) {
-            return Ok(None);
+        if let Some(recorded) = tables.pull_requests.values().find(|recorded| {
+            pr.ai_run_id.is_some()
+                && pr.code_repository_id.is_some()
+                && pr.pull_request_number.is_some()
+                && recorded.ai_run_id == pr.ai_run_id
+                && recorded.code_repository_id == pr.code_repository_id
+                && recorded.pull_request_number == pr.pull_request_number
+        }) {
+            return Ok((recorded.clone(), false));
         }
-        let pr_number = i32::try_from(open_count + 1).unwrap_or(i32::MAX);
-        let repo_path = if input.repo_organization_name.is_empty() {
-            input.repo_name.clone()
-        } else {
-            format!("{}/{}", input.repo_organization_name, input.repo_name)
-        };
-        let url = format!("https://github.com/{repo_path}/pull/{pr_number}");
-        let pr = PullRequestRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: input.project_id.unwrap_or_default(),
-            ai_agent_id: input.ai_agent_id,
-            code_repository_id: input.code_repository_id,
-            ai_run_id: input.ai_run_id.clone(),
-            title: truncate_chars(&input.title, 100),
-            description: input.description,
-            pull_request_url: Some(url),
-            pull_request_number: Some(pr_number),
-            pull_request_id: input.pull_request_id,
-            pull_request_state: "open".to_string(),
-            head_ref_name: input.head_ref_name,
-            base_ref_name: input.base_ref_name,
-            repo_organization_name: Some(input.repo_organization_name),
-            repo_name: Some(truncate_chars(&input.repo_name, 100)),
-            created_at: Utc::now(),
-        };
-        if let Some(run_id) = &pr.ai_run_id {
-            if let Some(task) = tables.code_fix_tasks.get_mut(run_id) {
+        pr.title = truncate_chars(&pr.title, 100);
+        if pr.pull_request_state.is_empty() {
+            pr.pull_request_state = "open".to_string();
+        }
+        if let Some(run_id) = pr.ai_run_id.clone() {
+            if let Some(task) = tables.code_fix_tasks.get_mut(&run_id) {
                 task.pull_request_url = pr.pull_request_url.clone();
             }
-            if let Some(run) = tables.runs.get_mut(run_id) {
-                run.task_outcome = Some(json!({
-                    "pullRequestUrl": pr.pull_request_url,
-                    "pullRequestNumber": pr.pull_request_number,
-                    "pullRequestRecordId": pr.id,
-                }));
+            if let Some(run) = tables.runs.get_mut(&run_id) {
+                let mut outcome = run
+                    .task_outcome
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for (key, value) in [
+                    ("pullRequestUrl", json!(pr.pull_request_url)),
+                    ("pullRequestId", json!(pr.pull_request_id)),
+                    ("pullRequestNumber", json!(pr.pull_request_number)),
+                    ("pullRequestRecordId", json!(pr.id)),
+                ] {
+                    outcome.insert(key.to_string(), value);
+                }
+                run.task_outcome = Some(Value::Object(outcome));
+                if run.code_repository_id.is_none() {
+                    run.code_repository_id = pr.code_repository_id.clone();
+                }
+                run.updated_at = Utc::now();
             }
         }
         tables.pull_requests.insert(pr.id.clone(), pr.clone());
-        Ok(Some(pr))
+        Ok((pr, true))
+    }
+
+    async fn find_recorded_pull_request(
+        &self,
+        ai_run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<Option<PullRequestRecord>, DbError> {
+        Ok(self
+            .tables
+            .read()
+            .pull_requests
+            .values()
+            .filter(|pr| {
+                pr.ai_run_id
+                    .as_deref()
+                    .is_some_and(|run| run.eq_ignore_ascii_case(ai_run_id))
+                    && pr
+                        .code_repository_id
+                        .as_deref()
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(code_repository_id))
+            })
+            .min_by_key(|pr| pr.created_at)
+            .cloned())
+    }
+
+    async fn project_github_installation_id(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, DbError> {
+        Ok(self
+            .tables
+            .read()
+            .project_github_installations
+            .get(project_id)
+            .cloned())
     }
 
     async fn update_pull_request_state(

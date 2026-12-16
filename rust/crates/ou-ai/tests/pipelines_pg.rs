@@ -14,8 +14,8 @@ use ou_ai::store::{
     AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunRecord, AiRunUpdate,
     AppendRunEventInput, ApprovalDecisionInput, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CompleteInvestigationInput, CreateConversationMessageInput, OpenPullRequestInput,
-    PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    CompleteInvestigationInput, CreateConversationMessageInput, PgAiPipelinesStore,
+    PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
     UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use ou_ai::*;
@@ -912,53 +912,75 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         .ok_or("missing task1")?;
     assert_eq!(done.status, "Completed");
 
-    // Open PR cap enforcement (cap = 2 for acme/api; 1 already open from above).
-    let open2 = store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id: Some(project_id.to_string()),
-                ai_run_id: Some(task2.id.clone()),
-                ai_agent_id: Some(agent_id.to_string()),
-                code_repository_id: None,
-                repo_organization_name: "acme".to_string(),
-                repo_name: "api".to_string(),
-                title: "Second PR".to_string(),
-                description: None,
-                head_ref_name: Some("fix/2".to_string()),
-                base_ref_name: Some("main".to_string()),
-                pull_request_id: Some(5_000_000_002_i64),
-            },
-            2,
-        )
-        .await?;
-    assert!(open2.is_some());
+    // A pull request a code host opened is recorded once per run, repository and number:
+    // asked to record it again, the row recorded is answered and nothing is written.
+    let repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
+           VALUES ($1, 1, $2, 'api', $3, 'GitHub', 'acme', 'api', 'main')"#,
+    )
+    .bind(repo_id)
+    .bind(project_id)
+    .bind(format!("repo-{repo_id}"))
+    .execute(&pool)
+    .await?;
+    let opened = |number: i32| {
+        let mut pr = PullRequestRecord::new_open(
+            Uuid::new_v4().to_string(),
+            project_id.to_string(),
+            "Second PR",
+        );
+        pr.ai_run_id = Some(task2.id.clone());
+        pr.code_repository_id = Some(repo_id.to_string());
+        pr.pull_request_url = Some(format!("https://github.com/acme/api/pull/{number}"));
+        pr.pull_request_number = Some(number);
+        pr.pull_request_id = Some(5_000_000_002_i64);
+        pr.head_ref_name = Some("fix/2".to_string());
+        pr.base_ref_name = Some("main".to_string());
+        pr.repo_organization_name = Some("acme".to_string());
+        pr.repo_name = Some("api".to_string());
+        pr
+    };
+    let (first, created) = store.record_opened_pull_request(opened(42)).await?;
+    assert!(created);
+    assert_eq!(
+        first.pull_request_url.as_deref(),
+        Some("https://github.com/acme/api/pull/42")
+    );
+    let (again, created_again) = store.record_opened_pull_request(opened(42)).await?;
+    assert!(!created_again);
+    assert_eq!(again.id, first.id);
+    assert_eq!(
+        store
+            .find_recorded_pull_request(&task2.id, &repo_id.to_string())
+            .await?
+            .map(|pr| pr.id),
+        Some(first.id.clone())
+    );
+    let rows: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "aiRunId" = $1"#)
+            .bind(Uuid::parse_str(&task2.id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(rows, 1);
+    // The run names the pull request, and the repository it is in.
+    let (run_repository, outcome_url): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        r#"SELECT "codeRepositoryId", "taskOutcome"->>'pullRequestUrl' FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&task2.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(run_repository, Some(repo_id));
+    assert_eq!(
+        outcome_url.as_deref(),
+        Some("https://github.com/acme/api/pull/42")
+    );
     assert_eq!(
         store
             .count_open_pull_requests_for_repo(Some(&project_id.to_string()), "acme", "api")
             .await?,
         2
     );
-
-    // 3rd PR rejected under cap = 2.
-    let blocked = store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id: Some(project_id.to_string()),
-                ai_run_id: None,
-                ai_agent_id: None,
-                code_repository_id: None,
-                repo_organization_name: "acme".to_string(),
-                repo_name: "api".to_string(),
-                title: "Blocked PR".to_string(),
-                description: None,
-                head_ref_name: None,
-                base_ref_name: None,
-                pull_request_id: None,
-            },
-            2,
-        )
-        .await?;
-    assert!(blocked.is_none());
 
     // Merging one PR frees a slot.
     assert!(
@@ -972,25 +994,6 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
             .await?,
         1
     );
-    let reopened_slot = store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id: Some(project_id.to_string()),
-                ai_run_id: None,
-                ai_agent_id: None,
-                code_repository_id: None,
-                repo_organization_name: "acme".to_string(),
-                repo_name: "api".to_string(),
-                title: "Third PR after merge".to_string(),
-                description: None,
-                head_ref_name: None,
-                base_ref_name: None,
-                pull_request_id: None,
-            },
-            2,
-        )
-        .await?;
-    assert!(reopened_slot.is_some());
 
     // AIAgent heartbeat updates lastAlive and connectionStatus.
     let beat_at = Utc::now();
@@ -1937,7 +1940,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         .await?
         .ok_or("missing insight")?;
     assert_eq!(final_insight.status, "ActionRequired");
-    assert!(final_insight.triage_summary_markdown.is_some());
+    // Reading the triage panel runs no triage, so no summary is claimed.
+    assert!(final_insight.triage_summary_markdown.is_none());
 
     // 5. Code-Fix Tasks, Heartbeat, and PR Cap persisted to PostgreSQL.
     let exc_id = Uuid::new_v4().to_string();
@@ -2019,33 +2023,50 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 4 more PRs hit the default cap of 5 (1 already open from record-pull-request), 6th returns 429.
-    for idx in 0..4 {
-        let (st, pr_resp) = send_json(
-            &app,
-            Method::POST,
-            "/api/ai-agent-data/open-pull-request",
-            Some(json!({
-                "projectId": project_id.to_string(),
-                "repository": "org/svc",
-                "title": format!("Fix #{idx}")
-            })),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK, "{pr_resp}");
-    }
-    let (st_cap, _) = send_json(
+    // No pull request is made up: an ask that names no run's branch, repository and title
+    // opens none on any host and records none.
+    let (st, refused) = send_json(
         &app,
         Method::POST,
         "/api/ai-agent-data/open-pull-request",
         Some(json!({
             "projectId": project_id.to_string(),
             "repository": "org/svc",
-            "title": "Over cap"
+            "title": "Fix #0"
         })),
     )
     .await?;
-    assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        json!("The request names no task. Send the taskId of the run this pull request is for.")
+    );
+    let (st, refused) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/open-pull-request",
+        Some(json!({
+            "taskId": task_id,
+            "repository": "org/svc",
+            "title": "Fix #1"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        json!("The request names no code repository. Send the codeRepositoryId of the repository to open the pull request in.")
+    );
+    let recorded: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        recorded, 1,
+        "only the pull request the worker reported is recorded"
+    );
 
     // 6. Security Case AI routes persisted to SecurityCase / SecurityCaseAiAction / SecurityCaseEvidence.
     let action_id = Uuid::new_v4().to_string();

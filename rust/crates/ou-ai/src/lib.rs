@@ -43,7 +43,9 @@ pub mod investigation;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;
+pub mod project_llm_backend;
 pub mod prompt_text;
+pub mod provider_test;
 pub mod redaction;
 pub mod rejected_parameter;
 pub mod remediation;
@@ -62,6 +64,9 @@ use serde_json::Value;
 use std::sync::Arc;
 use thiserror::Error;
 
+/// The in-memory observability stand-in exists in test builds only (#14408).
+#[cfg(any(test, feature = "testkit"))]
+pub use agentic::InMemoryObservabilityExecutor;
 pub use agentic::{
     build_observability_toolbox_definitions, build_observability_toolbox_instructions,
     build_structured_output_instructions, build_structured_output_repair_prompt,
@@ -70,15 +75,15 @@ pub use agentic::{
     redact_structured_output_secrets, strip_json_comments_and_trailing_commas,
     validate_against_json_schema, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
     AgenticStepToolExecutionSummary, AgenticToolSource, AnswerPart, CancellationProbe,
-    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor,
-    JsonExtractionMethod, JsonSchemaValidationError, LlmCompletionBackend,
-    ObservabilityToolExecutor, ResolvedTools, StructuredOutputFailure, StructuredOutputMatch,
-    ToolCallInterruption, ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES,
+    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, JsonExtractionMethod,
+    JsonSchemaValidationError, LlmCompletionBackend, ObservabilityToolExecutor, ResolvedTools,
+    StructuredOutputFailure, StructuredOutputMatch, ToolCallInterruption, ToolExecutionOutcome,
+    UnavailableObservabilityExecutor, AGENTIC_OBSERVABILITY_TOOL_NAMES,
     CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME, CONTINUE_ANSWER_INSTRUCTION, DEFAULT_AGENTIC_MAX_STEPS,
     DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS, MAX_AGENTIC_MAX_STEPS,
     MAX_ANSWER_CONTINUATIONS, MAX_OUTPUT_SCHEMA_BYTES, MAX_PATTERN_LENGTH, MAX_SCHEMA_DEPTH,
     MAX_SCHEMA_REPAIR_ATTEMPTS, MAX_TOOL_RESULT_CHARS, MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS,
-    MIN_AGENTIC_MAX_STEPS,
+    MIN_AGENTIC_MAX_STEPS, OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE,
 };
 pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
 pub use governance::{
@@ -155,6 +160,9 @@ pub use notifications::{
     PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE, PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE,
     PROJECT_AI_DAILY_LIMITS_SETTINGS_PATH, PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
 };
+/// The OneUptime GitHub App, as this server opens code fixes' pull requests and posts AI
+/// reviews as it ([`AiState::with_github_app`]).
+pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
@@ -163,6 +171,7 @@ pub use pipelines::{
     InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
     RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
+pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
@@ -183,9 +192,8 @@ pub use store::{
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    InMemoryAiPipelinesStore, OpenPullRequestInput, PgAiPipelinesStore, PullRequestRecord,
-    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    InMemoryAiPipelinesStore, PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 pub use telemetry::{
     build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,
@@ -200,9 +208,9 @@ pub use toolbox::{
     build_all_tool_metadata, build_full_toolbox_definitions, enqueue_kubectl_job,
     enqueue_resource_command_job, test_resource_ai_access, AiToolMetadata, ClickHouseQueryClient,
     EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest, EnqueuedAgentJob,
-    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ResourceAiAccessTestResult,
-    ToolCallerContext, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES, RUN_ONLY_AI_TOOL_NAMES,
-    TOOL_EXECUTION_TIMEOUT,
+    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ProjectScopedToolExecutor,
+    ResourceAiAccessTestResult, ToolCallerContext, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES,
+    RUN_ONLY_AI_TOOL_NAMES, TOOL_EXECUTION_TIMEOUT,
 };
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.

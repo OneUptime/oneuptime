@@ -683,17 +683,17 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             .and_then(|insight| insight.human_verdict),
         Some("Confirmed".to_string())
     );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-insight/triage-run",
-            Some(json!({"projectId": "proj-1", "insightId": "ins-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // The triage panel reads the insight's triage run (none yet): no model call.
+    let (st, triage) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/triage-run",
+        Some(json!({"projectId": "proj-1", "insightId": "ins-1"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{triage}");
+    assert_eq!(triage["run"], Value::Null);
+    assert_eq!(triage["mayTryAgain"], json!(false));
     let (st, ex_task) = send_json(
         &app,
         Method::POST,
@@ -950,6 +950,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::OK
     );
+    // No pull request is made up: an ask naming no run opens and records none.
     assert_eq!(
         send_json(
             &app,
@@ -959,7 +960,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_json(
@@ -1070,6 +1071,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::OK
     );
+    // The provider test asks a saved provider, never one described in the body.
     assert_eq!(
         send_json(
             &app,
@@ -1079,7 +1081,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_json(

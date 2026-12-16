@@ -17,6 +17,7 @@ pub mod live_transcripts;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
 pub mod oncall_api;
+pub mod owner_reminders;
 pub mod page_links;
 pub mod pg;
 pub mod policy_runs;
@@ -27,6 +28,7 @@ pub mod rules;
 pub mod schedule_layers_save;
 pub mod schedule_math;
 pub mod sla;
+pub mod sla_breach_notice;
 pub mod state;
 pub mod state_timeline;
 #[cfg(feature = "testing")]

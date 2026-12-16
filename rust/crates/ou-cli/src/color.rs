@@ -5,12 +5,17 @@
 //! and whether standard output is a terminal; messages on standard error are painted at the
 //! same level.
 
-use crate::error::{chalk_foreground, GREEN, YELLOW};
+use crate::error::{chalk_foreground, BLUE, GREEN, YELLOW};
 use ou_config::EnvSource;
 
 /// `printSuccess`'s line: green when output is painted.
 pub fn success(message: &str, use_color: bool) -> String {
     paint(GREEN, message, use_color)
+}
+
+/// `printInfo`'s line: blue when output is painted.
+pub fn info(message: &str, use_color: bool) -> String {
+    paint(BLUE, message, use_color)
 }
 
 /// `printWarning`'s line: yellow when output is painted.
