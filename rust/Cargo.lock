@@ -3542,6 +3542,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-admin",
+ "ou-auth",
  "ou-cache",
  "ou-config",
  "ou-crypto",
