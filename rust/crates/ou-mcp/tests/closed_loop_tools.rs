@@ -9,18 +9,22 @@
 //! goes through several cases.
 
 use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
-use ou_base_api::{AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan,
+    ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_mcp::catalog::McpToolFailure;
 use ou_mcp::closed_loop_tools::{READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME};
@@ -95,6 +99,81 @@ impl McpApiClient for Routes {
     }
 }
 
+/// What `PgAuthResolver` refuses a key of a project whose plan has no API keys with
+/// (`PlanCutoffCredentialAccess`).
+const PLAN_CUTOFF_REFUSAL: &str = "API keys need the Growth plan. This project's plan does not include them, so its API keys stopped working. The keys are kept: upgrade the project to Growth in Project Settings > Billing and Invoices > Billing and they work again.";
+
+/// The in-memory resolver, but for one key, which it refuses as `PgAuthResolver` refuses a key of
+/// a project whose plan has no API keys: with a 402, whoever asks.
+#[derive(Debug)]
+struct WithPlanCutoff {
+    resolver: Arc<InMemoryAuthResolver>,
+    refused_key: Uuid,
+}
+
+#[async_trait::async_trait]
+impl AuthResolver for WithPlanCutoff {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        self.resolver.is_mcp_oauth_enabled().await
+    }
+    async fn is_enterprise_edition(&self) -> bool {
+        self.resolver.is_enterprise_edition().await
+    }
+    async fn verify_mcp_delegation(&self, raw_token: &str) -> Result<McpDelegationClaims, DbError> {
+        self.resolver.verify_mcp_delegation(raw_token).await
+    }
+    async fn resolve_api_key(&self, key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+        if key_uuid == self.refused_key {
+            return Err(DbError::PaymentRequired(PLAN_CUTOFF_REFUSAL.to_owned()));
+        }
+        self.resolver.resolve_api_key(key_uuid).await
+    }
+    async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
+        self.resolver.resolve_user_session(raw_token).await
+    }
+    async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError> {
+        self.resolver.is_user_blocked(user_id).await
+    }
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        self.resolver.get_project(project_id).await
+    }
+    async fn get_current_plan(&self, project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        self.resolver.get_current_plan(project_id).await
+    }
+    async fn check_project_sso(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError> {
+        self.resolver
+            .check_project_sso(user_id, project_id, headers)
+            .await
+    }
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        self.resolver.get_user_global_permissions(user_id).await
+    }
+    async fn get_user_tenant_permissions(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        self.resolver
+            .get_user_tenant_permissions(user_id, project_id)
+            .await
+    }
+    async fn get_user_team_ids(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        self.resolver.get_user_team_ids(user_id, project_id).await
+    }
+}
+
 fn grant(permission: &str) -> UserTenantAccessPermission {
     UserTenantAccessPermission {
         permissions: vec![UserPermission {
@@ -144,6 +223,7 @@ struct Keys {
     viewer_a: String,
     read_only_a: String,
     blocked_project: String,
+    plan_cutoff: String,
     master: String,
 }
 
@@ -175,6 +255,7 @@ fn mcp(pool: &PgPool, client: ClickHouseClient) -> Result<Mcp, Box<dyn std::erro
         viewer_a: Uuid::new_v4().to_string(),
         read_only_a: Uuid::new_v4().to_string(),
         blocked_project: Uuid::new_v4().to_string(),
+        plan_cutoff: Uuid::new_v4().to_string(),
         master: Uuid::new_v4().to_string(),
     };
     for (key, project, permission, is_read_only) in [
@@ -223,7 +304,10 @@ fn mcp(pool: &PgPool, client: ClickHouseClient) -> Result<Mcp, Box<dyn std::erro
             },
         );
     }
-    let auth: Arc<dyn AuthResolver> = resolver;
+    let auth: Arc<dyn AuthResolver> = Arc::new(WithPlanCutoff {
+        resolver,
+        refused_key: Uuid::parse_str(&keys.plan_cutoff)?,
+    });
 
     let callers = Arc::new(AuthenticatedCallers::new(
         Arc::clone(&auth),
@@ -553,8 +637,9 @@ async fn a_caller_or_arguments_node_refused_record_nothing() -> TestResult {
     );
     assert!(viewer.get("details").is_none(), "{viewer}");
 
-    // A read-only key, a key of a blocked project, a key no project has, a value that is no key
-    // and the Master API Key record nothing, each told why as Node told it.
+    // A read-only key, a key of a blocked project, a key of a plan that has no API keys, a key no
+    // project has, a value that is no key and the Master API Key record nothing, each told why
+    // as Node told it.
     let unknown = Uuid::new_v4().to_string();
     for (key, status, error) in [
         (
@@ -567,6 +652,7 @@ async fn a_caller_or_arguments_node_refused_record_nothing() -> TestResult {
             403,
             "This project has been blocked.",
         ),
+        (mcp.keys.plan_cutoff.as_str(), 402, PLAN_CUTOFF_REFUSAL),
         (unknown.as_str(), 401, "Invalid API Key."),
         ("not-a-key", 401, "Invalid API Key."),
         (mcp.keys.master.as_str(), 401, "Invalid API Key."),
