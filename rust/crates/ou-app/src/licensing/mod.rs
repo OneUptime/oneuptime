@@ -11,6 +11,7 @@
 //! logged and never reaches the caller.
 
 mod edition_gate;
+mod features;
 mod marketplace;
 mod release;
 mod response;
@@ -26,6 +27,7 @@ use ou_db_pg::DbError;
 pub use edition_gate::{
     AppEditionWriteGate, LicensingRelay, COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE,
 };
+pub use features::{is_feature_active, LicensedFeatures};
 pub use marketplace::EnterpriseMarketplaceBillingState;
 pub use release::{is_update_available, ReleaseChannel};
 pub use response::{
