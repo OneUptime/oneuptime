@@ -329,6 +329,62 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
       }
     }
   });
+
+  /*
+   * Only the release compiled the agent for Windows and macOS, so a crate it
+   * depends on that names errors only Unix has would have broken it on
+   * release day (#14564). Rust Test compiles it for each of those targets on
+   * every pull request that changes rust/, on the system the release builds
+   * it on, and lints the code each system alone builds.
+   */
+  test("every Windows and macOS target it builds is compiled on pull requests (rust.yml's agent-platforms)", () => {
+    const rust = yaml.load(read(".github/workflows/rust.yml"));
+    expect(rust.on.pull_request.paths).toContain("rust/**");
+
+    const platforms = rust.jobs["agent-platforms"];
+    expect(platforms).toBeDefined();
+    expect(Number.isInteger(platforms["timeout-minutes"])).toBe(true);
+    expect(platforms.strategy["fail-fast"]).toBe(false);
+
+    const releaseRunners = Object.fromEntries(
+      build.strategy.matrix.include
+        .filter((leg) => {
+          return leg.os !== "linux";
+        })
+        .map((leg) => {
+          return [leg.target, leg.runner];
+        }),
+    );
+    const checkedRunners = Object.fromEntries(
+      platforms.strategy.matrix.include.map((leg) => {
+        return [leg.target, leg.runner];
+      }),
+    );
+    expect(checkedRunners).toEqual(releaseRunners);
+
+    // One target of each system is linted, warnings denied.
+    const linted = platforms.strategy.matrix.include
+      .filter((leg) => {
+        return leg.lint === "true";
+      })
+      .map((leg) => {
+        return leg.target;
+      })
+      .sort();
+    expect(linted).toEqual(["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]);
+    expect(platforms.env.RUSTFLAGS).toBe("-D warnings");
+
+    const commands = platforms.steps.map(stepCommand).join("\n");
+    expect(commands).toContain(
+      'cargo clippy --locked -p oneuptime-agent --all-targets --target "$TARGET" -- -D warnings',
+    );
+    expect(commands).toContain(
+      'cargo check --locked -p oneuptime-agent --target "$TARGET"',
+    );
+    const toolchain = stepsUsing(platforms, "dtolnay/rust-toolchain");
+    expect(toolchain).toHaveLength(1);
+    expect(toolchain[0].with.targets).toBe("${{ matrix.target }}");
+  });
 });
 
 describe.each(PUBLISH_JOB_NAMES)(`${RELEASE}: %s`, (name) => {

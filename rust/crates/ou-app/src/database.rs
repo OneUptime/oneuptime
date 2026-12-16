@@ -1364,7 +1364,7 @@ impl AppDatabase {
             cache: Some(datastores.cache_backend()),
         };
         let encryption_secret = keys::encryption_secret(env);
-        let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         register_model_hooks_inner(

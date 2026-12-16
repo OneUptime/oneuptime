@@ -32,8 +32,6 @@ percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
-# Node's words for a TWILIO_CA_BUNDLE file that cannot be read.
-rustix.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
@@ -48,6 +46,11 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+# Node's words for a TWILIO_CA_BUNDLE file that cannot be read: an errno,
+# which only Unix has.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 hmac.workspace = true

@@ -2694,6 +2694,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-kubectl-policy"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
@@ -2991,6 +2998,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-kubectl-policy",
  "ou-sandbox",
  "ou-security",
  "ou-workers",
@@ -3246,6 +3254,7 @@ dependencies = [
  "http",
  "ou-base-api",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
