@@ -285,6 +285,7 @@ async fn build_app_server_with_context(
                     let options = migrate::MigrateOptions {
                         dry_run: false,
                         allow_major_skip: false,
+                        in_server: true,
                     };
                     match migrate::run_migrate(&env, options).await {
                         Ok(report) => Ok(report),
@@ -921,6 +922,7 @@ async fn run_args(
             migrate::MigrateOptions {
                 dry_run,
                 allow_major_skip,
+                in_server: false,
             },
         )
         .await;
