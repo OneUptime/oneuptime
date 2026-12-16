@@ -156,7 +156,7 @@ async fn a_projects_budgets_today_are_read_with_their_sources_counters_and_queue
     // The budget day resets half a day from now, so it does not turn over
     // while the test runs.
     let now = DateTime::<Utc>::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
-    let kolkata: chrono_tz::Tz = TIMEZONE.parse()?;
+    let kolkata: ou_tz::Tz = TIMEZONE.parse()?;
     let reset_time = format!("{:02}:30", (now.with_timezone(&kolkata).hour() + 12) % 24);
     let day = compute_budget_day(now, Some(&reset_time), Some(TIMEZONE));
 
