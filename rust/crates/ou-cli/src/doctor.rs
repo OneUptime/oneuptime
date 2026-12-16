@@ -799,9 +799,13 @@ mod tests {
         use std::path::Path;
         use std::sync::{Arc, Mutex};
 
+        #[cfg(target_os = "linux")]
         use axum::extract::Path as UrlPath;
+        #[cfg(target_os = "linux")]
         use axum::http::StatusCode;
+        #[cfg(target_os = "linux")]
         use axum::routing::get;
+        #[cfg(target_os = "linux")]
         use axum::Router;
         use ou_config::EnvSource;
         use serde_json::{json, Value};
@@ -1372,6 +1376,9 @@ mod tests {
             Ok(())
         }
 
+        // The address must not read as loopback to the doctor, so it listens on
+        // 127.0.0.2, which only Linux routes to this computer without setup.
+        #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn kubernetes_checks_the_address_people_open_from_this_computer() -> TestResult {
             let proof = format!("{}.{}", "a1".repeat(16), "b2".repeat(32));
