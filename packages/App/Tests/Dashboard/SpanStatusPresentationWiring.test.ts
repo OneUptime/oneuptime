@@ -521,7 +521,7 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
   test("the chart's series keys are exactly the server's bucket names", () => {
     const serverBuckets: Array<string> = captureAll(
       MAPPER,
-      /=> "(\w+)"/g,
+      /[=]> "(\w+)"/g,
     ).sort();
     const viewerKeys: Array<string> = captureAll(
       blockAt(
