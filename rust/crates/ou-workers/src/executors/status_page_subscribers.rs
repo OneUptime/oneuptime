@@ -27,7 +27,7 @@
 //!    checks visibility/blocked project, writes `ScheduledMaintenanceFeed`, and
 //!    fans out to subscribers.
 //! 3. **Job #17 (`StatusPage:SendReportToSubscribers`)**: calendar-aware
-//!    `sendNextReportBy` advancement (`chrono_tz::Tz`), uncapped
+//!    `sendNextReportBy` advancement (`ou_tz::Tz`), uncapped
 //!    `MonitorStatusTimeline` uptime/downtime aggregation across resources &
 //!    groups, scoped incident counts, `StatusPageSubscriberReport.hbs` (or
 //!    custom Handlebars report template) emailed to confirmed subscribers.
@@ -47,7 +47,6 @@ use crate::user_notifications::{resolve_url_ips, ChannelDispatcher, Notification
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc,
 };
-use chrono_tz::Tz;
 use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
@@ -61,6 +60,7 @@ use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
+use ou_tz::Tz;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -539,7 +539,7 @@ pub fn format_datetime_in_timezones(
     };
     let mut formatted = Vec::with_capacity(effective.len());
     for tz_name in effective {
-        let tz: Tz = tz_name.trim().parse::<Tz>().unwrap_or(chrono_tz::UTC);
+        let tz: Tz = tz_name.trim().parse::<Tz>().unwrap_or(ou_tz::UTC);
         let local = dt.with_timezone(&tz);
         let label = format!(
             "{} {}",
@@ -3905,7 +3905,7 @@ pub fn compute_next_report_date(
 ) -> DateTime<Utc> {
     let tz: Tz = tz_name
         .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+        .unwrap_or(ou_tz::UTC);
     let (interval_type, count) = parse_recurring_spec(interval_json);
 
     let anchor = current.with_timezone(&tz);
@@ -4027,7 +4027,7 @@ impl StatusPageReportPeriod {
             };
         }
         if self.interval_count == 1 {
-            let tz: Tz = self.timezone.parse::<Tz>().unwrap_or(chrono_tz::UTC);
+            let tz: Tz = self.timezone.parse::<Tz>().unwrap_or(ou_tz::UTC);
             let local_start = self.start_date.with_timezone(&tz);
             match self.interval_type.as_deref() {
                 Some("Month" | "Months") => return local_start.format("%B %Y").to_string(),
@@ -4070,7 +4070,7 @@ pub fn resolve_status_page_report_period(
 ) -> StatusPageReportPeriod {
     let tz: Tz = tz_name
         .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+        .unwrap_or(ou_tz::UTC);
     let tz_str = tz.name().to_string();
     let is_previous_calendar = period_type_raw.is_some_and(|raw| {
         let norm = raw.trim().to_ascii_lowercase().replace(' ', "");

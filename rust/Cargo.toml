@@ -86,7 +86,6 @@ brotli = { version = "9", default-features = false, features = ["std"] }
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
 data-encoding = "2"

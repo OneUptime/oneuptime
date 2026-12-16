@@ -9,7 +9,7 @@
 use crate::pg_store::failed;
 use crate::state::StoreResult;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -46,16 +46,16 @@ pub struct UptimeHistoryJson {
     pub monitor_group_merged_downtime: Value,
 }
 
-/// Resolves a visitor timezone string into a `chrono_tz::Tz` and its canonical name,
+/// Resolves a visitor timezone string into an `ou_tz::Tz` and its canonical name,
 /// falling back to `UTC` if empty or unrecognized (matching `StatusPageUptimeTimezone.resolve`).
 pub fn resolve_timezone(requested: Option<&str>) -> (Tz, String) {
     let trimmed = requested.map(str::trim).unwrap_or_default();
     if trimmed.is_empty() {
-        return (chrono_tz::UTC, DEFAULT_UPTIME_TIMEZONE.to_string());
+        return (ou_tz::UTC, DEFAULT_UPTIME_TIMEZONE.to_string());
     }
     match trimmed.parse::<Tz>() {
         Ok(tz) => (tz, tz.name().to_string()),
-        Err(_) => (chrono_tz::UTC, DEFAULT_UPTIME_TIMEZONE.to_string()),
+        Err(_) => (ou_tz::UTC, DEFAULT_UPTIME_TIMEZONE.to_string()),
     }
 }
 
