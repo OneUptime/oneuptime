@@ -626,7 +626,6 @@ Zelf gehoste installaties kunnen dit wijzigen met omgevingsvariabelen op de app:
 | Variabele | Standaard | Betekenis |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Dagen zonder metriek voordat een resource wordt gearchiveerd (minstens 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Live resources die een project mag hebben voordat ontdekking stopt met aanmaken (`0` zet ontdekking uit) |
 
 ## Alerts op een resource
 
