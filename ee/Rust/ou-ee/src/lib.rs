@@ -16,6 +16,9 @@
 //! [`server::OneUptimeEnterprise`] is the module the server takes
 //! (`ou_app::enterprise::EnterpriseModule`), which `oneuptime-ee` hands it.
 
+pub mod admin_health;
+pub mod admin_health_clickhouse;
+pub mod admin_query_console;
 pub mod audit_export;
 pub mod backup_engine;
 pub mod billing;
@@ -23,6 +26,7 @@ pub mod billing_hooks;
 pub mod caller;
 pub mod governance;
 pub mod help_and_support;
+pub mod instance_health;
 pub mod license;
 pub mod license_hooks;
 pub mod marketplace;
