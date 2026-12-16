@@ -2718,6 +2718,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-tz",
  "ou-wire",

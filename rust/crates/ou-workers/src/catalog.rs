@@ -524,9 +524,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// commitments raise alerts from the costs read, its cloud cost reports read each reader's
 /// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
 /// resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules it
-/// matches, and `ou_telemetry_jobs` meters telemetry usage. The domain's executor here
-/// refuses them, and a registry without the domain crate's executors neither schedules nor
-/// takes them.
+/// matches, `ou_domain_platform` evaluates SLOs, and `ou_telemetry_jobs` meters telemetry
+/// usage. The domain's executor here refuses them, and a registry without the domain
+/// crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:SyncPullRequestStates",
@@ -538,6 +538,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "Slo:EvaluateSlos",
     "TelemetryUsage:MeterTelemetryUsage",
 ];
 

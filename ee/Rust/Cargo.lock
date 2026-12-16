@@ -2508,6 +2508,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-tz",
  "ou-wire",
  "ou-workers",
