@@ -8,6 +8,7 @@ pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
 pub mod list_order;
