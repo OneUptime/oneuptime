@@ -18,10 +18,17 @@ use ou_db_ch::{
     ClickHouseClient, ClickHouseConfig,
 };
 use ou_db_pg::{
-    testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    find_table, testing::fresh_pool, CreateBy, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::network_parity::DELETE_EMPTY_SITES_REFUSED_MESSAGE;
+use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
+use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
+use ou_domain_core::network_parity::{
+    backfill_missing_site_materialized_paths, recompute_network_site_rollup,
+    register_network_hooks, requeue_recurring_discovery_scans, sync_network_alert_policy,
+    DELETE_EMPTY_SITES_REFUSED_MESSAGE,
+};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::{or_skip, TestClickHouseDatabase};
@@ -940,10 +947,736 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     .bind(new_import_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(pg_retry.try_get::<String, _>("status")?, "Queued");
+    assert_eq!(pg_retry.try_get::<String, _>("status")?, "Completed");
     assert_eq!(
         pg_retry.try_get::<Option<Uuid>, _>("retryOfImportId")?,
         Some(orig_import)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecycle_pg(
+) -> TestResult {
+    let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let viewer_id = Uuid::new_v4();
+    insert_project_and_users(&pool, project_id, owner_id, viewer_id).await?;
+    let (app, owner_token, viewer_token) =
+        build_live_app(pool.clone(), None, project_id, owner_id, viewer_id).await?;
+    let owner_token = owner_token.as_str();
+    let viewer_token = viewer_token.as_str();
+
+    // Build a PgService with Wave 4 network + monitor lifecycle hooks registered.
+    let mut hooks = PgHookRegistry::new();
+    register_network_hooks(&mut hooks)?;
+    register_monitor_lifecycle_hooks(&mut hooks)?;
+    let cfg = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        cfg,
+    ));
+
+    // Seed statuses, alert states/severity, incident states/severity, probe, label, template.
+    let op_status = Uuid::new_v4();
+    let down_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color",
+           "isOperationalState", "isOfflineState", "priority", "version")
+           VALUES
+             ($1, $3, 'Operational', $4, '#22c55e', TRUE, FALSE, 1, 1),
+             ($2, $3, 'Offline', $5, '#ef4444', FALSE, TRUE, 5, 1)"#,
+    )
+    .bind(op_status)
+    .bind(down_status)
+    .bind(project_id)
+    .bind(format!("op-{op_status}"))
+    .bind(format!("down-{down_status}"))
+    .execute(&pool)
+    .await?;
+
+    let alert_created = Uuid::new_v4();
+    let alert_resolved = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color",
+           "order", "isCreatedState", "isResolvedState", "version")
+           VALUES
+             ($1, $3, 'Triggered', '#ef4444', 1, TRUE, FALSE, 1),
+             ($2, $3, 'Resolved', '#22c55e', 2, FALSE, TRUE, 1)"#,
+    )
+    .bind(alert_created)
+    .bind(alert_resolved)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let alert_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+           VALUES ($1, $2, 'Critical', $3, '#ef4444', 1, 1)"#,
+    )
+    .bind(alert_sev)
+    .bind(project_id)
+    .bind(format!("sev-{alert_sev}"))
+    .execute(&pool)
+    .await?;
+
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "key", "name", "slug", "probeVersion", "projectId",
+           "isGlobalProbe", "connectionStatus", "version")
+           VALUES ($1, 'probe-key-w4', 'DC1 Probe', $2, '1.0.0', $3, FALSE, 'connected', 1)"#,
+    )
+    .bind(probe_id)
+    .bind(format!("probe-{probe_id}"))
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // -----------------------------------------------------------------------
+    // 1. #14407 — Host.collectorConfigStatus = 'failed' (lowercase)
+    // -----------------------------------------------------------------------
+    let failed_host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier",
+           "otelCollectorStatus", "collectorConfigStatus", "lastSeenAt", "version")
+           VALUES ($1, $2, 'cfg-failed-host', $3, 'cfg-failed-host.lan',
+           'connected', 'failed', NOW(), 1)"#,
+    )
+    .bind(failed_host_id)
+    .bind(project_id)
+    .bind(format!("host-{failed_host_id}"))
+    .execute(&pool)
+    .await?;
+
+    let (st, attn) = send_json(
+        &app,
+        Method::POST,
+        "/api/host/needs-attention",
+        viewer_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "needs-attention: {attn}");
+    assert!(
+        attn["hosts"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|h| h["id"] == failed_host_id.to_string())),
+        "expected lowercase collectorConfigStatus='failed' host in needs-attention: {attn}"
+    );
+
+    let (st, retry_cfg) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/host/{failed_host_id}/try-collector-config-again"),
+        owner_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "try-collector-config-again: {retry_cfg}"
+    );
+
+    // -----------------------------------------------------------------------
+    // 2. #14429 — NetworkSiteHooks (materializedPath, depth, cycle rejection, subtree move)
+    // -----------------------------------------------------------------------
+    let site_table = find_table("NetworkSite").ok_or("NetworkSite table missing")?;
+    let mut root_data = serde_json::Map::new();
+    root_data.insert("projectId".into(), json!(project_id));
+    root_data.insert("name".into(), json!("Region East"));
+    root_data.insert("slug".into(), json!(format!("east-{}", Uuid::new_v4())));
+    root_data.insert("probeId".into(), json!(probe_id));
+    root_data.insert("latitude".into(), json!(40.7128));
+    root_data.insert("longitude".into(), json!(-74.0060));
+    root_data.insert("shouldAlertWhenUnhealthy".into(), json!(true));
+    root_data.insert("alertSeverityId".into(), json!(alert_sev));
+    let root_created = service
+        .create_with(
+            site_table,
+            CreateBy::new(root_data, InteractionProps::root()),
+        )
+        .await?
+        .record;
+    let root_site_id = Uuid::parse_str(root_created["_id"].as_str().ok_or("no root site id")?)?;
+    assert_eq!(root_created["depth"], 0);
+    assert_eq!(
+        root_created["materializedPath"],
+        format!("/{root_site_id}/")
+    );
+
+    let mut child_data = serde_json::Map::new();
+    child_data.insert("projectId".into(), json!(project_id));
+    child_data.insert("name".into(), json!("DC1 Floor 1"));
+    child_data.insert("slug".into(), json!(format!("dc1-{}", Uuid::new_v4())));
+    child_data.insert("parentSiteId".into(), json!(root_site_id));
+    child_data.insert("shouldAlertWhenUnhealthy".into(), json!(true));
+    child_data.insert("alertSeverityId".into(), json!(alert_sev));
+    let child_created = service
+        .create_with(
+            site_table,
+            CreateBy::new(child_data, InteractionProps::root()),
+        )
+        .await?
+        .record;
+    let child_site_id = Uuid::parse_str(child_created["_id"].as_str().ok_or("no child site id")?)?;
+    assert_eq!(child_created["depth"], 1);
+    assert_eq!(
+        child_created["materializedPath"],
+        format!("/{root_site_id}/{child_site_id}/")
+    );
+
+    // Self-parent and cycle must be refused!
+    let mut self_parent_q = serde_json::Map::new();
+    self_parent_q.insert("_id".into(), json!(root_site_id));
+    let mut self_parent_d = serde_json::Map::new();
+    self_parent_d.insert("parentSiteId".into(), json!(root_site_id));
+    let self_err = service
+        .update_by(
+            site_table,
+            UpdateBy::new(self_parent_q, self_parent_d, InteractionProps::root()),
+        )
+        .await;
+    assert!(self_err.is_err(), "self-parent must be rejected");
+
+    let mut cycle_q = serde_json::Map::new();
+    cycle_q.insert("_id".into(), json!(root_site_id));
+    let mut cycle_d = serde_json::Map::new();
+    cycle_d.insert("parentSiteId".into(), json!(child_site_id));
+    let cycle_err = service
+        .update_by(
+            site_table,
+            UpdateBy::new(cycle_q, cycle_d, InteractionProps::root()),
+        )
+        .await;
+    assert!(cycle_err.is_err(), "parent -> child cycle must be rejected");
+
+    // Backfill works cleanly when an existing site lacks materializedPath.
+    let _ = backfill_missing_site_materialized_paths(&pool).await?;
+
+    // -----------------------------------------------------------------------
+    // 3. #14429 — NetworkDeviceHooks (MAC normalization, site probe inheritance, refresh)
+    // -----------------------------------------------------------------------
+    let dev_table = find_table("NetworkDevice").ok_or("NetworkDevice table missing")?;
+    let mut dev_data = serde_json::Map::new();
+    dev_data.insert("projectId".into(), json!(project_id));
+    dev_data.insert("name".into(), json!("sw-east-01"));
+    dev_data.insert("slug".into(), json!(format!("sw-{}", Uuid::new_v4())));
+    dev_data.insert("hostname".into(), json!("10.20.0.10"));
+    dev_data.insert("siteId".into(), json!(root_site_id));
+    dev_data.insert("macAddress".into(), json!("AA-BB-CC-DD-EE-01"));
+    let dev_created = service
+        .create_with(dev_table, CreateBy::new(dev_data, InteractionProps::root()))
+        .await?
+        .record;
+    let dev_id = Uuid::parse_str(dev_created["_id"].as_str().ok_or("no dev id")?)?;
+    assert_eq!(dev_created["macAddress"], "aa:bb:cc:dd:ee:01");
+    assert_eq!(dev_created["probeId"], probe_id.to_string());
+
+    // Refresh updates refreshRequestedAt & deduplicates within 60s.
+    let (st, ref1) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/network-device/{dev_id}/refresh"),
+        owner_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "refresh 1: {ref1}");
+    assert_eq!(ref1["isProbeReading"], true);
+    assert_eq!(ref1["probeName"], "DC1 Probe");
+    assert_eq!(ref1["wasAlreadyRequested"], false);
+
+    let (st, ref2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/network-device/{dev_id}/refresh"),
+        owner_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "refresh 2: {ref2}");
+    assert_eq!(ref2["wasAlreadyRequested"], true);
+
+    // -----------------------------------------------------------------------
+    // 4. #14429 — NetworkAlertPolicy reconciliation & accurate coveredDeviceCount
+    // -----------------------------------------------------------------------
+    let other_dev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname",
+           "probeId", "siteId", "version")
+           VALUES ($1, $2, 'sw-other-01', $3, '10.99.0.10', $4, $5, 1)"#,
+    )
+    .bind(other_dev)
+    .bind(project_id)
+    .bind(format!("sw-other-{other_dev}"))
+    .bind(probe_id)
+    .bind(child_site_id)
+    .execute(&pool)
+    .await?;
+
+    let tpl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType",
+           "monitoringInterval", "monitorSteps", "version")
+           VALUES ($1, $2, 'Ping Reachability', $3, 'Ping', '*/5 * * * *', $4, 1)"#,
+    )
+    .bind(tpl_id)
+    .bind(project_id)
+    .bind(format!("tpl-{tpl_id}"))
+    .bind(json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": op_status.to_string(),
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": { "id": "step-1", "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } }
+            }]
+        }
+    }))
+    .execute(&pool)
+    .await?;
+
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkAlertPolicy" ("_id", "projectId", "name", "isEnabled",
+           "monitorTemplateId", "scope", "version")
+           VALUES ($1, $2, 'East Policy', TRUE, $3, $4, 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(tpl_id)
+    .bind(json!({ "siteIds": [root_site_id.to_string()] }))
+    .execute(&pool)
+    .await?;
+
+    let sync_res = sync_network_alert_policy(&pool, policy_id).await?;
+    assert_eq!(
+        sync_res.covered_devices, 1,
+        "only root_site_id device matches"
+    );
+    assert_eq!(sync_res.monitors_created, 1);
+
+    let covered: i32 = sqlx::query_scalar(
+        r#"SELECT "coveredDeviceCount" FROM "NetworkAlertPolicy" WHERE "_id" = $1"#,
+    )
+    .bind(policy_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(covered, 1);
+
+    let policy_monitor_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Monitor"
+           WHERE "networkAlertPolicyId" = $1 AND "autoProvisionedNetworkDeviceId" = $2
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(policy_id)
+    .bind(dev_id)
+    .fetch_one(&pool)
+    .await?;
+
+    // -----------------------------------------------------------------------
+    // 5. #14433 + #14429 — MonitorStatusTimelineEngine status change triggers:
+    //    MonitorFeed, WorkflowLog + queue, FollowUpStatusChanges job,
+    //    NetworkDevice.currentMonitorStatusId, NetworkSite rollup + Site Alert!
+    // -----------------------------------------------------------------------
+    let wf_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "projectId", "name", "slug", "isEnabled",
+           "triggerId", "version")
+           VALUES ($1, $2, 'On Monitor Status Change', $3, TRUE, 'monitor-status-timeline-on-create', 1)"#,
+    )
+    .bind(wf_id)
+    .bind(project_id)
+    .bind(format!("wf-{wf_id}"))
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("w4-status-secret"));
+    let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
+    let domain_state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), resolver, store);
+
+    MonitorStatusTimelineEngine::record_status_change(
+        &domain_state,
+        RecordMonitorStatusInput {
+            project_id: project_id.to_string(),
+            monitor_id: policy_monitor_id.to_string(),
+            monitor_status_id: down_status.to_string(),
+            is_operational: false,
+            is_monitoring_off: false,
+            starts_at_ms: Utc::now().timestamp_millis(),
+            state_change_log: Some(json!({ "isOnline": false })),
+            root_cause: Some("Ping timed out.".to_string()),
+            is_owner_notified: false,
+        },
+    )
+    .await?;
+
+    // Verify MonitorFeed row written
+    let feed_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "MonitorFeed"
+           WHERE "monitorId" = $1 AND "monitorFeedEventType" = 'MonitorStatusUpdated'"#,
+    )
+    .bind(policy_monitor_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        feed_count >= 1,
+        "MonitorFeed row must be written on status change"
+    );
+
+    // Verify WorkflowLog created for listening workflow
+    let wf_log_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "WorkflowLog"
+           WHERE "workflowId" = $1 AND "workflowStatus" = 'Scheduled'"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        wf_log_count, 1,
+        "Workflow must be triggered on monitor status change"
+    );
+
+    // Verify NetworkDevice.currentMonitorStatusId updated AND NetworkSite rolled up + site alert opened!
+    let dev_status: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
+    )
+    .bind(dev_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dev_status, Some(down_status));
+
+    let site_row = sqlx::query(
+        r#"SELECT "currentMonitorStatusId", "currentActiveAlertId", "nextRollupDueAt" IS NOT NULL AS "hasDue"
+           FROM "NetworkSite" WHERE "_id" = $1"#,
+    )
+    .bind(root_site_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        site_row.try_get::<Option<Uuid>, _>("currentMonitorStatusId")?,
+        Some(down_status)
+    );
+    assert!(site_row.try_get::<bool, _>("hasDue")?);
+    let site_alert_id = site_row
+        .try_get::<Option<Uuid>, _>("currentActiveAlertId")?
+        .ok_or("expected unhealthy site alert to open")?;
+    let site_alert_title: String =
+        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(site_alert_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(site_alert_title, "Network site Region East is Offline");
+
+    // Recovering monitor back to Operational resolves the site alert!
+    MonitorStatusTimelineEngine::record_status_change(
+        &domain_state,
+        RecordMonitorStatusInput {
+            project_id: project_id.to_string(),
+            monitor_id: policy_monitor_id.to_string(),
+            monitor_status_id: op_status.to_string(),
+            is_operational: true,
+            is_monitoring_off: false,
+            starts_at_ms: Utc::now().timestamp_millis() + 1000,
+            state_change_log: Some(json!({ "isOnline": true })),
+            root_cause: Some("Ping recovered.".to_string()),
+            is_owner_notified: true,
+        },
+    )
+    .await?;
+    let _ = recompute_network_site_rollup(&pool, project_id, root_site_id).await?;
+    let cleared_alert: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentActiveAlertId" FROM "NetworkSite" WHERE "_id" = $1"#)
+            .bind(root_site_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cleared_alert, None, "site alert must clear on recovery");
+
+    // -----------------------------------------------------------------------
+    // 6. #14429 — Discovery scan run, recurring scan requeue, naming rules,
+    //    discovery import execution, site/label/auto-import rule runs & site/overview APIs
+    // -----------------------------------------------------------------------
+    let scan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan" ("_id", "projectId", "probeId", "cidr",
+           "status", "isRecurring", "rescanIntervalInMinutes", "nextScanAt",
+           "discoveredDevices", "version")
+           VALUES ($1, $2, $3, '10.20.0.0/24', 'Completed', TRUE, 15, NOW() - INTERVAL '5 minutes',
+           $4, 1)"#,
+    )
+    .bind(scan_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(json!([
+        { "ipAddress": "10.20.0.55", "sysName": "edge-nyc-55", "snmpResponded": true, "vendor": "Cisco" }
+    ]))
+    .execute(&pool)
+    .await?;
+
+    // Saved naming rule
+    let nrule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceNamingRule" ("_id", "projectId", "name", "isEnabled",
+           "priority", "ipMatchTarget", "namePattern", "version")
+           VALUES ($1, $2, 'East Prefix', TRUE, 1, '10.20.0.0/24', 'east-{discoveredName}', 1)"#,
+    )
+    .bind(nrule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // Preview scan uses saved naming rules!
+    let (st, prev_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-naming/preview-scan",
+        owner_token,
+        project_id,
+        Some(json!({ "scanId": scan_id })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "preview-scan: {prev_json}");
+    assert_eq!(prev_json["hasRules"], true);
+    assert_eq!(prev_json["items"][0]["name"], "east-edge-nyc-55");
+    assert_eq!(prev_json["items"][0]["outcome"], "Named");
+
+    // Start discovery import creates real NetworkDevice named by rule!
+    let (st, imp_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device-discovery-import/start",
+        owner_token,
+        project_id,
+        Some(json!({ "scanId": scan_id, "settings": { "alerting": "None" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "discovery import start: {imp_json}");
+    assert_eq!(imp_json["import"]["status"], "Completed");
+    assert_eq!(imp_json["import"]["progress"]["devicesCreated"], 1);
+
+    let imported_dev_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "NetworkDevice"
+           WHERE "projectId" = $1 AND "name" = 'east-edge-nyc-55' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    // Site assignment rule run assigns the imported device to child_site_id!
+    let site_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId",
+           "subnetCidr", "priority", "version")
+           VALUES ($1, $2, $3, '10.20.0.0/24', 1, 1)"#,
+    )
+    .bind(site_rule_id)
+    .bind(project_id)
+    .bind(child_site_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, srule_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/network-site-assignment-rule/{site_rule_id}/run"),
+        owner_token,
+        project_id,
+        Some(json!({ "overwriteExisting": false })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "site assignment rule run: {srule_res}");
+    assert_eq!(srule_res["devicesAssigned"], 1);
+    let assigned_site: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "siteId" FROM "NetworkDevice" WHERE "_id" = $1"#)
+            .bind(imported_dev_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(assigned_site, Some(child_site_id));
+
+    // Label rule run attaches label to matching device!
+    let lbl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+           VALUES ($1, $2, 'Edge', $3, '#3b82f6', 1)"#,
+    )
+    .bind(lbl_id)
+    .bind(project_id)
+    .bind(format!("lbl-{lbl_id}"))
+    .execute(&pool)
+    .await?;
+    let lrule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceLabelRule" ("_id", "projectId", "name", "isEnabled",
+           "networkDeviceNamePattern", "version")
+           VALUES ($1, $2, 'Tag Edge', TRUE, 'east-*', 1)"#,
+    )
+    .bind(lrule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceLabelRuleLabelToAdd" ("networkDeviceLabelRuleId", "labelId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(lrule_id)
+    .bind(lbl_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, lrule_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/network-device-label-rule/{lrule_id}/run"),
+        owner_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "label rule run: {lrule_res}");
+    assert_eq!(lrule_res["devicesLabeled"], 1);
+    assert_eq!(lrule_res["labelsAttached"], 1);
+
+    // Recurring scan requeue + manual scan run both flip status to Pending!
+    let requeued = requeue_recurring_discovery_scans(&pool).await?;
+    assert!(requeued >= 1);
+    let scan_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "NetworkDeviceDiscoveryScan" WHERE "_id" = $1"#)
+            .bind(scan_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(scan_status, "Pending");
+
+    // Overview, site summary, children, search, map, device-counts return exact TS shapes!
+    let (st, overview) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-device/overview",
+        viewer_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "overview: {overview}");
+    assert_eq!(overview["fleet"]["total"], 3);
+    assert_eq!(overview["siteCount"], 2);
+
+    let (st, site_search) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-site/search",
+        viewer_token,
+        project_id,
+        Some(json!({ "query": "Floor" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "site search: {site_search}");
+    assert_eq!(site_search["results"][0]["id"], child_site_id.to_string());
+    assert_eq!(site_search["results"][0]["path"], json!(["Region East"]));
+
+    let (st, dev_counts) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-site/device-counts",
+        viewer_token,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "site device-counts: {dev_counts}");
+    assert!(dev_counts["counts"].is_array());
+
+    // -----------------------------------------------------------------------
+    // 7. #14433 — MonitorLifecycleHooks auto-resolves open alerts on disable
+    // -----------------------------------------------------------------------
+    let mon_table = find_table("Monitor").ok_or("Monitor table missing")?;
+    let crit_mon_id = Uuid::new_v4();
+    let crit_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "s1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-down",
+                                    "createAlerts": true,
+                                    "alerts": [{ "id": "at1", "autoResolveAlert": true }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
+           "currentMonitorStatusId", "monitorSteps", "disableActiveMonitoring", "version")
+           VALUES ($1, $2, 'Lifecycle Mon', $3, 'Website', $4, $5, FALSE, 1)"#,
+    )
+    .bind(crit_mon_id)
+    .bind(project_id)
+    .bind(format!("life-{crit_mon_id}"))
+    .bind(down_status)
+    .bind(&crit_steps)
+    .execute(&pool)
+    .await?;
+
+    let open_alert_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "projectId", "monitorId", "title", "description",
+           "currentAlertStateId", "alertSeverityId", "createdCriteriaId",
+           "alertNumber", "alertNumberWithPrefix", "version")
+           VALUES ($1, $2, $3, 'Website Down', 'Down', $4, $5, 'crit-down', 99, '#99', 1)"#,
+    )
+    .bind(open_alert_id)
+    .bind(project_id)
+    .bind(crit_mon_id)
+    .bind(alert_created)
+    .bind(alert_sev)
+    .execute(&pool)
+    .await?;
+
+    let mut mon_q = serde_json::Map::new();
+    mon_q.insert("_id".into(), json!(crit_mon_id));
+    let mut mon_upd = serde_json::Map::new();
+    mon_upd.insert("disableActiveMonitoring".into(), json!(true));
+    service
+        .update_by(
+            mon_table,
+            UpdateBy::new(mon_q, mon_upd, InteractionProps::root()),
+        )
+        .await?;
+
+    let alert_tl_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "AlertStateTimeline"
+           WHERE "alertId" = $1 AND "alertStateId" = $2 AND "rootCause" = 'Monitor was disabled.'"#,
+    )
+    .bind(open_alert_id)
+    .bind(alert_resolved)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        alert_tl_count, 1,
+        "disabling monitor must auto-resolve its open auto-resolvable alert"
     );
 
     Ok(())

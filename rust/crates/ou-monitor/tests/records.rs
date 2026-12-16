@@ -578,9 +578,21 @@ fn record_as_node_writes(kind: RecordKind, handed: &Handed) -> Value {
             "currentAlertStateId",
         ],
     };
+    // Wave 4 (#14433) evidence columns written by evaluator-driven opens in addition
+    // to the base fixture columns compared against Node's legacy snapshot.
+    const EVIDENCE_KEYS: &[&str] = &[
+        "createdStateLog",
+        "monitorSummary",
+        "evaluationDetails",
+        "telemetryQuery",
+        "rolledUpSeriesFingerprints",
+    ];
     // Nothing is written that Node does not write.
     for key in handed.data.keys() {
-        assert!(keys.contains(&key.as_str()), "{key}");
+        assert!(
+            keys.contains(&key.as_str()) || EVIDENCE_KEYS.contains(&key.as_str()),
+            "{key}"
+        );
     }
     let mut written: Map<String, Value> = keys
         .iter()
@@ -1024,6 +1036,35 @@ async fn a_monitor_that_goes_down_opens_its_incidents_and_resolves_them_when_it_
             record["rootCause"] = json!(root_cause);
         }
         assert_eq!(Value::Array(created), node_created);
+        // #14433: Evaluator-opened records must also carry captured evidence columns.
+        for handed in stand_ins.handed(kind.table()) {
+            assert!(
+                handed
+                    .data
+                    .get("createdStateLog")
+                    .is_some_and(Value::is_object),
+                "{} missing createdStateLog",
+                kind.table()
+            );
+            assert_eq!(
+                handed
+                    .data
+                    .get("monitorSummary")
+                    .and_then(|v| v.get("version")),
+                Some(&json!(1)),
+                "{} missing monitorSummary v1",
+                kind.table()
+            );
+            assert_eq!(
+                handed
+                    .data
+                    .get("evaluationDetails")
+                    .and_then(|v| v.get("version")),
+                Some(&json!(1)),
+                "{} missing evaluationDetails v1",
+                kind.table()
+            );
+        }
     }
     let titles: Vec<String> = sqlx::query_scalar(
         r#"SELECT i."title" FROM "Incident" i JOIN "IncidentMonitor" m ON m."incidentId" = i."_id"
@@ -1056,6 +1097,13 @@ async fn a_monitor_that_goes_down_opens_its_incidents_and_resolves_them_when_it_
     assert_eq!(back.alerts_resolved, down.alerts_opened);
     let timeline = stand_ins.handed("IncidentStateTimeline");
     assert_eq!(timeline.len(), 1);
+    assert!(
+        timeline[0]
+            .data
+            .get("stateChangeLog")
+            .is_some_and(Value::is_object),
+        "auto-resolved timeline must persist stateChangeLog (#14433)"
+    );
     assert_eq!(
         timeline[0].data["rootCause"],
         json!(format!(

@@ -20,7 +20,9 @@ use crate::criteria_types::{
     is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
 };
 use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
-use crate::evidence_redaction::{redact_json, strip_agent_credentials, to_stored_check};
+use crate::evidence_redaction::{
+    redact_json, redact_text, redact_url, strip_agent_credentials, to_stored_check,
+};
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
     WHOLE_MONITOR_FINGERPRINT,
@@ -51,8 +53,10 @@ use crate::probe_agreement::{
 use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
 use crate::records::{
-    criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
-    RecordKind, RecordsError, Resolution, Resolving,
+    criteria_of_steps, email_message_fingerprint, extract_email_thread_fingerprints,
+    is_auto_reply_email, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
+    RecordEvidence, RecordKind, RecordsError, Resolution, Resolving,
+    MAX_OPENED_FROM_EMAILS_PER_HOUR,
 };
 use crate::retry_hints::has_recovery_condition;
 use async_trait::async_trait;
@@ -67,12 +71,120 @@ use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 };
 use ou_domain_core::{CoreDomainState, DomainError};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// Cache namespace for stale probe result ordering (`MonitorProbeResultOrder.NAMESPACE`).
+const PROBE_RESULT_ORDER_NAMESPACE: &str = "monitor-probe-result-newest";
+/// TTL in seconds for probe result ordering (`MonitorProbeResultOrder.EXPIRES_IN_SECONDS`).
+const PROBE_RESULT_ORDER_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// Tracks the newest probe check timestamp (`monitoredAt`/`checkedAt` epoch ms)
+/// seen per `(monitor_id, probe_id)` so older backlogged probe results that wait
+/// behind a newer check from the same probe are dropped cleanly instead of
+/// reverting the monitor to an earlier state (`MonitorProbeResultOrder`, `#14433`).
+#[derive(Clone, Default)]
+pub struct ProbeResultOrderTracker {
+    cache: Option<Arc<dyn CacheBackend>>,
+    local: Arc<Mutex<HashMap<(Uuid, Uuid), i64>>>,
+}
+
+impl std::fmt::Debug for ProbeResultOrderTracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeResultOrderTracker")
+            .field("has_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProbeResultOrderTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_cache(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            cache: Some(cache),
+            local: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn cache_key(monitor_id: Uuid, probe_id: Uuid) -> String {
+        format!(
+            "{PROBE_RESULT_ORDER_NAMESPACE}:{}-{}",
+            monitor_id.to_string().to_ascii_lowercase(),
+            probe_id.to_string().to_ascii_lowercase()
+        )
+    }
+
+    /// Records `checked_at_ms` as seen for `(monitor_id, probe_id)` (monotonic max).
+    /// Never fails evaluation if cache is unreachable.
+    pub async fn record(&self, monitor_id: Uuid, probe_id: Uuid, checked_at_ms: i64) {
+        {
+            let mut map = self.local.lock();
+            let entry = map.entry((monitor_id, probe_id)).or_insert(checked_at_ms);
+            if checked_at_ms > *entry {
+                *entry = checked_at_ms;
+            }
+        }
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let key = Self::cache_key(monitor_id, probe_id);
+        let current = match cache.get(&key).await {
+            Ok(Some(raw)) => raw.trim().parse::<i64>().ok(),
+            Ok(None) => None,
+            Err(err) => {
+                tracing::debug!(error = %err, "could not read probe result order cache");
+                return;
+            }
+        };
+        if current.is_some_and(|existing| existing >= checked_at_ms) {
+            return;
+        }
+        if let Err(err) = cache
+            .set(&key, checked_at_ms.to_string(), PROBE_RESULT_ORDER_TTL)
+            .await
+        {
+            tracing::debug!(error = %err, "could not write probe result order cache");
+        }
+    }
+
+    /// Returns `true` iff a strictly newer check from `probe_id` for `monitor_id`
+    /// has already been recorded. Fails open (`false`) when cache is unreachable.
+    pub async fn is_superseded(
+        &self,
+        monitor_id: Uuid,
+        probe_id: Uuid,
+        checked_at_ms: i64,
+    ) -> bool {
+        let local_newest = self.local.lock().get(&(monitor_id, probe_id)).copied();
+        if local_newest.is_some_and(|newest| newest > checked_at_ms) {
+            return true;
+        }
+        let Some(cache) = &self.cache else {
+            return false;
+        };
+        let key = Self::cache_key(monitor_id, probe_id);
+        match cache.get(&key).await {
+            Ok(Some(raw)) => raw
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .is_some_and(|newest| newest > checked_at_ms),
+            Ok(None) => false,
+            Err(err) => {
+                tracing::debug!(error = %err, "could not read probe result order cache");
+                false
+            }
+        }
+    }
+}
 
 /// Node's refusals of a check (`ExceptionMessages`), answered as bad data.
 pub mod refusals {
@@ -489,6 +601,13 @@ struct Judged<'a> {
     is_event: bool,
     /// Configured destination on the evaluated step (preserves secret placeholders in logs).
     configured_destination: Option<String>,
+    /// The monitor step being evaluated (used to attach `telemetryQuery` and step position).
+    step: &'a Map<String, Value>,
+    /// 1-based step index and total step count on the monitor.
+    step_number: usize,
+    step_count: usize,
+    /// Reporting probe name, when known.
+    probe_name: Option<String>,
 }
 
 /// Applies checks from probes, webhooks, servers, emails, network devices,
@@ -506,6 +625,7 @@ pub struct PgMonitorEvaluator {
     heartbeat_state: Option<MonitorHeartbeatState>,
     receiving_coverage: Option<ReceivingCoverage>,
     realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
+    probe_result_order: ProbeResultOrderTracker,
 }
 
 impl std::fmt::Debug for PgMonitorEvaluator {
@@ -553,6 +673,7 @@ impl PgMonitorEvaluator {
             heartbeat_state: None,
             receiving_coverage,
             realtime_emitter: None,
+            probe_result_order: ProbeResultOrderTracker::new(),
         }
     }
 
@@ -592,10 +713,12 @@ impl PgMonitorEvaluator {
     }
 
     /// Attaches a shared [`CacheBackend`] for compact probe verdicts
-    /// ([`CacheProbeVerdictStore`]) and heartbeat fencing ([`MonitorHeartbeatState`]).
+    /// ([`CacheProbeVerdictStore`]), heartbeat fencing ([`MonitorHeartbeatState`]),
+    /// and stale probe result ordering ([`ProbeResultOrderTracker`]).
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.verdict_store = Some(Arc::new(CacheProbeVerdictStore::new(Arc::clone(&cache))));
-        self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(cache));
+        self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
+        self.probe_result_order = ProbeResultOrderTracker::with_cache(cache);
         self
     }
 
@@ -733,6 +856,11 @@ impl PgMonitorEvaluator {
 
     /// Applies one probe's check (Node's `ProbeMonitorResponse`, as the probe
     /// sent it) to its monitor, at `now`.
+    ///
+    /// Orders checks per `(monitor_id, probe_id)` by `monitoredAt`/`checkedAt`
+    /// (`MonitorProbeResultOrder`, `#14433`): if a newer result from the same
+    /// probe was seen while waiting for (or failing to acquire) the per-monitor
+    /// lock, the stale check is dropped cleanly instead of reverting the monitor.
     pub async fn evaluate_probe_response(
         &self,
         response: &Value,
@@ -740,10 +868,127 @@ impl PgMonitorEvaluator {
     ) -> Result<Evaluation, EvaluationError> {
         let monitor_id = id_in(response, "monitorId")
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
-        let guard = self.hold_lock(monitor_id).await?;
+        let probe_id = id_in(response, "probeId");
+        let checked_at_ms = parse_payload_timestamp(
+            response
+                .get("monitoredAt")
+                .or_else(|| response.get("checkedAt")),
+        )
+        .map(|dt| dt.timestamp_millis());
+        if let (Some(pid), Some(ts)) = (probe_id, checked_at_ms) {
+            self.probe_result_order.record(monitor_id, pid, ts).await;
+        }
+        let guard = match self.hold_lock(monitor_id).await {
+            Ok(guard) => guard,
+            Err(EvaluationError::Locked(msg)) => {
+                if let (Some(pid), Some(ts)) = (probe_id, checked_at_ms) {
+                    if self
+                        .probe_result_order
+                        .is_superseded(monitor_id, pid, ts)
+                        .await
+                    {
+                        tracing::debug!(
+                            monitor_id = %monitor_id,
+                            probe_id = %pid,
+                            checked_at_ms = ts,
+                            "dropping stale probe response superseded while waiting for lock"
+                        );
+                        return Ok(Evaluation {
+                            monitor_id: monitor_id.to_string(),
+                            ..Evaluation::default()
+                        });
+                    }
+                }
+                return Err(EvaluationError::Locked(msg));
+            }
+            Err(err) => return Err(err),
+        };
+        if let (Some(pid), Some(ts)) = (probe_id, checked_at_ms) {
+            if self
+                .probe_result_order
+                .is_superseded(monitor_id, pid, ts)
+                .await
+            {
+                guard.release().await;
+                tracing::debug!(
+                    monitor_id = %monitor_id,
+                    probe_id = %pid,
+                    checked_at_ms = ts,
+                    "dropping stale probe response superseded after acquiring lock"
+                );
+                return Ok(Evaluation {
+                    monitor_id: monitor_id.to_string(),
+                    ..Evaluation::default()
+                });
+            }
+        }
         let evaluated = self.evaluate_held(monitor_id, response, now, &guard).await;
         guard.release().await;
         evaluated
+    }
+
+    /// Evaluates a probe check for **Test Monitor** (`MonitorTest`, `#14433`) against
+    /// `monitor_steps` WITHOUT mutating monitor status, incidents, or alerts.
+    /// Returns a structured evaluation result (`criteriaMetId`, `rootCause`,
+    /// `monitorStatusId`, `perSeriesMode`, `evaluationSummary`) suitable for storing
+    /// alongside `MonitorTest.monitorStepProbeResponse`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn evaluate_monitor_test_response(
+        &self,
+        project_id: Uuid,
+        monitor_id: Uuid,
+        monitor_type_str: &str,
+        monitor_steps: &Value,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Value, EvaluationError> {
+        let Some(step) = find_step_to_judge(monitor_steps, step_id) else {
+            return Ok(json!({
+                "criteriaMetId": Value::Null,
+                "rootCause": Value::Null,
+                "monitorStatusId": Value::Null,
+                "perSeriesMode": false,
+                "evaluationSummary": MonitorEvaluationSummary::new(now).to_json_value(),
+            }));
+        };
+        let async_ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: monitor_type_str,
+                now,
+            },
+            project_id,
+            monitor_id,
+            probe_id: id_in(response, "probeId"),
+            monitoring_interval: None,
+            monitor_steps,
+            keep_response_content: true,
+            series_reader: self.series_reader.as_deref(),
+            criteria_in_effect: None,
+            receiving_coverage: self.receiving_coverage.as_ref(),
+        };
+        let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
+        let criteria_met_id = verdict
+            .first_met
+            .as_ref()
+            .filter(|m| !m.criteria_id.is_empty())
+            .map(|m| m.criteria_id.clone());
+        let root_cause = verdict
+            .first_met
+            .as_ref()
+            .filter(|m| !m.root_cause.is_empty())
+            .map(|m| m.root_cause.clone());
+        let monitor_status_id = verdict
+            .status_met
+            .as_ref()
+            .and_then(|s| stored_id(s.criteria.get("monitorStatusId")));
+        Ok(json!({
+            "criteriaMetId": criteria_met_id,
+            "rootCause": root_cause,
+            "monitorStatusId": monitor_status_id,
+            "perSeriesMode": verdict.per_series_mode,
+            "evaluationSummary": summary.to_json_value(),
+        }))
     }
 
     /// Applies a request for an Incoming Request monitor (Node's
@@ -1028,6 +1273,8 @@ impl PgMonitorEvaluator {
                 .apply_verdict(
                     &monitor,
                     monitor_id,
+                    step,
+                    reporting_probe_name.map(str::to_string),
                     response,
                     agreed_verdict,
                     hold_status,
@@ -1045,6 +1292,8 @@ impl PgMonitorEvaluator {
         self.apply_verdict(
             &monitor,
             monitor_id,
+            step,
+            reporting_probe_name.map(str::to_string),
             response,
             verdict,
             false,
@@ -1577,9 +1826,15 @@ impl PgMonitorEvaluator {
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
         let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
+        let probe_name = match probe_id {
+            Some(pid) => self.lookup_probe_name(pid).await,
+            None => None,
+        };
         self.apply_verdict(
             monitor,
             monitor_id,
+            step,
+            probe_name,
             response,
             verdict,
             false,
@@ -1592,6 +1847,19 @@ impl PgMonitorEvaluator {
             started,
         )
         .await
+    }
+
+    async fn lookup_probe_name(&self, probe_id: Uuid) -> Option<String> {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "name" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(probe_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
     }
 
     async fn load_criteria_in_effect_if_needed(
@@ -1633,6 +1901,8 @@ impl PgMonitorEvaluator {
         &self,
         monitor: &CheckedMonitor,
         monitor_id: Uuid,
+        step: &Map<String, Value>,
+        probe_name: Option<String>,
         response: &Value,
         verdict: StepVerdict,
         hold_status: bool,
@@ -1657,6 +1927,7 @@ impl PgMonitorEvaluator {
             && response
                 .get("snmpTrapResponse")
                 .is_some_and(|v| !v.is_null());
+        let (step_number, step_count) = step_position(&monitor.steps, step);
         let judged = Judged {
             monitor,
             monitor_id,
@@ -1670,6 +1941,10 @@ impl PgMonitorEvaluator {
             hold_status,
             is_event,
             configured_destination: configured_destination.clone(),
+            step,
+            step_number,
+            step_count,
+            probe_name,
         };
         let mut record_fingerprints: HashMap<Uuid, String> = HashMap::new();
 
@@ -1677,6 +1952,7 @@ impl PgMonitorEvaluator {
             self.apply_per_series_verdict(
                 &judged,
                 &verdict,
+                &summary,
                 &mut evaluation,
                 &mut record_fingerprints,
                 guard,
@@ -1705,9 +1981,10 @@ impl PgMonitorEvaluator {
                     let recovery_cause = first_met
                         .map(|m| m.root_cause.as_str())
                         .unwrap_or("Incoming request reported recovery.");
+                    let state_log = build_state_change_log(&judged);
                     let inc_rec = self
                         .records
-                        .resolve_grouped_recoveries(
+                        .resolve_grouped_recoveries_with_log(
                             RecordKind::Incident,
                             Resolving {
                                 monitor_id: judged.monitor_id,
@@ -1718,11 +1995,12 @@ impl PgMonitorEvaluator {
                                 series_resolved_explicitly: true,
                             },
                             &recoveries,
+                            Some(&state_log),
                         )
                         .await?;
                     let alert_rec = self
                         .records
-                        .resolve_grouped_recoveries(
+                        .resolve_grouped_recoveries_with_log(
                             RecordKind::Alert,
                             Resolving {
                                 monitor_id: judged.monitor_id,
@@ -1733,6 +2011,7 @@ impl PgMonitorEvaluator {
                                 series_resolved_explicitly: true,
                             },
                             &recoveries,
+                            Some(&state_log),
                         )
                         .await?;
                     evaluation.incidents_resolved.extend(inc_rec.resolved);
@@ -1751,7 +2030,7 @@ impl PgMonitorEvaluator {
                         .status_met
                         .as_ref()
                         .filter(|status| !status.criteria_id.is_empty());
-                    self.criteria_met(&judged, met, status_met, &mut evaluation, guard)
+                    self.criteria_met(&judged, met, status_met, &summary, &mut evaluation, guard)
                         .await?;
                 }
                 None => {
@@ -1802,6 +2081,7 @@ impl PgMonitorEvaluator {
         &self,
         judged: &Judged<'_>,
         verdict: &StepVerdict,
+        summary: &MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
         record_fingerprints: &mut HashMap<Uuid, String>,
         guard: &EvaluationLockGuard,
@@ -1884,9 +2164,10 @@ impl PgMonitorEvaluator {
                 .await?;
             (inc, al)
         } else {
+            let state_log = build_state_change_log(judged);
             let inc = self
                 .records
-                .resolve_open_per_series(
+                .resolve_open_per_series_with_log(
                     RecordKind::Incident,
                     Resolving {
                         monitor_id: judged.monitor_id,
@@ -1899,11 +2180,12 @@ impl PgMonitorEvaluator {
                     &evaluated_set,
                     &breaching_by_criteria_id,
                     explicit_resolved_set.as_ref(),
+                    Some(&state_log),
                 )
                 .await?;
             let al = self
                 .records
-                .resolve_open_per_series(
+                .resolve_open_per_series_with_log(
                     RecordKind::Alert,
                     Resolving {
                         monitor_id: judged.monitor_id,
@@ -1916,6 +2198,7 @@ impl PgMonitorEvaluator {
                     &evaluated_set,
                     &breaching_by_criteria_id,
                     explicit_resolved_set.as_ref(),
+                    Some(&state_log),
                 )
                 .await?;
             (inc, al)
@@ -1957,9 +2240,10 @@ impl PgMonitorEvaluator {
             let fp_opt =
                 (m.fingerprint != WHOLE_MONITOR_FINGERPRINT).then_some(m.fingerprint.as_str());
             let labels_opt = (!m.labels.is_empty()).then_some(&m.labels);
+            let evidence = build_record_evidence(judged, criteria, summary, None);
             let opened_inc = self
                 .records
-                .open_for_criteria_with_series(
+                .open_for_criteria_with_evidence(
                     RecordKind::Incident,
                     opening,
                     &incidents.open,
@@ -1967,11 +2251,12 @@ impl PgMonitorEvaluator {
                     fp_opt,
                     labels_opt,
                     m.context.as_ref(),
+                    Some(&evidence),
                 )
                 .await;
             let opened_alerts = self
                 .records
-                .open_for_criteria_with_series(
+                .open_for_criteria_with_evidence(
                     RecordKind::Alert,
                     opening,
                     &alerts.open,
@@ -1979,6 +2264,7 @@ impl PgMonitorEvaluator {
                     fp_opt,
                     labels_opt,
                     m.context.as_ref(),
+                    Some(&evidence),
                 )
                 .await;
             if let Some(fp) = fp_opt {
@@ -2045,6 +2331,7 @@ impl PgMonitorEvaluator {
         judged: &Judged<'_>,
         met: &MetCriteria,
         status_met: Option<&MetCriteria>,
+        summary: &MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
@@ -2183,6 +2470,25 @@ impl PgMonitorEvaluator {
         }
 
         ensure_lock_held(guard)?;
+        let evidence = build_record_evidence(judged, criteria, summary, None);
+        let is_open_for_every_email = judged.monitor.identity.monitor_type
+            == monitor_type::INCOMING_EMAIL
+            && judged.check.get("onlyCheckForIncomingEmailReceivedAt") != Some(&Value::Bool(true))
+            && truthy(criteria.get("openForEveryEmail"));
+
+        if is_open_for_every_email {
+            self.open_for_every_email(
+                judged,
+                criteria,
+                &met.root_cause,
+                &suppression,
+                &evidence,
+                evaluation,
+            )
+            .await?;
+            return Ok(());
+        }
+
         match grouping_decision {
             Some(GroupingDecision::PerKeys(matches)) => {
                 for per_key in matches {
@@ -2197,24 +2503,28 @@ impl PgMonitorEvaluator {
                     };
                     let opened_inc = self
                         .records
-                        .open_for_criteria_with_fingerprint(
+                        .open_for_criteria_with_evidence(
                             RecordKind::Incident,
                             opening,
                             &incidents.open,
                             &suppression,
                             Some(&per_key.fingerprint),
                             Some(&per_key.labels),
+                            None,
+                            Some(&evidence),
                         )
                         .await;
                     let opened_alerts = self
                         .records
-                        .open_for_criteria_with_fingerprint(
+                        .open_for_criteria_with_evidence(
                             RecordKind::Alert,
                             opening,
                             &alerts.open,
                             &suppression,
                             Some(&per_key.fingerprint),
                             Some(&per_key.labels),
+                            None,
+                            Some(&evidence),
                         )
                         .await;
                     evaluation.incidents_opened.extend(opened_inc);
@@ -2236,11 +2546,29 @@ impl PgMonitorEvaluator {
                 };
                 evaluation.incidents_opened = self
                     .records
-                    .open_for_criteria(RecordKind::Incident, opening, &incidents.open, &suppression)
+                    .open_for_criteria_with_evidence(
+                        RecordKind::Incident,
+                        opening,
+                        &incidents.open,
+                        &suppression,
+                        None,
+                        None,
+                        None,
+                        Some(&evidence),
+                    )
                     .await;
                 evaluation.alerts_opened = self
                     .records
-                    .open_for_criteria(RecordKind::Alert, opening, &alerts.open, &suppression)
+                    .open_for_criteria_with_evidence(
+                        RecordKind::Alert,
+                        opening,
+                        &alerts.open,
+                        &suppression,
+                        None,
+                        None,
+                        None,
+                        Some(&evidence),
+                    )
                     .await;
             }
             Some(GroupingDecision::NoNew) => {}
@@ -2255,12 +2583,170 @@ impl PgMonitorEvaluator {
                 };
                 evaluation.incidents_opened = self
                     .records
-                    .open_for_criteria(RecordKind::Incident, opening, &incidents.open, &suppression)
+                    .open_for_criteria_with_evidence(
+                        RecordKind::Incident,
+                        opening,
+                        &incidents.open,
+                        &suppression,
+                        None,
+                        None,
+                        None,
+                        Some(&evidence),
+                    )
                     .await;
                 evaluation.alerts_opened = self
                     .records
-                    .open_for_criteria(RecordKind::Alert, opening, &alerts.open, &suppression)
+                    .open_for_criteria_with_evidence(
+                        RecordKind::Alert,
+                        opening,
+                        &alerts.open,
+                        &suppression,
+                        None,
+                        None,
+                        None,
+                        Some(&evidence),
+                    )
                     .await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Implements `IncomingEmailOpenForEveryEmail` (`#14433`):
+    /// - skips automated replies / bounces (`Auto-Submitted`, `Precedence: bulk|auto_reply`, etc.)
+    /// - computes `email:<sha256>` fingerprint from `Message-ID` (or deterministic fallback)
+    /// - deduplicates redeliveries against ANY existing record (open or resolved)
+    /// - threads replies (`In-Reply-To` / `References`) as private internal notes onto open records
+    /// - enforces `MAX_OPENED_FROM_EMAILS_PER_HOUR` per monitor & record kind
+    /// - opens an independent record for each distinct incoming email.
+    async fn open_for_every_email(
+        &self,
+        judged: &Judged<'_>,
+        criteria: &Map<String, Value>,
+        root_cause: &str,
+        suppression: &DependencySuppression,
+        evidence: &RecordEvidence<'_>,
+        evaluation: &mut Evaluation,
+    ) -> Result<(), EvaluationError> {
+        let headers = judged.check.get("emailHeaders");
+        if is_auto_reply_email(headers) {
+            tracing::debug!(
+                monitor_id = %judged.monitor_id,
+                "skipping openForEveryEmail for auto-reply / bounce email"
+            );
+            return Ok(());
+        }
+        let (msg_fp, ancestor_fps) = extract_email_thread_fingerprints(headers);
+        let email_from = judged.check.get("emailFrom").and_then(Value::as_str);
+        let email_subject = judged.check.get("emailSubject").and_then(Value::as_str);
+        let email_body = judged.check.get("emailBody").and_then(Value::as_str);
+        let email_received_at = judged
+            .check
+            .get("emailReceivedAt")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let fallback_key = format!(
+            "{}|{}|{}",
+            email_from.unwrap_or_default(),
+            email_subject.unwrap_or_default(),
+            email_received_at
+        );
+        let Some(fp) = msg_fp.or_else(|| email_message_fingerprint(&fallback_key)) else {
+            return Ok(());
+        };
+
+        let opening = Opening {
+            monitor: &judged.monitor.identity,
+            monitor_id: judged.monitor_id,
+            project_id: judged.monitor.project_id,
+            criteria,
+            root_cause,
+            check: judged.check,
+        };
+
+        for kind in [RecordKind::Incident, RecordKind::Alert] {
+            if !truthy(criteria.get(match kind {
+                RecordKind::Incident => "createIncidents",
+                RecordKind::Alert => "createAlerts",
+            })) {
+                continue;
+            }
+            if self
+                .records
+                .has_any_record_for_fingerprint(kind, judged.monitor_id, &fp)
+                .await?
+            {
+                continue;
+            }
+            if !ancestor_fps.is_empty() {
+                let states = self
+                    .records
+                    .project_states(kind, judged.monitor.project_id)
+                    .await?;
+                let thread_open = self
+                    .records
+                    .find_open_records_by_fingerprints(
+                        kind,
+                        judged.monitor_id,
+                        &states.unresolved,
+                        &ancestor_fps,
+                    )
+                    .await?;
+                if !thread_open.is_empty() {
+                    for existing in thread_open {
+                        if let Err(err) = self
+                            .records
+                            .add_email_reply_internal_note(
+                                kind,
+                                judged.monitor.project_id,
+                                existing.id,
+                                email_from,
+                                email_subject,
+                                email_body,
+                                judged.now,
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                monitor_id = %judged.monitor_id,
+                                record_id = %existing.id,
+                                error = %err,
+                                "failed adding email reply note to open thread record"
+                            );
+                        }
+                    }
+                    continue;
+                }
+            }
+            let recent_count = self
+                .records
+                .count_email_opened_in_last_hour(kind, judged.monitor_id, judged.now)
+                .await?;
+            if recent_count >= MAX_OPENED_FROM_EMAILS_PER_HOUR {
+                tracing::warn!(
+                    monitor_id = %judged.monitor_id,
+                    recent_count,
+                    limit = MAX_OPENED_FROM_EMAILS_PER_HOUR,
+                    "skipping openForEveryEmail: hourly rate limit reached"
+                );
+                continue;
+            }
+            let opened = self
+                .records
+                .open_for_criteria_with_evidence(
+                    kind,
+                    opening,
+                    &[],
+                    suppression,
+                    Some(&fp),
+                    None,
+                    None,
+                    Some(evidence),
+                )
+                .await;
+            match kind {
+                RecordKind::Incident => evaluation.incidents_opened.extend(opened),
+                RecordKind::Alert => evaluation.alerts_opened.extend(opened),
             }
         }
         Ok(())
@@ -2341,7 +2827,11 @@ impl PgMonitorEvaluator {
             root_cause,
             series_resolved_explicitly: judged.monitor.identity.monitor_type == INCOMING_REQUEST,
         };
-        let resolution = self.records.resolve_open(kind, resolving).await?;
+        let state_log = build_state_change_log(judged);
+        let resolution = self
+            .records
+            .resolve_open_with_log(kind, resolving, Some(&state_log))
+            .await?;
         Ok(resolution)
     }
 
@@ -2819,6 +3309,352 @@ fn configured_destination_of_step(step: &Map<String, Value>) -> Option<String> {
     }
 }
 
+fn step_position(steps: &Value, current_step: &Map<String, Value>) -> (usize, usize) {
+    let list: Vec<&Map<String, Value>> = steps
+        .pointer("/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("value").and_then(Value::as_object))
+        .collect();
+    let count = list.len().max(1);
+    let current_id = stored_id(current_step.get("id"));
+    let idx = current_id
+        .as_deref()
+        .and_then(|cid| {
+            list.iter()
+                .position(|s| stored_id(s.get("id")).as_deref() == Some(cid))
+        })
+        .unwrap_or(0);
+    (idx + 1, count)
+}
+
+fn build_state_change_log(judged: &Judged<'_>) -> Value {
+    to_stored_check(
+        judged.check,
+        Some(&judged.monitor.identity.monitor_type),
+        judged.configured_destination.as_deref(),
+        judged.monitor.keep_response_content,
+        false,
+    )
+}
+
+/// Builds `RecordEvidence` (`monitorSummary`, `evaluationDetails`, `telemetryQuery`,
+/// `rolledUpSeriesFingerprints`) matching Node's `MonitorSummarySnapshotUtil` and
+/// `MonitorEvaluationDetailsUtil` schemas (`#14433`).
+fn build_record_evidence<'a>(
+    judged: &'a Judged<'_>,
+    criteria: &Map<String, Value>,
+    summary: &MonitorEvaluationSummary,
+    rolled_up_fingerprints: Option<Vec<String>>,
+) -> RecordEvidence<'a> {
+    let monitor_summary = build_monitor_summary_snapshot(judged, summary);
+    let evaluation_details = build_evaluation_details(judged, criteria, summary);
+    let telemetry_query = extract_telemetry_query(judged.step);
+    RecordEvidence {
+        keep_response_content: judged.monitor.keep_response_content,
+        configured_destination: judged.configured_destination.as_deref(),
+        monitor_summary,
+        evaluation_details,
+        telemetry_query,
+        rolled_up_fingerprints,
+        probe_name: judged.probe_name.as_deref(),
+    }
+}
+
+fn build_monitor_summary_snapshot(
+    judged: &Judged<'_>,
+    summary: &MonitorEvaluationSummary,
+) -> Option<Value> {
+    let mtype = judged.monitor.identity.monitor_type.as_str();
+    if mtype.is_empty() || mtype == "Manual" {
+        return None;
+    }
+    let stored_check = to_stored_check(
+        judged.check,
+        Some(mtype),
+        judged.configured_destination.as_deref(),
+        judged.monitor.keep_response_content,
+        false,
+    );
+    let mut snap = Map::new();
+    snap.insert("version".to_string(), json!(1));
+    snap.insert("source".to_string(), json!("Captured"));
+    snap.insert("monitorType".to_string(), json!(mtype));
+    snap.insert(
+        "monitorId".to_string(),
+        json!(judged.monitor_id.to_string()),
+    );
+    if let Some(name) = judged
+        .monitor
+        .identity
+        .name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        snap.insert("monitorName".to_string(), json!(name));
+    }
+    snap.insert("capturedAt".to_string(), json!(judged.now.to_rfc3339()));
+    if let Some(pname) = judged.probe_name.as_deref().filter(|s| !s.is_empty()) {
+        snap.insert("probeName".to_string(), json!(pname));
+    }
+
+    if is_telemetry_monitor_type(mtype) {
+        let mut tel = Map::new();
+        tel.insert("monitoredAt".to_string(), json!(judged.now.to_rfc3339()));
+        for (key, title) in [
+            ("logCount", "Log Records"),
+            ("securityEventCount", "Security Events"),
+            ("llmBadAnswerCount", "Bad AI Answers"),
+            ("spanCount", "Spans"),
+            ("exceptionCount", "Exceptions"),
+            ("profileCount", "Profiles"),
+        ] {
+            if let Some(count) = judged.check.get(key).and_then(Value::as_f64) {
+                tel.insert("observedCount".to_string(), json!(count));
+                tel.insert("observedCountTitle".to_string(), json!(title));
+                break;
+            }
+        }
+        snap.insert("telemetryMonitorSummary".to_string(), Value::Object(tel));
+    } else if mtype == monitor_type::SERVER {
+        snap.insert("serverMonitorResponse".to_string(), stored_check);
+    } else if mtype == INCOMING_REQUEST {
+        snap.insert("incomingMonitorRequest".to_string(), stored_check);
+    } else if mtype == monitor_type::INCOMING_EMAIL {
+        snap.insert("incomingEmailMonitorRequest".to_string(), stored_check);
+    } else if mtype == monitor_type::PROBE_STATUS {
+        snap.insert("probeStatusMonitorResponse".to_string(), stored_check);
+    } else {
+        if let Some(pid) = stored_id(judged.check.get("probeId")) {
+            snap.insert("probeId".to_string(), json!(pid));
+        }
+        snap.insert("probeMonitorResponse".to_string(), stored_check);
+    }
+
+    snap.insert(
+        "evaluationSummary".to_string(),
+        redact_json(&summary.to_json_value()),
+    );
+    if !judged.monitor.keep_response_content
+        && matches!(mtype, "Website" | "API" | "Incoming Request")
+    {
+        snap.insert("isResponseContentOmitted".to_string(), json!(true));
+    }
+    Some(Value::Object(snap))
+}
+
+fn build_evaluation_details(
+    judged: &Judged<'_>,
+    criteria: &Map<String, Value>,
+    summary: &MonitorEvaluationSummary,
+) -> Option<Value> {
+    let mtype = judged.monitor.identity.monitor_type.as_str();
+    if mtype.is_empty() || mtype == "Manual" {
+        return None;
+    }
+    let criteria_id = stored_id(criteria.get("id"));
+    let criteria_name = criteria
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let filter_condition = criteria
+        .get("filterCondition")
+        .and_then(Value::as_str)
+        .unwrap_or("All")
+        .to_string();
+
+    let matched_summary = criteria_id.as_deref().and_then(|cid| {
+        summary
+            .criteria_results
+            .iter()
+            .find(|cr| cr.criteria_id.as_deref() == Some(cid))
+    });
+
+    let mut filters: Vec<Value> = Vec::new();
+    if let Some(cr) = matched_summary {
+        for f in cr.filters.iter().take(20) {
+            let mut fobj = Map::new();
+            fobj.insert("checkOn".to_string(), json!(f.check_on));
+            if !f.filter_type.is_empty() {
+                fobj.insert("filterType".to_string(), json!(f.filter_type));
+            }
+            if let Some(val) = &f.value {
+                match val {
+                    Value::String(s) => {
+                        let truncated: String = redact_text(s).chars().take(300).collect();
+                        fobj.insert("value".to_string(), json!(truncated));
+                    }
+                    Value::Number(n) => {
+                        fobj.insert("value".to_string(), Value::Number(n.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            fobj.insert("met".to_string(), json!(f.met));
+            let msg: String = redact_text(&f.message).chars().take(1000).collect();
+            fobj.insert("message".to_string(), json!(msg));
+            filters.push(Value::Object(fobj));
+        }
+    } else if let Some(raw_filters) = criteria.get("filters").and_then(Value::as_array) {
+        for rf in raw_filters.iter().take(20) {
+            let Some(check_on_str) = rf.get("checkOn").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut fobj = Map::new();
+            fobj.insert("checkOn".to_string(), json!(check_on_str));
+            if let Some(ft) = rf.get("filterType").and_then(Value::as_str) {
+                fobj.insert("filterType".to_string(), json!(ft));
+            }
+            if let Some(v) = rf.get("value") {
+                match v {
+                    Value::String(s) => {
+                        let truncated: String = redact_text(s).chars().take(300).collect();
+                        fobj.insert("value".to_string(), json!(truncated));
+                    }
+                    Value::Number(n) => {
+                        fobj.insert("value".to_string(), Value::Number(n.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            fobj.insert("met".to_string(), json!(true));
+            fobj.insert("message".to_string(), json!(format!("{check_on_str} met")));
+            filters.push(Value::Object(fobj));
+        }
+    }
+
+    if filters.is_empty() {
+        return None;
+    }
+
+    let mut details = Map::new();
+    details.insert("version".to_string(), json!(1));
+    details.insert("monitorType".to_string(), json!(mtype));
+    details.insert("evaluatedAt".to_string(), json!(judged.now.to_rfc3339()));
+    if let Some(pname) = judged.probe_name.as_deref().filter(|s| !s.is_empty()) {
+        details.insert("probeName".to_string(), json!(pname));
+    }
+    if judged.step_count > 1 {
+        details.insert("stepNumber".to_string(), json!(judged.step_number));
+        details.insert("stepCount".to_string(), json!(judged.step_count));
+    }
+    if let Some(cid) = criteria_id {
+        details.insert("criteriaId".to_string(), json!(cid));
+    }
+    if let Some(cname) = criteria_name {
+        details.insert("criteriaName".to_string(), json!(cname));
+    }
+    details.insert("filterCondition".to_string(), json!(filter_condition));
+    let total_filters = matched_summary
+        .map(|cr| cr.filters.len())
+        .or_else(|| {
+            criteria
+                .get("filters")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        })
+        .unwrap_or(filters.len());
+    if total_filters > 20 {
+        details.insert("areFiltersTruncated".to_string(), json!(true));
+    }
+    details.insert("filters".to_string(), Value::Array(filters));
+
+    // Request block
+    let mut req = Map::new();
+    if let Some(method) = judged
+        .check
+        .get("requestHttpMethod")
+        .or_else(|| judged.step.get("requestType"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        req.insert("method".to_string(), json!(method));
+    }
+    if let Some(dest) = judged.configured_destination.as_deref() {
+        if dest.contains("://") {
+            let safe_url: String = redact_url(dest).chars().take(500).collect();
+            req.insert("url".to_string(), json!(safe_url));
+        } else {
+            let safe_dest: String = redact_text(dest).chars().take(500).collect();
+            req.insert("destination".to_string(), json!(safe_dest));
+        }
+    }
+    if let Some(port) = judged
+        .step
+        .get("monitorDestinationPort")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.get("value").and_then(Value::as_u64))
+                .or_else(|| {
+                    v.get("value")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
+        })
+        .filter(|&p| p > 0)
+    {
+        req.insert("port".to_string(), json!(port));
+    }
+    if !req.is_empty() {
+        details.insert("request".to_string(), Value::Object(req));
+    }
+
+    // Response block
+    let mut resp = Map::new();
+    if let Some(code) = judged.check.get("responseCode").and_then(Value::as_i64) {
+        resp.insert("statusCode".to_string(), json!(code));
+    }
+    if let Some(rt) = judged.check.get("responseTimeInMs").and_then(Value::as_f64) {
+        resp.insert("responseTimeInMs".to_string(), json!(rt));
+    }
+    if let Some(online) = judged.check.get("isOnline").and_then(Value::as_bool) {
+        resp.insert("isOnline".to_string(), json!(online));
+    }
+    if let Some(timeout) = judged.check.get("isTimeout").and_then(Value::as_bool) {
+        resp.insert("isTimeout".to_string(), json!(timeout));
+    }
+    if let Some(cause) = judged
+        .check
+        .get("failureCause")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let safe: String = redact_text(cause).chars().take(500).collect();
+        resp.insert("failureCause".to_string(), json!(safe));
+    }
+    if !resp.is_empty() {
+        details.insert("response".to_string(), Value::Object(resp));
+    }
+
+    if !judged.monitor.keep_response_content
+        && matches!(mtype, "Website" | "API" | "Incoming Request")
+    {
+        details.insert("areResponseExcerptsOff".to_string(), json!(true));
+    }
+
+    Some(Value::Object(details))
+}
+
+fn extract_telemetry_query(step: &Map<String, Value>) -> Option<Value> {
+    for key in [
+        "logMonitor",
+        "traceMonitor",
+        "metricMonitor",
+        "exceptionMonitor",
+        "profileMonitor",
+        "securityEventMonitor",
+        "llmMonitor",
+    ] {
+        if let Some(val) = step.get(key).filter(|v| v.is_object()) {
+            return Some(json!({ key: val }));
+        }
+    }
+    None
+}
+
 /// Returns `true` when any enabled criteria on `step` configures recovery filters,
 /// so we only query `CriteriaInEffect` when needed.
 fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
@@ -3011,5 +3847,29 @@ mod silent_window_tests {
             "Network Device",
             &json!({ "snmpTrapResponse": { "oid": "1.3.6.1.4.1.9" } })
         ));
+    }
+
+    #[tokio::test]
+    async fn probe_result_order_tracker_drops_older_checks_from_same_probe() {
+        let tracker = ProbeResultOrderTracker::new();
+        let monitor_id = Uuid::new_v4();
+        let probe_a = Uuid::new_v4();
+        let probe_b = Uuid::new_v4();
+
+        tracker.record(monitor_id, probe_a, 1_000).await;
+        assert!(!tracker.is_superseded(monitor_id, probe_a, 1_000).await);
+
+        // Newer check arrives from same probe -> older check is superseded!
+        tracker.record(monitor_id, probe_a, 2_000).await;
+        assert!(tracker.is_superseded(monitor_id, probe_a, 1_000).await);
+        assert!(!tracker.is_superseded(monitor_id, probe_a, 2_000).await);
+
+        // Older check recording later must not lower the watermark.
+        tracker.record(monitor_id, probe_a, 1_500).await;
+        assert!(tracker.is_superseded(monitor_id, probe_a, 1_500).await);
+        assert!(!tracker.is_superseded(monitor_id, probe_a, 2_000).await);
+
+        // Independent probe is unaffected.
+        assert!(!tracker.is_superseded(monitor_id, probe_b, 500).await);
     }
 }
