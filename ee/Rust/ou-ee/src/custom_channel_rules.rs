@@ -113,11 +113,10 @@ pub async fn add_custom_channels_to_everyones_rules_paged(
         match added {
             Ok(()) => run.finished += 1,
             Err(err) => {
-                tracing::error!(
-                    "Could not add the custom channel {channel_id} ({name}) to everyone's on-call rules. The next run tries again: {err}"
-                );
+                let message = format!("Could not add the custom channel {channel_id} ({name}) to everyone's on-call rules. The next run tries again: {err}");
+                tracing::error!("{message}");
                 run.failed += 1;
-                run.first_error.get_or_insert_with(|| err.to_string());
+                run.first_error.get_or_insert(message);
             }
         }
     }
@@ -135,7 +134,7 @@ pub async fn add_custom_channel_to_everyones_rules(
     let mut done: HashSet<(Uuid, Uuid)> = HashSet::new();
     let mut after: Option<Uuid> = None;
     loop {
-        let members: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        let members: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
             r#"SELECT _id, "projectId", "userId" FROM "TeamMember"
                WHERE "hasAcceptedInvitation" = true
                  AND "deletedAt" IS NULL
@@ -148,11 +147,8 @@ pub async fn add_custom_channel_to_everyones_rules(
         .fetch_all(pool)
         .await?;
         for (_, project_id, user_id) in &members {
-            let (Some(project_id), Some(user_id)) = (*project_id, *user_id) else {
-                continue;
-            };
-            if done.insert((project_id, user_id)) {
-                add_default_custom_channel_rules(pool, project_id, user_id, channel_id).await?;
+            if done.insert((*project_id, *user_id)) {
+                add_default_custom_channel_rules(pool, *project_id, *user_id, channel_id).await?;
             }
         }
         if i64::try_from(members.len()).unwrap_or(i64::MAX) < page_size.max(1) {
@@ -219,10 +215,8 @@ pub async fn add_default_custom_channel_rules(
         }
     }
     for rule_type in SHIFT_RULES {
-        if write_rule_unless_kept(
-            pool, project_id, user_id, channel_id, rule_type, None, None,
-        )
-        .await?
+        if write_rule_unless_kept(pool, project_id, user_id, channel_id, rule_type, None, None)
+            .await?
         {
             written += 1;
         }

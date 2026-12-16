@@ -10,8 +10,8 @@ use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::custom_channel_rules::{
     add_custom_channels_to_everyones_rules_paged, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
 };
-use ou_ee::license::{InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider};
 use ou_ee::license::TrustedLicenseKeyRing;
+use ou_ee::license::{InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider};
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
@@ -87,7 +87,11 @@ async fn insert_member(
     Ok(())
 }
 
-async fn insert_severity(pool: &PgPool, table: &str, project_id: Uuid) -> Result<Uuid, sqlx::Error> {
+async fn insert_severity(
+    pool: &PgPool,
+    table: &str,
+    project_id: Uuid,
+) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     let sql = format!(
         r#"INSERT INTO "{table}" (_id, version, "projectId", name, slug, color, "order")
@@ -147,7 +151,10 @@ async fn rules_of(
     .await
 }
 
-fn executor(pool: &PgPool, license_from: chrono::DateTime<Utc>) -> Result<EnterpriseJobExecutor, Box<dyn std::error::Error>> {
+fn executor(
+    pool: &PgPool,
+    license_from: chrono::DateTime<Utc>,
+) -> Result<EnterpriseJobExecutor, Box<dyn std::error::Error>> {
     let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let license = Arc::new(LicenseProvider::new(
         Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
@@ -230,7 +237,13 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
     let channel = insert_channel(&pool, true, true, None).await?;
     let off = insert_channel(&pool, false, true, None).await?;
     let not_everyone = insert_channel(&pool, true, false, None).await?;
-    let done = insert_channel(&pool, true, true, Some(Utc::now() - ChronoDuration::days(1))).await?;
+    let done = insert_channel(
+        &pool,
+        true,
+        true,
+        Some(Utc::now() - ChronoDuration::days(1)),
+    )
+    .await?;
     let kept_rule = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "UserNotificationRule"
@@ -253,10 +266,20 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
     let mut expected_first: Vec<(String, Option<Uuid>, Option<Uuid>, i32)> = Vec::new();
     for severity in first_incident {
         expected_first.push((INCIDENT_EXECUTED.to_string(), Some(severity), None, 0));
-        expected_first.push((INCIDENT_EPISODE_EXECUTED.to_string(), Some(severity), None, 0));
+        expected_first.push((
+            INCIDENT_EPISODE_EXECUTED.to_string(),
+            Some(severity),
+            None,
+            0,
+        ));
     }
     expected_first.push((ALERT_EXECUTED.to_string(), None, Some(first_alert), 0));
-    expected_first.push((ALERT_EPISODE_EXECUTED.to_string(), None, Some(first_alert), 0));
+    expected_first.push((
+        ALERT_EPISODE_EXECUTED.to_string(),
+        None,
+        Some(first_alert),
+        0,
+    ));
     expected_first.push((GOES_OFF_CALL.to_string(), None, None, 0));
     expected_first.push((GOES_ON_CALL.to_string(), None, None, 0));
     expected_first.sort();
@@ -265,8 +288,18 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
     assert_eq!(have, expected_first);
 
     let mut expected_second: Vec<(String, Option<Uuid>, Option<Uuid>, i32)> = vec![
-        (INCIDENT_EXECUTED.to_string(), Some(second_incident), None, 0),
-        (INCIDENT_EPISODE_EXECUTED.to_string(), Some(second_incident), None, 0),
+        (
+            INCIDENT_EXECUTED.to_string(),
+            Some(second_incident),
+            None,
+            0,
+        ),
+        (
+            INCIDENT_EPISODE_EXECUTED.to_string(),
+            Some(second_incident),
+            None,
+            0,
+        ),
         (GOES_OFF_CALL.to_string(), None, None, 0),
         (GOES_ON_CALL.to_string(), None, None, 0),
     ];
@@ -360,7 +393,11 @@ async fn a_channel_that_cannot_be_added_is_left_to_the_next_run() -> TestResult 
     let exec = executor(&pool, Utc::now() - ChronoDuration::days(1))?;
     let ran = run_job(&exec).await?;
     assert_eq!(ran.records_processed, 0);
-    assert!(ran.summary.contains("tried again by the next run"), "{}", ran.summary);
+    assert!(
+        ran.summary.contains("tried again by the next run"),
+        "{}",
+        ran.summary
+    );
     sqlx::query(r#"ALTER TABLE "UserNotificationRuleAway" RENAME TO "UserNotificationRule""#)
         .execute(&pool)
         .await?;
@@ -401,7 +438,10 @@ async fn nothing_is_added_while_the_license_does_not_include_custom_channels() -
     .bind(channel)
     .fetch_one(&pool)
     .await?;
-    assert!(added_at.is_none(), "the first run once it is active catches up");
+    assert!(
+        added_at.is_none(),
+        "the first run once it is active catches up"
+    );
 
     // On OneUptime Cloud the feature is always on.
     let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
