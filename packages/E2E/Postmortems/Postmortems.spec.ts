@@ -596,6 +596,20 @@ test.describe("an incident's Postmortem page", () => {
     return page.getByTestId("collaborative-editor-content");
   }
 
+  /*
+   * Clicks a link in the postmortem from the middle of the page, so the card
+   * that opens under it is in view. The card is placed where the link was at
+   * the last render, so a click on one of its buttons that has to scroll the
+   * page first is aimed where the button was, lands on the words under it,
+   * and moves the caret out of the link.
+   */
+  async function clickLinkInView(link: Locator): Promise<void> {
+    await link.evaluate((element: Element): void => {
+      element.scrollIntoView({ block: "center" });
+    });
+    await link.click();
+  }
+
   async function openWritten(page: Page, query: string = ""): Promise<void> {
     await openTab(page, `&incident=1${query}`);
     await expect(editor(page)).toContainText("ran out of disk space");
@@ -832,7 +846,7 @@ test.describe("an incident's Postmortem page", () => {
     );
 
     // A click puts the caret in the link, and shows where it goes: nothing opens yet.
-    await link.click();
+    await clickLinkInView(link);
     await expect(card).toBeVisible();
     await expect(address).toHaveText(RUNBOOK);
     await expect(address).toHaveAttribute("target", "_blank");
@@ -907,7 +921,7 @@ test.describe("an incident's Postmortem page", () => {
 
     const card: Locator = page.getByTestId("collaborative-editor-link-card");
 
-    await editor(page).locator("a", { hasText: "runbook" }).click();
+    await clickLinkInView(editor(page).locator("a", { hasText: "runbook" }));
     await card.getByRole("button", { name: "Edit Link" }).click();
 
     const field: Locator = page.getByTestId(
@@ -939,7 +953,7 @@ test.describe("an incident's Postmortem page", () => {
 
     // Remove Link: the words stay, as words.
     await editor(page).getByRole("heading", { name: "Root cause" }).click();
-    await editor(page).locator("a", { hasText: "runbook" }).click();
+    await clickLinkInView(editor(page).locator("a", { hasText: "runbook" }));
     await card.getByRole("button", { name: "Remove Link" }).click();
 
     await expect(editor(page).locator("a", { hasText: "runbook" })).toHaveCount(

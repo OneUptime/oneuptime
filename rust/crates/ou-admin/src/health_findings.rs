@@ -28,8 +28,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::health_catalogue::{
-    catalogue, finding, format_bytes, unchecked, HealthAction, HealthFinding, HealthUnchecked,
-    UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+    catalogue, finding, format_bytes, format_time, unchecked, HealthAction, HealthFinding,
+    HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
 };
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
@@ -88,6 +88,8 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
     ("migrations-pending", "migrations"),
+    ("migration-failed", "migrations"),
+    ("startup-migration-failed", "migrations"),
     ("database-newer-than-app", "migrations"),
     ("queue-backlog", "queues"),
     ("background-jobs-failing", "queue-job-failures"),
@@ -445,8 +447,9 @@ pub struct PgInstallationHealthFindings {
     monitored_queues: Vec<String>,
     self_heartbeat_host: Option<String>,
     install_kind: InstallKind,
-    known_migrations: Option<Arc<BTreeSet<String>>>,
+    known_migrations: Option<Arc<ShippedMigrations>>,
     migration_fix_on: MigrationFixOn,
+    applies_migrations: bool,
     app_version: String,
     is_enterprise_edition: Option<bool>,
 }
@@ -477,6 +480,7 @@ impl PgInstallationHealthFindings {
             install_kind: InstallKind::Unknown,
             known_migrations: baseline_migrations(),
             migration_fix_on: MigrationFixOn::default(),
+            applies_migrations: false,
             app_version: ou_config::BUILD_VERSION.to_string(),
             is_enterprise_edition: None,
         }
@@ -539,8 +543,18 @@ impl PgInstallationHealthFindings {
         self
     }
 
-    pub fn with_known_migrations(mut self, migrations: Option<Arc<BTreeSet<String>>>) -> Self {
+    /// The migrations this release ships, in place of its baseline's; `None`
+    /// says the migrations check could not be made.
+    pub fn with_known_migrations(mut self, migrations: Option<Arc<ShippedMigrations>>) -> Self {
         self.known_migrations = migrations;
+        self
+    }
+
+    /// Whether this server applies the migrations as it starts
+    /// (`RUN_DATABASE_MIGRATIONS_ON_BOOT`): a pending or failed migration
+    /// then offers to run them again here.
+    pub fn with_applies_migrations(mut self, applies_migrations: bool) -> Self {
+        self.applies_migrations = applies_migrations;
         self
     }
 
@@ -912,9 +926,15 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    /// The migrations: those this release holds that the database has not
-    /// applied, and those the database has that this release does not know -
-    /// a newer release migrated it (`migrationFindings`, `upgradeFindings`).
+    /// The migrations, as the Migrations page reads them
+    /// (`getInstallationHealthFacts`' migrations): those this release holds
+    /// that the database has not applied - its schema and data migrations -
+    /// and, when one of them failed, its latest failure (`migrationFindings`);
+    /// a startup migration that failed (`startupMigrationFindings`); and those
+    /// the database has that this release does not know - a newer release
+    /// migrated it (`databaseAheadFindings`). Where this server applies the
+    /// migrations as it starts, a pending or failed one offers to run them
+    /// again (`InstallationHealthFindingActions`).
     async fn check_migrations(&self, checks: &mut Checks) -> MigrationHealthStatus {
         let last_migrated_version: Option<String> = sqlx::query_scalar(
             r#"
@@ -953,77 +973,115 @@ impl PgInstallationHealthFindings {
                 };
             }
         };
-
-        match self.known_migrations.as_ref() {
-            Some(known) => {
-                let applied_set: BTreeSet<&str> =
-                    applied.iter().map(|(name, _)| name.as_str()).collect();
-                let pending = known
-                    .iter()
-                    .filter(|name| !applied_set.contains(name.as_str()))
-                    .count();
-                // Ahead: applied, unknown to this release, and newer than its newest
-                // migration (`readSchemaMigrationsAhead`): not one it dropped long ago.
-                let newest_known = newest_migration_timestamp(known.iter().map(String::as_str));
-                let ahead = schema_migrations_ahead(known, &applied).len();
-                let catalogue = catalogue();
-                if pending > 0 {
-                    let fix_on = &self.migration_fix_on;
-                    let mut built = finding(
-                        "migrations-pending",
-                        InstallationHealthLevel::Warn,
-                        fix_on.install_kind.unwrap_or(self.install_kind),
-                    )
-                    .value("count", pending.to_string());
-                    for (key, value) in &fix_on.values {
-                        built = built.value(key, value.clone());
-                    }
-                    checks.push(
-                        built
-                            .admin_path(catalogue.admin_path("migrations"))
-                            .guide_path(catalogue.guide("runMigrationsAgain"))
-                            .build(),
-                    );
-                }
-                if ahead > 0 {
-                    let migrated_by = match newest_known {
-                        Some(newest) => self.read_migrated_by(newest).await,
-                        None => None,
-                    };
-                    let mut built = finding(
-                        "database-newer-than-app",
-                        InstallationHealthLevel::Warn,
-                        self.install_kind,
-                    )
-                    .plural(
-                        "migrations",
-                        catalogue.plural("migrations", u64::try_from(ahead).unwrap_or(0)),
-                    )
-                    .admin_path(catalogue.admin_path("migrations"))
-                    .guide_path(catalogue.guide("upgrading"));
-                    if let Some((version, at)) = migrated_by {
-                        built = built
-                            .words(catalogue.sentence("databaseMigratedBy"))
-                            .value("version", version)
-                            .time("time", at);
-                    }
-                    checks.push(built.build());
-                }
-            }
-            None => checks.failed(
-                "migrations",
-                "this server was not told which migrations its release holds",
-            ),
-        }
-
-        MigrationHealthStatus {
+        let status = MigrationHealthStatus {
             table_present: true,
             applied_count: u64::try_from(applied.len())
                 .unwrap_or(0)
                 .saturating_add(own_count),
             latest_migration: applied.last().map(|(name, _)| name.clone()),
             last_migrated_version,
+        };
+
+        let Some(shipped) = self.known_migrations.as_ref() else {
+            checks.failed(
+                "migrations",
+                "this server was not told which migrations its release holds",
+            );
+            return status;
+        };
+        let records = crate::migration_status::MigrationRecords::read(&self.pool).await;
+        let answer = crate::migration_status::migration_status(
+            &self.app_version,
+            &shipped.schema,
+            &shipped.data,
+            records,
+            Utc::now(),
+        );
+        let facts = MigrationFacts::read(&answer);
+        for reason in &facts.unread {
+            checks.failed("migrations", reason);
         }
+        for finding in self.migration_findings(&facts) {
+            checks.push(finding);
+        }
+        status
+    }
+
+    /// The findings of the migrations `facts` (`migrationFindings`,
+    /// `startupMigrationFindings`, `databaseAheadFindings`).
+    fn migration_findings(&self, facts: &MigrationFacts) -> Vec<HealthFinding> {
+        let catalogue = catalogue();
+        let mut findings = Vec::new();
+        // The fix runs them again on this install: the migrate Job's, on Kubernetes (#12889).
+        let fix_on = &self.migration_fix_on;
+        let rerun = self
+            .applies_migrations
+            .then(|| HealthAction::new("rerun-pending-migrations", BTreeMap::new()));
+        if facts.pending > 0 {
+            let built = match &facts.failure {
+                Some(failure) => finding(
+                    "migration-failed",
+                    InstallationHealthLevel::Fix,
+                    fix_on.install_kind.unwrap_or(self.install_kind),
+                )
+                .value("name", failure.name.clone())
+                .value(
+                    "time",
+                    failure
+                        .at
+                        .map_or_else(|| UNKNOWN_DATE.to_string(), format_time),
+                )
+                .value("reason", failure.reason.clone()),
+                None => finding(
+                    "migrations-pending",
+                    InstallationHealthLevel::Warn,
+                    fix_on.install_kind.unwrap_or(self.install_kind),
+                )
+                .value("count", facts.pending.to_string()),
+            };
+            let mut built = fix_on
+                .values
+                .iter()
+                .fold(built, |built, (key, value)| built.value(key, value.clone()))
+                .admin_path(catalogue.admin_path("migrations"))
+                .guide_path(catalogue.guide("runMigrationsAgain"));
+            if let Some(rerun) = rerun.clone() {
+                built = built.action(rerun);
+            }
+            findings.push(built.build());
+        }
+        if let Some(failure) = &facts.startup_failure {
+            let built = finding(
+                "startup-migration-failed",
+                InstallationHealthLevel::Fix,
+                self.install_kind,
+            )
+            .value("name", failure.name.clone())
+            .value("reason", failure.reason.clone());
+            let built = match failure.at {
+                Some(at) => built.time("time", at),
+                None => built.value("time", UNKNOWN_DATE),
+            };
+            findings.push(built.admin_path(catalogue.admin_path("migrations")).build());
+        }
+        if let Some(ahead) = &facts.ahead {
+            let mut built = finding(
+                "database-newer-than-app",
+                InstallationHealthLevel::Warn,
+                self.install_kind,
+            )
+            .plural("migrations", catalogue.plural("migrations", ahead.count))
+            .admin_path(catalogue.admin_path("migrations"))
+            .guide_path(catalogue.guide("upgrading"));
+            if let Some((version, at)) = &ahead.migrated_by {
+                built = built
+                    .words(catalogue.sentence("databaseMigratedBy"))
+                    .value("version", version.clone())
+                    .time("time", *at);
+            }
+            findings.push(built.build());
+        }
+        findings
     }
 
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
@@ -1059,24 +1117,6 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => checks.failed("version", err),
         }
-    }
-
-    /// The newer release that migrated this database, and when, as it
-    /// recorded itself in `DataMigrations` (`readMigratedByAhead`): a record
-    /// `MigratedBy:<its newest migration>:<version>` newer than `newest_known`.
-    async fn read_migrated_by(&self, newest_known: i64) -> Option<(String, DateTime<Utc>)> {
-        let rows: Vec<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-            r#"SELECT "name", "executedAt" FROM "DataMigrations"
-               WHERE "executed" = true AND "name" LIKE 'MigratedBy:%'"#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .ok()?;
-        migrated_by_ahead(
-            rows.iter()
-                .map(|(name, executed_at)| (name.as_str(), *executed_at)),
-            newest_known,
-        )
     }
 
     /// The queues: the one furthest behind (`queueFindings`), the queues no
@@ -1780,23 +1820,175 @@ pub fn migration_fix_on(
 
 /// The TypeORM migrations this release's baseline holds: what a database
 /// this release migrated has applied (`ou_db_pg::Baseline`).
-fn baseline_migrations() -> Option<Arc<BTreeSet<String>>> {
-    static KNOWN: OnceLock<Option<Arc<BTreeSet<String>>>> = OnceLock::new();
+fn baseline_migrations() -> Option<Arc<ShippedMigrations>> {
+    static KNOWN: OnceLock<Option<Arc<ShippedMigrations>>> = OnceLock::new();
     KNOWN
-        .get_or_init(|| match ou_db_pg::Baseline::embedded() {
-            Ok(baseline) => Some(Arc::new(
-                baseline
-                    .typeorm_migrations()
-                    .iter()
-                    .map(|migration| migration.name.clone())
-                    .collect(),
-            )),
+        .get_or_init(|| match crate::migration_status::read_shipped_migrations() {
+            Ok((schema, data)) => Some(Arc::new(ShippedMigrations { schema, data })),
             Err(err) => {
                 tracing::error!(error = %err, "The migrations this release holds could not be read: OneUptime Health says its migrations check did not run.");
                 None
             }
         })
         .clone()
+}
+
+/// The migrations a release ships: its schema migrations, by their time, and
+/// its data migrations, in the order they run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShippedMigrations {
+    /// The schema migrations (`SchemaMigrationList.getNames`).
+    pub schema: Vec<String>,
+    /// The data migrations, in the order they run.
+    pub data: Vec<String>,
+}
+
+/// What a time no one recorded reads as (`formatTime(null)`).
+const UNKNOWN_DATE: &str = "an unknown date";
+
+/// The latest failed attempt of a migration that is still pending
+/// (`getPendingMigrationFailure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMigrationFailure {
+    /// The migration.
+    pub name: String,
+    /// Its error, or that none was recorded.
+    pub reason: String,
+    /// When it was tried, when that is known.
+    pub at: Option<DateTime<Utc>>,
+}
+
+/// Schema migrations a newer release applied (`MigrationsAhead`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationsAhead {
+    /// How many this release does not know.
+    pub count: u64,
+    /// The newer release that recorded migrating the database, and when.
+    pub migrated_by: Option<(String, DateTime<Utc>)>,
+}
+
+/// What OneUptime Health reads of the Migrations page's answer
+/// (`getInstallationHealthFacts`' migrations, and the startup migrations
+/// that failed).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MigrationFacts {
+    /// The schema and data migrations the database has not applied, of the
+    /// runners PostgreSQL answered for.
+    pub pending: u64,
+    /// The latest failure of a pending migration: the schema migrations'
+    /// first, then the data migrations'.
+    pub failure: Option<PendingMigrationFailure>,
+    /// The latest startup migration that failed and has not run since.
+    pub startup_failure: Option<PendingMigrationFailure>,
+    /// Schema migrations a newer release applied, when there are some.
+    pub ahead: Option<MigrationsAhead>,
+    /// The runners whose status could not be read, and why.
+    pub unread: Vec<String>,
+}
+
+impl MigrationFacts {
+    /// The facts of `answer`, as `GET /api/admin/health/migrations` answers it.
+    pub fn read(answer: &serde_json::Value) -> Self {
+        let postgres = answer.get("postgres");
+        let data = answer.get("dataMigrations");
+        let mut unread = Vec::new();
+        for (status, runner) in [(postgres, "schema migrations"), (data, "data migrations")] {
+            if let Some(error) = status
+                .and_then(|status| status.get("error"))
+                .and_then(serde_json::Value::as_str)
+            {
+                unread.push(format!("{error} ({runner})"));
+            }
+        }
+        let ahead = postgres
+            .filter(|status| is_connected(status))
+            .and_then(|status| status.get("migrationsAhead"))
+            .and_then(serde_json::Value::as_array)
+            .map(|names| u64::try_from(names.len()).unwrap_or(0))
+            .filter(|count| *count > 0)
+            .map(|count| MigrationsAhead {
+                count,
+                migrated_by: data.and_then(|status| status.get("migratedBy")).and_then(
+                    |recorded| {
+                        let version = recorded.get("version")?.as_str()?;
+                        let at = recorded.get("at")?.as_str()?;
+                        let at = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
+                        is_recorded_version(version)
+                            .then(|| (ou_config::js::trim(version).to_string(), at))
+                    },
+                ),
+            });
+        let startup_failure = answer
+            .get("startupMigrations")
+            .and_then(|startup| startup.get("recentFailures"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|failures| {
+                failures.iter().find_map(|row| {
+                    let name = row.get("migrationName")?.as_str()?.trim();
+                    (!name.is_empty()).then(|| failure_of(row, name))
+                })
+            });
+        Self {
+            pending: pending_of(postgres) + pending_of(data),
+            failure: pending_failure_of(postgres).or_else(|| pending_failure_of(data)),
+            startup_failure,
+            ahead,
+            unread,
+        }
+    }
+}
+
+/// Whether a runner's status was read from PostgreSQL.
+fn is_connected(status: &serde_json::Value) -> bool {
+    status.get("connected").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// The pending migrations of a runner PostgreSQL answered for (`pendingOf`).
+fn pending_of(status: Option<&serde_json::Value>) -> u64 {
+    status
+        .filter(|status| is_connected(status))
+        .and_then(|status| status.get("totalPending"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// The latest failed attempt of one of the runner's pending migrations
+/// (`getPendingMigrationFailure`).
+fn pending_failure_of(status: Option<&serde_json::Value>) -> Option<PendingMigrationFailure> {
+    let status = status?;
+    let pending: BTreeSet<&str> = status
+        .get("pendingMigrations")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    status
+        .get("recentFailures")
+        .and_then(serde_json::Value::as_array)?
+        .iter()
+        .find_map(|row| {
+            let name = row.get("migrationName")?.as_str()?;
+            (!name.is_empty() && pending.contains(name)).then(|| failure_of(row, name))
+        })
+}
+
+/// A failed attempt of `name`, as a finding names it: its error, or that none
+/// was recorded, and when it was tried.
+fn failure_of(row: &serde_json::Value, name: &str) -> PendingMigrationFailure {
+    let reason = row
+        .get("errorMessage")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or(crate::migration_status::UPGRADE_NO_ERROR_RECORDED);
+    PendingMigrationFailure {
+        name: name.to_string(),
+        reason: reason.to_string(),
+        at: row
+            .get("attemptedAt")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&Utc)),
+    }
 }
 
 /// The subscription statuses a project's monitors are checked in
@@ -1815,6 +2007,89 @@ impl InstallationHealthFindings for PgInstallationHealthFindings {
 mod tests {
     use super::*;
     use ou_config::EnvSource;
+
+    #[test]
+    fn the_migration_facts_are_read_as_node_reads_them() -> Result<(), chrono::ParseError> {
+        let answer = serde_json::json!({
+            "postgres": {
+                "connected": true,
+                "totalPending": 1,
+                "pendingMigrations": ["Schema1700000000000"],
+                "migrationsAhead": ["Newer9999999999990"],
+                "recentFailures": [
+                    { "migrationName": "AppliedLongAgo", "errorMessage": "old" },
+                    { "migrationName": "Schema1700000000000", "errorMessage": "  ", "attemptedAt": "2026-12-01T10:00:00.000Z" },
+                ],
+            },
+            "dataMigrations": {
+                "connected": true,
+                "totalPending": 2,
+                "pendingMigrations": ["DataOne", "DataTwo"],
+                "recentFailures": [{ "migrationName": "DataTwo", "errorMessage": "boom" }],
+                "migratedBy": { "version": "19.0.0", "at": "2026-12-01T09:00:00.000Z" },
+            },
+            "startupMigrations": {
+                "recentFailures": [
+                    { "migrationName": " ", "errorMessage": "nameless" },
+                    { "migrationName": "ApplyKey", "errorMessage": "refused" },
+                ],
+            },
+        });
+        let facts = MigrationFacts::read(&answer);
+        assert_eq!(facts.pending, 3);
+        // The schema migrations' failure first; one whose migration is
+        // applied is no failure of a pending one.
+        assert_eq!(
+            facts.failure,
+            Some(PendingMigrationFailure {
+                name: "Schema1700000000000".to_string(),
+                reason: "no error was recorded".to_string(),
+                at: Some(DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")?.with_timezone(&Utc)),
+            })
+        );
+        assert_eq!(
+            facts
+                .startup_failure
+                .map(|failure| (failure.name, failure.reason, failure.at)),
+            Some(("ApplyKey".to_string(), "refused".to_string(), None))
+        );
+        assert_eq!(
+            facts.ahead,
+            Some(MigrationsAhead {
+                count: 1,
+                migrated_by: Some((
+                    "19.0.0".to_string(),
+                    DateTime::parse_from_rfc3339("2026-12-01T09:00:00Z")?.with_timezone(&Utc)
+                )),
+            })
+        );
+        assert!(facts.unread.is_empty());
+
+        // A runner PostgreSQL did not answer for counts nothing, and says why.
+        let unread = MigrationFacts::read(&serde_json::json!({
+            "postgres": { "connected": false, "totalPending": 4, "error": "relation \"migrations\" does not exist" },
+            "dataMigrations": { "connected": true, "totalPending": 0, "pendingMigrations": [] },
+        }));
+        assert_eq!(unread.pending, 0);
+        assert_eq!(unread.failure, None);
+        assert_eq!(unread.ahead, None);
+        assert_eq!(
+            unread.unread,
+            vec!["relation \"migrations\" does not exist (schema migrations)".to_string()]
+        );
+        // The data migrations' failure when no schema migration failed.
+        let data_failed = MigrationFacts::read(&serde_json::json!({
+            "postgres": { "connected": true, "totalPending": 0, "pendingMigrations": [] },
+            "dataMigrations": answer["dataMigrations"].clone(),
+        }));
+        assert_eq!(
+            data_failed
+                .failure
+                .map(|failure| (failure.name, failure.reason)),
+            Some(("DataTwo".to_string(), "boom".to_string()))
+        );
+        Ok(())
+    }
 
     #[test]
     fn each_kind_this_release_finds_is_found_by_a_check_it_makes() {
