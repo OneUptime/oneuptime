@@ -240,6 +240,12 @@ pub struct DeleteBy {
     /// deletes only rows that meet each, and reads only those for the hooks that read the rows
     /// it deletes.
     pub narrowed_by: Vec<ScopePredicate>,
+    /// Whether the delete finds the rows deleted before (`deletedAt` set) too: true for a
+    /// delete for good (`PgService::hard_delete_by`), which takes them, as Node's
+    /// `hardDeleteBy` did - so the daily purge of rows soft deleted long ago finds them, and
+    /// a hook's read of the rows it deletes (`find_rows_and_hold_delete_to_them`) reads them
+    /// too (Node's `hardDeletes`).
+    pub finds_deleted_rows: bool,
 }
 
 impl DeleteBy {
@@ -252,6 +258,7 @@ impl DeleteBy {
             misc_data_props: Map::new(),
             props,
             narrowed_by: Vec::new(),
+            finds_deleted_rows: false,
         }
     }
 
