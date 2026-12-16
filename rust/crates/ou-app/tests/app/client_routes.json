@@ -1880,28 +1880,28 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/detection-rule/draft-with-ai",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/detection-rule/late-arrivals",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/detection-rule/retention",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/detection-rule/retrohunt",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -2106,21 +2106,28 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/global-config/server-alerts/destinations",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/global-config/server-alerts/destinations",
+      "callers": [
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/global-config/server-alerts/destinations/remove",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/global-config/server-alerts/destinations/test",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
@@ -2197,84 +2204,126 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/guided-setup-run/infrastructure",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/guided-setup-run/infrastructure",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/guided-setup-run/infrastructure/forget",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/guided-setup-run/member_onboarding",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/guided-setup-run/member_onboarding",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/guided-setup-run/member_onboarding/forget",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/guided-setup-run/on_call",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/guided-setup-run/on_call",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/guided-setup-run/on_call/forget",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/guided-setup-run/status_page",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/guided-setup-run/status_page",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/guided-setup-run/status_page/forget",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/guided-setup-run/telemetry",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/guided-setup-run/telemetry",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/guided-setup-run/telemetry/forget",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/guided-setup-run/website_down",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
+      "path": "/api/guided-setup-run/website_down",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/guided-setup-run/website_down/forget",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/GuidedSetupRunApi.ts"
@@ -3064,28 +3113,28 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/member-onboarding",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/member-onboarding/complete",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/member-onboarding/config",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/member-onboarding/defer",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi.ts"
@@ -3252,49 +3301,49 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/monitor-template-change/auto-import-rule/{}/monitors",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/monitor-template-change/change/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/monitor-template-change/change/{}/retry",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/monitor-template-change/change/{}/stop",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/monitor-template-change/project/active",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/monitor-template-change/start",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/monitor-template-change/template/{}/active",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
@@ -3315,7 +3364,7 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/monitor-template/{}/unlink-monitor/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
@@ -3444,56 +3493,56 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/network-device-discovery-import/active",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/network-device-discovery-import/import/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/network-device-discovery-import/import/{}/retry",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/network-device-discovery-import/import/{}/stop",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/network-device-discovery-import/scan/{}/latest",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/network-device-discovery-import/start",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/network-device-discovery-import/start-from-devices",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/network-device-discovery-import/start-from-discovered-devices",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveryImport/DiscoveryImportApi.ts"
@@ -4185,29 +4234,22 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/on-call-test-page/fire-drill/last/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/on-call-test-page/fire-drill/preview",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/on-call-test-page/fire-drill/start",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
-      ]
-    },
-    {
-      "method": "ANY",
-      "path": "/api/on-call-test-page/page-person",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
       ]
@@ -4216,18 +4258,19 @@
       "method": "POST",
       "path": "/api/on-call-test-page/page-person",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts",
         "packages/MobileApp/src/api/onCallTestPageSend.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/on-call-test-page/page-policy",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/on-call-test-page/preview",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
@@ -4237,8 +4280,14 @@
       "method": "ANY",
       "path": "/api/on-call-test-page/result/{}",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts",
         "packages/MobileApp/src/api/onCallTestPageSend.ts"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/on-call-test-page/result/{}",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageApi.ts"
       ]
     },
     {
@@ -4582,7 +4631,7 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/product-feedback",
       "callers": [
         "packages/Common/UI/Utils/ProductFeedback.ts"
@@ -4610,21 +4659,21 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/product-feedback/ask",
       "callers": [
         "packages/Common/UI/Utils/ProductFeedback.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/product-feedback/details",
       "callers": [
         "packages/Common/UI/Utils/ProductFeedback.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/product-feedback/settings",
       "callers": [
         "packages/Common/UI/Utils/ProductFeedback.ts"
@@ -4638,28 +4687,22 @@
       ]
     },
     {
-      "method": "ANY",
-      "path": "/api/project-products",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi.ts"
-      ]
-    },
-    {
       "method": "GET",
       "path": "/api/project-products",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi.ts",
         "packages/MobileApp/src/api/serverProducts.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/project-products/pins",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/project-products/visibility",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsApi.ts"
@@ -4812,21 +4855,21 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/prometheus/api/v1/label/__name__/values",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Utils/PromQLQuery.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/prometheus/api/v1/query",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Utils/PromQLQuery.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/prometheus/api/v1/query_range",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Utils/PromQLQuery.ts"
@@ -5165,7 +5208,7 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case-evidence/add-events",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -5214,14 +5257,14 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/connections",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/connections/telemetry",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -5235,7 +5278,7 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/entity-activity",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -5249,28 +5292,28 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/incident-security",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/overview",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/resource-security",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/resource-security-scope",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -5284,70 +5327,70 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-response",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-response/actions/{}/approve",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-response/actions/{}/decline",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-response/page-now",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-response/start",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-response/take-over",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-triage",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-triage/evidence",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/ai-triage/start",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-case/{}/declare-incident",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -5466,16 +5509,10 @@
       ]
     },
     {
-      "method": "ANY",
-      "path": "/api/security-event/attack-campaigns",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
-      ]
-    },
-    {
       "method": "POST",
       "path": "/api/security-event/attack-campaigns",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts",
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/Campaigns/CampaignContainmentApi.ts"
       ]
     },
@@ -5550,44 +5587,26 @@
       ]
     },
     {
-      "method": "ANY",
-      "path": "/api/security-playbook-run/{}/approve",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
-      ]
-    },
-    {
       "method": "POST",
       "path": "/api/security-playbook-run/{}/approve",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts",
         "packages/MobileApp/src/api/securityCases.ts"
-      ]
-    },
-    {
-      "method": "ANY",
-      "path": "/api/security-playbook-run/{}/reject",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
       "method": "POST",
       "path": "/api/security-playbook-run/{}/reject",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts",
         "packages/MobileApp/src/api/securityCases.ts"
-      ]
-    },
-    {
-      "method": "ANY",
-      "path": "/api/security-playbook-run/{}/undo",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
       "method": "POST",
       "path": "/api/security-playbook-run/{}/undo",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts",
         "packages/MobileApp/src/api/securityCases.ts"
       ]
     },
@@ -5613,14 +5632,14 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-watchlist/import",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/security-watchlist/read-now",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts"
@@ -6166,16 +6185,10 @@
       ]
     },
     {
-      "method": "ANY",
-      "path": "/api/telemetry/logs/analytics",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts"
-      ]
-    },
-    {
       "method": "POST",
       "path": "/api/telemetry/logs/analytics",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts",
         "packages/App/FeatureSet/Dashboard/src/Components/Rum/MobileOverview/MobileRumSignalReads.ts",
         "packages/Common/UI/Components/LogsViewer/components/LogsAnalyticsView.tsx"
       ]
@@ -6195,31 +6208,25 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/telemetry/logs/error-pattern-correlation",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/telemetry/logs/error-patterns",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts"
       ]
     },
     {
-      "method": "ANY",
-      "path": "/api/telemetry/logs/facets",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts",
-        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsViewer.tsx"
-      ]
-    },
-    {
       "method": "POST",
       "path": "/api/telemetry/logs/facets",
       "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts",
+        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsViewer.tsx",
         "packages/App/FeatureSet/Dashboard/src/Components/NetworkEvents/NetworkEventsApi.ts"
       ]
     },
@@ -6249,18 +6256,12 @@
       ]
     },
     {
-      "method": "ANY",
-      "path": "/api/telemetry/logs/histogram",
-      "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts",
-        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsViewer.tsx"
-      ]
-    },
-    {
       "method": "POST",
       "path": "/api/telemetry/logs/histogram",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardLogChartComponent.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsInsightsApi.ts",
+        "packages/App/FeatureSet/Dashboard/src/Components/Logs/LogsViewer.tsx",
         "packages/App/FeatureSet/Dashboard/src/Components/TelemetryResource/telemetryMetrics.ts"
       ]
     },
@@ -6747,42 +6748,42 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/tool-import/read",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/tool-import/run/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/tool-import/run/{}/cancel",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/tool-import/run/{}/start",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/tool-import/runs",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/tool-import/upload",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportApi.ts"
@@ -7183,14 +7184,14 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/user/{}/authentication-status",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Authentication.tsx"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/user/{}/clear-local-sign-in",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Authentication.tsx"
@@ -7218,14 +7219,14 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/user/{}/reset-two-factor-auth",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Authentication.tsx"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/user/{}/send-password-reset-link",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Components/User/SetPasswordLink.tsx",
@@ -7233,14 +7234,14 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/user/{}/set-password",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Authentication.tsx"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/user/{}/set-password-link",
       "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Components/User/SetPasswordLink.tsx"
@@ -7250,7 +7251,13 @@
       "method": "ANY",
       "path": "/api/user/{}/set-two-factor-auth-required",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/Index.tsx",
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/Index.tsx"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/user/{}/set-two-factor-auth-required",
+      "callers": [
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Authentication.tsx"
       ]
     },
@@ -7290,28 +7297,28 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/welcome-checklist",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Home/WelcomeChecklist/WelcomeChecklistApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/welcome-checklist/browser-state",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Home/WelcomeChecklist/WelcomeChecklistApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/welcome-checklist/goals",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Home/WelcomeChecklist/WelcomeChecklistApi.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/welcome-checklist/hide",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/Home/WelcomeChecklist/WelcomeChecklistApi.ts"
@@ -7514,35 +7521,35 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/workspace-user-group/available",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserGroups/UserGroupsAPI.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/workspace-user-group/connect",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserGroups/UserGroupsAPI.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/workspace-user-group/disconnect",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserGroups/UserGroupsAPI.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/api/workspace-user-group/schedule/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserGroups/UserGroupsAPI.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/api/workspace-user-group/sync/{}",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserGroups/UserGroupsAPI.ts"
@@ -8100,28 +8107,28 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/public-dashboard-api/private-user/exchange-login-code/{}",
       "callers": [
         "packages/App/FeatureSet/PublicDashboard/src/Utils/SignIn.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/public-dashboard-api/private-user/forgot-password/{}",
       "callers": [
         "packages/App/FeatureSet/PublicDashboard/src/Utils/SignIn.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/public-dashboard-api/private-user/login/{}",
       "callers": [
         "packages/App/FeatureSet/PublicDashboard/src/Utils/SignIn.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/public-dashboard-api/private-user/logout/{}",
       "callers": [
         "packages/App/FeatureSet/PublicDashboard/src/Utils/SignIn.ts"
@@ -8135,14 +8142,14 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/public-dashboard-api/private-user/reset-password/{}",
       "callers": [
         "packages/App/FeatureSet/PublicDashboard/src/Utils/SignIn.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/public-dashboard-api/private-user/sign-in-methods/{}",
       "callers": [
         "packages/App/FeatureSet/PublicDashboard/src/Utils/SignIn.ts"
@@ -8250,49 +8257,49 @@
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/status-page-api/forms/{}",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "GET",
       "path": "/status-page-api/forms/{}/{}",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/status-page-api/forms/{}/{}/follow-up",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/status-page-api/forms/{}/{}/follow-up/people",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/status-page-api/forms/{}/{}/follow-up/reply",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/status-page-api/forms/{}/{}/follow-up/stop",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"
       ]
     },
     {
-      "method": "ANY",
+      "method": "POST",
       "path": "/status-page-api/forms/{}/{}/submit",
       "callers": [
         "packages/App/FeatureSet/StatusPage/src/Utils/StatusPageForms.ts"

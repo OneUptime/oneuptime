@@ -11,16 +11,17 @@
 //! hands it on: as no one, and, where that is refused, again as the owner of
 //! a project. A route the server has no handler for answers "Page not
 //! found"; one whose handler only says that this server does not serve it
-//! yet answers so. Either fails the test unless `NOT_SERVED_YET` names the
-//! route with the issue that tracks it (or `ENTERPRISE_EDITION`, for what
-//! only the Enterprise Edition's module serves). An entry of a list that is
-//! served now, or that no client calls any more, fails it too: the lists
-//! only shrink.
+//! yet answers so, or `ou_app::not_ported`'s register says it does. Either
+//! fails the test unless `NOT_SERVED_YET` names the route with the issue
+//! that tracks it (or `ENTERPRISE_EDITION`, for what only the Enterprise
+//! Edition's module serves). An entry of a list that is served now, or that
+//! no client calls any more, fails it too: the lists only shrink.
 //!
-//! What it cannot see: a handler that refuses a request's empty body before
-//! it says that it does not serve the route; and a route whose method the
-//! client's sources do not show (`ANY`), when a route of the same path's
-//! model takes one of the methods it is tried with (`PUT /api/<model>/:id`).
+//! What it cannot see: a handler the register does not name that refuses a
+//! request's empty body before it says that it does not serve the route; and
+//! a route whose method the client's sources do not show (`ANY`), when a
+//! route of the same path's model takes one of the methods it is tried with
+//! (`PUT /api/<model>/:id`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -31,6 +32,7 @@ use axum::Router;
 use futures::stream::{self, StreamExt};
 use http_body_util::BodyExt;
 use ou_app::keys::token_signing_key;
+use ou_app::not_ported::NOT_PORTED_ROUTES;
 use ou_app::BootStep;
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::store::{IdentityStore, UserRecord};
@@ -51,118 +53,36 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 
 /// The routes the clients call that this server does not serve yet, as
 /// `client_routes.json` writes them (`ANY`: the client's sources do not say
-/// which method it sends), each with the issue that tracks it. A route that
-/// is served, or that no client calls, leaves the list.
+/// which method it sends), each with the issue that tracks it: for a route
+/// that answers that it is not served, the issue `ou_app::not_ported`'s
+/// register gives its refusal. A route that is served, or that no client
+/// calls, leaves the list.
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
-    // #14411: routes of their own (sections 1, 2, 3 and 5 of the issue).
+    // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
     ("POST", "/api/alert-episode/owner-rule-preview", "#14411"),
     ("GET", "/api/alert-episode/record-access/{}", "#14411"),
     ("POST", "/api/alert/owner-rule-preview", "#14411"),
     ("GET", "/api/alert/record-access/{}", "#14411"),
-    ("POST", "/api/dashboard/import/convert-query-with-ai", "#14411"),
-    ("POST", "/api/data-observability/alerts/{}/explanation", "#14411"),
-    ("POST", "/api/data-observability/alerts/{}/feedback", "#14411"),
-    ("POST", "/api/data-observability/alerts/{}/lineage", "#14411"),
-    ("POST", "/api/data-observability/attention/count", "#14411"),
-    ("POST", "/api/data-observability/bi-connections", "#14411"),
-    ("POST", "/api/data-observability/bi-connections/{}/refresh-alert", "#14411"),
-    ("POST", "/api/data-observability/bi-connections/{}/sync", "#14411"),
-    ("POST", "/api/data-observability/checks/apply", "#14411"),
-    ("POST", "/api/data-observability/checks/health", "#14411"),
-    ("POST", "/api/data-observability/checks/suggest", "#14411"),
-    ("POST", "/api/data-observability/checks/{}/alert", "#14411"),
-    ("POST", "/api/data-observability/checks/{}/run-now", "#14411"),
-    ("POST", "/api/data-observability/circuit-breaker", "#14411"),
-    ("ANY", "/api/data-observability/data-products/{}/badge", "#14411"),
-    ("POST", "/api/data-observability/data-products/{}/badge/reset", "#14411"),
-    ("POST", "/api/data-observability/data-products/{}/sync", "#14411"),
-    ("POST", "/api/data-observability/database-agents", "#14411"),
-    ("POST", "/api/data-observability/issues", "#14411"),
-    ("POST", "/api/data-observability/lineage/expand", "#14411"),
-    ("POST", "/api/data-observability/lineage/map", "#14411"),
-    ("POST", "/api/data-observability/overview", "#14411"),
-    ("POST", "/api/data-observability/pipelines/lineage", "#14411"),
-    ("POST", "/api/data-observability/pipelines/{}/circuit-breaker", "#14411"),
-    ("POST", "/api/data-observability/quality", "#14411"),
-    ("POST", "/api/data-observability/reconciliations/{}/run-now", "#14411"),
-    ("POST", "/api/data-observability/reconciliations/{}/sync", "#14411"),
-    ("POST", "/api/data-observability/spend/summary", "#14411"),
-    ("POST", "/api/data-observability/storage-paths", "#14411"),
-    ("POST", "/api/data-observability/storage-paths/{}", "#14411"),
-    ("POST", "/api/data-observability/stores", "#14411"),
-    ("POST", "/api/data-observability/stores/connect", "#14411"),
-    ("POST", "/api/data-observability/stores/of-database-server", "#14411"),
-    ("POST", "/api/data-observability/stores/suggestions", "#14411"),
-    ("POST", "/api/data-observability/stores/{}/collect-now", "#14411"),
-    ("POST", "/api/data-observability/stores/{}/delete", "#14411"),
-    ("POST", "/api/data-observability/stores/{}/remove", "#14411"),
-    ("POST", "/api/data-observability/stores/{}/settings", "#14411"),
-    ("POST", "/api/data-observability/stores/{}/update", "#14411"),
-    ("POST", "/api/data-observability/stores/{}/watch", "#14411"),
-    ("POST", "/api/data-observability/tables/ai-apps", "#14411"),
-    ("POST", "/api/data-observability/tables/dashboards", "#14411"),
-    ("POST", "/api/data-observability/tables/errors", "#14411"),
-    ("POST", "/api/data-observability/tables/lineage", "#14411"),
-    ("POST", "/api/data-observability/tables/sensitivity", "#14411"),
-    ("POST", "/api/data-observability/watched-tables", "#14411"),
-    ("POST", "/api/data-security-ai-proposal/{}/approve", "#14411"),
-    ("POST", "/api/data-security-ai-proposal/{}/dismiss", "#14411"),
-    ("POST", "/api/data-security-ai-proposal/{}/undo", "#14411"),
-    ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14411"),
-    ("POST", "/api/data-security-issue-group/{}/fix", "#14411"),
-    ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14411"),
-    ("POST", "/api/data-security-issue/{}/analysis", "#14411"),
-    ("POST", "/api/data-security-issue/{}/code-fix", "#14411"),
-    ("POST", "/api/data-security-issue/{}/containment", "#14411"),
-    ("POST", "/api/data-security-issue/{}/explain", "#14411"),
-    ("POST", "/api/data-security-issue/{}/fix-plan", "#14411"),
-    ("POST", "/api/data-security-issue/{}/fix-with-ai", "#14411"),
-    ("POST", "/api/data-security/ai-input", "#14411"),
-    ("POST", "/api/data-security/audit-evidence", "#14411"),
-    ("POST", "/api/data-security/audit-evidence/draft", "#14411"),
-    ("POST", "/api/data-security/audit-evidence/edit", "#14411"),
-    ("POST", "/api/data-security/compliance", "#14411"),
-    ("POST", "/api/data-security/issue-groups", "#14411"),
-    ("POST", "/api/data-security/overview", "#14411"),
-    ("POST", "/api/data-security/record-of-processing", "#14411"),
-    ("POST", "/api/data-security/resource-compliance", "#14411"),
-    ("POST", "/api/data-security/resource-scope", "#14411"),
-    ("POST", "/api/data-store-finding/{}/apply-to-similar", "#14411"),
-    ("POST", "/api/data-store-finding/{}/drop-metric", "#14411"),
-    ("POST", "/api/data-store-finding/{}/drop-metric-impact", "#14411"),
-    ("POST", "/api/data-store-finding/{}/occurrences", "#14411"),
-    ("POST", "/api/data-store-finding/{}/scrub", "#14411"),
-    ("POST", "/api/data-store-finding/{}/scrub-impact", "#14411"),
-    ("POST", "/api/data-store-finding/{}/similar", "#14411"),
-    ("POST", "/api/data-store/{}/check-now", "#14411"),
-    ("POST", "/api/data-store/{}/declared", "#14411"),
-    ("POST", "/api/data-store/{}/draft-record", "#14411"),
-    ("POST", "/api/data-store/{}/impact-assessment", "#14411"),
-    ("POST", "/api/data-store/{}/impact-assessment/draft", "#14411"),
-    ("POST", "/api/data-store/{}/impact-assessment/edit", "#14411"),
-    ("POST", "/api/data-store/{}/record-field", "#14411"),
-    ("POST", "/api/data-store/{}/respond", "#14411"),
-    ("POST", "/api/data-store/{}/response-actions", "#14411"),
-    ("POST", "/api/data-store/{}/scan-now", "#14411"),
-    ("ANY", "/api/detection-rule/draft-with-ai", "#14411"),
-    ("ANY", "/api/detection-rule/late-arrivals", "#14411"),
-    ("ANY", "/api/detection-rule/retention", "#14411"),
-    ("ANY", "/api/detection-rule/retrohunt", "#14411"),
-    ("POST", "/api/detection-rule/uncounted", "#14411"),
-    ("ANY", "/api/guided-setup-run/infrastructure", "#14411"),
-    ("ANY", "/api/guided-setup-run/infrastructure/forget", "#14411"),
-    ("ANY", "/api/guided-setup-run/member_onboarding", "#14411"),
-    ("ANY", "/api/guided-setup-run/member_onboarding/forget", "#14411"),
-    ("ANY", "/api/guided-setup-run/on_call", "#14411"),
-    ("ANY", "/api/guided-setup-run/on_call/forget", "#14411"),
-    ("ANY", "/api/guided-setup-run/status_page", "#14411"),
-    ("ANY", "/api/guided-setup-run/status_page/forget", "#14411"),
-    ("ANY", "/api/guided-setup-run/telemetry", "#14411"),
-    ("ANY", "/api/guided-setup-run/telemetry/forget", "#14411"),
-    ("ANY", "/api/guided-setup-run/website_down", "#14411"),
-    ("ANY", "/api/guided-setup-run/website_down/forget", "#14411"),
+    ("GET", "/api/guided-setup-run/infrastructure", "#14411"),
+    ("POST", "/api/guided-setup-run/infrastructure", "#14411"),
+    ("POST", "/api/guided-setup-run/infrastructure/forget", "#14411"),
+    ("GET", "/api/guided-setup-run/member_onboarding", "#14411"),
+    ("POST", "/api/guided-setup-run/member_onboarding", "#14411"),
+    ("POST", "/api/guided-setup-run/member_onboarding/forget", "#14411"),
+    ("GET", "/api/guided-setup-run/on_call", "#14411"),
+    ("POST", "/api/guided-setup-run/on_call", "#14411"),
+    ("POST", "/api/guided-setup-run/on_call/forget", "#14411"),
+    ("GET", "/api/guided-setup-run/status_page", "#14411"),
+    ("POST", "/api/guided-setup-run/status_page", "#14411"),
+    ("POST", "/api/guided-setup-run/status_page/forget", "#14411"),
+    ("GET", "/api/guided-setup-run/telemetry", "#14411"),
+    ("POST", "/api/guided-setup-run/telemetry", "#14411"),
+    ("POST", "/api/guided-setup-run/telemetry/forget", "#14411"),
+    ("GET", "/api/guided-setup-run/website_down", "#14411"),
+    ("POST", "/api/guided-setup-run/website_down", "#14411"),
+    ("POST", "/api/guided-setup-run/website_down/forget", "#14411"),
     ("POST", "/api/incident-episode/owner-rule-preview", "#14411"),
     ("GET", "/api/incident-episode/record-access/{}", "#14411"),
     ("POST", "/api/incident/owner-rule-preview", "#14411"),
@@ -172,69 +92,17 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/notification/whatsapp/templates-status", "#14411"),
     ("POST", "/api/notification/whatsapp/test", "#14411"),
     ("POST", "/api/notification/whatsapp/verify-connection", "#14411"),
-    ("ANY", "/api/product-feedback", "#14411"),
+    ("POST", "/api/product-feedback", "#14411"),
     ("DELETE", "/api/product-feedback/admin/answer/{}", "#14411"),
     ("ANY", "/api/product-feedback/admin/list", "#14411"),
     ("ANY", "/api/product-feedback/admin/summary", "#14411"),
-    ("ANY", "/api/product-feedback/ask", "#14411"),
-    ("ANY", "/api/product-feedback/details", "#14411"),
-    ("ANY", "/api/product-feedback/settings", "#14411"),
-    ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14411"),
-    ("POST", "/api/scheduled-maintenance/generate-note-from-ai/{}", "#14411"),
+    ("POST", "/api/product-feedback/ask", "#14411"),
+    ("POST", "/api/product-feedback/details", "#14411"),
+    ("GET", "/api/product-feedback/settings", "#14411"),
     ("GET", "/api/scheduled-maintenance/record-access/{}", "#14411"),
-    ("POST", "/api/security-automatic-response-policy/overview", "#14411"),
-    ("POST", "/api/security-block-cloud-waf/candidates", "#14411"),
-    ("POST", "/api/security-block-cloud-waf/check-access", "#14411"),
-    ("POST", "/api/security-block-cloud-waf/{}/check", "#14411"),
-    ("POST", "/api/security-block-cloud-waf/{}/put-back", "#14411"),
-    ("POST", "/api/security-block-cloud-waf/{}/remove", "#14411"),
-    ("POST", "/api/security-block/check", "#14411"),
-    ("POST", "/api/security-block/destinations", "#14411"),
-    ("POST", "/api/security-block/for-values", "#14411"),
-    ("POST", "/api/security-block/repeat-offenders", "#14411"),
-    ("POST", "/api/security-case-context/impact", "#14411"),
-    ("POST", "/api/security-case-context/matches", "#14411"),
-    ("POST", "/api/security-case-context/story", "#14411"),
-    ("ANY", "/api/security-case/connections", "#14411"),
-    ("ANY", "/api/security-case/connections/telemetry", "#14411"),
-    ("ANY", "/api/security-case/entity-activity", "#14411"),
-    ("ANY", "/api/security-case/incident-security", "#14411"),
-    ("ANY", "/api/security-case/resource-security", "#14411"),
-    ("ANY", "/api/security-case/resource-security-scope", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment/assess", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment/draft", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment/edit", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment/people", "#14411"),
-    ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14411"),
-    ("POST", "/api/security-event-connection/field-choices", "#14411"),
-    ("POST", "/api/security-event-connection/test", "#14411"),
-    ("POST", "/api/security-event-connection/{}/blocking/check", "#14411"),
-    ("POST", "/api/security-event-connection/{}/blocking/put-back", "#14411"),
-    ("POST", "/api/security-event-connection/{}/blocking/turn-off", "#14411"),
-    ("POST", "/api/security-event-connection/{}/blocking/turn-on", "#14411"),
-    ("POST", "/api/security-event-connection/{}/crowdsec/lift-ban", "#14411"),
-    ("POST", "/api/security-event-connection/{}/run", "#14411"),
-    ("POST", "/api/security-event-destination/test", "#14411"),
-    ("ANY", "/api/security-event/attack-campaigns", "#14411"),
-    ("POST", "/api/security-event/attack-campaigns", "#14411"),
-    ("POST", "/api/security-event/attack-campaigns/block", "#14411"),
-    ("POST", "/api/security-event/attack-campaigns/block-check", "#14411"),
-    ("POST", "/api/security-event/attack-campaigns/network-challenge", "#14411"),
-    ("POST", "/api/security-event/attack-campaigns/network-check", "#14411"),
-    ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14411"),
-    ("POST", "/api/security-log-lines/check", "#14411"),
-    ("POST", "/api/security-protected-entity/automatic", "#14411"),
-    ("POST", "/api/security-trusted-proxies/automatic", "#14411"),
-    ("POST", "/api/security-user-erasure-request/progress", "#14411"),
-    ("ANY", "/api/security-watchlist/import", "#14411"),
-    ("ANY", "/api/security-watchlist/read-now", "#14411"),
-    ("POST", "/api/security-watchlist/readers", "#14411"),
     ("ANY", "/api/setup-health", "#14411"),
     ("ANY", "/api/setup-health/record", "#14411"),
     ("ANY", "/api/setup-health/summary", "#14411"),
-    ("POST", "/api/status-page/listing-monitors", "#14411"),
     ("GET", "/api/telemetry-ingestion-budget/admin/projects/{}", "#14411"),
     ("GET", "/api/telemetry-ingestion-budget/project", "#14411"),
     ("ANY", "/api/telemetry-usage/admin/projects", "#14411"),
@@ -269,13 +137,15 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("GET", "/api/workspace-notification-rule/number-prefixes", "#14411"),
     ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
     ("POST", "/api/workspace-notification-summary/test/{}", "#14411"),
-    ("ANY", "/api/workspace-user-group/schedule/{}", "#14411"),
-    ("ANY", "/api/workspace-user-group/sync/{}", "#14411"),
+    ("GET", "/api/workspace-user-group/available", "#14411"),
+    ("POST", "/api/workspace-user-group/connect", "#14411"),
+    ("POST", "/api/workspace-user-group/disconnect", "#14411"),
+    ("GET", "/api/workspace-user-group/schedule/{}", "#14411"),
+    ("POST", "/api/workspace-user-group/sync/{}", "#14411"),
     ("POST", "/notification/call/test", "#14411"),
     ("GET", "/notification/server-aws-identity", "#14411"),
     ("POST", "/notification/sms/test", "#14411"),
-    ("POST", "/status-page-api/test-email-report", "#14411"),
-    // #14411, section 4: the AI pages' routes.
+    // #14411, section 4: the AI pages' routes (track B).
     ("POST", "/api/closed-loop-overview/autonomy", "#14411"),
     ("POST", "/api/closed-loop-overview/summary", "#14411"),
     ("ANY", "/api/service-knowledge/{}", "#14411"),
@@ -284,38 +154,25 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/telemetry-ai/logs", "#14411"),
     ("POST", "/api/telemetry-ai/readiness", "#14411"),
     ("POST", "/api/unified-approval/decide", "#14411"),
-    // #14462: AI answers' ratings.
+    // #14462: OneUptime AI's answers and drafts.
     ("GET", "/api/ai-chat/ratings", "#14462"),
-    // #14466: AI Insights and LLM connections.
-    ("POST", "/api/ai-insight/highlights", "#14466"),
-    ("POST", "/api/llm-observability-connection/test", "#14466"),
-    ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
+    ("POST", "/api/dashboard/import/convert-query-with-ai", "#14462"),
+    ("POST", "/api/scheduled-maintenance/generate-note-from-ai/{}", "#14462"),
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
-    ("POST", "/api/code-fix-run/logs/{}", "#14464"),
     ("POST", "/api/code-repository-connection/connect", "#14464"),
     ("POST", "/api/code-repository-connection/connect-git", "#14464"),
     ("POST", "/api/code-repository-connection/list", "#14464"),
     ("POST", "/api/code-repository-connection/repositories", "#14464"),
     ("POST", "/api/code-repository-connection/{}/token", "#14464"),
-    ("POST", "/api/code-task/branches/{}", "#14464"),
     ("POST", "/api/code-task/create", "#14464"),
-    ("POST", "/api/code-task/get/{}", "#14464"),
-    ("POST", "/api/code-task/list", "#14464"),
-    ("POST", "/api/code-task/progress/{}", "#14464"),
     ("POST", "/api/code-task/reply/{}", "#14464"),
-    ("POST", "/api/code-task/repositories", "#14464"),
-    ("POST", "/api/code-task/repositories-by-id", "#14464"),
-    ("POST", "/api/code-task/repository/{}", "#14464"),
     ("POST", "/api/code-task/retry-many", "#14464"),
     ("POST", "/api/code-task/retry/{}", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    ("POST", "/api/code-task/source-links", "#14464"),
     ("POST", "/api/code-task/stop/{}", "#14464"),
-    ("POST", "/api/code-task/summaries", "#14464"),
-    ("POST", "/api/code-task/turns/{}", "#14464"),
     // #14468: cloud cost.
     ("POST", "/api/cloud-budget/forecast", "#14468"),
     ("POST", "/api/cloud-budget/{}/spend", "#14468"),
@@ -333,10 +190,158 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/cloud-savings/offer", "#14468"),
     ("POST", "/api/cloud-savings/schedule/{}/preview", "#14468"),
     ("POST", "/api/cloud-savings/summary", "#14468"),
-    // #14440: infrastructure.
-    ("POST", "/api/receiving-gaps", "#14440"),
-    ("POST", "/api/telemetry/service-dependency-timeseries", "#14440"),
-    ("POST", "/api/telemetry/service-operational-status", "#14440"),
+    // #14511: the Security product's routes that refuse (ou_app::not_ported).
+    ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
+    ("POST", "/api/detection-rule/late-arrivals", "#14511"),
+    ("POST", "/api/detection-rule/retention", "#14511"),
+    ("POST", "/api/detection-rule/retrohunt", "#14511"),
+    ("POST", "/api/detection-rule/uncounted", "#14511"),
+    ("POST", "/api/security-automatic-response-policy/overview", "#14511"),
+    ("POST", "/api/security-block-cloud-waf/candidates", "#14511"),
+    ("POST", "/api/security-block-cloud-waf/check-access", "#14511"),
+    ("POST", "/api/security-block-cloud-waf/{}/check", "#14511"),
+    ("POST", "/api/security-block-cloud-waf/{}/put-back", "#14511"),
+    ("POST", "/api/security-block-cloud-waf/{}/remove", "#14511"),
+    ("POST", "/api/security-block/check", "#14511"),
+    ("POST", "/api/security-block/destinations", "#14511"),
+    ("POST", "/api/security-block/for-values", "#14511"),
+    ("POST", "/api/security-block/repeat-offenders", "#14511"),
+    ("POST", "/api/security-case-context/impact", "#14511"),
+    ("POST", "/api/security-case-context/matches", "#14511"),
+    ("POST", "/api/security-case-context/story", "#14511"),
+    ("POST", "/api/security-case/connections", "#14511"),
+    ("POST", "/api/security-case/connections/telemetry", "#14511"),
+    ("POST", "/api/security-case/entity-activity", "#14511"),
+    ("POST", "/api/security-case/incident-security", "#14511"),
+    ("POST", "/api/security-case/resource-security", "#14511"),
+    ("POST", "/api/security-case/resource-security-scope", "#14511"),
+    ("POST", "/api/security-case/{}/ai-response/actions/{}/approve", "#14511"),
+    ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
+    ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
+    ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
+    ("POST", "/api/security-event-connection/field-choices", "#14511"),
+    ("POST", "/api/security-event-connection/test", "#14511"),
+    ("POST", "/api/security-event-connection/{}/blocking/check", "#14511"),
+    ("POST", "/api/security-event-connection/{}/blocking/put-back", "#14511"),
+    ("POST", "/api/security-event-connection/{}/blocking/turn-off", "#14511"),
+    ("POST", "/api/security-event-connection/{}/blocking/turn-on", "#14511"),
+    ("POST", "/api/security-event-connection/{}/crowdsec/lift-ban", "#14511"),
+    ("POST", "/api/security-event-connection/{}/run", "#14511"),
+    ("POST", "/api/security-event-destination/test", "#14511"),
+    ("POST", "/api/security-event/attack-campaigns", "#14511"),
+    ("POST", "/api/security-event/attack-campaigns/block", "#14511"),
+    ("POST", "/api/security-event/attack-campaigns/block-check", "#14511"),
+    ("POST", "/api/security-event/attack-campaigns/network-challenge", "#14511"),
+    ("POST", "/api/security-event/attack-campaigns/network-check", "#14511"),
+    ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14511"),
+    ("POST", "/api/security-log-lines/check", "#14511"),
+    ("POST", "/api/security-protected-entity/automatic", "#14511"),
+    ("POST", "/api/security-trusted-proxies/automatic", "#14511"),
+    ("POST", "/api/security-user-erasure-request/progress", "#14511"),
+    ("POST", "/api/security-watchlist/import", "#14511"),
+    ("POST", "/api/security-watchlist/read-now", "#14511"),
+    ("POST", "/api/security-watchlist/readers", "#14511"),
+    // #14516: Data Observability and Data Security, which refuse (ou_app::not_ported).
+    ("POST", "/api/data-observability/alerts/{}/explanation", "#14516"),
+    ("POST", "/api/data-observability/alerts/{}/feedback", "#14516"),
+    ("POST", "/api/data-observability/alerts/{}/lineage", "#14516"),
+    ("POST", "/api/data-observability/attention/count", "#14516"),
+    ("POST", "/api/data-observability/bi-connections", "#14516"),
+    ("POST", "/api/data-observability/bi-connections/{}/refresh-alert", "#14516"),
+    ("POST", "/api/data-observability/bi-connections/{}/sync", "#14516"),
+    ("POST", "/api/data-observability/checks/apply", "#14516"),
+    ("POST", "/api/data-observability/checks/health", "#14516"),
+    ("POST", "/api/data-observability/checks/suggest", "#14516"),
+    ("POST", "/api/data-observability/checks/{}/alert", "#14516"),
+    ("POST", "/api/data-observability/checks/{}/run-now", "#14516"),
+    ("POST", "/api/data-observability/circuit-breaker", "#14516"),
+    ("ANY", "/api/data-observability/data-products/{}/badge", "#14516"),
+    ("POST", "/api/data-observability/data-products/{}/badge/reset", "#14516"),
+    ("POST", "/api/data-observability/data-products/{}/sync", "#14516"),
+    ("POST", "/api/data-observability/database-agents", "#14516"),
+    ("POST", "/api/data-observability/issues", "#14516"),
+    ("POST", "/api/data-observability/lineage/expand", "#14516"),
+    ("POST", "/api/data-observability/lineage/map", "#14516"),
+    ("POST", "/api/data-observability/overview", "#14516"),
+    ("POST", "/api/data-observability/pipelines/lineage", "#14516"),
+    ("POST", "/api/data-observability/pipelines/{}/circuit-breaker", "#14516"),
+    ("POST", "/api/data-observability/quality", "#14516"),
+    ("POST", "/api/data-observability/reconciliations/{}/run-now", "#14516"),
+    ("POST", "/api/data-observability/reconciliations/{}/sync", "#14516"),
+    ("POST", "/api/data-observability/spend/summary", "#14516"),
+    ("POST", "/api/data-observability/storage-paths", "#14516"),
+    ("POST", "/api/data-observability/storage-paths/{}", "#14516"),
+    ("POST", "/api/data-observability/stores", "#14516"),
+    ("POST", "/api/data-observability/stores/connect", "#14516"),
+    ("POST", "/api/data-observability/stores/of-database-server", "#14516"),
+    ("POST", "/api/data-observability/stores/suggestions", "#14516"),
+    ("POST", "/api/data-observability/stores/{}/collect-now", "#14516"),
+    ("POST", "/api/data-observability/stores/{}/delete", "#14516"),
+    ("POST", "/api/data-observability/stores/{}/remove", "#14516"),
+    ("POST", "/api/data-observability/stores/{}/settings", "#14516"),
+    ("POST", "/api/data-observability/stores/{}/update", "#14516"),
+    ("POST", "/api/data-observability/stores/{}/watch", "#14516"),
+    ("POST", "/api/data-observability/tables/ai-apps", "#14516"),
+    ("POST", "/api/data-observability/tables/dashboards", "#14516"),
+    ("POST", "/api/data-observability/tables/errors", "#14516"),
+    ("POST", "/api/data-observability/tables/lineage", "#14516"),
+    ("POST", "/api/data-observability/tables/sensitivity", "#14516"),
+    ("POST", "/api/data-observability/watched-tables", "#14516"),
+    ("POST", "/api/data-security-ai-proposal/{}/approve", "#14516"),
+    ("POST", "/api/data-security-ai-proposal/{}/dismiss", "#14516"),
+    ("POST", "/api/data-security-ai-proposal/{}/undo", "#14516"),
+    ("POST", "/api/data-security-custom-data-type/draft-with-ai", "#14516"),
+    ("POST", "/api/data-security-issue-group/{}/fix", "#14516"),
+    ("POST", "/api/data-security-issue-group/{}/fix-plan", "#14516"),
+    ("POST", "/api/data-security-issue/{}/analysis", "#14516"),
+    ("POST", "/api/data-security-issue/{}/code-fix", "#14516"),
+    ("POST", "/api/data-security-issue/{}/containment", "#14516"),
+    ("POST", "/api/data-security-issue/{}/explain", "#14516"),
+    ("POST", "/api/data-security-issue/{}/fix-plan", "#14516"),
+    ("POST", "/api/data-security-issue/{}/fix-with-ai", "#14516"),
+    ("POST", "/api/data-security/ai-input", "#14516"),
+    ("POST", "/api/data-security/audit-evidence", "#14516"),
+    ("POST", "/api/data-security/audit-evidence/draft", "#14516"),
+    ("POST", "/api/data-security/audit-evidence/edit", "#14516"),
+    ("POST", "/api/data-security/compliance", "#14516"),
+    ("POST", "/api/data-security/issue-groups", "#14516"),
+    ("POST", "/api/data-security/overview", "#14516"),
+    ("POST", "/api/data-security/record-of-processing", "#14516"),
+    ("POST", "/api/data-security/resource-compliance", "#14516"),
+    ("POST", "/api/data-security/resource-scope", "#14516"),
+    ("POST", "/api/data-store-finding/{}/apply-to-similar", "#14516"),
+    ("POST", "/api/data-store-finding/{}/drop-metric", "#14516"),
+    ("POST", "/api/data-store-finding/{}/drop-metric-impact", "#14516"),
+    ("POST", "/api/data-store-finding/{}/occurrences", "#14516"),
+    ("POST", "/api/data-store-finding/{}/scrub", "#14516"),
+    ("POST", "/api/data-store-finding/{}/scrub-impact", "#14516"),
+    ("POST", "/api/data-store-finding/{}/similar", "#14516"),
+    ("POST", "/api/data-store/{}/check-now", "#14516"),
+    ("POST", "/api/data-store/{}/declared", "#14516"),
+    ("POST", "/api/data-store/{}/draft-record", "#14516"),
+    ("POST", "/api/data-store/{}/impact-assessment", "#14516"),
+    ("POST", "/api/data-store/{}/impact-assessment/draft", "#14516"),
+    ("POST", "/api/data-store/{}/impact-assessment/edit", "#14516"),
+    ("POST", "/api/data-store/{}/record-field", "#14516"),
+    ("POST", "/api/data-store/{}/respond", "#14516"),
+    ("POST", "/api/data-store/{}/response-actions", "#14516"),
+    ("POST", "/api/data-store/{}/scan-now", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment/assess", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment/draft", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment/edit", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
+    ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
+    // #14518: other routes that refuse (ou_app::not_ported).
+    ("POST", "/api/receiving-gaps", "#14518"),
+    ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
+    ("POST", "/api/status-page/listing-monitors", "#14518"),
+    ("POST", "/api/telemetry/service-dependency-timeseries", "#14518"),
+    ("POST", "/api/telemetry/service-operational-status", "#14518"),
+    ("POST", "/status-page-api/test-email-report", "#14518"),
+    // #14399: OneUptime Health.
+    ("GET", "/api/global-config/update-status", "#14399"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves
@@ -570,6 +575,31 @@ fn not_served_yet(answer: &Answer) -> Option<String> {
     Some(message)
 }
 
+/// The refusal `ou_app::not_ported`'s register says `method uri` answers,
+/// if it names the route: `:name` in its paths takes any one segment.
+fn registered_refusal(method: &Method, uri: &str) -> Option<&'static str> {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let asked: Vec<&str> = path.split('/').collect();
+    NOT_PORTED_ROUTES.iter().find_map(|entry| {
+        entry
+            .routes
+            .iter()
+            .any(|route| {
+                let Some((verb, pattern)) = route.split_once(' ') else {
+                    return false;
+                };
+                let segments: Vec<&str> = pattern.split('/').collect();
+                verb == method.as_str()
+                    && segments.len() == asked.len()
+                    && segments
+                        .iter()
+                        .zip(&asked)
+                        .all(|(want, got)| want.starts_with(':') || want == got)
+            })
+            .then_some(entry.answer)
+    })
+}
+
 /// The requests that go with a route: as no one, and as the owner of a project.
 struct Callers<'a> {
     anonymous: &'a [(&'a str, &'a str)],
@@ -590,6 +620,12 @@ async fn verdict(
     let ask_as_owner = !uri.starts_with("/api/identity/");
     let mut said: Option<String> = None;
     for method in methods_of(&route.method)? {
+        // The register's word for it, which holds when the handler refuses
+        // what it is sent here first (an empty body, an id no record has).
+        if let Some(refusal) = registered_refusal(&method, &uri) {
+            said = Some(refusal.to_string());
+            continue;
+        }
         let Some(first) = answer(router, &method, &uri, callers.anonymous).await? else {
             return Ok(Verdict::Served);
         };
