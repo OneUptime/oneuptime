@@ -1,0 +1,1330 @@
+//! The unresolved reminders: Node's `IncidentOwner:`, `AlertOwner:` and
+//! `ScheduledMaintenanceOwner:SendUnresolvedReminderNotification`, with
+//! `OwnerReminderBacklog` and `OwnerNotificationDeliveries`.
+//!
+//! Each run first tells the owners a run that stopped part way left untold, then takes every
+//! record whose reminder is due, the longest due first. For each it matches the reminder rule
+//! again, stops the reminders when the record has none to follow any more, and otherwise:
+//!
+//! 1. writes down whom the reminder is to tell - the record's owners, or the project's when it
+//!    has none - as one `OwnerNotificationDelivery` row each, numbered by the reminder;
+//! 2. moves the reminder on by one compare-and-set, so of two runs at once only one tells of it;
+//! 3. tells each owner once, by email, SMS, call, push and WhatsApp, as Node words it;
+//! 4. says in the record's feed whom it reached, and posts that to the record's Slack,
+//!    Microsoft Teams and Mattermost channels as a reminder (`updateKinds: [Reminders]`).
+//!
+//! An incident's rule picks who hears of it (`reminderTarget`): its owners and its channels,
+//! the owners only, or the channels only, which get a status check-in instead and no owner is
+//! told. The incident's card carries the rule's own words (`reminderMessage`).
+//!
+//! Not yet as in Node (`ou_workers::not_ported`, #14513): the buttons under an incident's card
+//! in its channels (Join call, Add Note, View Incident); the resources affected, of which the
+//! email and the card name only the monitors (Node's `LinkedAffectedResources` named every kind
+//! the record links); and starting the workflows that watch a record's reminders when one is
+//! moved on.
+
+use crate::rules::{
+    find_matching_reminder_rule, has_reached_reminder_stop_state, MatchedReminderRule,
+    ReminderRecordKind,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, WorkspaceUpdateKind,
+};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::alert_feed::ALERT_FEED;
+use ou_model_hooks::feed::{
+    create_feed_item, user_markdown, FeedItem, FeedTable, BLUE_500, FEED_NOBODY_NAMED,
+    SCHEDULED_MAINTENANCE_FEED,
+};
+use ou_model_hooks::incident_feed::INCIDENT_FEED;
+use ou_model_hooks::DashboardUrl;
+use ou_workers::cron::HandlerError;
+use ou_workers::execution::JobDeadline;
+use ou_workers::executors::owner_notifications::{
+    build_alert_reminder_request_by_id, build_incident_reminder_request_by_id,
+    build_scheduled_maintenance_reminder_request_by_id, deliver_to_owner, format_open_duration,
+    resolve_resource_owners, DeliveryRowParams, OwnerDeliveryOutcome,
+};
+use ou_workers::executors::support::{failed, ExecutorDeps};
+use ou_workers::owner_dispatch::{owner_delivery_left_alone_since, OwnerNotificationKind};
+use ou_workers::user_notifications::{SendUserNotificationRequest, UserNotificationService};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+/// How many due records one page reads.
+const PAGE_SIZE: i64 = 200;
+
+/// How many reminders a stopped run left one run takes up, at most
+/// (`OwnerNotificationDeliveries.TAKEN_UP_PER_RUN_AT_MOST`).
+const TAKEN_UP_PER_RUN_AT_MOST: i64 = 100;
+
+/// `IncidentReminderMessage`'s limits.
+const MAX_RESOURCES_LENGTH: usize = 300;
+const MAX_NOTE_SNIPPET_LENGTH: usize = 500;
+const MAX_CUSTOM_MESSAGE_LENGTH: usize = 1000;
+
+/// The most video calls of an incident read (`LIMIT_PER_PROJECT`).
+const VIDEO_CALLS_READ_AT_MOST: i64 = 10_000;
+
+/// `ReminderTarget.WorkspaceChannelsOnly`.
+const WORKSPACE_CHANNELS_ONLY: &str = "WorkspaceChannelsOnly";
+/// `ReminderTarget.OwnersOnly`.
+const OWNERS_ONLY: &str = "OwnersOnly";
+
+/// What a kind of record's reminders are kept in and told through.
+#[derive(Debug, Clone, Copy)]
+struct Reminded {
+    kind: ReminderRecordKind,
+    table: &'static str,
+    state_column: &'static str,
+    owner_users: &'static str,
+    owner_teams: &'static str,
+    owner_column: &'static str,
+    delivery: OwnerNotificationKind,
+    feed: FeedTable,
+    workspace: WorkspaceEventType,
+    route: &'static str,
+}
+
+impl Reminded {
+    fn of(kind: ReminderRecordKind) -> Self {
+        match kind {
+            ReminderRecordKind::Incident => Self {
+                kind,
+                table: "Incident",
+                state_column: "currentIncidentStateId",
+                owner_users: "IncidentOwnerUser",
+                owner_teams: "IncidentOwnerTeam",
+                owner_column: "incidentId",
+                delivery: OwnerNotificationKind::IncidentReminder,
+                feed: INCIDENT_FEED,
+                workspace: WorkspaceEventType::Incident,
+                route: "incidents",
+            },
+            ReminderRecordKind::Alert => Self {
+                kind,
+                table: "Alert",
+                state_column: "currentAlertStateId",
+                owner_users: "AlertOwnerUser",
+                owner_teams: "AlertOwnerTeam",
+                owner_column: "alertId",
+                delivery: OwnerNotificationKind::AlertReminder,
+                feed: ALERT_FEED,
+                workspace: WorkspaceEventType::Alert,
+                route: "alerts",
+            },
+            ReminderRecordKind::ScheduledMaintenance => Self {
+                kind,
+                table: "ScheduledMaintenance",
+                state_column: "currentScheduledMaintenanceStateId",
+                owner_users: "ScheduledMaintenanceOwnerUser",
+                owner_teams: "ScheduledMaintenanceOwnerTeam",
+                owner_column: "scheduledMaintenanceId",
+                delivery: OwnerNotificationKind::ScheduledMaintenanceReminder,
+                feed: SCHEDULED_MAINTENANCE_FEED,
+                workspace: WorkspaceEventType::ScheduledMaintenance,
+                route: "scheduled-maintenance-events",
+            },
+        }
+    }
+}
+
+/// A record's reminder columns as a run read them, which a move compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReminderColumns {
+    next_at: Option<DateTime<Utc>>,
+    sent_count: Option<i32>,
+}
+
+impl ReminderColumns {
+    /// The number of the reminder due now (`DueReminder.number`).
+    fn number(self) -> i32 {
+        self.sent_count.unwrap_or(0).saturating_add(1)
+    }
+}
+
+/// One reminder of one record: whom it tells, and where its card goes.
+#[derive(Debug, Clone)]
+struct Reminder {
+    of: Reminded,
+    project_id: Uuid,
+    record_id: Uuid,
+    /// Which reminder of the record it is: one is told apart from the next by it.
+    number: i32,
+    /// Whether its card is posted to the record's channels (not `OwnersOnly`).
+    posts_to_channels: bool,
+    /// The rule's own words, which an incident's card ends with.
+    message: Option<String>,
+}
+
+/// How the record's owners are reached by a reminder rule's target (`reminderNotifiesOwners`,
+/// `reminderNotifiesWorkspaceChannels`): any other value is `OwnersAndWorkspaceChannels`.
+fn targets(rule: Option<&MatchedReminderRule>) -> (bool, bool) {
+    let target = rule.map(|rule| rule.reminder_target.as_str());
+    (
+        target != Some(WORKSPACE_CHANNELS_ONLY),
+        target != Some(OWNERS_ONLY),
+    )
+}
+
+/// Sends the reminders of `kind` that are due, and those a stopped run left: how many records
+/// were reminded of.
+pub async fn send_unresolved_reminders(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+    kind: ReminderRecordKind,
+) -> Result<u64, HandlerError> {
+    if deadline.has_passed() {
+        return Ok(0);
+    }
+    let of = Reminded::of(kind);
+    let now = Utc::now();
+    let mut reminded = take_up_left_reminders(deps, of, deadline, now).await?;
+
+    // Due as of the run's start: a reminder this run moves on never is again.
+    let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let starts_at = if matches!(kind, ReminderRecordKind::ScheduledMaintenance) {
+            r#""startsAt""#
+        } else {
+            "NULL::timestamptz"
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", "projectId", "nextReminderNotificationAt", "reminderNotificationSentCount",
+                      COALESCE("enableReminders", TRUE) AS "enableReminders",
+                      "{state}" AS "stateId", {starts_at} AS "startsAt"
+               FROM "{table}"
+               WHERE "deletedAt" IS NULL
+                 AND "nextReminderNotificationAt" < $1
+                 AND ($2::timestamptz IS NULL OR ("nextReminderNotificationAt", "_id") > ($2, $3::uuid))
+               ORDER BY "nextReminderNotificationAt" ASC, "_id" ASC
+               LIMIT $4"#,
+            state = of.state_column,
+            table = of.table,
+        )))
+        .bind(now)
+        .bind(after.map(|(at, _)| at))
+        .bind(after.map(|(_, id)| id))
+        .bind(PAGE_SIZE)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        let last_at: Option<DateTime<Utc>> = last.try_get("nextReminderNotificationAt").ok();
+        let last_id: Option<Uuid> = last.try_get("_id").ok();
+        after = last_at.zip(last_id);
+
+        for row in &rows {
+            if deadline.has_passed() {
+                break;
+            }
+            let record_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let due = DueRecord {
+                project_id,
+                record_id,
+                read: ReminderColumns {
+                    next_at: row.try_get("nextReminderNotificationAt").ok().flatten(),
+                    sent_count: row.try_get("reminderNotificationSentCount").ok().flatten(),
+                },
+                enable_reminders: row.try_get("enableReminders").unwrap_or(true),
+                state_id: row.try_get("stateId").ok().flatten(),
+                starts_at: row.try_get("startsAt").ok().flatten(),
+            };
+            match remind(deps, of, &due, now).await {
+                Ok(true) => reminded = reminded.saturating_add(1),
+                Ok(false) => {}
+                Err(error) => tracing::error!(
+                    record_id = %record_id,
+                    project_id = %project_id,
+                    table = of.table,
+                    error = %error,
+                    "a due reminder was not sent; the next run tries again"
+                ),
+            }
+        }
+        if i64::try_from(rows.len()).unwrap_or(i64::MAX) < PAGE_SIZE || after.is_none() {
+            break;
+        }
+    }
+    Ok(reminded)
+}
+
+/// A record whose reminder is due, as a page read it.
+#[derive(Debug, Clone, Copy)]
+struct DueRecord {
+    project_id: Uuid,
+    record_id: Uuid,
+    read: ReminderColumns,
+    enable_reminders: bool,
+    state_id: Option<Uuid>,
+    starts_at: Option<DateTime<Utc>>,
+}
+
+/// The rule the record is reminded by now, or none when it is not to be reminded of at all: no
+/// rule matches it, it has reminders turned off, or it reached the rule's stop state.
+async fn rule_reminding_of(
+    pool: &PgPool,
+    of: Reminded,
+    project_id: Uuid,
+    record_id: Uuid,
+    enable_reminders: bool,
+    state_id: Option<Uuid>,
+) -> Result<Option<MatchedReminderRule>, String> {
+    if !enable_reminders {
+        return Ok(None);
+    }
+    let Some(rule) = find_matching_reminder_rule(pool, of.kind, project_id, record_id)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    if let Some(state_id) = state_id {
+        if has_reached_reminder_stop_state(pool, of.kind, project_id, state_id, &rule.stop_on_state)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(rule))
+}
+
+/// Sends one due reminder, or stops or puts off the record's reminders: whether it went out.
+async fn remind(
+    deps: &ExecutorDeps,
+    of: Reminded,
+    due: &DueRecord,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let pool = &deps.pool;
+    let Some(rule) = rule_reminding_of(
+        pool,
+        of,
+        due.project_id,
+        due.record_id,
+        due.enable_reminders,
+        None,
+    )
+    .await?
+    else {
+        move_from(pool, of, due.record_id, due.read, None, None, now).await?;
+        return Ok(false);
+    };
+    let interval = ChronoDuration::minutes(rule.interval_minutes.max(1));
+
+    // A rule that does not remind while the event is still scheduled waits for it to start.
+    if matches!(of.kind, ReminderRecordKind::ScheduledMaintenance) && !rule.remind_while_scheduled {
+        if let Some(starts_at) = due.starts_at.filter(|starts_at| *starts_at > now) {
+            move_from(
+                pool,
+                of,
+                due.record_id,
+                due.read,
+                Some(starts_at + interval),
+                None,
+                now,
+            )
+            .await?;
+            return Ok(false);
+        }
+    }
+    if let Some(state_id) = due.state_id {
+        if has_reached_reminder_stop_state(
+            pool,
+            of.kind,
+            due.project_id,
+            state_id,
+            &rule.stop_on_state,
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        {
+            move_from(pool, of, due.record_id, due.read, None, None, now).await?;
+            return Ok(false);
+        }
+    }
+
+    let (tells_owners, posts_to_channels) = targets(Some(&rule));
+    let reminder = Reminder {
+        of,
+        project_id: due.project_id,
+        record_id: due.record_id,
+        number: due.read.number(),
+        posts_to_channels,
+        message: rule.reminder_message.clone(),
+    };
+
+    if !tells_owners {
+        // Channels only: moved on first, so of two runs at once one posts, then the status
+        // check-in is posted and no owner is told.
+        if !send(pool, of, due.record_id, due.read, interval, now).await? {
+            return Ok(false);
+        }
+        write_card(deps, &reminder, false, None, now).await;
+        return Ok(true);
+    }
+
+    // Whom it tells, written before it is moved on: a run stopped from here on leaves them to
+    // a later run, and one stopped before the move leaves the reminder due.
+    plan(deps, &reminder, now).await?;
+    if !send(pool, of, due.record_id, due.read, interval, now).await? {
+        return Ok(false);
+    }
+    tell(deps, &reminder, now).await?;
+    Ok(true)
+}
+
+/// Moves the reminder on to `now + interval`, numbering it sent (`DueReminder.send`): by one
+/// compare-and-set, tried again once from the columns as they are now when only the time of
+/// the next one changed since they were read. Whether this run moved it.
+async fn send(
+    pool: &PgPool,
+    of: Reminded,
+    record_id: Uuid,
+    read: ReminderColumns,
+    interval: ChronoDuration,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let next_at = Some(now + interval);
+    let number = Some(read.number());
+    if move_from(pool, of, record_id, read, next_at, number, now).await? {
+        return Ok(true);
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "nextReminderNotificationAt", "reminderNotificationSentCount"
+           FROM "{table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        table = of.table,
+    )))
+    .bind(record_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let as_now = ReminderColumns {
+        next_at: row.try_get("nextReminderNotificationAt").ok().flatten(),
+        sent_count: row.try_get("reminderNotificationSentCount").ok().flatten(),
+    };
+    // Sent by another run, or the reminders stopped since.
+    if as_now.sent_count != read.sent_count || as_now.next_at.is_none() {
+        return Ok(false);
+    }
+    move_from(pool, of, record_id, as_now, next_at, number, now).await
+}
+
+/// Sets the record's next reminder to `next_at` (none: its reminders stop) and, when given, its
+/// sent count, where its reminder columns are still `expected`: whether they were.
+async fn move_from(
+    pool: &PgPool,
+    of: Reminded,
+    record_id: Uuid,
+    expected: ReminderColumns,
+    next_at: Option<DateTime<Utc>>,
+    sent_count: Option<i32>,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{table}"
+           SET "nextReminderNotificationAt" = $2,
+               "reminderNotificationSentCount" = COALESCE($3, "reminderNotificationSentCount"),
+               "updatedAt" = $6,
+               "version" = "version" + 1
+           WHERE "_id" = $1
+             AND "deletedAt" IS NULL
+             AND "nextReminderNotificationAt" IS NOT DISTINCT FROM $4
+             AND "reminderNotificationSentCount" IS NOT DISTINCT FROM $5"#,
+        table = of.table,
+    )))
+    .bind(record_id)
+    .bind(next_at)
+    .bind(sent_count)
+    .bind(expected.next_at)
+    .bind(expected.sent_count)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(moved.rows_affected() > 0)
+}
+
+/// Writes down whom `reminder` tells (`OwnerNotificationDeliveries.plan`): the record's owners,
+/// or the project's when it has none, each once. A failure to read them tells nobody; a failure
+/// to write them leaves the reminder due.
+async fn plan(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> Result<(), String> {
+    let of = reminder.of;
+    let (owners, is_project_owners) = match resolve_resource_owners(
+        &deps.pool,
+        reminder.project_id,
+        of.owner_users,
+        of.owner_teams,
+        of.owner_column,
+        reminder.record_id,
+        true,
+    )
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::error!(
+                record_id = %reminder.record_id,
+                project_id = %reminder.project_id,
+                table = of.table,
+                error = %error,
+                "the owners of a record to remind could not be read; the reminder tells nobody"
+            );
+            (Vec::new(), false)
+        }
+    };
+    for user_id in owners {
+        sqlx::query(
+            r#"INSERT INTO "OwnerNotificationDelivery"
+               ("_id", "version", "projectId", "kind", "resourceId", "eventId", "occurrence",
+                "userId", "isProjectOwner", "status", "attempts", "attemptedAt", "feedStatus",
+                "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $4, $5, $6, $7, 'Pending', 0, $8, 'Pending',
+                       'System', $8, $8)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(reminder.project_id)
+        .bind(of.delivery.as_str())
+        .bind(reminder.record_id)
+        .bind(reminder.number)
+        .bind(user_id)
+        .bind(is_project_owners)
+        .bind(now)
+        .execute(&deps.pool)
+        .await
+        .map_err(|error| format!("whom the reminder tells could not be written: {error}"))?;
+    }
+    Ok(())
+}
+
+/// What a reminder's rows say of its owners.
+#[derive(Debug, Default)]
+struct Planned {
+    /// Those still to tell.
+    to_tell: Vec<Uuid>,
+    /// Those a run before this one told.
+    told_earlier: Vec<Uuid>,
+    /// Whether they are told as the project's owners.
+    is_project_owners: bool,
+    /// Whether everyone was told and the feed item was left unwritten.
+    feed_left_unwritten: bool,
+}
+
+async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> {
+    let rows = sqlx::query(
+        r#"SELECT "userId", "isProjectOwner", "status", "feedStatus"
+           FROM "OwnerNotificationDelivery"
+           WHERE "kind" = $1 AND "eventId" = $2 AND "occurrence" = $3 AND "projectId" = $4
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
+    )
+    .bind(reminder.of.delivery.as_str())
+    .bind(reminder.record_id)
+    .bind(reminder.number)
+    .bind(reminder.project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut planned = Planned::default();
+    let mut feed_pending = false;
+    for row in rows {
+        let user_id: Uuid = row.try_get("userId").map_err(|error| error.to_string())?;
+        planned.is_project_owners |= row
+            .try_get::<Option<bool>, _>("isProjectOwner")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        feed_pending |= row
+            .try_get::<Option<String>, _>("feedStatus")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("Pending");
+        match row
+            .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten()
+            .as_deref()
+        {
+            Some("Pending") => planned.to_tell.push(user_id),
+            Some("Sent") => planned.told_earlier.push(user_id),
+            _ => {}
+        }
+    }
+    planned.feed_left_unwritten = planned.to_tell.is_empty() && feed_pending;
+    Ok(planned)
+}
+
+/// Tells each owner `reminder` is still to tell, once, and says in the record's feed whom it
+/// reached - those a stopped run told among them - posting that to its channels as the rule
+/// asks (`notifyOwnersOfReminder`).
+async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> Result<(), String> {
+    let pool = &deps.pool;
+    let planned = planned(pool, reminder).await?;
+    if planned.to_tell.is_empty() && !planned.feed_left_unwritten {
+        return Ok(());
+    }
+    let of = reminder.of;
+    let notifications = UserNotificationService::from_executor_deps(deps);
+    let base_url = deps.public_base_url();
+    let mut set_out_to_tell = false;
+    let mut told = Vec::with_capacity(planned.to_tell.len());
+    for &user_id in &planned.to_tell {
+        let Some(request) = reminder_request(
+            pool,
+            &base_url,
+            reminder,
+            user_id,
+            planned.is_project_owners,
+            now,
+        )
+        .await
+        else {
+            continue;
+        };
+        let outcome = deliver_to_owner(
+            pool,
+            &notifications,
+            &DeliveryRowParams {
+                project_id: reminder.project_id,
+                kind: of.delivery.as_str(),
+                resource_id: reminder.record_id,
+                event_id: reminder.record_id,
+                occurrence: reminder.number,
+                user_id,
+                is_project_owner: planned.is_project_owners,
+                writes_feed: true,
+                now,
+            },
+            &request,
+        )
+        .await;
+        match outcome {
+            OwnerDeliveryOutcome::Delivered(_) | OwnerDeliveryOutcome::NoEnabledChannels(_) => {
+                set_out_to_tell = true;
+                told.push(user_id);
+            }
+            OwnerDeliveryOutcome::TransportFailed(_) | OwnerDeliveryOutcome::Exhausted(_) => {
+                set_out_to_tell = true;
+            }
+            OwnerDeliveryOutcome::AlreadySent
+            | OwnerDeliveryOutcome::LeftByAStoppedRun
+            | OwnerDeliveryOutcome::AlreadyFailed => {}
+        }
+    }
+    // Written by the run that set out to tell the owners, or by the one that took up the feed
+    // item a run that told them all left unwritten: a run that found every owner told already
+    // writes none.
+    if !set_out_to_tell && !planned.feed_left_unwritten {
+        return Ok(());
+    }
+    let dashboard = DashboardUrl::from_env(&deps.env);
+    let project = reminder.project_id.to_string();
+    let mut notified = String::new();
+    for user_id in planned.told_earlier.iter().chain(told.iter()) {
+        let person = user_markdown(
+            &deps.service,
+            &dashboard,
+            &user_id.to_string(),
+            Some(&project),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(FEED_NOBODY_NAMED)])
+        });
+        notified.push_str(
+            FeedMarkdown::template(&["**Notified:** ", "\n"], &[MarkdownArg::Markdown(&person)])
+                .as_str(),
+        );
+    }
+    let written = write_card(deps, reminder, true, Some(notified), now).await;
+    settle_feed(pool, reminder, written, now).await;
+    Ok(())
+}
+
+/// What reminding `user_id` sends them.
+async fn reminder_request(
+    pool: &PgPool,
+    base_url: &str,
+    reminder: &Reminder,
+    user_id: Uuid,
+    is_project_owner: bool,
+    now: DateTime<Utc>,
+) -> Option<SendUserNotificationRequest> {
+    let (project_id, record_id) = (reminder.project_id, reminder.record_id);
+    match reminder.of.kind {
+        ReminderRecordKind::Incident => {
+            build_incident_reminder_request_by_id(
+                pool,
+                base_url,
+                project_id,
+                record_id,
+                user_id,
+                is_project_owner,
+                now,
+            )
+            .await
+        }
+        ReminderRecordKind::Alert => {
+            build_alert_reminder_request_by_id(
+                pool,
+                base_url,
+                project_id,
+                record_id,
+                user_id,
+                is_project_owner,
+                now,
+            )
+            .await
+        }
+        ReminderRecordKind::ScheduledMaintenance => {
+            build_scheduled_maintenance_reminder_request_by_id(
+                pool,
+                base_url,
+                project_id,
+                record_id,
+                user_id,
+                is_project_owner,
+                now,
+            )
+            .await
+        }
+    }
+}
+
+/// Says whether the reminder's feed item was written, on each of its rows still waiting for
+/// it (`settleFeedItem`).
+async fn settle_feed(pool: &PgPool, reminder: &Reminder, written: bool, now: DateTime<Utc>) {
+    if let Err(error) = sqlx::query(
+        r#"UPDATE "OwnerNotificationDelivery"
+           SET "feedStatus" = $5, "updatedAt" = $6, "version" = "version" + 1
+           WHERE "kind" = $1 AND "eventId" = $2 AND "occurrence" = $3 AND "projectId" = $4
+             AND "feedStatus" = 'Pending' AND "deletedAt" IS NULL"#,
+    )
+    .bind(reminder.of.delivery.as_str())
+    .bind(reminder.record_id)
+    .bind(reminder.number)
+    .bind(reminder.project_id)
+    .bind(if written { "Written" } else { "NotWritten" })
+    .bind(now)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            record_id = %reminder.record_id,
+            error = %error,
+            "whether a reminder's feed item was written could not be recorded"
+        );
+    }
+}
+
+/// Tells the owners a run that stopped part way left untold, and writes the feed items it left
+/// unwritten, while the record is still to be reminded of (`OwnerNotificationDeliveries.resume`):
+/// how many reminders it took up. One it gives up is not counted.
+async fn take_up_left_reminders(
+    deps: &ExecutorDeps,
+    of: Reminded,
+    deadline: &JobDeadline,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let left = sqlx::query(
+        r#"SELECT "projectId", "resourceId", "occurrence",
+                  BOOL_OR("status" = 'Pending') AS "ownersLeft"
+           FROM "OwnerNotificationDelivery"
+           WHERE "kind" = $1 AND "deletedAt" IS NULL
+             AND ("status" = 'Pending' OR "feedStatus" = 'Pending')
+             AND "attemptedAt" <= $2
+           GROUP BY "projectId", "resourceId", "occurrence"
+           ORDER BY MIN("attemptedAt") ASC
+           LIMIT $3"#,
+    )
+    .bind(of.delivery.as_str())
+    .bind(owner_delivery_left_alone_since(now))
+    .bind(TAKEN_UP_PER_RUN_AT_MOST)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let mut taken_up = 0u64;
+    for row in left {
+        if deadline.has_passed() {
+            break;
+        }
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let record_id: Uuid = row.try_get("resourceId").map_err(failed)?;
+        let number: i32 = row.try_get("occurrence").map_err(failed)?;
+        let owners_left: bool = row.try_get("ownersLeft").unwrap_or(false);
+        let result = take_up(deps, of, project_id, record_id, number, owners_left, now).await;
+        match result {
+            Ok(true) => taken_up = taken_up.saturating_add(1),
+            Ok(false) => {}
+            Err(error) => tracing::error!(
+                record_id = %record_id,
+                project_id = %project_id,
+                table = of.table,
+                error = %error,
+                "a reminder a stopped run left was not taken up; the next run tries again"
+            ),
+        }
+    }
+    Ok(taken_up)
+}
+
+/// Takes up one reminder a stopped run left: whether it did, or gave it up.
+async fn take_up(
+    deps: &ExecutorDeps,
+    of: Reminded,
+    project_id: Uuid,
+    record_id: Uuid,
+    number: i32,
+    owners_left: bool,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let record = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COALESCE("enableReminders", TRUE) AS "enableReminders", "{state}" AS "stateId"
+           FROM "{table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        state = of.state_column,
+        table = of.table,
+    )))
+    .bind(record_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(record) = record else {
+        give_up(&deps.pool, of, project_id, record_id, number, now).await;
+        return Ok(false);
+    };
+    // Late, so asked again: a reminder that a record finished since is still open would be
+    // wrong. Not of a reminder that went out, whose feed item alone is left to write.
+    let rule = rule_reminding_of(
+        &deps.pool,
+        of,
+        project_id,
+        record_id,
+        record.try_get("enableReminders").unwrap_or(true),
+        record.try_get("stateId").ok().flatten(),
+    )
+    .await?;
+    if owners_left && rule.is_none() {
+        give_up(&deps.pool, of, project_id, record_id, number, now).await;
+        return Ok(false);
+    }
+    let (_, posts_to_channels) = targets(rule.as_ref());
+    let reminder = Reminder {
+        of,
+        project_id,
+        record_id,
+        number,
+        posts_to_channels,
+        message: rule.and_then(|rule| rule.reminder_message),
+    };
+    tell(deps, &reminder, now).await.map(|()| true)
+}
+
+/// Tells none of the owners still to tell of a reminder, and writes no feed item for it
+/// (`OwnerNotificationDelivery.giveUp`).
+async fn give_up(
+    pool: &PgPool,
+    of: Reminded,
+    project_id: Uuid,
+    record_id: Uuid,
+    number: i32,
+    now: DateTime<Utc>,
+) {
+    if let Err(error) = sqlx::query(
+        r#"UPDATE "OwnerNotificationDelivery"
+           SET "status" = CASE WHEN "status" = 'Pending' THEN 'Failed' ELSE "status" END,
+               "feedStatus" = CASE WHEN "feedStatus" = 'Pending' THEN 'NotWritten' ELSE "feedStatus" END,
+               "updatedAt" = $5,
+               "version" = "version" + 1
+           WHERE "kind" = $1 AND "eventId" = $2 AND "occurrence" = $3 AND "projectId" = $4
+             AND ("status" = 'Pending' OR "feedStatus" = 'Pending') AND "deletedAt" IS NULL"#,
+    )
+    .bind(of.delivery.as_str())
+    .bind(record_id)
+    .bind(number)
+    .bind(project_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            record_id = %record_id,
+            error = %error,
+            "that a reminder's owners are not told could not be recorded"
+        );
+    }
+}
+
+// ============================================================================
+// The card: the feed item, posted to the record's channels
+// ============================================================================
+
+/// What a reminder's card says of its record.
+#[derive(Debug, Default)]
+struct RecordFacts {
+    number: String,
+    title: String,
+    state: String,
+    severity: String,
+    opened_at: Option<DateTime<Utc>>,
+}
+
+/// Writes the reminder's card in the record's feed - `notified_owners`: that the owners were
+/// told, else the status check-in a channels-only rule posts - with `notified` beside it, and
+/// posts it to the record's channels as a reminder when the rule asks. Whether it was written.
+async fn write_card(
+    deps: &ExecutorDeps,
+    reminder: &Reminder,
+    notified_owners: bool,
+    notified: Option<String>,
+    now: DateTime<Utc>,
+) -> bool {
+    let of = reminder.of;
+    let facts = record_facts(&deps.pool, reminder, now).await;
+    let link = DashboardUrl::from_env(&deps.env).add_route(&format!(
+        "/{}/{}/{}",
+        reminder.project_id, of.route, reminder.record_id
+    ));
+    let open_for = format_open_duration(
+        facts
+            .opened_at
+            .map_or(0, |opened_at| (now - opened_at).num_seconds()),
+    );
+    let card = match of.kind {
+        ReminderRecordKind::Incident => {
+            incident_card(
+                deps,
+                reminder,
+                &facts,
+                &link,
+                &open_for,
+                notified_owners,
+                now,
+            )
+            .await
+        }
+        ReminderRecordKind::Alert => FeedMarkdown::template(
+            &[
+                "🔔 **Reminder sent to owners of [Alert ",
+                "](",
+                ")**: This alert is still **",
+                "** and has been open for **",
+                "**.",
+            ],
+            &[
+                MarkdownArg::Text(&facts.number),
+                MarkdownArg::Text(&link),
+                MarkdownArg::Text(&facts.state),
+                MarkdownArg::Text(&open_for),
+            ],
+        ),
+        ReminderRecordKind::ScheduledMaintenance => FeedMarkdown::template(
+            &[
+                "🔔 **Reminder sent to owners of [Scheduled Maintenance ",
+                "](",
+                ")**: This scheduled maintenance is still **",
+                "** and has been open for **",
+                "**.",
+            ],
+            &[
+                MarkdownArg::Text(&facts.number),
+                MarkdownArg::Text(&link),
+                MarkdownArg::Text(&facts.state),
+                MarkdownArg::Text(&open_for),
+            ],
+        ),
+    };
+    let item = FeedItem {
+        record_id: reminder.record_id.to_string(),
+        project_id: reminder.project_id.to_string(),
+        event_type: "OwnerNotificationSent".to_string(),
+        feed_info_in_markdown: card.as_str().to_string(),
+        more_information_in_markdown: notified,
+        display_color: Some(BLUE_500.to_string()),
+        ..FeedItem::default()
+    };
+    if create_feed_item(&deps.service, of.feed, item)
+        .await
+        .is_none()
+    {
+        return false;
+    }
+    if reminder.posts_to_channels {
+        let mut message = WorkspaceMessage::new(
+            WorkspaceRecord::new(
+                reminder.project_id.to_string(),
+                of.workspace,
+                reminder.record_id.to_string(),
+            ),
+            card.into_string(),
+        );
+        message.update_kinds = Some(vec![WorkspaceUpdateKind::Reminders]);
+        deps.workspace_messaging.post_message(&message).await;
+    }
+    true
+}
+
+async fn record_facts(pool: &PgPool, reminder: &Reminder, now: DateTime<Utc>) -> RecordFacts {
+    let sql = match reminder.of.kind {
+        ReminderRecordKind::Incident => {
+            r#"SELECT r."title",
+                      COALESCE(NULLIF(r."incidentNumberWithPrefix", ''), '#' || r."incidentNumber"::text) AS "number",
+                      st."name" AS "state", sev."name" AS "severity",
+                      COALESCE(r."declaredAt", r."createdAt") AS "openedAt"
+               FROM "Incident" r
+               LEFT JOIN "IncidentState" st ON st."_id" = r."currentIncidentStateId"
+               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = r."incidentSeverityId"
+               WHERE r."_id" = $1"#
+        }
+        ReminderRecordKind::Alert => {
+            r#"SELECT r."title",
+                      COALESCE(NULLIF(r."alertNumberWithPrefix", ''), '#' || r."alertNumber"::text) AS "number",
+                      st."name" AS "state", NULL::text AS "severity", r."createdAt" AS "openedAt"
+               FROM "Alert" r
+               LEFT JOIN "AlertState" st ON st."_id" = r."currentAlertStateId"
+               WHERE r."_id" = $1"#
+        }
+        ReminderRecordKind::ScheduledMaintenance => {
+            r#"SELECT r."title",
+                      COALESCE(NULLIF(r."scheduledMaintenanceNumberWithPrefix", ''),
+                               '#' || r."scheduledMaintenanceNumber"::text) AS "number",
+                      st."name" AS "state", NULL::text AS "severity",
+                      CASE WHEN r."startsAt" < $2 THEN r."startsAt" ELSE r."createdAt" END AS "openedAt"
+               FROM "ScheduledMaintenance" r
+               LEFT JOIN "ScheduledMaintenanceState" st
+                 ON st."_id" = r."currentScheduledMaintenanceStateId"
+               WHERE r."_id" = $1"#
+        }
+    };
+    let query = sqlx::query(sql).bind(reminder.record_id);
+    let query = if matches!(reminder.of.kind, ReminderRecordKind::ScheduledMaintenance) {
+        query.bind(now)
+    } else {
+        query
+    };
+    let row = query.fetch_optional(pool).await.ok().flatten();
+    let text = |name: &str| -> String {
+        row.as_ref()
+            .and_then(|row| row.try_get::<Option<String>, _>(name).ok().flatten())
+            .unwrap_or_default()
+    };
+    let state = Some(text("state"))
+        .filter(|state| !state.is_empty())
+        .unwrap_or_else(|| {
+            match reminder.of.kind {
+                ReminderRecordKind::ScheduledMaintenance => "Scheduled",
+                _ => "Open",
+            }
+            .to_string()
+        });
+    RecordFacts {
+        number: text("number"),
+        title: text("title"),
+        state,
+        severity: text("severity"),
+        opened_at: row.as_ref().and_then(|row| {
+            row.try_get::<Option<DateTime<Utc>>, _>("openedAt")
+                .ok()
+                .flatten()
+        }),
+    }
+}
+
+/// `text` trimmed, and cut to `max` characters with an ellipsis when longer
+/// (`truncateWithEllipsis`).
+fn truncate_with_ellipsis(text: &str, max: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max {
+        return trimmed.to_string();
+    }
+    let kept: String = trimmed.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// How long ago a note was posted (`formatNoteAge`).
+fn note_age(posted_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let seconds = (now - posted_at).num_seconds().max(0);
+    if seconds < 60 {
+        return "just now".to_string();
+    }
+    let minutes = seconds / 60;
+    if minutes == 1 {
+        return "1 minute ago".to_string();
+    }
+    if minutes < 60 {
+        return format!("{minutes} minutes ago");
+    }
+    let hours = minutes / 60;
+    let remaining = minutes % 60;
+    if hours < 24 {
+        let hour_word = if hours == 1 { "hour" } else { "hours" };
+        if remaining == 0 {
+            return format!("{hours} {hour_word} ago");
+        }
+        let minute_word = if remaining == 1 { "minute" } else { "minutes" };
+        return format!("{hours} {hour_word} {remaining} {minute_word} ago");
+    }
+    let days = hours / 24;
+    let day_word = if days == 1 { "day" } else { "days" };
+    format!("{days} {day_word} ago")
+}
+
+/// What a call of `provider` is called (`getVideoCallNoun`).
+fn video_call_noun(provider: &str) -> &'static str {
+    match provider {
+        "Zoom" => "Zoom meeting",
+        "GoogleMeet" => "Google Meet call",
+        "MicrosoftTeams" => "Microsoft Teams meeting",
+        "SlackHuddle" => "Slack huddle",
+        _ => "video call",
+    }
+}
+
+/// An incident's reminder card (`IncidentReminderMessage.build`): what it is, how long it has
+/// been open, what it affects, its latest note, its bridges, and the rule's own words.
+async fn incident_card(
+    deps: &ExecutorDeps,
+    reminder: &Reminder,
+    facts: &RecordFacts,
+    link: &str,
+    open_for: &str,
+    notified_owners: bool,
+    now: DateTime<Utc>,
+) -> MarkdownText {
+    let pool = &deps.pool;
+    let mut parts: Vec<MarkdownText> = Vec::new();
+    let incident = FeedMarkdown::template(
+        &["[Incident ", "](", ")"],
+        &[MarkdownArg::Text(&facts.number), MarkdownArg::Text(link)],
+    );
+    let opening = if notified_owners {
+        "🔔 **Reminder sent to owners of "
+    } else {
+        "🔔 **Incident status check-in for "
+    };
+    let title = facts.title.trim();
+    parts.push(if title.is_empty() {
+        FeedMarkdown::template(&[opening, "**"], &[MarkdownArg::Markdown(&incident)])
+    } else {
+        FeedMarkdown::template(
+            &[opening, "**: **", "**"],
+            &[MarkdownArg::Markdown(&incident), MarkdownArg::Text(title)],
+        )
+    });
+    let severity = facts.severity.trim();
+    parts.push(if severity.is_empty() {
+        FeedMarkdown::template(
+            &[
+                "This incident is still **",
+                "** and has been open for **",
+                "**.",
+            ],
+            &[MarkdownArg::Text(&facts.state), MarkdownArg::Text(open_for)],
+        )
+    } else {
+        FeedMarkdown::template(
+            &[
+                "This incident is still **",
+                "** (**",
+                "**) and has been open for **",
+                "**.",
+            ],
+            &[
+                MarkdownArg::Text(&facts.state),
+                MarkdownArg::Text(severity),
+                MarkdownArg::Text(open_for),
+            ],
+        )
+    });
+
+    let resources: Vec<String> = sqlx::query_scalar(
+        r#"SELECT m."name"
+           FROM "IncidentMonitor" im
+           INNER JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
+           WHERE im."incidentId" = $1
+           ORDER BY m."name" ASC"#,
+    )
+    .bind(reminder.record_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let resources = resources
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let resources = truncate_with_ellipsis(&resources, MAX_RESOURCES_LENGTH);
+    if !resources.is_empty() {
+        parts.push(FeedMarkdown::template(
+            &["🌎 **Affected Resources**: ", ""],
+            &[MarkdownArg::Text(&resources)],
+        ));
+    }
+
+    match latest_note(pool, reminder.record_id).await {
+        Some((note, posted_at, is_public)) => {
+            let snippet =
+                FeedMarkdown::as_markdown(&truncate_with_ellipsis(&note, MAX_NOTE_SNIPPET_LENGTH));
+            let kind = if is_public {
+                "Public note"
+            } else {
+                "Internal note"
+            };
+            let age = note_age(posted_at, now);
+            parts.push(FeedMarkdown::template(
+                &["📝 **Latest Update** (", ", ", "):\n", ""],
+                &[
+                    MarkdownArg::Text(kind),
+                    MarkdownArg::Text(&age),
+                    MarkdownArg::Markdown(&snippet),
+                ],
+            ));
+        }
+        None => parts.push(FeedMarkdown::as_markdown(
+            "📝 **Latest Update**: No updates posted yet — please share the latest status.",
+        )),
+    }
+
+    let calls: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "provider", "joinUrl" FROM "IncidentVideoCall"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC
+           LIMIT $2"#,
+    )
+    .bind(reminder.record_id)
+    .bind(VIDEO_CALLS_READ_AT_MOST)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    for (provider, join_url) in calls {
+        let join_url = join_url.trim().to_string();
+        if join_url.is_empty() || !seen.insert(join_url.clone()) {
+            continue;
+        }
+        let words = if provider == "SlackHuddle" {
+            "Join the huddle"
+        } else {
+            "Join the call"
+        };
+        parts.push(FeedMarkdown::template(
+            &["📞 **Incident Bridge** (", "): **[", "](", ")**"],
+            &[
+                MarkdownArg::Text(video_call_noun(&provider)),
+                MarkdownArg::Text(words),
+                MarkdownArg::Text(&join_url),
+            ],
+        ));
+    }
+
+    let message = truncate_with_ellipsis(
+        reminder.message.as_deref().unwrap_or_default(),
+        MAX_CUSTOM_MESSAGE_LENGTH,
+    );
+    if !message.is_empty() {
+        parts.push(FeedMarkdown::as_markdown(&message));
+    }
+    let parts: Vec<MarkdownArg<'_>> = parts.iter().map(MarkdownArg::Markdown).collect();
+    FeedMarkdown::join(&parts, "\n\n")
+}
+
+/// The incident's latest public or internal note with words in it: what it says, when it was
+/// posted, and whether it is public.
+async fn latest_note(pool: &PgPool, incident_id: Uuid) -> Option<(String, DateTime<Utc>, bool)> {
+    let mut candidates = Vec::new();
+    for (table, is_public) in [
+        ("IncidentPublicNote", true),
+        ("IncidentInternalNote", false),
+    ] {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "note", COALESCE("postedAt", "createdAt") AS "at"
+               FROM "{table}"
+               WHERE "incidentId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "postedAt" DESC, "createdAt" DESC
+               LIMIT 1"#
+        )))
+        .bind(incident_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(row) = row else {
+            continue;
+        };
+        let note: Option<String> = row.try_get("note").ok().flatten();
+        let at: Option<DateTime<Utc>> = row.try_get("at").ok().flatten();
+        if let (Some(note), Some(at)) = (note.filter(|note| !note.trim().is_empty()), at) {
+            candidates.push((note, at, is_public));
+        }
+    }
+    // The latest first; of two posted at once, the public one.
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
+    candidates.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rules_target_says_who_hears_of_the_reminder() {
+        assert_eq!(targets(None), (true, true));
+        let mut rule = MatchedReminderRule {
+            id: Uuid::nil(),
+            interval_minutes: 5,
+            stop_on_state: "Resolved".to_string(),
+            remind_while_scheduled: false,
+            reminder_target: "OwnersAndWorkspaceChannels".to_string(),
+            reminder_message: None,
+        };
+        assert_eq!(targets(Some(&rule)), (true, true));
+        rule.reminder_target = "WorkspaceChannelsOnly".to_string();
+        assert_eq!(targets(Some(&rule)), (false, true));
+        rule.reminder_target = "OwnersOnly".to_string();
+        assert_eq!(targets(Some(&rule)), (true, false));
+        // A value Node does not know reaches both, as Node's `getEffectiveReminderTarget` does.
+        rule.reminder_target = "WorkspaceChannels".to_string();
+        assert_eq!(targets(Some(&rule)), (true, true));
+    }
+
+    #[test]
+    fn a_notes_age_and_a_long_text_read_as_in_node() {
+        let now = Utc::now();
+        assert_eq!(note_age(now, now), "just now");
+        assert_eq!(
+            note_age(now - ChronoDuration::minutes(1), now),
+            "1 minute ago"
+        );
+        assert_eq!(
+            note_age(now - ChronoDuration::minutes(59), now),
+            "59 minutes ago"
+        );
+        assert_eq!(
+            note_age(now - ChronoDuration::minutes(60), now),
+            "1 hour ago"
+        );
+        assert_eq!(
+            note_age(now - ChronoDuration::minutes(121), now),
+            "2 hours 1 minute ago"
+        );
+        assert_eq!(note_age(now - ChronoDuration::hours(49), now), "2 days ago");
+        assert_eq!(truncate_with_ellipsis("  short  ", 10), "short");
+        assert_eq!(truncate_with_ellipsis("abcdef ghij", 8), "abcdef…");
+        assert_eq!(video_call_noun("GoogleMeet"), "Google Meet call");
+        assert_eq!(video_call_noun("CustomLink"), "video call");
+    }
+}

@@ -1568,7 +1568,7 @@ async fn reminder_rules_schedule_order_stop_state_target_and_message_pg() -> Tes
                 "isEnabled": true,
                 "reminderIntervalInMinutes": 15,
                 "stopRemindersOnState": "Acknowledged",
-                "reminderTarget": "WorkspaceChannels",
+                "reminderTarget": "WorkspaceChannelsOnly",
                 "reminderMessage": "Please triage this incident ASAP!",
             })),
             &InteractionProps::root(),
@@ -1624,15 +1624,25 @@ async fn reminder_rules_schedule_order_stop_state_target_and_message_pg() -> Tes
     assert_eq!(sent_count, 1);
     assert!(next_after.is_some());
 
+    // A channels-only rule posts a status check-in, ending with the rule's own words, and
+    // tells no owner.
     let feed_hit: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "IncidentFeed"
            WHERE "incidentId" = $1
-             AND "feedInfoInMarkdown" LIKE '%Please triage this incident ASAP!%'"#,
+             AND "feedInfoInMarkdown" LIKE '🔔 **Incident status check-in for [Incident %'
+             AND "feedInfoInMarkdown" LIKE '%Please triage this incident ASAP!'"#,
     )
     .bind(inc_id)
     .fetch_one(pool)
     .await?;
     assert_eq!(feed_hit, 1, "custom reminderMessage must be used");
+    let owners_told: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OwnerNotificationDelivery" WHERE "resourceId" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(owners_told, 0, "a channels-only reminder tells no owner");
 
     // Transition to custom "Investigating" state (order > Acknowledged) -> stops reminders!
     service
