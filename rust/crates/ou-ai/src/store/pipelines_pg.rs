@@ -30,9 +30,8 @@ use crate::store::pipelines::{
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixExceptionDetails, CodeFixRepositoryRecord,
     CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    CreateConversationMessageInput, OpenPullRequestInput, PullRequestRecord,
-    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
@@ -479,6 +478,121 @@ fn map_pr_row(row: &sqlx::postgres::PgRow) -> Result<PullRequestRecord, sqlx::Er
         repo_name: row.try_get("repoName")?,
         created_at: row.try_get("createdAt")?,
     })
+}
+
+/// The ids of a pull request's row, read from its record.
+#[derive(Debug, Clone, Copy)]
+struct PullRequestIds {
+    id: Uuid,
+    project_id: Uuid,
+    ai_agent_id: Option<Uuid>,
+    code_repository_id: Option<Uuid>,
+    ai_run_id: Option<Uuid>,
+}
+
+impl PullRequestIds {
+    fn of(pr: &PullRequestRecord) -> Result<Self, DbError> {
+        Ok(Self {
+            id: parse_uuid("pullRequestRecordId", &pr.id)?,
+            project_id: parse_uuid("projectId", &pr.project_id)?,
+            ai_agent_id: parse_opt_uuid("aiAgentId", pr.ai_agent_id.as_deref())?,
+            code_repository_id: parse_opt_uuid(
+                "codeRepositoryId",
+                pr.code_repository_id.as_deref(),
+            )?,
+            ai_run_id: parse_opt_uuid("aiRunId", pr.ai_run_id.as_deref())?,
+        })
+    }
+}
+
+/// Writes `pr` as an `"AIAgentTaskPullRequest"` row, held to its columns' lengths and
+/// carrying the security case its run was started for (`readRunSecurityCase`), and answers
+/// the row written.
+async fn insert_pull_request_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pr: &PullRequestRecord,
+    ids: &PullRequestIds,
+) -> Result<PullRequestRecord, DbError> {
+    let state = if pr.pull_request_state.is_empty() {
+        "open".to_string()
+    } else {
+        truncate_chars(&pr.pull_request_state, 100)
+    };
+    let sql = format!(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "aiAgentId", "codeRepositoryId",
+               "aiRunId", "title", "description", "pullRequestUrl",
+               "pullRequestNumber", "pullRequestId", "pullRequestState",
+               "headRefName", "baseRefName", "repoOrganizationName", "repoName",
+               "securityCaseId"
+           )
+           VALUES (
+               $1, 1, $2, $3, $4,
+               $5, $6, $7, $8,
+               $9, $10, $11,
+               $12, $13, $14, $15,
+               (SELECT run."triggeredBySecurityCaseId"
+                FROM "AIRun" run
+                WHERE run."_id" = $5
+                  AND run."projectId" = $2
+                  AND run."deletedAt" IS NULL)
+           )
+           RETURNING {PR_COLUMNS}"#
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(ids.id)
+        .bind(ids.project_id)
+        .bind(ids.ai_agent_id)
+        .bind(ids.code_repository_id)
+        .bind(ids.ai_run_id)
+        .bind(truncate_chars(&pr.title, 100))
+        .bind(pr.description.as_deref())
+        .bind(pr.pull_request_url.as_deref())
+        .bind(pr.pull_request_number)
+        .bind(pr.pull_request_id)
+        .bind(state)
+        .bind(pr.head_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
+        .bind(pr.base_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
+        .bind(pr.repo_organization_name.as_deref())
+        .bind(pr.repo_name.as_deref().map(|s| truncate_chars(s, 100)))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(failed("AIAgentTaskPullRequest"))?;
+    map_pr_row(&row).map_err(failed("AIAgentTaskPullRequest"))
+}
+
+/// Names the pull request `saved` in its run's `taskOutcome`, and links the run to the
+/// pull request's repository when the run names none.
+async fn note_pull_request_on_run(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    saved: &PullRequestRecord,
+    ids: &PullRequestIds,
+) -> Result<(), DbError> {
+    let Some(run_id) = ids.ai_run_id else {
+        return Ok(());
+    };
+    let outcome_patch = json!({
+        "pullRequestUrl": saved.pull_request_url,
+        "pullRequestId": saved.pull_request_id,
+        "pullRequestNumber": saved.pull_request_number,
+        "pullRequestRecordId": saved.id,
+    });
+    sqlx::query(
+        r#"UPDATE "AIRun"
+           SET "taskOutcome" = COALESCE("taskOutcome", '{}'::jsonb) || $1,
+               "codeRepositoryId" = COALESCE("codeRepositoryId", $3),
+               "version" = "version" + 1,
+               "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "_id" = $2
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(outcome_patch)
+    .bind(run_id)
+    .bind(ids.code_repository_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(failed("AIRun"))?;
+    Ok(())
 }
 
 /// The statuses of an insight still open in the inbox (`OPEN_INSIGHT_STATUSES`).
@@ -2822,213 +2936,125 @@ impl AiPipelineStore for PgAiPipelinesStore {
         &self,
         pr: PullRequestRecord,
     ) -> Result<PullRequestRecord, DbError> {
-        let id = parse_uuid("pullRequestRecordId", &pr.id)?;
-        let project_id = parse_uuid("projectId", &pr.project_id)?;
-        let ai_agent_id = parse_opt_uuid("aiAgentId", pr.ai_agent_id.as_deref())?;
-        let code_repo_id = parse_opt_uuid("codeRepositoryId", pr.code_repository_id.as_deref())?;
-        let ai_run_id = parse_opt_uuid("aiRunId", pr.ai_run_id.as_deref())?;
-        let state = if pr.pull_request_state.is_empty() {
-            "open".to_string()
-        } else {
-            truncate_chars(&pr.pull_request_state, 100)
-        };
-
-        let sql = format!(
-            r#"INSERT INTO "AIAgentTaskPullRequest" (
-                   "_id", "version", "projectId", "aiAgentId", "codeRepositoryId",
-                   "aiRunId", "title", "description", "pullRequestUrl",
-                   "pullRequestNumber", "pullRequestId", "pullRequestState",
-                   "headRefName", "baseRefName", "repoOrganizationName", "repoName"
-               )
-               VALUES (
-                   $1, 1, $2, $3, $4,
-                   $5, $6, $7, $8,
-                   $9, $10, $11,
-                   $12, $13, $14, $15
-               )
-               RETURNING {PR_COLUMNS}"#
-        );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
-            .bind(project_id)
-            .bind(ai_agent_id)
-            .bind(code_repo_id)
-            .bind(ai_run_id)
-            .bind(truncate_chars(&pr.title, 100))
-            .bind(pr.description)
-            .bind(pr.pull_request_url)
-            .bind(pr.pull_request_number)
-            .bind(pr.pull_request_id)
-            .bind(state)
-            .bind(pr.head_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
-            .bind(pr.base_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
-            .bind(pr.repo_organization_name)
-            .bind(pr.repo_name.as_deref().map(|s| truncate_chars(s, 100)))
-            .fetch_one(&self.pool)
-            .await
-            .map_err(failed("AIAgentTaskPullRequest"))?;
-
-        let saved = map_pr_row(&row).map_err(failed("AIAgentTaskPullRequest"))?;
-
-        if let Some(run_uuid) = ai_run_id {
-            let outcome_patch = json!({
-                "pullRequestUrl": saved.pull_request_url,
-                "pullRequestId": saved.pull_request_id,
-                "pullRequestNumber": saved.pull_request_number,
-                "pullRequestRecordId": saved.id,
-            });
-            sqlx::query(
-                r#"UPDATE "AIRun"
-                   SET "taskOutcome" = COALESCE("taskOutcome", '{}'::jsonb) || $1,
-                       "version" = "version" + 1,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $2
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(outcome_patch)
-            .bind(run_uuid)
-            .execute(&self.pool)
-            .await
-            .map_err(failed("AIRun"))?;
-        }
-
-        Ok(saved)
-    }
-
-    async fn open_pull_request_if_under_cap(
-        &self,
-        input: OpenPullRequestInput,
-        max_open_prs: usize,
-    ) -> Result<Option<PullRequestRecord>, DbError> {
-        let project_id_str = input.project_id.as_deref().ok_or_else(|| {
-            DbError::BadData("projectId is required to open a pull request".to_string())
-        })?;
-        let project_id = parse_uuid("projectId", project_id_str)?;
-        let ai_agent_id = parse_opt_uuid("aiAgentId", input.ai_agent_id.as_deref())?;
-        let code_repo_id = parse_opt_uuid("codeRepositoryId", input.code_repository_id.as_deref())?;
-        let ai_run_id = parse_opt_uuid("aiRunId", input.ai_run_id.as_deref())?;
-        let repo_name = truncate_chars(&input.repo_name, 100);
-        let cap = max_open_prs.max(1);
-
+        let ids = PullRequestIds::of(&pr)?;
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(failed("AIAgentTaskPullRequest"))?;
-        let lock_key = format!(
-            "ai-pr-cap:{}:{}/{}",
-            project_id, input.repo_organization_name, repo_name
-        );
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-            .bind(&lock_key)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed("AIAgentTaskPullRequest"))?;
-
-        let open_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM "AIAgentTaskPullRequest"
-               WHERE "projectId" = $1
-                 AND "repoOrganizationName" = $2
-                 AND "repoName" = $3
-                 AND "pullRequestState" = 'open'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&input.repo_organization_name)
-        .bind(&repo_name)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(failed("AIAgentTaskPullRequest"))?;
-
-        if usize::try_from(open_count).unwrap_or(0) >= cap {
-            tx.rollback()
-                .await
-                .map_err(failed("AIAgentTaskPullRequest"))?;
-            return Ok(None);
-        }
-
-        let pr_number = i32::try_from(open_count + 1).unwrap_or(i32::MAX);
-        let repo_path = if input.repo_organization_name.is_empty() {
-            repo_name.clone()
-        } else {
-            format!("{}/{}", input.repo_organization_name, repo_name)
-        };
-        let pr_url = format!("https://github.com/{repo_path}/pull/{pr_number}");
-        let pr_id = Uuid::new_v4();
-
-        let sql = format!(
-            r#"INSERT INTO "AIAgentTaskPullRequest" (
-                   "_id", "version", "projectId", "aiAgentId", "codeRepositoryId",
-                   "aiRunId", "title", "description", "pullRequestUrl",
-                   "pullRequestNumber", "pullRequestId", "pullRequestState",
-                   "headRefName", "baseRefName", "repoOrganizationName", "repoName"
-               )
-               VALUES (
-                   $1, 1, $2, $3, $4,
-                   $5, $6, $7, $8,
-                   $9, $10, 'open',
-                   $11, $12, $13, $14
-               )
-               RETURNING {PR_COLUMNS}"#
-        );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(pr_id)
-            .bind(project_id)
-            .bind(ai_agent_id)
-            .bind(code_repo_id)
-            .bind(ai_run_id)
-            .bind(truncate_chars(&input.title, 100))
-            .bind(input.description)
-            .bind(&pr_url)
-            .bind(pr_number)
-            .bind(input.pull_request_id)
-            .bind(
-                input
-                    .head_ref_name
-                    .as_deref()
-                    .map(|s| truncate_chars(s, 500)),
-            )
-            .bind(
-                input
-                    .base_ref_name
-                    .as_deref()
-                    .map(|s| truncate_chars(s, 500)),
-            )
-            .bind(&input.repo_organization_name)
-            .bind(&repo_name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed("AIAgentTaskPullRequest"))?;
-
-        let saved = map_pr_row(&row).map_err(failed("AIAgentTaskPullRequest"))?;
-
-        if let Some(run_uuid) = ai_run_id {
-            let outcome_patch = json!({
-                "pullRequestUrl": saved.pull_request_url,
-                "pullRequestId": saved.pull_request_id,
-                "pullRequestNumber": saved.pull_request_number,
-                "pullRequestRecordId": saved.id,
-            });
-            sqlx::query(
-                r#"UPDATE "AIRun"
-                   SET "taskOutcome" = COALESCE("taskOutcome", '{}'::jsonb) || $1,
-                       "version" = "version" + 1,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $2
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(outcome_patch)
-            .bind(run_uuid)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed("AIRun"))?;
-        }
-
+        let saved = insert_pull_request_row(&mut tx, &pr, &ids).await?;
+        note_pull_request_on_run(&mut tx, &saved, &ids).await?;
         tx.commit()
             .await
             .map_err(failed("AIAgentTaskPullRequest"))?;
-        Ok(Some(saved))
+        Ok(saved)
+    }
+
+    async fn record_opened_pull_request(
+        &self,
+        pr: PullRequestRecord,
+    ) -> Result<(PullRequestRecord, bool), DbError> {
+        let ids = PullRequestIds::of(&pr)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+        if let Some(run_id) = ids.ai_run_id {
+            // One recording of a run's pull requests at a time (Node's run lock), so a pull
+            // request asked for twice at once is recorded once.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                .bind(format!("ai-pr-record:{run_id}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(failed("AIAgentTaskPullRequest"))?;
+            if let (Some(repository_id), Some(number)) =
+                (ids.code_repository_id, pr.pull_request_number)
+            {
+                let sql = format!(
+                    r#"SELECT {PR_COLUMNS}
+                       FROM "AIAgentTaskPullRequest"
+                       WHERE "aiRunId" = $1
+                         AND "codeRepositoryId" = $2
+                         AND "pullRequestNumber" = $3
+                         AND "deletedAt" IS NULL
+                       ORDER BY "createdAt" ASC
+                       LIMIT 1"#
+                );
+                let recorded = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(run_id)
+                    .bind(repository_id)
+                    .bind(number)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(failed("AIAgentTaskPullRequest"))?;
+                if let Some(row) = recorded {
+                    let recorded = map_pr_row(&row).map_err(failed("AIAgentTaskPullRequest"))?;
+                    tx.commit()
+                        .await
+                        .map_err(failed("AIAgentTaskPullRequest"))?;
+                    return Ok((recorded, false));
+                }
+            }
+        }
+        let saved = insert_pull_request_row(&mut tx, &pr, &ids).await?;
+        note_pull_request_on_run(&mut tx, &saved, &ids).await?;
+        tx.commit()
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+        Ok((saved, true))
+    }
+
+    async fn find_recorded_pull_request(
+        &self,
+        ai_run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<Option<PullRequestRecord>, DbError> {
+        let (Some(run_id), Some(repository_id)) = (
+            parse_lookup_uuid(ai_run_id),
+            parse_lookup_uuid(code_repository_id),
+        ) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT {PR_COLUMNS}
+               FROM "AIAgentTaskPullRequest"
+               WHERE "aiRunId" = $1
+                 AND "codeRepositoryId" = $2
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC
+               LIMIT 1"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(run_id)
+            .bind(repository_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+        row.as_ref()
+            .map(map_pr_row)
+            .transpose()
+            .map_err(failed("AIAgentTaskPullRequest"))
+    }
+
+    async fn project_github_installation_id(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, DbError> {
+        let Some(id) = parse_lookup_uuid(project_id) else {
+            return Ok(None);
+        };
+        let installation: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "gitHubAppInstallationId"
+               FROM "Project"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("Project"))?;
+        Ok(installation.flatten().filter(|id| !id.is_empty()))
     }
 
     async fn update_pull_request_state(
