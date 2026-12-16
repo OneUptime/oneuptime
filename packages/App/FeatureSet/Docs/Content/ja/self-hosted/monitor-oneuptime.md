@@ -494,6 +494,8 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 プローブがこれらを記録します。ただし、`probe.scheduling.*`、`probe.dispatch.lag`、`probe.monitor_test.wait` は、プローブに作業を渡す `app` サーバーが記録します。
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | カウンター | `1` | `monitor.type`, `outcome` | 実行したモニターのチェック。`monitor.type` と `outcome` ごと |
@@ -504,6 +506,9 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `probe.network_device.poll.slots.in_use` | ゲージ | `1` | — | 現在実行中のネットワークデバイスのポーリング |
 | `probe.network_device.poll.slots.capacity` | ゲージ | `1` | — | 同時に実行できる上限 (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | ゲージ | `1` | — | 現在スロットを待っているポーリング |
+| `probe.certificate_revocation.cache.lookup.count` | カウンター | `1` | `cache`, `result` | 証明書失効のキャッシュの参照。`cache` (`ocsp` または `crl`) と `result` ごと |
+| `probe.certificate_revocation.crl_cache.size` | ゲージ | `1` | — | 現在保持している証明書失効リスト |
+| `probe.certificate_revocation.crl_cache.bytes` | ゲージ | `By` | — | それらが使うメモリ。`PROBE_CRL_CACHE_MAX_MB` までに抑えられます |
 | `probe.ingest.batch.count` | カウンター | `1` | `outcome` | OneUptime に送ったチェック結果のバッチ。`outcome` ごと |
 | `probe.ingest.batch.duration` | ヒストグラム | `ms` | `outcome` | 各バッチの送信にかかった時間 |
 | `probe.ingest.batch.size` | ヒストグラム | `1` | `outcome` | 各バッチのチェック結果の数 |
