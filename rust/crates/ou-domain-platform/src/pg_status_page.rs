@@ -734,6 +734,7 @@ impl PgPlatformStore {
                       sp."masterPassword",
                       sp."allowSubscribersToChooseResources",
                       sp."allowSubscribersToChooseEventTypes",
+                      sp."allowSubscribersToChooseIncidentCategories",
                       sp."limitSubscribersToPrivateUsers",
                       sp."requireSsoForLogin",
                       sp."enableMagicLinkLogin",
@@ -1043,6 +1044,10 @@ impl PgPlatformStore {
             has_master_password,
             allow_subscribers_to_choose_resources: row
                 .try_get::<Option<bool>, _>("allowSubscribersToChooseResources")
+                .map_err(failed)?
+                .unwrap_or(false),
+            allow_subscribers_to_choose_incident_categories: row
+                .try_get::<Option<bool>, _>("allowSubscribersToChooseIncidentCategories")
                 .map_err(failed)?
                 .unwrap_or(false),
             allow_subscribers_to_choose_event_types: row

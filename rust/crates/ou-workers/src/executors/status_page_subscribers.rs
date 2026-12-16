@@ -394,6 +394,7 @@ struct LoadedStatusPage {
     send_subscriber_notifications: bool,
     allow_choose_resources: bool,
     allow_choose_event_types: bool,
+    allow_choose_categories: bool,
     limit_to_private_users: bool,
     allowed_email_domains: Vec<String>,
     subscriber_timezones: Vec<String>,
@@ -410,6 +411,8 @@ struct LoadedSubscriber {
     teams_webhook: Option<String>,
     is_subscribed_to_all_resources: bool,
     is_subscribed_to_all_event_types: bool,
+    all_categories: bool,
+    category_ids: HashSet<Uuid>,
     event_types: Vec<String>,
     unsubscribe_token: String,
     is_added_by_team: bool,
@@ -1364,9 +1367,6 @@ async fn load_event_payload(
             .bind(id)
             .fetch_all(pool)
             .await?;
-            if monitors.is_empty() {
-                return Ok(None);
-            }
             let is_scoped: bool = r.try_get("isScopedToStatusPages").unwrap_or(false);
             let scoped_pages = if is_scoped {
                 let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -1379,6 +1379,9 @@ async fn load_event_payload(
             } else {
                 None
             };
+            if monitors.is_empty() && scoped_pages.as_ref().is_none_or(Vec::is_empty) {
+                return Ok(None);
+            }
             let incident_labels: Vec<String> = sqlx::query_scalar(
                 r#"SELECT l."name"
                    FROM "IncidentLabel" il
@@ -1999,6 +2002,7 @@ async fn load_eligible_status_pages(
                   COALESCE("sendSubscriberNotifications", TRUE) AS "sendSubscriberNotifications",
                   COALESCE("allowSubscribersToChooseResources", FALSE) AS "allowChooseResources",
                   COALESCE("allowSubscribersToChooseEventTypes", FALSE) AS "allowChooseEvents",
+                  COALESCE("allowSubscribersToChooseIncidentCategories", FALSE) AS "allowChooseCategories",
                   COALESCE("limitSubscribersToPrivateUsers", FALSE) AS "limitPrivate",
                   "allowedSubscriberEmailDomains",
                   "subscriberTimezones",
@@ -2085,6 +2089,7 @@ async fn load_eligible_status_pages(
                 .unwrap_or(true),
             allow_choose_resources: row.try_get("allowChooseResources").unwrap_or(false),
             allow_choose_event_types: row.try_get("allowChooseEvents").unwrap_or(false),
+            allow_choose_categories: row.try_get("allowChooseCategories").unwrap_or(false),
             limit_to_private_users: row.try_get("limitPrivate").unwrap_or(false),
             allowed_email_domains: parse_allowed_domains(allowed_raw.as_deref()),
             subscriber_timezones: parse_subscriber_timezones(tz_raw.as_ref()),
@@ -2187,6 +2192,8 @@ async fn query_subscribers_batch(
                   "slackIncomingWebhookUrl", "microsoftTeamsIncomingWebhookUrl",
                   COALESCE("isSubscribedToAllResources", TRUE) AS "allRes",
                   COALESCE("isSubscribedToAllEventTypes", TRUE) AS "allEv",
+                  COALESCE("isSubscribedToAllIncidentCategories", TRUE) AS "allCategories",
+                  ARRAY(SELECT c."statusPageIncidentCategoryId" FROM "StatusPageSubscriberStatusPageIncidentCategory" c WHERE c."statusPageSubscriberId" = "StatusPageSubscriber"."_id") AS "categoryIds",
                   "statusPageEventTypes", "unsubscribeToken",
                   COALESCE("isAddedByTeam", FALSE) AS "addedByTeam",
                   "language"
@@ -2305,6 +2312,11 @@ async fn query_subscribers_batch(
             teams_webhook,
             is_subscribed_to_all_resources: row.try_get("allRes").unwrap_or(true),
             is_subscribed_to_all_event_types: row.try_get("allEv").unwrap_or(true),
+            all_categories: row.try_get("allCategories")?,
+            category_ids: row
+                .try_get::<Vec<Uuid>, _>("categoryIds")?
+                .into_iter()
+                .collect(),
             event_types,
             unsubscribe_token: token,
             is_added_by_team: row.try_get("addedByTeam").unwrap_or(false),
@@ -3132,7 +3144,10 @@ async fn deliver_event_to_subscribers(
         scoped
             .iter()
             .copied()
-            .filter(|pid| resources_by_page.contains_key(pid))
+            .filter(|pid| {
+                resources_by_page.contains_key(pid)
+                    || (payload.incident_id.is_some() && payload.monitor_ids.is_empty())
+            })
             .collect()
     } else {
         resources_by_page.keys().copied().collect()
@@ -3265,6 +3280,15 @@ async fn deliver_event_to_subscribers(
                 | SubscriberNotificationJobKind::AnnouncementUpdated
         ) && affected_res_ids.is_empty();
 
+        let category_ids: HashSet<Uuid> = if let Some(incident_id) = payload.incident_id {
+            sqlx::query_scalar::<_, Uuid>(r#"SELECT c."_id" FROM "StatusPageIncidentCategory" c
+                JOIN "IncidentLabel" il ON il."labelId" = c."labelId"
+                WHERE il."incidentId" = $1 AND c."statusPageId" = $2 AND c."projectId" = $3 AND c."deletedAt" IS NULL"#)
+                .bind(incident_id).bind(page.id).bind(payload.project_id).fetch_all(&deps.pool).await
+                .map_err(|error| format!("failed to resolve incident categories: {error}"))?.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
         let mut page_sent = 0u64;
         let mut page_failed = 0u64;
         let mut page_unreached = 0u64;
@@ -3293,6 +3317,15 @@ async fn deliver_event_to_subscribers(
                 .subscribers
                 .into_iter()
                 .filter(|sub| {
+                    // Uncategorized incidents bypass categories, retaining resource and event rules.
+                    if !category_matches(
+                        page.allow_choose_categories,
+                        sub.all_categories,
+                        &category_ids,
+                        &sub.category_ids,
+                    ) {
+                        return false;
+                    }
                     if page.allow_choose_resources
                         && !sub.is_subscribed_to_all_resources
                         && !is_announcement_without_resources
@@ -6334,6 +6367,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: true,
             allow_choose_event_types: true,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: vec!["UTC".to_string()],
@@ -6479,6 +6513,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: false,
             allow_choose_event_types: false,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: vec!["America/New_York".to_string(), "UTC".to_string()],
@@ -7079,6 +7114,7 @@ mod tests {
             send_subscriber_notifications: true,
             allow_choose_resources: false,
             allow_choose_event_types: false,
+            allow_choose_categories: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
             subscriber_timezones: vec!["UTC".to_string()],
@@ -7602,5 +7638,30 @@ mod tests {
         assert!(rendered.contains("Core Infrastructure"), "{rendered}");
         assert!(rendered.contains("Edge Fleet Resource"), "{rendered}");
         Ok(())
+    }
+}
+
+fn category_matches(
+    enabled: bool,
+    all: bool,
+    incident: &HashSet<Uuid>,
+    selected: &HashSet<Uuid>,
+) -> bool {
+    !enabled || all || incident.is_empty() || !incident.is_disjoint(selected)
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    #[test]
+    fn category_delivery_includes_uncategorized_and_preserves_explicit_empty_selection() {
+        let id = Uuid::from_u128(1);
+        let selected = HashSet::from([id]);
+        let empty = HashSet::new();
+        assert!(category_matches(true, false, &empty, &empty));
+        assert!(category_matches(true, false, &selected, &selected));
+        assert!(!category_matches(true, false, &selected, &empty));
+        assert!(category_matches(true, true, &selected, &empty));
+        assert!(category_matches(false, false, &selected, &empty));
     }
 }

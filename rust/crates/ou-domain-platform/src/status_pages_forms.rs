@@ -1471,15 +1471,28 @@ async fn status_page_summary(
     ))
 }
 
+#[derive(Deserialize, Default)]
+struct IncidentCategoryQuery {
+    category: Option<String>,
+}
+
 async fn status_page_incidents(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: HeaderMap,
     Path(id_or_domain): Path<String>,
+    Query(query): Query<IncidentCategoryQuery>,
 ) -> Result<Response, PlatformError> {
     if state.store.pg_pool().is_some() {
-        return status_page_content::incidents(&state, &method, &headers, &id_or_domain, None)
-            .await;
+        return status_page_content::incidents(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            None,
+            query.category.as_deref(),
+        )
+        .await;
     }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
@@ -1504,6 +1517,7 @@ async fn status_page_incident_item(
             &headers,
             &id_or_domain,
             Some(&incident_id),
+            None,
         )
         .await;
     }
@@ -2011,6 +2025,10 @@ fn build_master_page_payload(
         Value::Bool(page.allow_subscribers_to_choose_resources),
     );
     sp.insert(
+        "allowSubscribersToChooseIncidentCategories".to_string(),
+        Value::Bool(page.allow_subscribers_to_choose_incident_categories),
+    );
+    sp.insert(
         "allowSubscribersToChooseEventTypes".to_string(),
         Value::Bool(page.allow_subscribers_to_choose_event_types),
     );
@@ -2142,6 +2160,10 @@ fn build_master_page_payload(
     response.insert("statusPage".to_string(), Value::Object(sp));
     response.insert("footerLinks".to_string(), Value::Array(footer_links));
     response.insert("headerLinks".to_string(), Value::Array(header_links));
+    response.insert(
+        "incidentCategories".to_string(),
+        crate::incident_categories::public_categories(&state, &page.id).await?,
+    );
     response.insert("hasEnabledSSO".to_string(), json!(page.has_enabled_sso));
     response.insert("hasForms".to_string(), Value::Bool(has_forms));
     response.insert(

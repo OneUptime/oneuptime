@@ -736,6 +736,52 @@ fn record_project_id(
         })
 }
 
+// A public category belongs to one page, even among pages of the same project.
+async fn check_subscriber_category_page(
+    service: &PgService,
+    data: &PgRow,
+    added: &[String],
+) -> Result<(), DbError> {
+    let mut ids = data
+        .get("statusPageIncidentCategories")
+        .map(resolve_reference_ids)
+        .unwrap_or_default();
+    ids.extend_from_slice(added);
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let page_id = data
+        .get("statusPageId")
+        .or_else(|| data.get("statusPage"))
+        .and_then(resolve_reference_id)
+        .ok_or_else(|| {
+            DbError::BadData(
+                "Choose a status page before selecting incident categories.".to_string(),
+            )
+        })?;
+    let target = find_table("StatusPageIncidentCategory").ok_or_else(|| {
+        DbError::Database("Incident category metadata is unavailable.".to_string())
+    })?;
+    let requested: Vec<&String> = ids.iter().collect();
+    let query = json!({"_id": any_of(&requested), "statusPageId": page_id})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let rows = read_rows(service, target, query, &["_id", "statusPageId"], ids.len()).await?;
+    if ids.iter().any(|id| {
+        !rows.iter().any(|row| {
+            normalize_id(&column_text(row, "_id")) == normalize_id(id)
+                && normalize_id(&column_text(row, "statusPageId")) == normalize_id(&page_id)
+        })
+    }) {
+        return Err(DbError::BadData(
+            "One or more selected incident categories do not belong to this status page."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Node's `ProjectReferencesService.onBeforeCreate`, for a table whose service extends it: the
 /// table's own checks before the references (`check_create_before_references`), then, for a
 /// write the service checks, every record the create names held to the record's project.
@@ -744,6 +790,9 @@ pub(crate) async fn check_create(
     hooks: Option<&dyn ModelHooks>,
     create_by: &mut CreateBy,
 ) -> Result<(), DbError> {
+    if ctx.table.table_name == "StatusPageSubscriber" {
+        check_subscriber_category_page(ctx.service, &create_by.data, &[]).await?;
+    }
     let Some(check) = ReferenceCheck::of(ctx.table) else {
         return Ok(());
     };
@@ -787,6 +836,28 @@ pub(crate) async fn check_update(
     hooks: Option<&dyn ModelHooks>,
     update_by: &mut UpdateBy,
 ) -> Result<(), DbError> {
+    if ctx.table.table_name == "StatusPageSubscriber" {
+        let added: Vec<String> = update_by
+            .list_changes
+            .as_ref()
+            .and_then(|changes| changes.get("statusPageIncidentCategories"))
+            .map(|change| change.add.iter().map(ToString::to_string).collect())
+            .unwrap_or_default();
+        if update_by.data.contains_key("statusPageIncidentCategories") || !added.is_empty() {
+            let select = json!({"_id": true, "statusPageId": true})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+                .await?;
+            for mut row in rows {
+                row.extend(update_by.data.clone());
+                check_subscriber_category_page(ctx.service, &row, &added).await?;
+            }
+        }
+    }
     let Some(check) = ReferenceCheck::of(ctx.table) else {
         return Ok(());
     };
@@ -981,10 +1052,41 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
+    #[tokio::test]
+    async fn subscriber_categories_are_held_to_the_subscribers_page() -> TestResult {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let service = PgService::new(exec.clone(), PgServiceConfig::default());
+        exec.seed_row(
+            "StatusPageIncidentCategory",
+            data(json!({"_id": LABEL, "projectId": PROJECT, "statusPageId": OWNER})),
+        );
+        let valid =
+            data(json!({"statusPageId": OWNER, "statusPageIncidentCategories": [{"_id": LABEL}]}));
+        check_subscriber_category_page(&service, &valid, &[]).await?;
+        let foreign = data(json!({"statusPageId": OTHER, "statusPageIncidentCategories": [LABEL]}));
+        assert!(check_subscriber_category_page(&service, &foreign, &[])
+            .await
+            .is_err());
+        assert!(check_subscriber_category_page(
+            &service,
+            &data(json!({"statusPageId": OTHER})),
+            &[LABEL.to_string()]
+        )
+        .await
+        .is_err());
+        check_subscriber_category_page(
+            &service,
+            &data(json!({"statusPageId": OTHER, "statusPageIncidentCategories": []})),
+            &[],
+        )
+        .await?;
+        Ok(())
+    }
+
     #[test]
     fn the_tables_are_found_by_name() {
         let tables = project_reference_tables();
-        assert_eq!(tables.len(), 464);
+        assert_eq!(tables.len(), 465);
         assert!(tables.windows(2).all(|pair| pair[0].table < pair[1].table));
         assert!(tables
             .iter()

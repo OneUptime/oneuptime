@@ -4,6 +4,7 @@ import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Desc
 import type { JSONValue } from "../../runtime/Json";
 import type { Project } from "./Project";
 import type { StatusPage } from "./StatusPage";
+import type { StatusPageIncidentCategory } from "./StatusPageIncidentCategory";
 import type { StatusPageResource } from "./StatusPageResource";
 import type { User } from "./User";
 
@@ -24,6 +25,7 @@ export interface StatusPageSubscriber {
   internalNote?: string | null;
   isAddedByTeam?: boolean;
   isSubscribedToAllEventTypes?: boolean | null;
+  isSubscribedToAllIncidentCategories?: boolean | null;
   isSubscribedToAllResources?: boolean | null;
   isSubscriptionConfirmed?: boolean | null;
   isUnsubscribed?: boolean | null;
@@ -51,6 +53,7 @@ export interface StatusPageSubscriber {
   lastModifiedByUser?: User | null;
   project?: Project | null;
   statusPage?: StatusPage | null;
+  statusPageIncidentCategories?: Array<StatusPageIncidentCategory>;
   statusPageResources?: Array<StatusPageResource>;
 }
 
@@ -65,6 +68,7 @@ export type StatusPageSubscriberColumn =
   | "internalNote"
   | "isAddedByTeam"
   | "isSubscribedToAllEventTypes"
+  | "isSubscribedToAllIncidentCategories"
   | "isSubscribedToAllResources"
   | "isSubscriptionConfirmed"
   | "isUnsubscribed"
@@ -95,6 +99,7 @@ export type StatusPageSubscriberRelation =
   | "lastModifiedByUser"
   | "project"
   | "statusPage"
+  | "statusPageIncidentCategories"
   | "statusPageResources";
 
 const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber", "Public"];
@@ -139,6 +144,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     internalNote: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isAddedByTeam: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
     isSubscribedToAllEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSubscribedToAllIncidentCategories: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isSubscribedToAllResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isSubscriptionConfirmed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isUnsubscribed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -168,6 +174,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
     statusPage: { type: "many-to-one", target: "StatusPage", joinColumn: "statusPageId", nullable: true, onDelete: "CASCADE", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
+    statusPageIncidentCategories: { type: "many-to-many", target: "StatusPageIncidentCategory", joinTable: "StatusPageSubscriberStatusPageIncidentCategory", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     statusPageResources: { type: "many-to-many", target: "StatusPageResource", joinTable: "StatusPageSubscriberStatusPageResource", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

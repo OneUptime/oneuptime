@@ -175,7 +175,7 @@ struct Run<'a> {
 /// migration advisory lock. Append new migrations here in ascending
 /// millisecond-timestamp order; see `Docs/migrations/README.md`.
 pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    Vec::new()
+    ou_db_pg::schema_migrations::product_schema_migrations()
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.

@@ -55,7 +55,12 @@ pub async fn fresh_database_on(
 
 /// `fresh_database`, with a pool of connections to it.
 pub async fn fresh_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
-    with_pool(fresh_database().await?).await
+    let result = with_pool(fresh_database().await?).await?;
+    if let Some((_, pool)) = &result {
+        crate::run_schema_migrations(pool, &crate::schema_migrations::product_schema_migrations())
+            .await?;
+    }
+    Ok(result)
 }
 
 /// `db`, if there is one, with a pool of connections to it.

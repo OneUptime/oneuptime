@@ -1047,6 +1047,20 @@ fn serialize_incidents(
         .map(|row| {
             let mut val = row_json(selection, row);
             if let Some(obj) = val.as_object_mut() {
+                if let Some(labels) = obj.get_mut("labels").and_then(Value::as_array_mut) {
+                    for label in labels {
+                        if let Some(description) = row
+                            .get("labels")
+                            .and_then(Value::as_array)
+                            .and_then(|raw| {
+                                raw.iter().find(|raw| raw.get("_id") == label.get("_id"))
+                            })
+                            .and_then(|raw| raw.get("description"))
+                        {
+                            label["description"] = description.clone();
+                        }
+                    }
+                }
                 if !flag(row, "showPostmortemOnStatusPage") {
                     obj.remove("postmortemNote");
                     obj.remove("postmortemPostedAt");
@@ -1458,6 +1472,7 @@ pub(crate) async fn shown_incidents(
     state: &PlatformDomainState,
     page_id: Uuid,
     incident_id: Option<&str>,
+    category: Option<&str>,
 ) -> Result<Value, PlatformError> {
     let page = page_row(state, page_id, &PAGE_INCIDENT_SETTINGS).await?;
     if !flag(&page, "showIncidentsOnStatusPage") {
@@ -1465,6 +1480,29 @@ pub(crate) async fn shown_incidents(
     }
     let project_id = id(&page, "projectId").unwrap_or_default();
     let mode = incident_list_mode(&page);
+    let category_mappings = crate::incident_categories::mappings(state, page_id).await?;
+    let category_filter = match category.filter(|value| !value.is_empty()) {
+        None => None,
+        Some("uncategorized") => Some(Filter::IncidentCategory {
+            status_page_id: page_id,
+            category_id: None,
+        }),
+        Some(raw) => {
+            let category_id = item_id("category", raw)?;
+            if !category_mappings
+                .iter()
+                .any(|row| id(row, "_id") == Some(category_id))
+            {
+                return Err(PlatformError::BadData(
+                    "Choose an incident category from this status page.".to_string(),
+                ));
+            }
+            Some(Filter::IncidentCategory {
+                status_page_id: page_id,
+                category_id: Some(category_id),
+            })
+        }
+    };
     let only_show_scoped = flag(&page, "onlyShowScopedIncidents");
     let show_labels = flag(&page, "showIncidentLabelsOnStatusPage");
     let incident_selection = if show_labels {
@@ -1503,7 +1541,7 @@ pub(crate) async fn shown_incidents(
     };
 
     let mut incidents: Vec<NodeRow> = Vec::new();
-    if !page_monitors.is_empty() {
+    {
         let mut base_filters = vec![
             Filter::Is("projectId", project_id),
             Filter::IsNotTrue("isPrivate"),
@@ -1512,13 +1550,14 @@ pub(crate) async fn shown_incidents(
                 status_page_id: page_id,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors.clone(),
+            Filter::IncidentReach {
+                status_page_id: page_id,
+                monitor_ids: page_monitors.clone(),
             },
         ];
+        if let Some(filter) = category_filter {
+            base_filters.push(filter);
+        }
         if let Some(inc_uuid) = target_incident_uuid {
             base_filters.push(Filter::Is("_id", inc_uuid));
             incidents = state
@@ -1562,6 +1601,7 @@ pub(crate) async fn shown_incidents(
         }
     }
 
+    crate::incident_categories::map_labels(&mut incidents, &category_mappings);
     let shown_incident_ids: Vec<Uuid> = incidents.iter().filter_map(|row| id(row, "_id")).collect();
 
     let public_notes = if shown_incident_ids.is_empty() {
@@ -1599,6 +1639,7 @@ pub(crate) async fn shown_incidents(
 
     let mut response = json!({
         "historyInDays": hist_days,
+        "incidentCategories": crate::incident_categories::public_categories(state, &page_id.to_string()).await?,
         "incidentListMode": mode,
         "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &public_notes),
         "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
@@ -1738,11 +1779,9 @@ pub(crate) async fn shown_episodes(
                         status_page_id: page_id,
                         only_show_scoped,
                     },
-                    Filter::Pairs {
-                        join_table: "IncidentMonitor",
-                        owner: "incidentId",
-                        other: "monitorId",
-                        ids: page_monitors.clone(),
+                    Filter::IncidentReach {
+                        status_page_id: page_id,
+                        monitor_ids: page_monitors.clone(),
                     },
                 ],
                 NEWEST_FIRST,
@@ -1781,11 +1820,9 @@ pub(crate) async fn shown_episodes(
                         status_page_id: page_id,
                         only_show_scoped,
                     },
-                    Filter::Pairs {
-                        join_table: "IncidentMonitor",
-                        owner: "incidentId",
-                        other: "monitorId",
-                        ids: page_monitors.clone(),
+                    Filter::IncidentReach {
+                        status_page_id: page_id,
+                        monitor_ids: page_monitors.clone(),
                     },
                     Filter::Within("createdAt", now - Duration::days(hist_days), now),
                 ],
@@ -2394,34 +2431,33 @@ pub(crate) async fn shown_overview(
     } else {
         &SHOWN_INCIDENT
     };
-    let active_incidents =
-        if show_incidents && !page_monitors.is_empty() && !unresolved_ids.is_empty() {
-            state
-                .store
-                .read_content(&ContentRead::of(
-                    inc_selection,
-                    vec![
-                        Filter::Is("projectId", project_id),
-                        Filter::IsNotTrue("isPrivate"),
-                        Filter::Flag("isVisibleOnStatusPage", true),
-                        Filter::IncidentScope {
-                            status_page_id: page_id,
-                            only_show_scoped,
-                        },
-                        Filter::Pairs {
-                            join_table: "IncidentMonitor",
-                            owner: "incidentId",
-                            other: "monitorId",
-                            ids: page_monitors.clone(),
-                        },
-                        Filter::IsAnyOf("currentIncidentStateId", unresolved_ids.clone()),
-                    ],
-                    DECLARED_DESC,
-                ))
-                .await?
-        } else {
-            Vec::new()
-        };
+    let mut active_incidents = if show_incidents && !unresolved_ids.is_empty() {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                inc_selection,
+                vec![
+                    Filter::Is("projectId", project_id),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IncidentScope {
+                        status_page_id: page_id,
+                        only_show_scoped,
+                    },
+                    Filter::IncidentReach {
+                        status_page_id: page_id,
+                        monitor_ids: page_monitors.clone(),
+                    },
+                    Filter::IsAnyOf("currentIncidentStateId", unresolved_ids.clone()),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?
+    } else {
+        Vec::new()
+    };
+    let category_mappings = crate::incident_categories::mappings(state, page_id).await?;
+    crate::incident_categories::map_labels(&mut active_incidents, &category_mappings);
     let active_inc_ids: Vec<Uuid> = active_incidents
         .iter()
         .filter_map(|row| id(row, "_id"))
@@ -2667,7 +2703,7 @@ pub(crate) async fn shown_overview(
         .await?;
 
     // Timeline incidents & timeline scheduled maintenance over [start_date, now].
-    let timeline_incidents = if show_incidents && !page_monitors.is_empty() {
+    let timeline_incidents = if show_incidents {
         state
             .store
             .read_content(&ContentRead::of(
@@ -2680,11 +2716,9 @@ pub(crate) async fn shown_overview(
                         status_page_id: page_id,
                         only_show_scoped,
                     },
-                    Filter::Pairs {
-                        join_table: "IncidentMonitor",
-                        owner: "incidentId",
-                        other: "monitorId",
-                        ids: page_monitors.clone(),
+                    Filter::IncidentReach {
+                        status_page_id: page_id,
+                        monitor_ids: page_monitors.clone(),
                     },
                     Filter::Within("declaredAt", start_date, now),
                 ],
@@ -3652,9 +3686,10 @@ pub(crate) async fn incidents(
     headers: &HeaderMap,
     id_or_domain: &str,
     incident_id: Option<&str>,
+    category: Option<&str>,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(state, headers, id_or_domain).await?;
-    let payload = shown_incidents(state, page.id, incident_id).await?;
+    let payload = shown_incidents(state, page.id, incident_id, category).await?;
     Ok(status_page_json(
         method,
         headers,
@@ -3777,9 +3812,6 @@ pub(crate) async fn incident_public_note_attachment(
         return Err(attachment_not_found());
     }
     let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
-    if page_monitors.is_empty() {
-        return Err(attachment_not_found());
-    }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
     // Incident must be visible on status page, not private, on page monitors, and in scope.
     let mut inc_read = ContentRead::of(
@@ -3793,11 +3825,9 @@ pub(crate) async fn incident_public_note_attachment(
                 status_page_id: page_uuid,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors,
+            Filter::IncidentReach {
+                status_page_id: page_uuid,
+                monitor_ids: page_monitors,
             },
         ],
         NEWEST_FIRST,
@@ -3874,9 +3904,6 @@ pub(crate) async fn incident_episode_public_note_attachment(
         return Err(attachment_not_found());
     }
     let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
-    if page_monitors.is_empty() {
-        return Err(attachment_not_found());
-    }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
 
     // Episode must have at least one shown, non-private, in-scope member incident on page monitors.
@@ -3906,11 +3933,9 @@ pub(crate) async fn incident_episode_public_note_attachment(
                 status_page_id: page_uuid,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors,
+            Filter::IncidentReach {
+                status_page_id: page_uuid,
+                monitor_ids: page_monitors,
             },
         ],
         NEWEST_FIRST,
@@ -4002,9 +4027,6 @@ pub(crate) async fn incident_postmortem_attachment(
         return Err(attachment_not_found());
     }
     let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
-    if page_monitors.is_empty() {
-        return Err(attachment_not_found());
-    }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
 
     // Incident must be visible, not private, on page monitors, in scope, AND showPostmortemOnStatusPage = true.
@@ -4020,11 +4042,9 @@ pub(crate) async fn incident_postmortem_attachment(
                 status_page_id: page_uuid,
                 only_show_scoped,
             },
-            Filter::Pairs {
-                join_table: "IncidentMonitor",
-                owner: "incidentId",
-                other: "monitorId",
-                ids: page_monitors,
+            Filter::IncidentReach {
+                status_page_id: page_uuid,
+                monitor_ids: page_monitors,
             },
         ],
         NEWEST_FIRST,

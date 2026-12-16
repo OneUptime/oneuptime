@@ -291,6 +291,7 @@ pub const OWNED_THROUGH: &[OwnedThrough] = &[
     declared!("StatusPageGroup", "statusPageId", "StatusPage"),
     declared!("StatusPageDomain", "statusPageId", "StatusPage"),
     declared!("StatusPageSubscriber", "statusPageId", "StatusPage"),
+    declared!("StatusPageIncidentCategory", "statusPageId", "StatusPage"),
     declared!(
         "StatusPageSubscriberNotificationTemplateStatusPage",
         "statusPageId",

@@ -1,3 +1,4 @@
+import StatusPageIncidentCategory from "./StatusPageIncidentCategory";
 import Project from "./Project";
 import StatusPage from "./StatusPage";
 import StatusPageResource from "./StatusPageResource";
@@ -972,6 +973,84 @@ export default class StatusPageSubscriber extends BaseModel {
       "Which event types is the subscriber subscribed to (like Incidents, Maintenance Events, Announcements)",
   })
   public statusPageEventTypes?: Array<StatusPageEventType> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageSubscriber,
+      Permission.Public,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageSubscriber,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageSubscriber,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: StatusPageIncidentCategory,
+    title: "Subscribed to Incident Categories",
+    description:
+      "Which status page incident categories this subscriber selected.",
+  })
+  public statusPageIncidentCategories?: Array<StatusPageIncidentCategory> =
+    undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageSubscriber,
+      Permission.Public,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageSubscriber,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageSubscriber,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: false,
+    title: "Subscribed to All Incident Categories",
+    description: "Whether the subscriber receives incidents of every category.",
+    defaultValue: true,
+  })
+  public isSubscribedToAllIncidentCategories?: boolean = true;
 
   @ColumnAccessControl({
     create: [

@@ -1544,6 +1544,7 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("StatusPageOIDC", "statusPage"),
     ("StatusPageSubscriber", "statusPage"),
     ("StatusPageHeaderLink", "statusPage"),
+    ("StatusPageIncidentCategory", "statusPage"),
     ("StatusPageFooterLink", "statusPage"),
     // A list of parents: `parent_list_rule` follows it (`parent_access_rule` follows a single
     // parent).
