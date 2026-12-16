@@ -149,7 +149,7 @@ now reads VALKEY_* first, and this chart sets those to its own cache. Your
 override is present in the pod spec and ignored.
 
 Rename them to VALKEY_* (VALKEY_HOST, VALKEY_PORT, VALKEY_PASSWORD, VALKEY_DB,
-VALKEY_USERNAME, VALKEY_IP_FAMILY, VALKEY_TLS_CA/CERT/KEY), or move the settings
+VALKEY_USERNAME, VALKEY_TLS_CA/CERT/KEY), or move the settings
 to the `externalValkey:` block, which is the supported way to point at a cache
 this chart does not run. The same applies to any per-service `<service>.extraEnv`
 and to a docker-compose.override.yml that sets REDIS_* by hand.
