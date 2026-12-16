@@ -1108,8 +1108,17 @@ describe("Ceph OSD list", () => {
 
     expect(catalog).toContain('"Ceph:CleanupStaleResources"');
     expect(sweeps).toContain('"Ceph:CleanupStaleResources"');
+    /*
+     * A connected cluster's OSD rows its reports left out for the stale
+     * threshold, 15 minutes unless CEPH_INVENTORY_STALE_MINUTES says more
+     * (9aa1202003b counts it back from the cluster's last report, and never
+     * empties the whole inventory at once).
+     */
+    expect(sweeps).toMatch(
+      /cleanup_connected_parent_children\(\s*&self\.deps,\s*"CephCluster",\s*"CephResource",\s*"cephClusterId",\s*"CEPH_INVENTORY_STALE_MINUTES",/,
+    );
     expect(sweeps).toContain(
-      'delete_stale_by_last_seen(&self.deps, "CephResource"',
+      "const DEFAULT_INVENTORY_STALE_MINUTES: i64 = 15;",
     );
   });
 
