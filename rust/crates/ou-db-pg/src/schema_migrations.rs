@@ -37,13 +37,22 @@ pub struct SqlMigration {
 
 /// Product migrations shared by the server and fresh integration-test databases.
 pub fn product_schema_migrations() -> Vec<SqlMigration> {
-    vec![SqlMigration {
-        timestamp: 1_809_353_779_201,
-        name: "AddStatusPageIncidentCategories".to_string(),
-        sql: include_str!("../migrations/1809353779201-AddStatusPageIncidentCategories.sql")
-            .to_string(),
-        non_transactional: true,
-    }]
+    vec![
+        SqlMigration {
+            timestamp: 1_809_353_779_101,
+            name: "AddStatusPageNavigationViews".to_string(),
+            sql: include_str!("../migrations/1809353779101-AddStatusPageNavigationViews.sql")
+                .to_string(),
+            non_transactional: true,
+        },
+        SqlMigration {
+            timestamp: 1_809_353_779_201,
+            name: "AddStatusPageIncidentCategories".to_string(),
+            sql: include_str!("../migrations/1809353779201-AddStatusPageIncidentCategories.sql")
+                .to_string(),
+            non_transactional: true,
+        },
+    ]
 }
 
 /// How a run applies the baseline and waits for its turn.

@@ -440,6 +440,28 @@ describe("the card", () => {
     }
   });
 
+  test("billing-disabled self-hosted pages can enable category choices without a plan", async () => {
+    plan = null;
+    await renderCard();
+    await loaded();
+    expect(
+      within(rowFor("allowSubscribersToChooseIncidentCategories")).queryByText(
+        "Scale Plan",
+      ),
+    ).toBeNull();
+    await act(async (): Promise<void> => {
+      fireEvent.click(switchFor("allowSubscribersToChooseIncidentCategories"));
+    });
+    expect(updateByIdMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { allowSubscribersToChooseIncidentCategories: true },
+      }),
+    );
+    expect(
+      switchFor("allowSubscribersToChooseIncidentCategories"),
+    ).toHaveAttribute("aria-checked", "true");
+  });
+
   test("someone who may not edit the page sees locked switches, and nothing is saved", async () => {
     gate = { isAllowed: false, disabledReason: "You cannot edit this page." };
 

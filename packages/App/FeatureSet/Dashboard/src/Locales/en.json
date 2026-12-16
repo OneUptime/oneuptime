@@ -70271,5 +70271,9 @@
   "Map internal incident labels to public category names and manage subscriber choices.": "Map internal incident labels to public category names and manage subscriber choices.",
   "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.",
   "Public Description": "Public Description",
-  "Public Name": "Public Name"
+  "Public Name": "Public Name",
+  "Enter one destination: a link or a navigation path.": "Enter one destination: a link or a navigation path.",
+  "Navigation Path": "Navigation Path",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.",
+  "Use a status page path such as /incidents?category=security.": "Use a status page path such as /incidents?category=security."
 }

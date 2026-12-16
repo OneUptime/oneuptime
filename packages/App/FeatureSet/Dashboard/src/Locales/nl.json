@@ -70271,5 +70271,9 @@
   "Map internal incident labels to public category names and manage subscriber choices.": "Koppel interne incidentlabels aan openbare categorienamen en beheer de keuzes van abonnees.",
   "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "Kies welke statuspagina's u wilt gebruiken. Als het incident monitors betreft, kunnen alleen pagina's waarop die monitors staan het incident tonen.",
   "Public Description": "Openbare beschrijving",
-  "Public Name": "Openbare naam"
+  "Public Name": "Openbare naam",
+  "Enter one destination: a link or a navigation path.": "Voer één bestemming in: een koppeling of een navigatiepad.",
+  "Navigation Path": "Navigatiepad",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Voer /incidents, /announcements of /scheduled-events in om een tabblad toe te voegen. Laat Koppeling leeg.",
+  "Use a status page path such as /incidents?category=security.": "Gebruik een statuspaginapad zoals /incidents?category=security."
 }

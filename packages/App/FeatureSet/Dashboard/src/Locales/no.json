@@ -70271,5 +70271,9 @@
   "Map internal incident labels to public category names and manage subscriber choices.": "Knytt interne hendelsesetiketter til offentlige kategorinavn, og administrer abonnentenes valg.",
   "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "Velg hvilke statussider som skal brukes. Hvis hendelsen påvirker monitorer, kan bare sider som viser disse monitorene, vise den.",
   "Public Description": "Offentlig beskrivelse",
-  "Public Name": "Offentlig navn"
+  "Public Name": "Offentlig navn",
+  "Enter one destination: a link or a navigation path.": "Skriv inn ett mål: en lenke eller en navigasjonssti.",
+  "Navigation Path": "Navigasjonssti",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Skriv inn /incidents, /announcements eller /scheduled-events for å legge til en fane. La Link stå tomt.",
+  "Use a status page path such as /incidents?category=security.": "Bruk en status sidesti som /incidents?category=security."
 }

@@ -70271,5 +70271,9 @@
   "Map internal incident labels to public category names and manage subscriber choices.": "Ordnen Sie internen Vorfalllabels öffentliche Kategorienamen zu und verwalten Sie die Auswahl der Abonnenten.",
   "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "Wählen Sie die Statusseiten aus, die Sie verwenden möchten. Wenn der Vorfall Monitore betrifft, können ihn nur Seiten anzeigen, auf denen diese Monitore aufgeführt sind.",
   "Public Description": "Öffentliche Beschreibung",
-  "Public Name": "Öffentlicher Name"
+  "Public Name": "Öffentlicher Name",
+  "Enter one destination: a link or a navigation path.": "Geben Sie genau ein Ziel ein: einen Link oder einen Navigationspfad.",
+  "Navigation Path": "Navigationspfad",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Geben Sie /incidents, /announcements oder /scheduled-events ein, um einen Tab hinzuzufügen. Lassen Sie Link leer.",
+  "Use a status page path such as /incidents?category=security.": "Verwenden Sie einen Statusseitenpfad wie /incidents?category=security."
 }

@@ -515,28 +515,32 @@ async fn returns_ordered_links_sso_count_and_reachable_forms_flag() -> TwinResul
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Docs".to_string(),
-            link: "https://docs.example.com".to_string(),
+            link: Some("https://docs.example.com".to_string()),
             order: Some(2),
+            ..Default::default()
         },
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Home".to_string(),
-            link: "https://example.com".to_string(),
+            link: Some("https://example.com".to_string()),
             order: Some(1),
+            ..Default::default()
         },
     ];
     page.footer_links = vec![
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Terms".to_string(),
-            link: "https://example.com/terms".to_string(),
+            link: Some("https://example.com/terms".to_string()),
             order: Some(2),
+            ..Default::default()
         },
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Privacy".to_string(),
-            link: "https://example.com/privacy".to_string(),
+            link: Some("https://example.com/privacy".to_string()),
             order: Some(1),
+            ..Default::default()
         },
     ];
     page.forms = vec![StatusPageMasterPageForm {
@@ -632,12 +636,69 @@ async fn returns_ordered_links_sso_count_and_reachable_forms_flag() -> TwinResul
     Ok(())
 }
 
+async fn returns_visible_navigation_views_without_changing_external_links() -> TwinResult {
+    let (state, store) = common::twin_platform();
+    let mut page = sample_master_page(&Uuid::new_v4().to_string());
+    page.header_links = vec![
+        StatusPageMasterPageLink {
+            id: Uuid::new_v4().to_string(),
+            title: "Docs".to_string(),
+            link: Some("https://docs.example.com".to_string()),
+            order: Some(2),
+            ..Default::default()
+        },
+        StatusPageMasterPageLink {
+            id: Uuid::new_v4().to_string(),
+            title: "Security".to_string(),
+            navigation_path: Some("/incidents?category=security".to_string()),
+            order: Some(1),
+            ..Default::default()
+        },
+        StatusPageMasterPageLink {
+            id: Uuid::new_v4().to_string(),
+            title: "Hidden updates".to_string(),
+            navigation_path: Some("/announcements".to_string()),
+            is_hidden: true,
+            order: Some(0),
+            ..Default::default()
+        },
+    ];
+    store.seed_status_page_master_page(page.clone()).await?;
+    let router = common::router(state);
+    for method in [Method::GET, Method::POST] {
+        let body = send(
+            &router,
+            method,
+            &format!("/api/status-page/master-page/{}", page.id),
+            &[],
+            None,
+        )
+        .await?
+        .json()?;
+        let links = body["headerLinks"]
+            .as_array()
+            .ok_or("missing header links")?;
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0]["title"], "Security");
+        assert_eq!(links[0]["navigationPath"], "/incidents?category=security");
+        assert!(links[0]["link"].is_null());
+        assert_eq!(links[1]["title"], "Docs");
+        assert_eq!(
+            links[1]["link"],
+            json!({"_type": "URL", "value": "https://docs.example.com"})
+        );
+        assert!(links[1].get("navigationPath").is_none());
+    }
+    Ok(())
+}
+
 ou_domain_platform::twin_tests!(
     rejects_invalid_uuid_missing_archived_and_blocked_status_pages,
     isolates_custom_content_by_verified_origin_and_blocks_spoofing,
     derives_public_title_access_flags_and_never_leaks_internal_columns,
     handles_get_vs_post_images_cross_project_ownership_and_cache_headers,
     returns_ordered_links_sso_count_and_reachable_forms_flag,
+    returns_visible_navigation_views_without_changing_external_links,
 );
 
 #[tokio::test]
