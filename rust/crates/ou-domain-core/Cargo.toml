@@ -20,6 +20,7 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 md-5.workspace = true
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-billing.workspace = true
@@ -29,6 +30,7 @@ ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }

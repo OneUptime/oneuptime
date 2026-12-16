@@ -105,7 +105,7 @@ oneuptime resources
 | `oneuptime whoami` | URL و کلید API را که دستور بعدی به کار می‌برد نشان می‌دهد، و با `--check` این‌که OneUptime کلید را می‌پذیرد یا نه | [احراز هویت](/docs/cli/authentication#ببینید-cli-از-چه-چیزی-استفاده-خواهد-کرد) |
 | `oneuptime doctor` | اطلاعات ورود، دسترس‌پذیری سرور و تطابق نسخهٔ CLI را بررسی می‌کند، و با یک کلید API ارشد آنچه بررسی‌های خود سرور یافته‌اند را فهرست می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | لاگ‌های برنامه را با فیلتر سرویس، شدت یا زمان پرس‌وجو یا به‌صورت زنده دنبال می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh` یا `fish` چاپ می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh`، `fish` یا `powershell` چاپ می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | یک استقرار، یا تغییری دیگر، را برای نمودارها و OneUptime AI ثبت می‌کند | [استقرارها و تغییرها](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | بررسی‌های داده پروژه را با یک فایل در مخزن شما یکی می‌کند | [مرجع دستورها](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | پس از یک ساخت، آرتیفکت‌های یک پروژهٔ dbt را به مشاهده‌پذیری داده می‌فرستد | [مرجع دستورها](/docs/cli/command-reference#oneuptime-dbt-upload) |

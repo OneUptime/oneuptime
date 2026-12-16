@@ -5,16 +5,14 @@
 //! and private incident/alert/episode refusal.
 
 use crate::components::{
-    pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, InMemoryBaseModelStore,
-    PRIVATE_RECORD_TABLES,
+    pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, PRIVATE_RECORD_TABLES,
 };
-use crate::engine::{
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowEngine, WorkflowQueue, WorkflowStore,
-};
+use crate::engine::{WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
 use crate::principal::RunPrincipal;
 use crate::record_events::is_update_watched;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
+use crate::template::RefreshNowRefusal;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
@@ -26,8 +24,9 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
-use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_cache::DistributedLock;
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
@@ -40,6 +39,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 /// Maximum body size on `GET|POST|OPTIONS /workflow/trigger/{secretkey}` (`50 MiB`).
 pub const PUBLIC_WEBHOOK_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
@@ -135,12 +135,13 @@ impl fmt::Debug for WorkflowState {
 }
 
 impl WorkflowState {
-    /// Creates an in-memory `WorkflowState` configured with `cluster_key`.
+    /// Creates an in-memory `WorkflowState` configured with `cluster_key`, for tests.
+    #[cfg(any(test, feature = "testing"))]
     pub fn in_memory(
         cluster_key: impl Into<String>,
-        store: Arc<InMemoryWorkflowStore>,
-        queue: Arc<InMemoryWorkflowQueue>,
-        model_store: Arc<InMemoryBaseModelStore>,
+        store: Arc<crate::engine::InMemoryWorkflowStore>,
+        queue: Arc<crate::engine::InMemoryWorkflowQueue>,
+        model_store: Arc<crate::components::InMemoryBaseModelStore>,
     ) -> Self {
         let store_dyn: Arc<dyn WorkflowStore> = store;
         let queue_dyn: Arc<dyn WorkflowQueue> = queue;
@@ -155,7 +156,7 @@ impl WorkflowState {
             model_store: model_dyn,
             engine: Arc::new(engine),
             schedule_reconciler: Mutex::new(BTreeMap::new()),
-            huntress_deliveries: Arc::new(LocalCacheBackend::new(1)),
+            huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
             auth_resolver: None,
         }
@@ -237,6 +238,10 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
         .route(
             "/workflow/model/{projectId}/{modelId}/{eventType}",
             post(handle_model_trigger),
+        )
+        .route(
+            "/api/workflow-variable/{id}/refresh-oauth-token",
+            post(handle_refresh_oauth_token),
         )
         .merge(public_trigger_router)
         .merge(huntress_router)
@@ -586,16 +591,7 @@ async fn read_session(
     }
 
     if let Some(resolver) = &state.auth_resolver {
-        let query_params: HashMap<String, String> = express_query(raw_query)
-            .into_iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
-            .collect();
-        let input = AuthRequestInput {
-            path_params: HashMap::new(),
-            query_params,
-            headers: headers.clone(),
-            body: body.and_then(Value::as_object).cloned(),
-        };
+        let input = auth_input(raw_query, headers, body);
         let props = resolve_user_middleware(resolver.as_ref(), &input)
             .await
             .map_err(|refusal| db_error_to_workflow_response(refusal.error))?;
@@ -611,6 +607,24 @@ async fn read_session(
     member
         .map(Some)
         .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_INVALID_MESSAGE))
+}
+
+/// What the resolver reads of a request: its query, headers and parsed body.
+fn auth_input(
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    body: Option<&Value>,
+) -> AuthRequestInput {
+    let query_params: HashMap<String, String> = express_query(raw_query)
+        .into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+        .collect();
+    AuthRequestInput {
+        path_params: HashMap::new(),
+        query_params,
+        headers: headers.clone(),
+        body: body.and_then(Value::as_object).cloned(),
+    }
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: the member, in the project the request
@@ -757,6 +771,105 @@ fn scheduled() -> Response {
 
 fn json_err(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
+}
+
+/// What Express's error handler answers an error a route hands to `next(err)`: the reason
+/// in `error`, at its status.
+fn next_err(error: &DbError) -> Response {
+    let wire = route_error_answer(error, None);
+    let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(wire.body))).into_response()
+}
+
+// ============================================================================
+// POST /api/workflow-variable/{id}/refresh-oauth-token [member]
+// ============================================================================
+
+/// "Refresh now" for an OAuth 2.0 workflow variable (Node's `WorkflowVariableAPI`): a new
+/// access token from its identity provider, whether or not the one it holds has expired.
+/// The answer says when the new token expires, and never carries it.
+async fn handle_refresh_oauth_token(
+    State(state): State<Arc<WorkflowState>>,
+    Path(variable_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    answer(refresh_oauth_token(&state, &variable_id, raw_query.as_deref(), &headers, &body).await)
+}
+
+async fn refresh_oauth_token(
+    state: &WorkflowState,
+    variable_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    // `UserMiddleware.getUserMiddleware`, then `refuseWhileOff(ProductKey.Workflows)`.
+    let body = parse_request_body(headers, raw_body, false)?;
+    let Some(resolver) = &state.auth_resolver else {
+        return Err(next_err(&DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        )));
+    };
+    let props = resolve_user_middleware(
+        resolver.as_ref(),
+        &auth_input(raw_query, headers, Some(&body)),
+    )
+    .await
+    .map_err(|refusal| db_error_to_workflow_response(refusal.error))?;
+    if !state.workflows_product_enabled {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            WORKFLOWS_SWITCHED_OFF_MESSAGE,
+        ));
+    }
+    assert_project_principal(&props).map_err(|error| next_err(&error))?;
+    // `ObjectID` takes any text: a malformed id would reach PostgreSQL as one.
+    let id = Uuid::parse_str(variable_id)
+        .ok()
+        .filter(|_| is_uuid(variable_id))
+        .ok_or_else(|| {
+            next_err(&DbError::BadData(
+                crate::oauth2_token::VARIABLE_NOT_FOUND_MESSAGE.to_string(),
+            ))
+        })?;
+    let token = state
+        .engine
+        .oauth_refresher
+        .refresh_now(id, &props)
+        .await
+        .map_err(|refusal| match refusal {
+            RefreshNowRefusal::Refused(error) => next_err(&error),
+            // The identity provider's words are what the person has to fix.
+            RefreshNowRefusal::NotRefreshed(error) => error_answer(error),
+        })?;
+    let iso = |at: DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok(Json(json!({
+        "oauthAccessTokenExpiresAt": token.expires_at.map(iso),
+        "oauthLastRefreshedAt": token.refreshed_at.map(iso),
+    }))
+    .into_response())
+}
+
+/// `CommonAPI.assertAuthenticatedProjectPrincipal`: someone signed in, or an API key, of
+/// the project the request names.
+fn assert_project_principal(props: &InteractionProps) -> Result<(), DbError> {
+    if props.is_anonymous() {
+        return Err(DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    let Some(project_id) = props.normalized_tenant_id() else {
+        return Err(DbError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()));
+    };
+    let is_someone = props.user_id.is_some() || props.user_type == UserType::Api;
+    if !is_someone || props.tenant_access(&project_id).is_none() {
+        return Err(DbError::NotAuthorized(
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 // ============================================================================

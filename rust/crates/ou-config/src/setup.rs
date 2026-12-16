@@ -358,9 +358,55 @@ pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
     })
 }
 
+/// The placeholders the inbound email guide prints, whatever their case
+/// (`PublishedInboundEmailWebhookSecrets`).
+pub const PUBLISHED_INBOUND_EMAIL_WEBHOOK_SECRETS: [&str; 3] = [
+    "your_secret",
+    "your-secret",
+    "replace-with-a-strong-random-secret",
+];
+
+/// The inbound email webhook secret OneUptime may use, trimmed, or `None`
+/// for one that is unset, a value the repository ships, or a placeholder
+/// the guide prints (`getUsableInboundEmailWebhookSecret`): without one,
+/// every delivery is refused, as nothing could tell the provider's from
+/// anybody else's.
+pub fn usable_inbound_email_webhook_secret(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if is_shipped_secret_value(Some(value)) {
+        return None;
+    }
+    let trimmed = js::trim(value);
+    if PUBLISHED_INBOUND_EMAIL_WEBHOOK_SECRETS.contains(&trimmed.to_lowercase().as_str()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inbound_email_secret_from_the_guide_is_none_of_your_own() {
+        for placeholder in [
+            None,
+            Some(" "),
+            Some("secret"),
+            Some(" Your_Secret "),
+            Some("REPLACE-WITH-A-STRONG-RANDOM-SECRET"),
+        ] {
+            assert_eq!(
+                usable_inbound_email_webhook_secret(placeholder),
+                None,
+                "{placeholder:?}"
+            );
+        }
+        assert_eq!(
+            usable_inbound_email_webhook_secret(Some(" a-long-random-value ")).as_deref(),
+            Some("a-long-random-value")
+        );
+    }
 
     fn env(pairs: &[(&str, &str)]) -> EnvSource {
         EnvSource::from_pairs(pairs.iter().copied())
