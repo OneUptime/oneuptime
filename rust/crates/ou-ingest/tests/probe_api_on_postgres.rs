@@ -433,11 +433,11 @@ async fn hands_a_probe_its_due_monitors_as_node_does() -> TestResult {
         busy,
         json!({"data": [], "count": 0, "skip": 0, "limit": 10})
     );
-    // So does a busy work lane, to a probe that does not retry when busy.
+    // So does a busy network device lane, to a probe that does not retry when busy.
     while let Some(slot) = api
         .state
         .scheduling_limiter
-        .try_acquire(ProbeSchedulingLane::Work)
+        .try_acquire(ProbeSchedulingLane::NetworkDevices)
     {
         held.push(slot);
         assert!(held.len() <= 20_000, "the lane is limited");

@@ -8,3 +8,18 @@ image:
   tag: test
   registry: ghcr.io
   repository: oneuptime
+
+# The datastores' images, by the chart's tags, from mirror.gcr.io, Google's
+# copy of Docker Hub: the KinD node pulls them without a Docker Hub account,
+# and Docker Hub refuses those pulls in bursts (#14398).
+postgresql:
+  image:
+    repository: mirror.gcr.io/library/postgres
+
+clickhouse:
+  image:
+    repository: mirror.gcr.io/clickhouse/clickhouse-server
+
+valkey:
+  image:
+    repository: mirror.gcr.io/valkey/valkey

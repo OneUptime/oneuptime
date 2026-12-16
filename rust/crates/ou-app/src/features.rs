@@ -112,6 +112,7 @@ use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
 use crate::licensing::{LicenseResponseSettings, LicenseRoute};
+use crate::mcp_docs::McpDocs;
 use crate::not_served::{self, NOT_SERVED};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
@@ -2030,14 +2031,22 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         rate_limiter,
         Arc::new(PgMcpOAuthStore::new(pool.clone())),
     ));
+    let mut backend =
+        PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
+            .with_api_client(Arc::new(builder.app.clone()));
+    // search_docs and read_docs read the docs /docs serves; without them, they say so.
+    match McpDocs::from_app_files(&context.files.app()) {
+        Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
+        None => tracing::warn!(
+            nav = DOCS_NAV_FILE,
+            "the MCP server's search_docs and read_docs have no docs to read: the image has no docs nav"
+        ),
+    }
     let mut state = McpState::with_components(
         Arc::new(McpCatalog::build_from_schema_ir()),
         oauth,
         write_policy,
-        Arc::new(
-            PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
-                .with_api_client(Arc::new(builder.app.clone())),
-        ),
+        Arc::new(backend),
         Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
     )
     .with_app_version(env.get("APP_VERSION"))
@@ -2305,12 +2314,15 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
 /// when the image is built.
 pub const DOCS_NAV_FILE: &str = "FeatureSet/Docs/nav.json";
 
+/// The docs' nav under `app` (`packages/App`), when the image has it ([`DOCS_NAV_FILE`]).
+pub fn read_docs_nav(app: &std::path::Path) -> Option<Vec<DocsNavGroup>> {
+    let raw = std::fs::read_to_string(app.join(DOCS_NAV_FILE)).ok()?;
+    serde_json::from_str::<Vec<DocsNavGroup>>(&raw).ok()
+}
+
 fn docs(context: &Context<'_>, builder: &mut Builder) {
     let docs = context.files.app().join("FeatureSet").join("Docs");
-    let nav = std::fs::read_to_string(context.files.app().join(DOCS_NAV_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<DocsNavGroup>>(&raw).ok());
-    let Some(nav) = nav else {
+    let Some(nav) = read_docs_nav(&context.files.app()) else {
         builder.lacks(
             Some(FeatureSet::Docs),
             "ou_frontend_host::docs::DocsEngine (/docs)",
