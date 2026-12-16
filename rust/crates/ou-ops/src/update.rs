@@ -45,9 +45,13 @@ const RENAMED_FROM: [(&str, &str); 10] = [
     ("VALKEY_TLS_SENTINEL_MODE", "REDIS_TLS_SENTINEL_MODE"),
 ];
 
-/// Settings removed from `config.example.env` (reported to operator, never deleted).
-const REMOVED_SETTINGS: [(&str, &str); 1] =
-    [("FLUENT_LOGS_CONCURRENCY", "Nothing in OneUptime read it.")];
+/// Settings removed from `config.example.env` because nothing reads them any
+/// more (reported to the operator, never deleted): those of
+/// `Scripts/Settings/Config/NoLongerRead.ts`, as ou-config holds them
+/// (#14400).
+fn removed_settings() -> impl Iterator<Item = ou_config::SettingNotRead> {
+    ou_config::settings_not_read().filter(|setting| setting.last_shipped_in.is_some())
+}
 
 /// `oneuptime update` CLI options.
 #[derive(Debug, Clone, Default, Args)]
@@ -302,10 +306,9 @@ pub fn merge_env_template(template: &str, existing: &str, release: Option<&str>)
         merged_lines.push(String::new());
     }
 
-    let no_longer_read = REMOVED_SETTINGS
-        .iter()
-        .filter(|(name, _)| present_keys.contains(*name))
-        .map(|(name, _)| (*name).to_string())
+    let no_longer_read = removed_settings()
+        .filter(|setting| present_keys.contains(setting.name))
+        .map(|setting| setting.name.to_string())
         .collect();
 
     MergeResult {

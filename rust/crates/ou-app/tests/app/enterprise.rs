@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use axum::routing::get;
 use axum::Router;
+use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::edition::{decide, Edition};
@@ -270,6 +271,7 @@ struct Parts {
     database: AppDatabase,
     edition: Edition,
     auth: Arc<PgAuthResolver>,
+    log_levels: Arc<DynamicLogLevelController>,
 }
 
 fn parts(role: AppRole, module: Option<Arc<dyn EnterpriseModule>>) -> TestResult<Parts> {
@@ -293,6 +295,7 @@ fn parts(role: AppRole, module: Option<Arc<dyn EnterpriseModule>>) -> TestResult
         database,
         edition,
         auth,
+        log_levels: Arc::new(DynamicLogLevelController::default()),
     })
 }
 
@@ -314,6 +317,7 @@ impl Parts {
             otlp: None,
             mcp_broadcaster: None,
             email_event_secrets: Default::default(),
+            log_levels: &self.log_levels,
             migrations: None,
         }
     }

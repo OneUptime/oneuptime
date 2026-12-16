@@ -1950,13 +1950,13 @@ fn js_string_or_empty(value: Option<&Value>) -> String {
     }
 }
 
-/// `String(value)` for a JSON value: an array's items joined with `,`, a missing one as
-/// nothing, and any object as `[object Object]`.
+/// `String(value)` for a JSON value: a number as JavaScript writes it (`110.0` is `110`), an
+/// array's items joined with `,`, a missing one as nothing, and any object as `[object Object]`.
 fn js_string(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.to_string(),
+        Value::Number(number) => js_number_text(number.as_f64().unwrap_or_default()),
         Value::String(text) => text.clone(),
         Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".to_string(),
@@ -4836,15 +4836,14 @@ fn json_option(parsed: &Parsed, flag: &str) -> Result<Value, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsym::fixtures::{MachO, APP_UUID, FRAMEWORK_UUID};
-    use crate::resources::find_resource;
+    use crate::dsym::fixtures::{MachO, APP_UUID};
     use crate::telemetry::MAX_DSYM_FILES_PER_UPLOAD;
     use axum::{
         body::Bytes,
-        extract::{Path, State},
+        extract::State,
         http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
         response::{IntoResponse, Response},
-        routing::{delete, get, post, put},
+        routing::{get, post},
         Json, Router,
     };
     use std::future::IntoFuture;
@@ -4856,1160 +4855,19 @@ mod tests {
         list.iter().map(|s| (*s).to_string()).collect()
     }
 
-    async fn spawn_mock_oneuptime(
-    ) -> Result<(String, tokio::task::JoinHandle<std::io::Result<()>>), Box<dyn std::error::Error>>
-    {
-        let app = Router::new()
-            .route(
-                "/api/version",
-                get(|| async { Json(json!({ "version": "18.7.0" })) }),
-            )
-            .route(
-                "/api/project/get-list",
-                post(|| async { Json(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })) }),
-            )
-            .route(
-                "/api/admin/health/doctor",
-                get(|| async { Json(json!({ "findings": [], "unchecked": [] })) }),
-            )
-            .route(
-                "/api/service/get-list",
-                post(|| async {
-                    Json(json!({ "data": [{ "_id": "11111111-1111-4111-8111-111111111111", "name": "api" }] }))
-                }),
-            )
-            .route(
-                "/api/logs/get-list",
-                post(|| async {
-                    Json(json!({
-                        "data": [
-                            { "time": "2026-12-11T12:00:02Z", "severityText": "Error", "primaryEntityId": "11111111-1111-4111-8111-111111111111", "body": "second" },
-                            { "time": "2026-12-11T12:00:01Z", "severityText": "Information", "primaryEntityId": "11111111-1111-4111-8111-111111111111", "body": "first" }
-                        ]
-                    }))
-                }),
-            )
-            .route(
-                "/api/incident/get-list",
-                post(|| async {
-                    Json(json!({
-                        "data": [{ "_id": "inc-uuid-1", "title": "DB outage", "currentIncidentStateId": "st-created" }],
-                        "count": 1
-                    }))
-                }),
-            )
-            .route(
-                "/api/incident/{id}/get-item",
-                post(|Path(id): Path<String>| async move {
-                    Json(json!({ "_id": id, "title": "DB outage", "currentIncidentStateId": "st-created" }))
-                }),
-            )
-            .route(
-                "/api/incident",
-                post(|Json(b): Json<Value>| async move {
-                    Json(json!({ "_id": "inc-new", "title": b["data"]["title"] }))
-                }),
-            )
-            .route(
-                "/api/incident/{id}/",
-                put(|Path(id): Path<String>| async move { Json(json!({ "_id": id })) }),
-            )
-            .route(
-                "/api/incident/count",
-                post(|| async { Json(json!({ "count": 4 })) }),
-            )
-            .route(
-                "/api/incident/count-by-group",
-                post(|| async {
-                    Json(json!({ "groups": [{ "values": { "currentIncidentStateId": "DB" }, "count": 2 }], "hasMore": true }))
-                }),
-            )
-            .route(
-                "/api/incident-state/get-list",
-                post(|| async {
-                    Json(json!({
-                        "data": [
-                            { "_id": "st-created", "name": "Investigating", "order": 1 },
-                            { "_id": "st-ack", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                            { "_id": "st-res", "name": "Resolved", "order": 3, "isResolvedState": true }
-                        ]
-                    }))
-                }),
-            )
-            .route(
-                "/api/incident-state-timeline",
-                post(|| async { Json(json!({ "_id": "tl-1" })) }),
-            )
-            .route(
-                "/api/incident-public-note",
-                post(|| async { Json(json!({ "_id": "note-1" })) }),
-            )
-            .route(
-                "/api/team-member/get-list",
-                post(|| async {
-                    Json(json!({
-                        "data": [{ "_id": "tm-1", "user": { "_id": "22222222-2222-4222-8222-222222222222", "email": "alice@acme.io" } }]
-                    }))
-                }),
-            )
-            .route(
-                "/api/team-member",
-                post(|Json(b): Json<Value>| async move {
-                    Json(json!({ "_id": "tm-new", "misc": b.get("miscDataProps") }))
-                }),
-            )
-            .route(
-                "/api/custom-role/{id}/",
-                delete(|Path(id): Path<String>| async move { Json(json!({ "_id": id })) }),
-            )
-            .route(
-                "/telemetry/change-events/v1/ingest",
-                post(|| async { Json(json!({ "ingested": 1 })) }),
-            )
-            .route(
-                "/telemetry/dbt/v1/artifacts",
-                post(|| async { Json(json!({ "projectName": "warehouse" })) }),
-            )
-            .route(
-                "/dsyms/v1/upload",
-                post(|| async {
-                    let stored = json!({ "debugId": APP_UUID, "architecture": "arm64", "binaryName": "App.bin" });
-                    (StatusCode::OK, Json(json!({ "dsyms": [stored] })))
-                }),
-            )
-            .route(
-                "/api/data-observability/checks/apply",
-                post(|| async {
-                    Json(json!({ "isDryRun": true, "created": ["a", "b"], "updated": ["c"], "removed": [], "unchanged": ["d", "e", "f"], "warnings": ["minor"], "errors": [] }))
-                }),
-            )
-            .route(
-                "/api/cloud-cost/breakdown",
-                post(|| async { Json(json!({ "shares": [{ "name": "EC2", "amount": 42.5 }] })) }),
-            )
-            .route(
-                "/api/cloud-cost/export",
-                post(|| async { "Cost,Service\n42.5,EC2\n" }),
-            );
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let handle = tokio::spawn(axum::serve(listener, app).into_future());
-        Ok((format!("http://{addr}"), handle))
-    }
-
-    #[tokio::test]
-    async fn full_cli_command_matrix_integration() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, server) = spawn_mock_oneuptime().await?;
-        let dir = tempdir()?;
-        let mut rt = CliRuntime {
-            env: EnvSource::from_pairs([
-                ("HOME", dir.path().to_str().ok_or("utf8")?),
-                ("ONEUPTIME_TELEMETRY_INGESTION_KEY", "ing-secret"),
-            ]),
-            config: ConfigManager::from_home(dir.path()),
-            stdout_is_tty: false,
-            stderr_is_tty: false,
-            stdout_columns: None,
-            stderr_columns: None,
-            stdin_is_tty: false,
-            stdin_data: Some("live-api-key-123456\n".into()),
-            prompter: SharedPrompter::default(),
-            cli_version: "18.7.0".into(),
-            retry_wait_unit: Duration::ZERO,
-            live_stderr: LiveStderr::default(),
-            live_stdout: LiveStdout::default(),
-            follow_stop: None,
-            follow_max_polls: Some(1),
-            ops_runner: None,
-        };
-
-        // Version, Info, Resources, Completion
-        let v = run_cli(&args(&["oneuptime", "version", "--json"]), &rt).await;
-        assert_eq!(v.exit_code, CliExitCode::Success);
-        assert!(v.stdout.contains("18.7.0"));
-
-        let info = run_cli(&args(&["oneuptime", "info"]), &rt).await;
-        assert_eq!(info.exit_code, CliExitCode::Success);
-        assert!(info.stdout.contains("oneuptime-cli"));
-
-        let res = run_cli(
-            &args(&[
-                "oneuptime",
-                "resources",
-                "--type",
-                "database",
-                "--search",
-                "incident",
-                "-o",
-                "table",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(res.exit_code, CliExitCode::Success);
-        assert!(res.stdout.contains("incident"));
-
-        let comp = run_cli(&args(&["oneuptime", "completion", "bash"]), &rt).await;
-        assert_eq!(comp.exit_code, CliExitCode::Success);
-        assert!(comp.stdout.contains("_oneuptime_completions"));
-
-        // Whoami before login (offline exit 0, --check exit 2)
-        let w0 = run_cli(&args(&["oneuptime", "whoami", "--json"]), &rt).await;
-        assert_eq!(w0.exit_code, CliExitCode::Success);
-        assert!(w0.stdout.contains("\"authenticated\": false"));
-        let w0c = run_cli(&args(&["oneuptime", "whoami", "--check"]), &rt).await;
-        assert_eq!(w0c.exit_code, CliExitCode::AuthError);
-
-        // Login with --api-key-stdin
-        let login = run_cli(
-            &args(&[
-                "oneuptime",
-                "login",
-                "--url",
-                &base_url,
-                "--api-key-stdin",
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(login.exit_code, CliExitCode::Success);
-        assert!(login.stdout.contains("\"verified\": true"));
-
-        // Context commands
-        let clist = run_cli(&args(&["oneuptime", "context", "list", "-o", "table"]), &rt).await;
-        assert!(clist.stdout.contains("default"));
-        let ccur = run_cli(&args(&["oneuptime", "context", "current"]), &rt).await;
-        assert!(ccur.stdout.contains("live****3456"));
-        let cuse = run_cli(&args(&["oneuptime", "context", "use", "default"]), &rt).await;
-        assert_eq!(cuse.exit_code, CliExitCode::Success);
-
-        // Whoami --check & remote doctor
-        let wc = run_cli(&args(&["oneuptime", "whoami", "--check"]), &rt).await;
-        assert_eq!(wc.exit_code, CliExitCode::Success);
-        assert!(wc.stdout.contains("OneUptime takes this API key."));
-
-        let doc = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        assert_eq!(doc.exit_code, CliExitCode::Success);
-        assert!(doc.stdout.contains("[PASS] authentication"));
-        assert!(doc.stdout.contains("[PASS] server-health"));
-
-        // Doctor flag guards
-        let doc_bad = run_cli(
-            &args(&["oneuptime", "doctor", "--compose", "--kubernetes"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(doc_bad.exit_code, CliExitCode::GeneralError);
-        let doc_bad2 = run_cli(&args(&["oneuptime", "doctor", "--namespace", "ns"]), &rt).await;
-        assert_eq!(doc_bad2.exit_code, CliExitCode::GeneralError);
-
-        // Logs query (resolves service name, reverses oldest-first)
-        let logs = run_cli(
-            &args(&[
-                "oneuptime",
-                "logs",
-                "--service",
-                "api",
-                "--severity",
-                "err",
-                "--since",
-                "2h",
-                "-o",
-                "table",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(logs.exit_code, CliExitCode::Success);
-        assert!(logs.stdout.find("first") < logs.stdout.find("second"));
-
-        // Dynamic CRUD: fields, list, get, create, update, count, count-by-group, actions, delete
-        let flds = run_cli(&args(&["oneuptime", "incident", "fields", "--json"]), &rt).await;
-        assert!(flds.stdout.contains("\"/incident\""));
-
-        let list = run_cli(
-            &args(&["oneuptime", "incident", "list", "--limit", "5"]),
-            &rt,
-        )
-        .await;
-        assert!(list.stdout.contains("DB outage"));
-
-        let list_all = run_cli(
-            &args(&["oneuptime", "incident", "list", "--all", "-q"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(list_all.stdout, "inc-uuid-1");
-
-        let get_one = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "get",
-                "inc-uuid-1",
-                "--fields",
-                "title",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(get_one.stdout.contains("DB outage"));
-
-        let created = run_cli(
-            &args(&["oneuptime", "incident", "create", "--title", "Outage 2"]),
-            &rt,
-        )
-        .await;
-        assert!(created.stdout.contains("inc-new"));
-
-        let updated = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "update",
-                "inc-uuid-1",
-                "--title",
-                "Fixed",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(updated.stdout.contains("inc-uuid-1"));
-
-        let cnt = run_cli(&args(&["oneuptime", "incident", "count"]), &rt).await;
-        assert_eq!(cnt.stdout, "4");
-
-        let grp = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "count-by-group",
-                "--group-by",
-                "currentIncidentStateId",
-                "-o",
-                "table",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(grp.stdout.contains("DB"));
-        assert!(grp.stderr.contains("More than 1000 groups"));
-
-        // Incident actions (acknowledge, resolve, start, end, add-note) run against the real
-        // API in `tests/real_server/actions.rs`: this fake ignores the select they send.
-
-        // TeamMember email invite fallback
-        let invite = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "create",
-                "--user-email",
-                "new@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(invite.stdout.contains("new@acme.io"));
-
-        // Custom role delete with choice flags & non-TTY confirmation guard
-        let del_refused = run_cli(
-            &args(&[
-                "oneuptime",
-                "custom-role",
-                "delete",
-                "11111111-1111-4111-8111-111111111111",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(del_refused.exit_code, CliExitCode::GeneralError);
-        let del_ok = run_cli(
-            &args(&[
-                "oneuptime",
-                "custom-role",
-                "delete",
-                "11111111-1111-4111-8111-111111111111",
-                "--force",
-                "--workflows-run-as",
-                "Default",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(del_ok.exit_code, CliExitCode::Success);
-
-        // Deploy, dbt, dsym, data-checks, cloud-cost
-        let dep = run_cli(
-            &args(&[
-                "oneuptime",
-                "deploy",
-                "--service",
-                "api",
-                "--service-version",
-                "2.0.0",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(dep.stdout, "Recorded the deploy of api 2.0.0.");
-
-        let dbt_dir = dir.path().join("target");
-        fs::create_dir_all(&dbt_dir)?;
-        fs::write(dbt_dir.join("manifest.json"), r#"{"nodes":{}}"#)?;
-        let dbt = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--target-path",
-                dbt_dir.to_str().ok_or("utf8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(dbt.stdout, "Uploaded dbt project warehouse.");
-
-        let dsym_file = dir.path().join("App.bin");
-        fs::write(&dsym_file, MachO::app().build())?;
-        let dsym = run_cli(
-            &args(&[
-                "oneuptime",
-                "dsym",
-                "upload",
-                dsym_file.to_str().ok_or("utf8")?,
-                "--app",
-                "iOS",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            dsym.stdout,
-            format!("Uploaded 1 dSYM: App.bin (arm64, {APP_UUID}).")
-        );
-
-        let checks_file = dir.path().join("checks.yaml");
-        fs::write(&checks_file, "checks: []\n")?;
-        let dc = run_cli(
-            &args(&[
-                "oneuptime",
-                "data-checks",
-                "apply",
-                checks_file.to_str().ok_or("utf8")?,
-                "--dry-run",
-            ]),
-            &rt,
-        )
-        .await;
-        // `describeApplyResult`: the counts of each list, then each warning on its own line.
-        assert_eq!(
-            dc.stdout,
-            "Would apply: 2 to create, 1 to update, 0 to remove, 3 unchanged.\nminor"
-        );
-
-        let ccb = run_cli(
-            &args(&["oneuptime", "cloud-cost", "breakdown", "--json"]),
-            &rt,
-        )
-        .await;
-        assert!(ccb.stdout.contains("EC2"));
-
-        let csv_out = dir.path().join("costs.csv");
-        let cce = run_cli(
-            &args(&[
-                "oneuptime",
-                "cloud-cost",
-                "export",
-                "--file",
-                csv_out.to_str().ok_or("utf8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            cce.stdout,
-            format!("Wrote the FOCUS 1.2 file to {}.", csv_out.display())
-        );
-        assert!(fs::read_to_string(&csv_out)?.contains("42.5,EC2"));
-
-        // Context delete + TTY delete cancel path
-        rt.stdout_is_tty = true;
-        rt.stdin_is_tty = true;
-        rt.prompter = SharedPrompter(crate::prompt::ScriptedPrompter::new(&["n"]));
-        let cancel = run_cli(
-            &args(&[
-                "oneuptime",
-                "custom-role",
-                "delete",
-                "11111111-1111-4111-8111-111111111111",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(cancel.stdout, "Deletion cancelled.");
-
-        let cdel = run_cli(&args(&["oneuptime", "context", "delete", "default"]), &rt).await;
-        assert_eq!(cdel.exit_code, CliExitCode::Success);
-
-        server.abort();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn edge_cases_error_branches_and_alternate_formats(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, server) = spawn_mock_oneuptime().await?;
-        let dir = tempdir()?;
-        let rt = CliRuntime {
-            env: EnvSource::from_pairs([
-                ("HOME", dir.path().to_str().ok_or("utf8")?),
-                ("ONEUPTIME_TELEMETRY_INGESTION_KEY", "ing-secret"),
-            ]),
-            config: ConfigManager::from_home(dir.path()),
-            stdout_is_tty: true,
-            stderr_is_tty: false,
-            stdout_columns: None,
-            stderr_columns: None,
-            stdin_is_tty: false,
-            stdin_data: Some("y\n".into()),
-            prompter: SharedPrompter::default(),
-            cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
-            retry_wait_unit: Duration::ZERO,
-            live_stderr: LiveStderr::default(),
-            live_stdout: LiveStdout::default(),
-            follow_stop: None,
-            follow_max_polls: Some(1),
-            ops_runner: None,
-        };
-
-        // Help & version display + invalid output format + clap parse error
-        let help = run_cli(&args(&["oneuptime", "--help"]), &rt).await;
-        assert_eq!(help.exit_code, CliExitCode::Success);
-        let ver_plain = run_cli(&args(&["oneuptime", "version"]), &rt).await;
-        assert_eq!(ver_plain.stdout, "18.6.0");
-        let bad_fmt = run_cli(&args(&["oneuptime", "-o", "xml", "version"]), &rt).await;
-        assert_eq!(bad_fmt.exit_code, CliExitCode::GeneralError);
-        // Empty contexts in plain, quiet, json, yaml
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "context", "list", "-o", "table"]), &rt)
-                .await
-                .stdout,
-            "No contexts configured. Run `oneuptime login` to create one."
-        );
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "context", "current"]), &rt)
-                .await
-                .stdout,
-            "No current context set. Run `oneuptime login` to create one."
-        );
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "context", "current", "--json"]), &rt)
-                .await
-                .stdout,
-            "null"
-        );
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "context", "current", "-q"]), &rt)
-                .await
-                .stdout,
-            "No current context set. Run `oneuptime login` to create one."
-        );
-
-        // Whoami unauthenticated plain
-        assert!(run_cli(&args(&["oneuptime", "whoami"]), &rt)
-            .await
-            .stdout
-            .contains("Not logged in"));
-
-        // Login with positional argv key on TTY warns on stderr, skip-verify works
-        let mut tty_rt = rt.clone();
-        tty_rt.stderr_is_tty = true;
-        let login_tty = run_cli(
-            &args(&[
-                "oneuptime",
-                "login",
-                "pos-key-123456",
-                &base_url,
-                "--skip-verify",
-            ]),
-            &tty_rt,
-        )
-        .await;
-        assert_eq!(login_tty.exit_code, CliExitCode::Success);
-        assert!(login_tty
-            .stderr
-            .starts_with("Passing an API key as a command argument"));
-
-        // Login missing key error + empty stdin error
-        let mut no_stdin_rt = rt.clone();
-        no_stdin_rt.stdin_data = None;
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "login", "--api-key-stdin", "--url", &base_url]),
-                &no_stdin_rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::AuthError
-        );
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "login", "--url", &base_url]),
-                &no_stdin_rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::AuthError
-        );
-
-        // Context list quiet + json, context use json, context current json, context delete json
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "context", "list", "-q"]), &rt)
-                .await
-                .stdout,
-            "default"
-        );
-        assert!(
-            run_cli(&args(&["oneuptime", "context", "list", "--json"]), &rt)
-                .await
-                .stdout
-                .contains("\"isCurrent\": true")
-        );
-        assert!(run_cli(
-            &args(&["oneuptime", "context", "use", "default", "--json"]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("\"isCurrent\": true"));
-        assert!(
-            run_cli(&args(&["oneuptime", "context", "current", "--json"]), &rt)
-                .await
-                .stdout
-                .contains("pos-****3456")
-        );
-
-        // Whoami offline + --check with version mismatch warning
-        let w_off = run_cli(&args(&["oneuptime", "whoami"]), &rt).await;
-        assert!(w_off.stdout.contains("Context: default"));
-        let w_chk = run_cli(&args(&["oneuptime", "whoami", "--check"]), &rt).await;
-        assert!(w_chk.stderr.contains("differs from server"));
-        assert!(w_chk.stdout.contains("Project: Acme"));
-        assert!(w_chk.stdout.contains("Server: 18.7.0"));
-
-        // Doctor with version mismatch, --compose invalid/missing/valid, --kubernetes, missing creds
-        let doc_json = run_cli(&args(&["oneuptime", "doctor", "--json"]), &rt).await;
-        assert!(doc_json.stdout.contains("\"version\""));
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "doctor", "--compose", "--namespace", "ns"]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::AuthError
-        );
-        // A folder with no OneUptime in it: nothing could be checked, exit 2
-        let missing_cfg = run_cli(
-            &args(&[
-                "oneuptime",
-                "doctor",
-                "--compose",
-                dir.path().to_str().ok_or("utf8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(missing_cfg.exit_code, CliExitCode::AuthError);
-        assert!(missing_cfg
-            .stdout
-            .contains("holds no OneUptime installed with Docker Compose"));
-        assert!(missing_cfg
-            .stdout
-            .ends_with("\n\nNothing could be checked."));
-        // ... and with --json, the DoctorReport v1 of that finding
-        let missing_cfg_json = run_cli(
-            &args(&[
-                "oneuptime",
-                "doctor",
-                "--compose",
-                dir.path().to_str().ok_or("utf8")?,
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(missing_cfg_json.exit_code, CliExitCode::AuthError);
-        let compose_rep: Value = serde_json::from_str(&missing_cfg_json.stdout)?;
-        assert_eq!(compose_rep["tool"], "oneuptime-doctor");
-        assert_eq!(compose_rep["target"]["kind"], "docker-compose");
-        assert_eq!(compose_rep["findings"][0]["id"], "compose-folder-missing");
-        assert_eq!(compose_rep["exitCode"], 2);
-        // Kubernetes doctor rejects compose-only --fix with AuthError (exit 2)
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "doctor", "--kubernetes", "--fix"]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::AuthError
-        );
-
-        // Resources filters & errors
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "resources", "--type", "invalid"]), &rt)
-                .await
-                .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert!(run_cli(
-            &args(&["oneuptime", "resources", "--type", "analytics", "--json"]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("\"analytics\""));
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "resources",
-                    "--search",
-                    "zzz-nonexistent-xyz",
-                    "-o",
-                    "table"
-                ]),
-                &rt
-            )
-            .await
-            .stdout,
-            "No resources found."
-        );
-        assert!(!run_cli(&args(&["oneuptime", "resources", "-q"]), &rt)
-            .await
-            .stdout
-            .is_empty());
-
-        // Completion JSON
-        assert!(
-            run_cli(&args(&["oneuptime", "completion", "zsh", "--json"]), &rt)
-                .await
-                .stdout
-                .contains("#compdef oneuptime")
-        );
-
-        // Logs --follow JSON (NDJSON) + UUID service + unknown service 404
-        let logs_f = run_cli(
-            &args(&[
-                "oneuptime",
-                "logs",
-                "--service",
-                "11111111-1111-4111-8111-111111111111",
-                "--search",
-                "first",
-                "--follow",
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(logs_f.exit_code, CliExitCode::Success);
-        assert_eq!(logs_f.stdout.lines().count(), 2);
-        let logs_404 = run_cli(
-            &args(&["oneuptime", "logs", "--service", "missing-svc"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(logs_404.exit_code, CliExitCode::NotFound);
-
-        // Deploy non-deployment change + JSON mode
-        let dep_chg = run_cli(
-            &args(&[
-                "oneuptime",
-                "deploy",
-                "--type",
-                "config",
-                "--title",
-                "Flip flag",
-                "--service",
-                "api",
-                "--attribute",
-                "k=v",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            dep_chg.stdout,
-            "Recorded the config change \"Flip flag\" of api."
-        );
-        let dep_json = run_cli(&args(&["oneuptime", "deploy", "--json"]), &rt).await;
-        assert!(dep_json.stdout.contains("\"ingested\": 1"));
-
-        // dbt missing files & explicit --manifest + --run-results + --json
-        let empty_dir = tempdir()?;
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "dbt",
-                    "upload",
-                    "--target-path",
-                    empty_dir.path().to_str().ok_or("utf8")?
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        let m_path = dir.path().join("m.json");
-        let r_path = dir.path().join("r.json");
-        fs::write(&m_path, r#"{"nodes":{}}"#)?;
-        fs::write(&r_path, r#"{"results":[]}"#)?;
-        let dbt_json = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--manifest",
-                m_path.to_str().ok_or("utf8")?,
-                "--run-results",
-                r_path.to_str().ok_or("utf8")?,
-                "--project",
-                "bi",
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(dbt_json.stdout.contains("warehouse"));
-
-        // dsym JSON output
-        let bin_file = dir.path().join("App2.bin");
-        fs::write(&bin_file, MachO::app().build())?;
-        let dsym_j = run_cli(
-            &args(&[
-                "oneuptime",
-                "dsym",
-                "upload",
-                bin_file.to_str().ok_or("utf8")?,
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(dsym_j.stdout.contains("dsyms"));
-
-        // data-checks --json
-        let checks_file = dir.path().join("c.yaml");
-        fs::write(&checks_file, "checks: []\n")?;
-        assert!(run_cli(
-            &args(&[
-                "oneuptime",
-                "data-checks",
-                "apply",
-                checks_file.to_str().ok_or("utf8")?,
-                "--prune",
-                "--json"
-            ]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("\"created\": [\n    \"a\","));
-
-        // cloud-cost validation, table, csv, stdout export, json export
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "cloud-cost",
-                    "breakdown",
-                    "--start-date",
-                    "2026-01-01"
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "cloud-cost",
-                    "export",
-                    "--end-date",
-                    "2026-01-02"
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert!(run_cli(
-            &args(&["oneuptime", "cloud-cost", "breakdown", "-o", "table"]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("EC2"));
-        assert!(run_cli(&args(&["oneuptime", "cloud-cost", "export"]), &rt)
-            .await
-            .stdout
-            .contains("Cost,Service"));
-        let csv2 = dir.path().join("costs2.csv");
-        assert!(run_cli(
-            &args(&[
-                "oneuptime",
-                "cloud-cost",
-                "export",
-                "--file",
-                csv2.to_str().ok_or("utf8")?,
-                "--json"
-            ]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("\"focusVersion\": \"1.2\""));
-
-        // Dynamic resource edge cases: bare resource summary, unknown resource, unknown subcmd,
-        // fields table, list --query/--sort/--skip/conflict, create --data/--file, update -q,
-        // count --query, count-by-group errors & json, trailing global flags, TTY confirm y delete,
-        // alert add-note --public refusal
-        // A resource alone: its help, on standard error, exit 1, as commander shows it.
-        let bare = run_cli(&args(&["oneuptime", "incident"]), &rt).await;
-        assert_eq!(bare.exit_code, CliExitCode::GeneralError);
-        assert!(bare
-            .stderr
-            .starts_with("Usage: oneuptime incident [options] [command]\n"));
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "not-a-resource", "list"]), &rt)
-                .await
-                .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "incident", "bogus"]), &rt)
-                .await
-                .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert!(run_cli(
-            &args(&["oneuptime", "incident", "fields", "-o", "table"]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("Field"));
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "incident", "list", "--all", "--limit", "5"]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "incident", "list", "--limit", "-1"]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        let list_qs = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "list",
-                "--query",
-                "{}",
-                "--sort",
-                "{}",
-                "--skip",
-                "0",
-                "--fields",
-                "title",
-                "--url",
-                &base_url,
-                "--api-key=pos-key-123456",
-                "--context=default",
-                "--no-color",
-                "-ojson",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(list_qs.exit_code, CliExitCode::Success);
-
-        let payload_file = dir.path().join("inc.json");
-        fs::write(&payload_file, r#"{"title":"FromFile"}"#)?;
-        let c_df = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "create",
-                "--data",
-                r#"{"title":"FromData"}"#,
-                "--file",
-                payload_file.to_str().ok_or("utf8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(c_df.stdout.contains("FromFile"));
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "incident", "create"]), &rt)
-                .await
-                .exit_code,
-            CliExitCode::GeneralError
-        );
-        let upd_q = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "update",
-                "inc-uuid-1",
-                "--title",
-                "X",
-                "-q",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_q.stdout, "inc-uuid-1");
-        assert_eq!(
-            run_cli(
-                &args(&["oneuptime", "incident", "count", "--query", "{}"]),
-                &rt
-            )
-            .await
-            .stdout,
-            "4"
-        );
-        assert_eq!(
-            run_cli(&args(&["oneuptime", "incident", "count-by-group"]), &rt)
-                .await
-                .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "incident",
-                    "count-by-group",
-                    "--group-by",
-                    "a,a"
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "incident",
-                    "count-by-group",
-                    "--group-by",
-                    "a,b,c,d"
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::GeneralError
-        );
-        assert!(run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "count-by-group",
-                "--group-by",
-                "currentIncidentStateId",
-                "--json"
-            ]),
-            &rt
-        )
-        .await
-        .stdout
-        .contains("\"hasMore\": true"));
-
-        // TTY confirmed delete with "y"
-        let mut tty = rt.clone();
-        tty.stdin_is_tty = true;
-        let asker = crate::prompt::ScriptedPrompter::new(&["y"]);
-        tty.prompter = SharedPrompter(asker.clone());
-        let del_tty = run_cli(
-            &args(&[
-                "oneuptime",
-                "custom-role",
-                "delete",
-                "11111111-1111-4111-8111-111111111111",
-                "--json",
-            ]),
-            &tty,
-        )
-        .await;
-        assert!(del_tty.stdout.contains("\"deleted\": true"));
-        assert_eq!(
-            asker.asked(),
-            ["Delete Custom Role 11111111-1111-4111-8111-111111111111? This cannot be undone. [y/N] "]
-        );
-
-        // Alert add-note rejects --public
-        let alert_pub = run_cli(
-            &args(&[
-                "oneuptime",
-                "alert",
-                "add-note",
-                "11111111-1111-4111-8111-111111111111",
-                "--note",
-                "hi",
-                "--public",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(alert_pub.exit_code, CliExitCode::GeneralError);
-
-        // Context delete --json + doctor without credentials -> exit 2
-        let del_ctx = run_cli(
-            &args(&["oneuptime", "context", "delete", "default", "--json"]),
-            &rt,
-        )
-        .await;
-        assert!(del_ctx.stdout.contains("\"deleted\": true"));
-        let doc_no_creds = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        assert_eq!(doc_no_creds.exit_code, CliExitCode::AuthError);
-
-        server.abort();
-        Ok(())
-    }
-
+    /// Answers no OneUptime server gives on purpose, and what the CLI makes of them: a version
+    /// it fails to answer (500), a change event batch it ingests nothing of (OneUptime refuses
+    /// such a batch with a 400 instead), and an upload rate limited once. The same commands
+    /// against a real server are in `tests/real_server/`.
     #[tokio::test]
     async fn failure_paths_retries_idempotency_and_hints() -> Result<(), Box<dyn std::error::Error>>
     {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-
         let dsym_attempts = Arc::new(AtomicUsize::new(0));
         let dsym_attempts_cl = Arc::clone(&dsym_attempts);
 
+        // Only the routes these commands ask; any other is answered 404.
         let app = Router::new()
             .route(
                 "/api/version",
@@ -6044,52 +4902,6 @@ mod tests {
                 }),
             )
             .route(
-                "/api/logs/get-list",
-                post(|| async { Json(json!({ "data": [] })) }),
-            )
-            .route(
-                "/api/incident/{id}/get-item",
-                post(|Path(id): Path<String>| async move {
-                    Json(json!({ "_id": id, "currentIncidentStateId": "st-ack" }))
-                }),
-            )
-            .route(
-                "/api/incident-state/get-list",
-                post(|| async {
-                    Json(json!({
-                        "data": [
-                            { "_id": "st-ack", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                            { "_id": "st-res", "name": "Resolved", "order": 3, "isResolvedState": true }
-                        ]
-                    }))
-                }),
-            )
-            .route(
-                "/api/incident-state-timeline",
-                post(|| async { Json(json!({ "_id": "tl-2" })) }),
-            )
-            .route(
-                "/api/team-member/get-list",
-                post(|| async {
-                    Json(json!({
-                        "data": [{ "_id": "tm-1", "user": { "_id": "22222222-2222-4222-8222-222222222222", "email": "alice@acme.io" } }]
-                    }))
-                }),
-            )
-            .route(
-                "/api/team-member/{id}/",
-                put(|Path(id): Path<String>| async move { Json(json!({ "_id": id })) }),
-            )
-            .route(
-                "/api/custom-role/{id}/",
-                delete(|| async {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({ "error": "Must provide miscDataProps.workflowsRunAs" })),
-                    )
-                }),
-            )
-            .route(
                 "/telemetry/change-events/v1/ingest",
                 post(|| async { Json(json!({ "ingested": 0 })) }),
             )
@@ -6112,14 +4924,6 @@ mod tests {
                         }
                     }
                 }),
-            )
-            .route(
-                "/api/data-observability/checks/apply",
-                post(|| async { Json(json!({ "errors": ["invalid table"], "warnings": [] })) }),
-            )
-            .route(
-                "/api/cloud-cost/breakdown",
-                post(|| async { "Service,Cost\nRDS,12\n" }),
             );
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -6160,40 +4964,6 @@ mod tests {
         assert!(doc.stdout.contains("[FAIL] authentication"));
         assert!(doc.stdout.contains("[FAIL] server-health"));
 
-        // Empty logs plain text
-        let logs = run_cli(&args(&["oneuptime", "logs", "-o", "table"]), &rt).await;
-        assert_eq!(logs.stdout, "No logs found matching the filter.");
-
-        let uid = "11111111-1111-4111-8111-111111111111";
-
-        // An update names a team member's person by address in --data (Node has no
-        // --user-email on an update, where userId cannot change): found, given twice, and
-        // not found, which on an update invites nobody and so changes nothing.
-        for (data, exit_code) in [
-            (r#"{"userEmail":"alice@acme.io"}"#, CliExitCode::Success),
-            (
-                r#"{"userId":"22222222-2222-4222-8222-222222222222","userEmail":"alice@acme.io"}"#,
-                CliExitCode::GeneralError,
-            ),
-            (r#"{"userEmail":"nobody@acme.io"}"#, CliExitCode::Success),
-        ] {
-            let out = run_cli(
-                &args(&["oneuptime", "team-member", "update", uid, "--data", data]),
-                &rt,
-            )
-            .await;
-            assert_eq!(out.exit_code, exit_code, "{data}: {}", out.stderr);
-        }
-
-        // custom-role delete refusal emits workflows-run-as hint
-        let del_hint = run_cli(
-            &args(&["oneuptime", "custom-role", "delete", uid, "--force"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(del_hint.exit_code, CliExitCode::GeneralError);
-        assert!(del_hint.stderr.contains("--workflows-run-as Default"));
-
         // Deploy ingested=0 error
         assert_eq!(
             run_cli(&args(&["oneuptime", "deploy"]), &rt)
@@ -6216,48 +4986,6 @@ mod tests {
             ["OneUptime is busy (429): sending the upload again in 10 seconds, attempt 2 of 5."]
         );
         assert_eq!(dsym_attempts.load(Ordering::SeqCst), 2);
-
-        // data-checks errors list fails with "Nothing was applied:"
-        let cf = dir.path().join("bad.yaml");
-        fs::write(&cf, "bad: true\n")?;
-        let dc = run_cli(
-            &args(&[
-                "oneuptime",
-                "data-checks",
-                "apply",
-                cf.to_str().ok_or("utf8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(dc.exit_code, CliExitCode::GeneralError);
-        assert!(dc.stderr.contains("Nothing was applied:"));
-
-        // cloud-cost breakdown --csv
-        let csv = run_cli(
-            &args(&["oneuptime", "cloud-cost", "breakdown", "--csv"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(csv.stdout, "Service,Cost\nRDS,12\n");
-
-        // Trailing global flag variants (-o, --api-key, --context)
-        let trailing = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "fields",
-                "-o",
-                "yaml",
-                "--api-key",
-                "k",
-                "--context",
-                "default",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(trailing.exit_code, CliExitCode::Success);
 
         server.abort();
         Ok(())
@@ -6287,14 +5015,6 @@ mod tests {
         fn status(status: StatusCode, body: Value) -> Self {
             Self {
                 status,
-                body: body.to_string(),
-                header: None,
-            }
-        }
-
-        fn text(body: &str) -> Self {
-            Self {
-                status: StatusCode::OK,
                 body: body.to_string(),
                 header: None,
             }
@@ -6549,88 +5269,6 @@ mod tests {
                 words.join(" ")
             );
         }
-        Ok(())
-    }
-
-    /// What commander lets by, Node's commands take as they find it: operands past a
-    /// command's arguments; every word after a `--`, as an operand; an option's last value.
-    #[tokio::test]
-    async fn command_lines_commander_lets_by_run_as_node_runs_them(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/incident/get-list",
-                vec![Reply::ok(json!({ "data": [] }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident/i1/get-item",
-                vec![Reply::ok(json!({ "_id": "i1" }))],
-            ),
-            (
-                Method::POST,
-                "/api/cloud-cost/get-list",
-                vec![Reply::ok(json!({ "data": [] }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        for argv in [
-            vec!["incident", "get", "i1", "i2"],
-            vec!["incident", "list", "--", "--limit", "5"],
-            vec!["--", "incident", "list", "--limit", "5"],
-            vec!["incident", "list", "--limit", "99999999999999999999"],
-            vec!["incident", "list", "--limit", " 7 ", "--skip=2"],
-            vec!["incident", "list", "--limit", "5", "--limit", "7"],
-            vec!["incident", "list", "--query", "0", "--sort", "null"],
-            vec!["incident", "list", "--query", "", "--fields", ""],
-            // Node's cloud-cost is a resource, with `breakdown` and `export` besides.
-            vec!["cloud-cost", "list"],
-            // An option of the root program's, wherever it stands before a `--`.
-            vec!["incident", "list", "--skip", "1", "-q"],
-        ] {
-            let mut words = vec!["oneuptime"];
-            words.extend(argv.iter().copied());
-            let out = run_cli(&args(&words), &rt).await;
-            assert_eq!(
-                (out.exit_code, out.stderr.as_str()),
-                (CliExitCode::Success, ""),
-                "{argv:?}"
-            );
-        }
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident/i1/get-item")
-                .await
-                .len(),
-            1
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/cloud-cost/get-list")
-                .await
-                .len(),
-            1
-        );
-        let pages: Vec<Value> = fake
-            .bodies(Method::POST, "/api/incident/get-list")
-            .await
-            .iter()
-            .map(|body| json!([body["query"], body["sort"], body["skip"], body["limit"]]))
-            .collect();
-        assert_eq!(
-            pages,
-            vec![
-                json!([{}, {}, 0, 10]),
-                json!([{}, {}, 0, 10]),
-                json!([{}, {}, 0, 1e20]),
-                json!([{}, {}, 2, 7]),
-                json!([{}, {}, 0, 7]),
-                json!([{}, {}, 0, 10]),
-                json!([{}, {}, 0, 10]),
-                json!([{}, {}, 1, 10]),
-            ]
-        );
         Ok(())
     }
 
@@ -6923,329 +5561,20 @@ mod tests {
         Ok(())
     }
 
+    /// A key that may not read its project still signs in, and says no more. The refusal is
+    /// a stand-in's: OneUptime lets each of a project's API keys read the project (one with no
+    /// permission at all does), so only an older or a stricter server refuses it. The rest of
+    /// the login flow runs against a real server in `tests/real_server/session.rs`.
     #[tokio::test]
-    async fn create_and_update_read_file_and_data_as_node_reads_them(
+    async fn login_with_a_key_that_may_not_read_its_project_says_no_more(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/incident",
-                vec![Reply::ok(json!({ "_id": "i1" }))],
-            ),
-            (Method::PUT, "/api/incident/i1/", vec![Reply::ok(json!({}))]),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        let file = |name: &str, text: &str| -> Result<String, Box<dyn std::error::Error>> {
-            let path = dir.path().join(name);
-            fs::write(&path, text)?;
-            Ok(path
-                .to_str()
-                .ok_or("temp dir path is not UTF-8")?
-                .to_string())
-        };
-        let broken = file("broken.json", "{\"title\": x}")?;
-        let lone_half = file("half.json", "{\"title\": \"\\ud83d\"}")?;
-        let as_file = file("file.json", "{\"title\": \"From the file\"}")?;
-        let list = file("list.json", "[{\"title\": \"First\"}, 7]")?;
-        let folder = dir
-            .path()
-            .to_str()
-            .ok_or("temp dir path is not UTF-8")?
-            .to_string();
-        let not_a_folder = format!("{as_file}/x.json");
-        let too_long = "n".repeat(300);
-
-        // Node's file system and JSON.parse errors, as Node throws them.
-        let cases: Vec<(Vec<&str>, String)> = vec![
-            (
-                vec!["create", "--file", "no-such-incident.json"],
-                "Error: ENOENT: no such file or directory, open 'no-such-incident.json'".into(),
-            ),
-            (
-                vec!["create", "--file", &folder],
-                "Error: EISDIR: illegal operation on a directory, read".into(),
-            ),
-            (
-                vec!["update", "i1", "--file", &not_a_folder],
-                format!("Error: ENOTDIR: not a directory, open '{not_a_folder}'"),
-            ),
-            (
-                vec!["create", "--file", &too_long],
-                format!("Error: ENAMETOOLONG: name too long, open '{too_long}'"),
-            ),
-            (
-                vec!["create", "--file", &broken, "--data", "{\"title\":\"x\"}"],
-                "Error: Unexpected token 'x', \"{\"title\": x}\" is not valid JSON".into(),
-            ),
-            (
-                vec!["create", "--file", &lone_half],
-                "Error: unexpected end of hex escape at line 1 column 18".into(),
-            ),
-            // Nothing to send: --data that spreads to nothing, or empty flags.
-            (
-                vec!["create", "--data", "5"],
-                "Error: Give the new Incident's fields: with their flags (`oneuptime incident create --help` lists them), or as JSON with --data or --file.".into(),
-            ),
-            (
-                vec!["update", "i1", "--data", "null", "--file", ""],
-                "Error: Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.".into(),
-            ),
-        ];
-        for (tokens, stderr) in &cases {
-            let mut argv = vec!["incident"];
-            argv.extend(tokens.iter().copied());
-            assert_fails(&rt, &argv, CliExitCode::GeneralError, stderr).await;
-        }
-
-        // --file wins, and --data is not even read; an array or a text is spread by index.
-        for (flags, sent) in [
-            (
-                vec!["--file", as_file.as_str(), "--data", "not json"],
-                json!({ "title": "From the file" }),
-            ),
-            (
-                vec!["--file", list.as_str()],
-                json!({ "0": { "title": "First" }, "1": 7 }),
-            ),
-            (
-                vec!["--data", "\"ab\"", "--title", "T"],
-                json!({ "0": "a", "1": "b", "title": "T" }),
-            ),
-        ] {
-            let mut argv = vec!["oneuptime", "incident", "create"];
-            argv.extend(flags.iter().copied());
-            let out = run_cli(&args(&argv), &rt).await;
-            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-            let bodies = fake.bodies(Method::POST, "/api/incident").await;
-            assert_eq!(bodies.last().map(|body| &body["data"]), Some(&sent));
-        }
-        assert_eq!(node_read_error("x", &std::io::Error::other("boom")), "boom");
-        Ok(())
-    }
-
-    /// `selectFor` reads an empty --fields as none: get and list then ask for every field.
-    #[tokio::test]
-    async fn an_empty_fields_flag_asks_for_every_field() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/incident/i1/get-item",
-                vec![Reply::ok(json!({ "_id": "i1" }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident/get-list",
-                vec![Reply::ok(json!({ "data": [] }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        let catalog = build_resource_catalog();
-        let incident =
-            find_resource(&catalog, "incident").ok_or("the catalog has an incident resource")?;
-        for (argv, path) in [
-            (
-                vec!["incident", "get", "i1", "--fields", ""],
-                "/api/incident/i1/get-item",
-            ),
-            (
-                vec!["incident", "list", "--fields", ""],
-                "/api/incident/get-list",
-            ),
-        ] {
-            let mut full = vec!["oneuptime"];
-            full.extend(argv);
-            let out = run_cli(&args(&full), &rt).await;
-            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-            let bodies = fake.bodies(Method::POST, path).await;
-            assert_eq!(
-                bodies.first().map(|body| &body["select"]),
-                Some(&default_select_for(incident))
-            );
-        }
-        assert_fails(
-            &rt,
-            &["incident", "get", "i1", "--fields", " , "],
-            CliExitCode::GeneralError,
-            "Error: --fields takes field names separated by commas. `oneuptime incident fields` lists them.",
-        )
-        .await;
-        Ok(())
-    }
-
-    /// People named by email address on a create, as Node's `resolvePeople` resolved them
-    /// (with its lookups answered the same way): found, invited, given twice, missing, not
-    /// in the project, a list, and a lookup the key may not make.
-    #[tokio::test]
-    async fn people_named_by_email_are_resolved_as_node_resolves_them(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let found = |id: &str, email: &str| {
-            Reply::ok(json!({ "data": [{ "userId": id, "user": { "email": email } }] }))
-        };
-        let nobody = || Reply::ok(json!({ "data": [] }));
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/team-member/get-list",
-                vec![
-                    found("u-ada", "ADA@example.com"),
-                    nobody(),
-                    nobody(),
-                    found("u-a", "a@x.com"),
-                    found("u-b", "b@x.com"),
-                    nobody(),
-                    Reply::status(
-                        StatusCode::FORBIDDEN,
-                        json!({ "message": "You do not have permission to read TeamMember." }),
-                    ),
-                    nobody(),
-                ],
-            ),
-            (
-                Method::POST,
-                "/api/team-member",
-                vec![Reply::ok(json!({ "_id": "tm" }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-owner-rule",
-                vec![Reply::ok(json!({ "_id": "r" }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        let team = r#"{"teamId":"T"}"#;
-        // A command line, and what it fails with, if it fails.
-        type Run<'a> = (Vec<&'a str>, Option<(&'a str, CliExitCode)>);
-        let sent: Vec<Run> = vec![
-            (vec!["team-member", "create", "--data", team, "--user-email", " Ada@Example.com "], None),
-            (vec!["team-member", "create", "--data", team, "--user-email", "Eve@Example.com"], None),
-            (
-                vec!["team-member", "create", "--data", team, "--user-email", "  "],
-                Some(("Error: --user-email needs an email address.\n", CliExitCode::GeneralError)),
-            ),
-            (
-                vec!["team-member", "create", "--data", r#"{"teamId":"T","userEmail":[""," b@x.com"]}"#],
-                None,
-            ),
-            (
-                vec!["team-member", "create", "--data", r#"{"teamId":"T","userId":"U"}"#, "--user-email", "a@x.com"],
-                Some((
-                    "Error: Give --user-id or --user-email, not both: each names the same person.\n",
-                    CliExitCode::GeneralError,
-                )),
-            ),
-            (
-                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R"}"#, "--owner-user-emails", "a@x.com, B@x.com"],
-                None,
-            ),
-            (
-                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R","ownerUserEmails":"c@x.com"}"#],
-                Some((
-                    "Error: No one in this project, or invited to it, has the email address c@x.com. Invite them with `oneuptime team-member create --team-id <team-id> --user-email c@x.com`, or, if they changed their address in OneUptime, use the new one.\n",
-                    CliExitCode::GeneralError,
-                )),
-            ),
-            (
-                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R","ownerUserEmails":[]}"#],
-                None,
-            ),
-            (
-                vec!["incident-owner-rule", "create", "--data", r#"{"ownerUsers":[],"ownerUserEmails":["a@x.com"]}"#],
-                Some((
-                    "Error: Give --owner-users or --owner-user-emails, not both: each names the same people.\n",
-                    CliExitCode::GeneralError,
-                )),
-            ),
-            (
-                vec!["team-member", "create", "--data", team, "--user-email", "ada@example.com"],
-                Some((
-                    "The CLI finds ada@example.com among this project's members and invitees, and could not: API error (403): You do not have permission to read TeamMember. It reads them as the project's team members, so the key needs a permission that may read those, such as Project Member, Project Admin or Read Teams. Or name the person by user ID instead.\n",
-                    CliExitCode::GeneralError,
-                )),
-            ),
-            (vec!["team-member", "create", "--data", r#"{"teamId":"T","userEmail":5}"#], None),
-        ];
-        for (tokens, refusal) in sent {
-            let mut argv = vec!["oneuptime"];
-            argv.extend(tokens.iter().copied());
-            let out = run_cli(&args(&argv), &rt).await;
-            match refusal {
-                Some((stderr, exit_code)) => assert_eq!(
-                    (out.exit_code, format!("{}\n", out.stderr)),
-                    (exit_code, stderr.to_string()),
-                    "{tokens:?}"
-                ),
-                None => assert_eq!(
-                    out.exit_code,
-                    CliExitCode::Success,
-                    "{tokens:?}: {}",
-                    out.stderr
-                ),
-            }
-        }
-
-        let lookups: Vec<Value> = fake
-            .bodies(Method::POST, "/api/team-member/get-list")
-            .await
-            .iter()
-            .map(|body| body["query"]["user"]["email"].clone())
-            .collect();
-        assert_eq!(
-            lookups,
-            [
-                "ada@example.com",
-                "eve@example.com",
-                "b@x.com",
-                "a@x.com",
-                "b@x.com",
-                "c@x.com",
-                "ada@example.com",
-                "5"
-            ]
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/team-member").await,
-            [
-                json!({ "data": { "teamId": "T", "userId": "u-ada" } }),
-                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "eve@example.com" } }),
-                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "b@x.com" } }),
-                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "5" } }),
-            ]
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident-owner-rule").await,
-            [
-                json!({ "data": { "name": "R", "ownerUsers": [{ "_id": "u-a" }, { "_id": "u-b" }] } }),
-                json!({ "data": { "name": "R", "ownerUsers": [] } }),
-            ]
-        );
-        assert_eq!(js_to_string(&Value::Null), "null");
-        assert_eq!(js_to_string(&json!(1e21)), "1e+21");
-        Ok(())
-    }
-
-    /// `oneuptime login` without a terminal to prompt on, as `ConfigCommands.ts` runs it: its
-    /// refusals, the warning about a key on the command line (on a terminal's standard error
-    /// alone), and what it prints once the key reads its project, or cannot (422).
-    #[tokio::test]
-    async fn login_follows_the_node_login_flow() -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
             "/api/project/get-list",
-            vec![
-                Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
-                Reply::ok(json!({ "data": [{ "_id": { "_type": "ObjectID", "value": "p2" } }] })),
-                Reply::status(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    json!({ "message": "You do not have permission to read Project." }),
-                ),
-                Reply::ok(json!({ "data": [{ "_id": "p4", "name": "Acme" }] })),
-            ],
+            vec![Reply::status(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "message": "You do not have permission to read Project." }),
+            )],
         )])
         .await?;
         let dir = tempdir()?;
@@ -7254,158 +5583,24 @@ mod tests {
             "HOME",
             dir.path().to_str().ok_or("temp dir path is not UTF-8")?,
         )]);
-        let key_required = "Authentication error: API key is required. Run `oneuptime login` interactively, pass --api-key-stdin, or set ONEUPTIME_API_KEY.\nFind the key in Project Settings → Advanced → API Keys by how it ends, and check its Expires date there. A key is shown only once: if you no longer have it, reset it there. Then run `oneuptime login` again, or set ONEUPTIME_API_KEY.";
-        let cases: &[(&[&str], CliExitCode, &str)] = &[
-            (
-                &["login", "--skip-verify"],
-                CliExitCode::GeneralError,
-                "Error: Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
-            ),
-            (
-                &["login", "key1234567890", "ftp://x", "--skip-verify"],
-                CliExitCode::GeneralError,
-                "Error: Invalid instance URL \"ftp://x\". Include http:// or https:// (for example, https://oneuptime.com).",
-            ),
-            (
-                &["login", "key1234567890", "https://bad host/x", "--skip-verify"],
-                CliExitCode::GeneralError,
-                "Error: Hostname bad host is not in valid format.",
-            ),
-            // A key given is taken, even when trimming leaves nothing of it.
-            (
-                &["login", "  ", "https://oneuptime.example", "--skip-verify"],
-                CliExitCode::AuthError,
-                key_required,
-            ),
-            (
-                &["login", "--api-key-stdin", "--url", " https://oneuptime.example "],
-                CliExitCode::AuthError,
-                key_required,
-            ),
-        ];
-        for (tokens, exit_code, stderr) in cases {
-            assert_fails(&rt, tokens, *exit_code, stderr).await;
-        }
-        let blank_stdin = CliRuntime {
-            stdin_is_tty: false,
-            stdin_data: Some(" \n".into()),
-            prompter: SharedPrompter::default(),
-            ..rt.clone()
-        };
-        assert_fails(
-            &blank_stdin,
-            &[
-                "login",
-                "--api-key-stdin",
-                "--url",
-                "https://oneuptime.example",
-            ],
-            CliExitCode::AuthError,
-            key_required,
-        )
-        .await;
-        assert!(!rt.config.path().exists());
-
-        // On a terminal: the warning in yellow on standard error, the success in green, then
-        // what the key read.
-        let tty = CliRuntime {
-            stdout_is_tty: true,
-            stderr_is_tty: true,
-            stdout_columns: None,
-            stderr_columns: None,
-            env: EnvSource::from_pairs([
-                (
-                    "HOME",
-                    dir.path().to_str().ok_or("temp dir path is not UTF-8")?,
-                ),
-                ("TERM", "xterm-256color"),
-            ]),
-            ..rt.clone()
-        };
-        let url = format!("{base_url}//");
-        let out = run_cli(&args(&["oneuptime", "login", " key-1 ", &url]), &tty).await;
+        let out = run_cli(&args(&["oneuptime", "login", "key-3", &base_url]), &rt).await;
         assert_eq!(
             (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
             (
                 CliExitCode::Success,
-                format!("\x1b[32mLogged in successfully. Context \"default\" is now active.\x1b[39m\nContext: default\nHost:    {base_url}\nProject: Acme (p1)").as_str(),
-                "\x1b[33mPassing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.\x1b[39m",
-            )
-        );
-        let saved = rt.config.load();
-        let context = saved.contexts.get("default").ok_or("not saved")?;
-        assert_eq!(
-            (context.api_url.as_str(), context.api_key.as_str()),
-            (base_url.as_str(), "key-1")
-        );
-
-        // In a pipe: no warning; a project without a name is its ID.
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "login",
-                "--api-key",
-                "key-2",
-                "--url",
-                &base_url,
-                "--context-name",
-                "two",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            (out.stdout.as_str(), out.stderr.as_str()),
-            (format!("Logged in successfully. Context \"two\" is now active.\nContext: two\nHost:    {base_url}\nProject: p2").as_str(), "")
-        );
-        // A key that may not read its project still signs in, and says no more.
-        let out = run_cli(&args(&["oneuptime", "login", "key-3", &base_url]), &rt).await;
-        assert_eq!(
-            (out.stdout.as_str(), out.stderr.as_str()),
-            (
                 "Logged in successfully. Context \"default\" is now active.",
                 ""
             )
         );
-        // As JSON, with the project it read, and no warning even on a terminal.
-        let out = run_cli(
-            &args(&["oneuptime", "login", "key-4", &base_url, "--json"]),
-            &tty,
-        )
-        .await;
-        assert_eq!(out.stderr, "");
         assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({
-                "name": "default",
-                "apiUrl": base_url,
-                "isCurrent": true,
-                "verified": true,
-                "project": { "_id": "p4", "name": "Acme" },
-            })
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/project/get-list")
-                .await
-                .len(),
-            4
-        );
-        // Unverified: no project.
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "login",
-                "key-5",
-                &base_url,
-                "--skip-verify",
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({ "name": "default", "apiUrl": base_url, "isCurrent": true, "verified": false })
+            fake.bodies(Method::POST, "/api/project/get-list").await,
+            [json!({
+                "query": {},
+                "select": { "_id": true, "name": true },
+                "skip": 0,
+                "limit": 1,
+                "sort": {},
+            })]
         );
         Ok(())
     }
@@ -7435,6 +5630,18 @@ mod tests {
                 "{row}"
             );
         }
+    }
+
+    /// `String(value)` and a read error's message as Node writes them: the cost `110.0` is
+    /// `110`, as the breakdown's total line prints it.
+    #[test]
+    fn values_and_read_errors_are_written_as_node_writes_them() {
+        assert_eq!(js_string(&json!(110.0)), "110");
+        assert_eq!(js_string(&json!(120.5)), "120.5");
+        assert_eq!(js_string(&json!([1.0, null, "a"])), "1,,a");
+        assert_eq!(js_to_string(&Value::Null), "null");
+        assert_eq!(js_to_string(&json!(1e21)), "1e+21");
+        assert_eq!(node_read_error("x", &std::io::Error::other("boom")), "boom");
     }
 
     #[tokio::test]
@@ -7549,6 +5756,8 @@ mod tests {
         Ok(())
     }
 
+    /// Stand-in: OneUptime answers its own release and lets each of a project's keys read the
+    /// project, so only an older or a stricter server leaves these lines out.
     #[tokio::test]
     async fn whoami_check_omits_project_and_server_lines_it_could_not_learn(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -7587,49 +5796,6 @@ mod tests {
                 "limit": 1,
                 "sort": {},
             })]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn whoami_check_json_reports_a_version_mismatch() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (base_url, _fake) = spawn_fake(vec![
-            (
-                Method::GET,
-                "/api/version",
-                vec![Reply::ok(json!({ "version": "18.8.0" }))],
-            ),
-            (
-                Method::POST,
-                "/api/project/get-list",
-                vec![Reply::ok(
-                    json!({ "data": [{ "_id": "p1", "name": "Acme" }] }),
-                )],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(&args(&["oneuptime", "whoami", "--check", "--json"]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({
-                "authenticated": true,
-                "url": base_url,
-                "apiKey": "test****3456",
-                "context": null,
-                "cliVersion": "18.7.0",
-                "project": { "_id": "p1", "name": "Acme" },
-                "serverVersion": "18.8.0",
-                "versionsMatch": false,
-            })
-        );
-        assert_eq!(
-            out.stderr,
-            "Warning: CLI version (18.7.0) differs from server (18.8.0). Run `npm install -g @oneuptime/cli@18.8.0`."
         );
         Ok(())
     }
@@ -7683,7 +5849,8 @@ mod tests {
         Ok(())
     }
 
-    /// Fake with the three endpoints `oneuptime doctor` probes.
+    /// Stand-in with the three endpoints `oneuptime doctor` probes, for the answers OneUptime
+    /// does not give: the doctor against a real server is in `tests/real_server/session.rs`.
     async fn spawn_doctor_fake(
         version: Reply,
         project: Reply,
@@ -7697,6 +5864,8 @@ mod tests {
         spawn_fake(routes).await
     }
 
+    /// Stand-in: OneUptime serves its admin health and lets each key read its project, so a
+    /// 404 and a refused project come only from an older server.
     #[tokio::test]
     async fn doctor_passes_with_a_scoped_key_on_a_server_without_admin_health(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -7726,6 +5895,8 @@ mod tests {
         Ok(())
     }
 
+    /// Stand-in: OneUptime refuses a wrong key with a 400 and never fails its health with a
+    /// 500 on purpose; the 400 against a real server is in `tests/real_server/session.rs`.
     #[tokio::test]
     async fn doctor_fails_auth_when_the_key_is_rejected_and_warns_on_admin_errors(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -7758,144 +5929,7 @@ mod tests {
         Ok(())
     }
 
-    /// What GET /api/admin/health/doctor answers (`ou-admin`'s `AdminHealthSummary`): a
-    /// finding to fix with its Admin Dashboard page, one worth a look with its guide, an
-    /// informational one the doctor leaves out, and a check that could not run.
-    fn admin_health_answer() -> Value {
-        json!({
-            "findings": [
-                {
-                    "id": "disk-low",
-                    "level": "fix",
-                    "component": "host",
-                    "message": "Disk: The data disk is almost full.",
-                    "title": "Disk",
-                    "sentence": "The data disk is almost full.",
-                    "fixSentence": "Free space on the data disk.",
-                    "adminPath": "/admin/settings/health",
-                    "details": [],
-                },
-                {
-                    "id": "email-not-set-up",
-                    "level": "warn",
-                    "component": "email",
-                    "message": "Email: No SMTP server is set.",
-                    "title": "Email",
-                    "sentence": "No SMTP server is set.",
-                    "guidePath": "/docs/self-hosted/email",
-                    "details": [],
-                },
-                {
-                    "id": "telemetry-quiet",
-                    "level": "info",
-                    "title": "Telemetry",
-                    "sentence": "Nothing was ingested today.",
-                    "details": [],
-                },
-                {
-                    "id": "unchecked-queue-workers",
-                    "level": "warn",
-                    "title": "Queue workers",
-                    "sentence": "The queue could not be read.",
-                    "details": [],
-                },
-            ],
-            "checked": ["postgres", "clickhouse"],
-            "unchecked": [
-                { "check": "queue-workers", "title": "Queue workers", "sentence": "The queue could not be read." },
-                { "check": "valkey", "title": "Valkey", "sentence": "Valkey did not answer." },
-            ],
-        })
-    }
-
-    #[tokio::test]
-    async fn doctor_lists_each_server_finding_with_its_fix_and_link(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_doctor_fake(
-            Reply::ok(json!({ "version": "18.7.0" })),
-            Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
-            Some(Reply::ok(admin_health_answer())),
-        )
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        let origin = base_url.trim_end_matches('/');
-        assert_eq!(
-            out.stdout.lines().skip(2).collect::<Vec<_>>(),
-            [
-                "[PASS] authentication: Authenticated for project \"Acme\".".to_string(),
-                "[FAIL] server-health: The server reports 1 finding to fix and 2 worth a look; 1 check could not run.".to_string(),
-                "    To fix: Disk: The data disk is almost full.".to_string(),
-                format!("      Fix: Free space on the data disk. {origin}/admin/settings/health"),
-                "    Worth a look: Email: No SMTP server is set.".to_string(),
-                "      Fix: https://oneuptime.com/docs/self-hosted/email".to_string(),
-                "    Worth a look: Queue workers: The queue could not be read.".to_string(),
-                "    Not checked: Valkey: Valkey did not answer.".to_string(),
-            ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn doctor_json_gives_each_server_finding_its_id_fix_and_link(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_doctor_fake(
-            Reply::ok(json!({ "version": "18.7.0" })),
-            Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
-            Some(Reply::ok(admin_health_answer())),
-        )
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(&args(&["oneuptime", "doctor", "--json"]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        let report: Value = serde_json::from_str(&out.stdout)?;
-        assert_eq!(report["ok"], json!(false));
-        let origin = base_url.trim_end_matches('/');
-        assert_eq!(
-            report["checks"][3],
-            json!({
-                "name": "server-health",
-                "status": "fail",
-                "detail": "The server reports 1 finding to fix and 2 worth a look; 1 check could not run.",
-                "findings": [
-                    {
-                        "id": "disk-low",
-                        "level": "fix",
-                        "title": "Disk",
-                        "sentence": "The data disk is almost full.",
-                        "fix": "Free space on the data disk.",
-                        "link": format!("{origin}/admin/settings/health"),
-                    },
-                    {
-                        "id": "email-not-set-up",
-                        "level": "warn",
-                        "title": "Email",
-                        "sentence": "No SMTP server is set.",
-                        "fix": null,
-                        "link": "https://oneuptime.com/docs/self-hosted/email",
-                    },
-                    {
-                        "id": "unchecked-queue-workers",
-                        "level": "warn",
-                        "title": "Queue workers",
-                        "sentence": "The queue could not be read.",
-                        "fix": null,
-                        "link": null,
-                    },
-                ],
-                "unchecked": [
-                    { "check": "valkey", "title": "Valkey", "sentence": "Valkey did not answer." },
-                ],
-            })
-        );
-        Ok(())
-    }
-
+    /// Stand-in: OneUptime's admin health always lists its findings; `{}` is another server's.
     #[tokio::test]
     async fn doctor_warns_on_an_admin_health_answer_without_findings(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -7926,6 +5960,7 @@ mod tests {
         Ok(())
     }
 
+    /// Stand-in: OneUptime does not redirect its admin health; a proxy in front of it might.
     #[tokio::test]
     async fn doctor_warns_when_admin_health_redirects_to_another_server(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -7959,167 +5994,36 @@ mod tests {
         Ok(())
     }
 
+    /// The answer of a server from before #14622, `totalBilledCost` and `items`, is still
+    /// read for its total. OneUptime answers `total` and `shares` now, so only a stand-in gives
+    /// the older answer; the breakdown against a real server is in
+    /// `tests/real_server/telemetry.rs`.
     #[tokio::test]
-    async fn logs_json_prints_the_page_oldest_first() -> Result<(), Box<dyn std::error::Error>> {
+    async fn cloud_cost_breakdown_reads_the_total_of_an_older_servers_answer(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
-            "/api/logs/get-list",
+            "/api/cloud-cost/breakdown",
             vec![Reply::ok(json!({
-                "data": [
-                    { "time": "2026-12-12T10:00:02Z", "body": "boom again" },
-                    { "time": "2026-12-12T10:00:01Z", "body": "boom" },
-                ]
+                "start": "2026-11-01",
+                "lastDay": "2026-11-30",
+                "totalBilledCost": 7,
+                "items": [{ "key": "S3", "billedCost": 7, "effectiveCost": 6 }],
             }))],
         )])
         .await?;
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), &base_url)?;
 
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "logs",
-                "--json",
-                "--search",
-                "boom",
-                "--limit",
-                "2",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!([
-                { "time": "2026-12-12T10:00:01Z", "body": "boom" },
-                { "time": "2026-12-12T10:00:02Z", "body": "boom again" },
-            ])
-        );
-        let bodies = fake.bodies(Method::POST, "/api/logs/get-list").await;
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(
-            bodies[0]["query"]["body"],
-            json!({ "_type": "Search", "value": "boom" })
-        );
-        assert_eq!(bodies[0]["limit"], json!(2));
-        assert_eq!(bodies[0]["sort"], json!({ "time": "DESC" }));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn deploy_summaries_leave_out_what_was_not_given(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/telemetry/change-events/v1/ingest",
-            vec![Reply::ok(json!({ "ingested": 1 }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let deploy = run_cli(&args(&["oneuptime", "deploy"]), &rt).await;
-        assert_eq!(deploy.exit_code, CliExitCode::Success, "{}", deploy.stderr);
-        assert_eq!(deploy.stdout, "Recorded the deploy.");
-
-        let change = run_cli(
-            &args(&["oneuptime", "deploy", "--type", "config", "--title", "Flip"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(change.exit_code, CliExitCode::Success, "{}", change.stderr);
-        assert_eq!(change.stdout, "Recorded the config change \"Flip\".");
-
-        assert_eq!(
-            fake.bodies(Method::POST, "/telemetry/change-events/v1/ingest")
-                .await,
-            [
-                json!({ "events": [{ "title": "Deploy", "eventType": "deployment" }] }),
-                json!({ "events": [{ "title": "Flip", "eventType": "config" }] }),
-            ]
-        );
-        assert_eq!(
-            fake.tokens().await,
-            [
-                Some("ingest-key-1".to_string()),
-                Some("ingest-key-1".to_string())
-            ]
-        );
-        Ok(())
-    }
-
-    /// REGRESSION (#14472, finding 6): the breakdown sent `startDate` and `endDate` as null,
-    /// `accountIds`, `viewId` and `compare` the server does not read, and no `format`; and it
-    /// printed only `shares`, never the rest or the total.
-    #[tokio::test]
-    async fn cloud_cost_breakdown_sends_what_was_given_and_prints_each_share_and_the_total(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/cloud-cost/breakdown",
-            vec![
-                Reply::ok(json!({
-                    "start": "2026-12-01",
-                    "lastDay": "2026-12-16",
-                    "basis": "billed",
-                    "currency": "USD",
-                    "total": 120.5,
-                    "previousTotal": 100,
-                    "shares": [{ "name": "EC2", "key": "AmazonEC2", "amount": 100.456, "previousAmount": 80 }],
-                    "rest": [{ "name": "Everything else", "kind": "rest", "amount": 20.044, "previousAmount": 20 }],
-                })),
-                Reply::ok(json!({
-                    "start": "2026-11-01",
-                    "lastDay": "2026-11-30",
-                    "totalBilledCost": 7,
-                    "items": [{ "key": "S3", "billedCost": 7, "effectiveCost": 6 }],
-                })),
-            ],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let shares = run_cli(&args(&["oneuptime", "cloud-cost", "breakdown"]), &rt).await;
-        assert_eq!(shares.exit_code, CliExitCode::Success, "{}", shares.stderr);
-        let (table, total) = shares
-            .stdout
-            .rsplit_once('\n')
-            .ok_or("a table and a total")?;
-        assert_eq!(
-            serde_json::from_str::<Value>(table)?,
-            json!([
-                { "name": "EC2", "key": "AmazonEC2", "amount": 100.46, "previousAmount": 80, "change": "25.6%" },
-                { "name": "Everything else", "key": "rest", "amount": 20.04, "previousAmount": 20, "change": "0.2%" },
-            ])
-        );
-        assert_eq!(
-            total,
-            "2026-12-01 to 2026-12-16, billed: 120.5 USD (before: 100)"
-        );
-
         let items = run_cli(
             &args(&[
                 "oneuptime",
                 "cloud-cost",
                 "breakdown",
-                "--by",
-                "account",
                 "--start-date",
                 "2026-11-01",
                 "--end-date",
                 "2026-11-30",
-                "--account",
-                "a1",
-                "a2",
-                "--currency",
-                "EUR",
-                "--basis",
-                "net",
-                "--no-compare",
-                "--view",
-                "v1",
             ]),
             &rt,
         )
@@ -8132,39 +6036,15 @@ mod tests {
             "{}",
             items.stdout
         );
-
         assert_eq!(
             fake.bodies(Method::POST, "/api/cloud-cost/breakdown").await,
-            [
-                json!({ "by": "service", "compareWithPrevious": true, "period": "this-month" }),
-                json!({
-                    "by": "account",
-                    "compareWithPrevious": false,
-                    "cloudCostViewId": "v1",
-                    "startDate": "2026-11-01",
-                    "endDate": "2026-11-30",
-                    "cloudAccountIds": ["a1", "a2"],
-                    "currency": "EUR",
-                    "basis": "net",
-                }),
-            ]
+            [json!({
+                "by": "service",
+                "compareWithPrevious": true,
+                "startDate": "2026-11-01",
+                "endDate": "2026-11-30",
+            })]
         );
-
-        let one_date = run_cli(
-            &args(&[
-                "oneuptime",
-                "cloud-cost",
-                "export",
-                "--start-date",
-                "2026-11-01",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(one_date.exit_code, CliExitCode::GeneralError);
-        assert!(one_date.stderr.starts_with(
-            "Error: Give both --start-date and --end-date, such as --start-date 2026-11-01 --end-date 2026-11-30."
-        ));
         Ok(())
     }
 
@@ -8314,79 +6194,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dbt_upload_sends_run_results_alone_when_there_is_no_manifest(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/telemetry/dbt/v1/artifacts",
-            vec![Reply::ok(json!({ "projectName": "shop" }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        let target = dir.path().join("target");
-        fs::create_dir_all(&target)?;
-        fs::write(
-            target.join("run_results.json"),
-            json!({
-                "elapsed_time": 1.5,
-                "results": [{ "unique_id": "model.shop.orders", "status": "success" }],
-            })
-            .to_string(),
-        )?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--target-path",
-                target.to_str().ok_or("temp dir path is not UTF-8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(out.stdout, "Uploaded dbt project shop.");
-
-        // A project named with spaces around it is sent trimmed; one of spaces is not sent.
-        for (flag, sent) in [(" shop ", Some("shop")), ("  ", None)] {
-            let out = run_cli(
-                &args(&[
-                    "oneuptime",
-                    "dbt",
-                    "upload",
-                    "--target-path",
-                    target.to_str().ok_or("temp dir path is not UTF-8")?,
-                    "--project",
-                    flag,
-                ]),
-                &rt,
-            )
-            .await;
-            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-            let bodies = fake
-                .bodies(Method::POST, "/telemetry/dbt/v1/artifacts")
-                .await;
-            assert_eq!(
-                bodies.last().and_then(|body| body.get("project")),
-                sent.map(|name| json!(name)).as_ref()
-            );
-        }
-        let bodies = fake
-            .bodies(Method::POST, "/telemetry/dbt/v1/artifacts")
-            .await;
-        assert_eq!(bodies.len(), 3);
-        assert_eq!(
-            bodies[0]["run_results"]["results"],
-            json!([{ "unique_id": "model.shop.orders", "status": "success" }])
-        );
-        assert!(bodies[0].get("manifest").is_none(), "{}", bodies[0]);
-        assert!(bodies[0].get("project").is_none(), "{}", bodies[0]);
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn dsym_upload_needs_readable_binaries() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
@@ -8451,91 +6258,7 @@ mod tests {
         json!({ "debugId": APP_UUID, "architecture": "arm64", "binaryName": "MyApp" })
     }
 
-    /// REGRESSION: an upload sent a random debugId, "arch" for "architecture" and one made-up
-    /// symbol a file, so OneUptime named no frame by it and refused it: a symbol file needs
-    /// its architecture.
-    #[tokio::test]
-    async fn dsym_upload_sends_each_binarys_uuid_architecture_and_functions(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/dsyms/v1/upload",
-            vec![Reply::ok(json!({ "dsyms": [stored_app()] }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        let binary = dsym_binary(dir.path())?;
-
-        for app in ["MyApp-iOS", ""] {
-            let out = run_cli(
-                &args(&["oneuptime", "dsym", "upload", &binary, "--app", app]),
-                &rt,
-            )
-            .await;
-            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-            assert_eq!(
-                out.stdout,
-                format!("Uploaded 1 dSYM: MyApp (arm64, {APP_UUID}).")
-            );
-        }
-        let file = json!({
-            "debugId": APP_UUID,
-            "architecture": "arm64",
-            "binaryName": "MyApp",
-            "symbols": "oneuptime-apple-symbols 1\n4100\n4000 main\n20 helper\n20 $s5MyApp4mainyyF",
-        });
-        assert_eq!(
-            fake.bodies(Method::POST, "/dsyms/v1/upload").await,
-            [
-                json!({ "appName": "MyApp-iOS", "symbolFiles": [file.clone()] }),
-                // An empty --app is no app, as in Node.
-                json!({ "symbolFiles": [file] }),
-            ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn dsym_upload_leaves_out_a_stripped_binary_saying_so(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/dsyms/v1/upload",
-            vec![Reply::ok(json!({ "dsyms": [stored_app()] }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let mut rt = env_runtime(dir.path(), &base_url)?;
-        let (live_stderr, live_lines) = LiveStderr::kept();
-        rt.live_stderr = live_stderr;
-        let app = dsym_binary(dir.path())?;
-        let mut stripped = MachO::with_uuid(FRAMEWORK_UUID);
-        stripped.symbols = None;
-        let kit = dsym_bundle(dir.path(), "CartKit", &stripped.build())?;
-
-        let out = run_cli(&args(&["oneuptime", "dsym", "upload", &app, &kit]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            kept_lines(&live_lines),
-            [format!("Left out CartKit (arm64, {FRAMEWORK_UUID}), with no function symbols: a binary stripped before its dSYM is made leaves none.")]
-        );
-        let bodies = fake.bodies(Method::POST, "/dsyms/v1/upload").await;
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0]["symbolFiles"].as_array().map(Vec::len), Some(1));
-        assert_eq!(bodies[0]["symbolFiles"][0]["binaryName"], json!("MyApp"));
-
-        // Alone, a stripped binary is nothing to upload.
-        let out = run_cli(&args(&["oneuptime", "dsym", "upload", &kit]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        assert_eq!(
-            out.stderr,
-            format!("Error: There are no function symbols in CartKit (arm64, {FRAMEWORK_UUID}): a binary stripped before its dSYM is made leaves none.")
-        );
-        assert_eq!(fake.bodies(Method::POST, "/dsyms/v1/upload").await.len(), 1);
-        Ok(())
-    }
-
+    /// Stand-in: OneUptime always lists the dSYMs it stored; `{}` is another server's answer.
     #[tokio::test]
     async fn dsym_upload_counts_only_what_the_server_stored(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -8562,7 +6285,7 @@ mod tests {
     }
 
     /// A refusal at the first attempt is OneUptime's message alone, as in Node: there is no
-    /// wait to tell of.
+    /// wait to tell of. Stand-in: OneUptime answers a 500 only when its symbol store fails.
     #[tokio::test]
     async fn dsym_upload_refused_at_once_says_what_oneuptime_said(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -8595,7 +6318,7 @@ mod tests {
     /// Uploads one binary to a fake that refuses the first upload with a 429 carrying
     /// `retry_after` (or none) and stores the second, one second of waiting lasting a
     /// millisecond; returns the output, what was printed while it ran, and the time between
-    /// the two uploads.
+    /// the two uploads. Stand-in: OneUptime rate limits only under a load a test cannot make.
     async fn upload_refused_once(
         retry_after: Option<&'static str>,
     ) -> Result<(CliOutput, Vec<String>, Duration), Box<dyn std::error::Error>> {
@@ -8674,6 +6397,7 @@ mod tests {
         Ok(())
     }
 
+    /// Stand-in: OneUptime answers 503 only while it cannot take uploads.
     #[tokio::test]
     async fn dsym_upload_gives_up_after_the_last_rate_limited_attempt(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -8715,7 +6439,8 @@ mod tests {
     }
 
     /// When a request before the refused one was stored, the hint says what was uploaded and
-    /// that the rest was refused (`describeDsymUploadRefusal`).
+    /// that the rest was refused (`describeDsymUploadRefusal`). Stand-in: OneUptime rate
+    /// limits only under a load a test cannot make.
     #[tokio::test]
     async fn dsym_upload_refused_after_a_stored_request_says_what_was_uploaded(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -8807,354 +6532,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn data_checks_apply_summarises_a_reply_without_warnings_or_errors(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/data-observability/checks/apply",
-            // `DataObservabilityCheckApplyResult` names each check in a list.
-            vec![Reply::ok(json!({
-                "isDryRun": false,
-                "created": ["orders-fresh"],
-                "updated": [],
-                "removed": [],
-                "unchanged": [],
-                "errors": [],
-                "warnings": [],
-            }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-        let manifest = dir.path().join("checks.yaml");
-        fs::write(&manifest, "checks:\n  - name: orders-fresh\n")?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "data-checks",
-                "apply",
-                manifest.to_str().ok_or("temp dir path is not UTF-8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            out.stdout,
-            "Applied: 1 to create, 0 to update, 0 to remove, 0 unchanged."
-        );
-        assert_eq!(out.stderr, "");
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/data-observability/checks/apply")
-                .await,
-            [json!({
-                "manifest": "checks:\n  - name: orders-fresh\n",
-                "isDryRun": false,
-                "shouldPrune": false,
-            })]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn cloud_cost_export_reports_a_file_it_cannot_write(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/cloud-cost/export",
-            vec![Reply::text("BilledCost,ServiceName\n42.5,EC2\n")],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["cloud-cost", "export", "--file", "no-such-dir/focus.csv"],
-            CliExitCode::GeneralError,
-            "Error: Failed writing no-such-dir/focus.csv: No such file or directory (os error 2)",
-        )
-        .await;
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/cloud-cost/export")
-                .await
-                .len(),
-            1
-        );
-        Ok(())
-    }
-
-    /// One incident row with more columns than a narrow table shows.
-    fn wide_incident_row() -> Value {
-        json!({
-            "_id": "i1",
-            "title": "Disk full",
-            "zeta1": "a",
-            "zeta2": "b",
-            "zeta3": "c",
-            "zeta4": "d",
-            "zeta5": "e",
-        })
-    }
-
-    /// Runs `oneuptime -o <format> incident list`, which must succeed, and returns stdout.
-    async fn list_with_root_format(rt: &CliRuntime, format: &str) -> String {
-        let out = run_cli(&args(&["oneuptime", "-o", format, "incident", "list"]), rt).await;
-        assert_eq!(
-            out.exit_code,
-            CliExitCode::Success,
-            "{format}: {}",
-            out.stderr
-        );
-        out.stdout
-    }
-
-    #[tokio::test]
-    async fn output_format_given_before_the_resource_is_kept(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![Reply::ok(json!({ "data": [wide_incident_row()] }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_eq!(
-            serde_json::from_str::<Value>(&list_with_root_format(&rt, "json").await)?,
-            json!([wide_incident_row()])
-        );
-        let yaml = list_with_root_format(&rt, "yaml").await;
-        assert!(yaml.starts_with("- _id: i1\n"), "{yaml}");
-        assert!(yaml.contains("zeta5: e"), "{yaml}");
-        // A table keeps six columns; a wide table keeps them all.
-        let table = list_with_root_format(&rt, "table").await;
-        let table_header = table.lines().nth(1).ok_or("empty table")?;
-        assert!(
-            table_header.contains("zeta4") && !table_header.contains("zeta5"),
-            "{table}"
-        );
-        let wide = list_with_root_format(&rt, "wide").await;
-        let wide_header = wide.lines().nth(1).ok_or("empty table")?;
-        assert!(wide_header.contains("zeta5"), "{wide}");
-        Ok(())
-    }
-
-    /// `-o` takes exactly one of its choices, read as commander reads it wherever it stands:
-    /// `-o=json` is the value `=json`. A refusal is commander's own, on standard error alone,
-    /// never as JSON nor painted, exit 1; and no request is sent.
-    #[tokio::test]
-    async fn output_takes_only_its_choices_in_commanders_words(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![Reply::ok(json!({ "data": [wide_incident_row()] }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let mut rt = CliRuntime {
-            stdout_is_tty: true,
-            ..env_runtime(dir.path(), &base_url)?
-        };
-        rt.env.set("TERM", "xterm-256color");
-        let invalid = |value: &str| {
-            format!("error: option '-o, --output <format>' argument '{value}' is invalid. Allowed choices are json, table, wide, yaml.")
-        };
-        let cases: Vec<(&[&str], String)> = vec![
-            (&["-o=json", "version"], invalid("=json")),
-            (&["--json", "incident", "list", "-o=json"], invalid("=json")),
-            (&["incident", "list", "-o", "yml"], invalid("yml")),
-            (
-                &["incident", "list", "--output=JSON", "--json"],
-                invalid("JSON"),
-            ),
-            (
-                &["incident", "list", "-o"],
-                "error: option '-o, --output <format>' argument missing".to_string(),
-            ),
-            (
-                &["incident", "list", "--api-key"],
-                "error: option '--api-key <key>' argument missing".to_string(),
-            ),
-            (
-                &["incident", "list", "--url"],
-                "error: option '--url <url>' argument missing".to_string(),
-            ),
-            (
-                &["incident", "list", "--context"],
-                "error: option '--context <name>' argument missing".to_string(),
-            ),
-        ];
-        for (tokens, stderr) in &cases {
-            assert_fails(&rt, tokens, CliExitCode::GeneralError, stderr).await;
-        }
-        assert!(fake
-            .bodies(Method::POST, "/api/incident/get-list")
-            .await
-            .is_empty());
-
-        // `-ojson` after the resource is JSON; `-V` prints the version alone.
-        let out = run_cli(&args(&["oneuptime", "incident", "list", "-ojson"]), &rt).await;
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!([wide_incident_row()])
-        );
-        let version = run_cli(&args(&["oneuptime", "-V", "-o", "nope"]), &rt).await;
-        assert_eq!(
-            (
-                version.exit_code,
-                version.stdout.as_str(),
-                version.stderr.as_str()
-            ),
-            (CliExitCode::Success, "18.7.0", "")
-        );
-        Ok(())
-    }
-
-    /// Node's ApiClient sends each request to the instance URL's protocol and hostname and
-    /// the request's route: a path, query or fragment in the instance URL, or a scheme in
-    /// capitals, changes nothing.
-    #[tokio::test]
-    async fn requests_leave_out_the_instance_urls_path() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![Reply::ok(json!({ "data": [] }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let host = base_url.trim_start_matches("http://");
-        for instance_url in [
-            format!("{base_url}/oneuptime/"),
-            format!("HTTP://{host}/dashboard?tab=1#top"),
-        ] {
-            let rt = env_runtime(dir.path(), &instance_url)?;
-            let out = run_cli(&args(&["oneuptime", "incident", "list", "--json"]), &rt).await;
-            assert_eq!(
-                (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
-                (CliExitCode::Success, "[]", ""),
-                "{instance_url}"
-            );
-        }
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident/get-list")
-                .await
-                .len(),
-            2
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn trailing_url_flag_with_equals_overrides_the_environment(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/count",
-            vec![Reply::ok(json!({ "count": 7 }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
-
-        let url_flag = format!("--url={base_url}");
-        let out = run_cli(&args(&["oneuptime", "incident", "count", &url_flag]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(out.stdout, "7");
-        // The request went to the --url server, not to ONEUPTIME_URL.
-        let bodies = fake.bodies(Method::POST, "/api/incident/count").await;
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0]["query"], json!({}));
-        Ok(())
-    }
-
-    /// 400 the server answers when the API key may not read `description`.
-    fn refused_description() -> Reply {
-        Reply::status(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "You do not have permissions to select on - description" }),
-        )
-    }
-
-    #[tokio::test]
-    async fn list_leaves_out_a_column_the_key_may_not_read(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![
-                refused_description(),
-                Reply::ok(json!({ "data": [{ "_id": "i1", "title": "Disk full" }] })),
-            ],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(&args(&["oneuptime", "incident", "list"]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!([{ "_id": "i1", "title": "Disk full" }])
-        );
-        assert_eq!(
-            out.stderr,
-            "Left out fields this API key may not read: description."
-        );
-        let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
-        assert_eq!(bodies.len(), 2);
-        assert_eq!(bodies[0]["select"]["description"], json!(true));
-        assert_eq!(bodies[1]["select"].get("description"), None);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn list_all_pages_until_a_short_page() -> Result<(), Box<dyn std::error::Error>> {
-        let full_page: Vec<Value> = (0..100)
-            .map(|n| json!({ "_id": format!("i{n}") }))
-            .collect();
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![
-                refused_description(),
-                Reply::ok(json!({ "data": full_page })),
-                Reply::ok(json!({ "data": [{ "_id": "i100" }] })),
-            ],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&["oneuptime", "incident", "list", "--all", "-q"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        let ids: Vec<&str> = out.stdout.lines().collect();
-        assert_eq!(ids.len(), 101);
-        assert_eq!(ids.first(), Some(&"i0"));
-        assert_eq!(ids.last(), Some(&"i100"));
-        // Only the first page was refused a column.
-        assert_eq!(
-            out.stderr,
-            "Left out fields this API key may not read: description."
-        );
-        let skips: Vec<Value> = fake
-            .bodies(Method::POST, "/api/incident/get-list")
-            .await
-            .iter()
-            .map(|body| json!([body["skip"], body["limit"]]))
-            .collect();
-        assert_eq!(skips, [json!([0, 100]), json!([0, 100]), json!([100, 100])]);
-        Ok(())
-    }
-
+    /// Stand-in: a real server would need 100,000 records for the CLI to stop at its cap.
     #[tokio::test]
     async fn list_all_stops_at_the_record_cap_when_every_page_is_full(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -9186,400 +6564,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_leaves_out_a_column_the_key_may_not_read() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/i1/get-item",
-            vec![
-                refused_description(),
-                Reply::ok(json!({ "_id": "i1", "title": "Disk full" })),
-            ],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(&args(&["oneuptime", "incident", "get", "i1"]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({ "_id": "i1", "title": "Disk full" })
-        );
-        assert_eq!(
-            out.stderr,
-            "Left out fields this API key may not read: description."
-        );
-        let bodies = fake.bodies(Method::POST, "/api/incident/i1/get-item").await;
-        assert_eq!(bodies.len(), 2);
-        assert_eq!(bodies[0]["select"]["description"], json!(true));
-        assert_eq!(bodies[1]["select"].get("description"), None);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn get_of_a_missing_record_points_at_list() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/gone/get-item",
-            vec![Reply::status(
-                StatusCode::NOT_FOUND,
-                json!({ "error": "Incident does not exist" }),
-            )],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["incident", "get", "gone"],
-            CliExitCode::NotFound,
-            "Not found: API error (404): Incident does not exist\n`oneuptime incident list` shows the ones this key may read.",
-        )
-        .await;
-        Ok(())
-    }
-
-    /// Team members `ada@example.com` (u1) and `bob@example.com` (u2, wire-wrapped email).
-    fn team_members() -> Reply {
-        Reply::ok(json!({
-            "data": [
-                { "_id": "tm1", "user": { "_id": "u1", "email": "ada@example.com" } },
-                {
-                    "_id": "tm2",
-                    "user": { "_id": "u2", "email": { "_type": "Email", "value": "bob@example.com" } }
-                },
-            ]
-        }))
-    }
-
-    #[tokio::test]
-    async fn create_turns_email_flags_into_user_ids() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/team-member/get-list",
-                vec![team_members()],
-            ),
-            (
-                Method::POST,
-                "/api/on-call-duty-policy-user-override",
-                vec![Reply::ok(json!({ "_id": "o1" }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "user-override",
-                "create",
-                "--override-user-email",
-                "ADA@example.com",
-                "--route-alerts-to-user-email",
-                "bob@example.com",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({ "_id": "o1" })
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/on-call-duty-policy-user-override")
-                .await,
-            [json!({ "data": { "overrideUserId": "u1", "routeAlertsToUserId": "u2" } })]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn create_with_an_unknown_email_sends_nothing() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/team-member/get-list",
-            vec![team_members()],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &[
-                "user-override",
-                "create",
-                "--override-user-email",
-                "eve@example.com",
-            ],
-            CliExitCode::GeneralError,
-            "Error: No one in this project, or invited to it, has the email address eve@example.com. Invite them with `oneuptime team-member create --team-id <team-id> --user-email eve@example.com`, or, if they changed their address in OneUptime, use the new one.",
-        )
-        .await;
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/on-call-duty-policy-user-override")
-                .await
-                .len(),
-            0
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn create_rejected_by_the_server_points_at_fields(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident",
-            vec![Reply::status(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "title is required" }),
-            )],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["incident", "create", "--data", "{\"description\":\"Disk at 99%\"}"],
-            CliExitCode::GeneralError,
-            "API error (400): title is required\n`oneuptime incident fields` lists every field, and the flag that sets it.",
-        )
-        .await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn create_warns_about_fields_the_server_left_out(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident",
-            vec![Reply::ok(json!({ "_id": "i9", "title": "Disk full" }))
-                .with_header("x-oneuptime-fields-left-out", "rootCause")],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "create",
-                "--data",
-                "{\"title\":\"Disk full\",\"rootCause\":\"cron\"}",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({ "_id": "i9", "title": "Disk full" })
-        );
-        assert_eq!(
-            out.stderr,
-            "OneUptime left out rootCause: only OneUptime writes it, so the new record has OneUptime's value."
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn update_turns_email_flags_into_user_ids_and_says_nothing_of_left_out_fields(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/team-member/get-list",
-                vec![team_members()],
-            ),
-            (
-                Method::PUT,
-                "/api/on-call-duty-policy-user-override/o1/",
-                vec![Reply::ok(json!({ "_id": "o1" }))
-                    .with_header("x-oneuptime-fields-left-out", "routeAlertsToUserId")],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "user-override",
-                "update",
-                "o1",
-                "--route-alerts-to-user-email",
-                "bob@example.com",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({ "_id": "o1" })
-        );
-        assert_eq!(out.stderr, "");
-        assert_eq!(
-            fake.bodies(Method::PUT, "/api/on-call-duty-policy-user-override/o1/")
-                .await,
-            [json!({ "data": { "routeAlertsToUserId": "u2" } })]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn update_rejected_by_the_server_points_at_fields(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_fake(vec![(
-            Method::PUT,
-            "/api/incident/i1/",
-            vec![Reply::status(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "title cannot be empty" }),
-            )],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["incident", "update", "i1", "--data", "{\"title\":\"\"}"],
-            CliExitCode::GeneralError,
-            "API error (400): title cannot be empty\n`oneuptime incident fields` lists every field, and the flag that sets it.",
-        )
-        .await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn quiet_update_with_an_empty_reply_prints_the_id(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::PUT,
-            "/api/incident/i1/",
-            vec![Reply::text("")],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "update",
-                "i1",
-                "--data",
-                "{\"title\":\"Disk full\"}",
-                "-q",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(out.stdout, "i1");
-        assert_eq!(
-            fake.bodies(Method::PUT, "/api/incident/i1/").await,
-            [json!({ "data": { "title": "Disk full" } })]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn delete_reports_the_deleted_record() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::DELETE,
-            "/api/incident/i1/",
-            vec![Reply::ok(json!({}))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&["oneuptime", "incident", "delete", "i1", "--force"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(out.stdout, "Incident i1 deleted successfully.");
-
-        let quiet = run_cli(
-            &args(&["oneuptime", "incident", "delete", "i1", "--yes", "-q"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(quiet.exit_code, CliExitCode::Success, "{}", quiet.stderr);
-        assert_eq!(quiet.stdout, "i1");
-
-        // Only custom roles send delete choices.
-        assert_eq!(
-            fake.bodies(Method::DELETE, "/api/incident/i1/").await,
-            [Value::Null, Value::Null]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn custom_role_delete_sends_the_replacement_role(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let deleted = "6b0e4a5c-1d2e-4f3a-8b9c-0d1e2f3a4b5c";
-        let replacement = "7c1f5b6d-2e3f-4a4b-9cad-1e2f3a4b5c6d";
-        let path = format!("/api/custom-role/{deleted}/");
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::DELETE,
-            path.as_str(),
-            vec![Reply::ok(json!({}))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "custom-role",
-                "delete",
-                deleted,
-                "--workflows-run-as",
-                "CustomRole",
-                "--workflows-run-as-custom-role-id",
-                replacement,
-                "--force",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            out.stdout,
-            format!("Custom Role {deleted} deleted successfully.")
-        );
-        assert_eq!(
-            fake.bodies(Method::DELETE, &path).await,
-            [json!({
-                "miscDataProps": {
-                    "workflowsRunAs": "CustomRole",
-                    "workflowsRunAsCustomRoleId": replacement,
-                }
-            })]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn unconfirmed_interactive_delete_is_cancelled_as_json(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
@@ -9601,216 +6585,18 @@ mod tests {
         Ok(())
     }
 
+    /// `resolveRecordId` reads the ID from a list or its `data`, as text or wrapped, and an
+    /// answer without one finds nothing. OneUptime answers `{ "data": [{ "_id": "…" }] }`:
+    /// these other shapes come only from a stand-in, as older servers wrote them. The refusals
+    /// and lookups against a real server are in `tests/real_server/crud.rs`.
     #[tokio::test]
-    async fn delete_of_a_missing_record_points_at_list() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _fake) = spawn_fake(vec![(
-            Method::DELETE,
-            "/api/incident/gone/",
-            vec![Reply::status(
-                StatusCode::NOT_FOUND,
-                json!({ "error": "Incident does not exist" }),
-            )],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["incident", "delete", "gone", "--force"],
-            CliExitCode::NotFound,
-            "Not found: API error (404): Incident does not exist\n`oneuptime incident list` shows the ones this key may read.",
-        )
-        .await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn count_by_group_sends_the_query_and_prints_groups(
+    async fn friendly_ids_are_read_from_each_answer_node_read_them_from(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/count-by-group",
-            vec![Reply::ok(json!({
-                "groups": [{ "values": { "currentIncidentStateId": "s1" }, "count": 3 }],
-                "hasMore": false,
-            }))],
-        )])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "count-by-group",
-                "--group-by",
-                "currentIncidentStateId",
-                "--query",
-                "{\"title\":\"Disk full\"}",
-                "-o",
-                "table",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(
-            out.stdout.lines().collect::<Vec<_>>(),
-            [
-                "┌───────┬────────────────────────┐",
-                "│ count │ currentIncidentStateId │",
-                "├───────┼────────────────────────┤",
-                "│ 3     │ s1                     │",
-                "└───────┴────────────────────────┘",
-            ]
-        );
-        // Not truncated, so no warning.
-        assert_eq!(out.stderr, "");
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident/count-by-group")
-                .await,
-            [json!({
-                "query": { "title": "Disk full" },
-                "groupBy": ["currentIncidentStateId"],
-            })]
-        );
-
-        // Non-groupable field is refused locally with Node's message before hitting the server.
-        let bad = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "count-by-group",
-                "--group-by",
-                "title",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(bad.exit_code, CliExitCode::GeneralError);
-        assert!(
-            bad.stderr
-                .contains("incident can't be counted by \"title\". Group by one of these:"),
-            "unexpected stderr: {}",
-            bad.stderr
-        );
-
-        // team-member update must reject --user-email (create-only flag).
-        let upd_bad = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                INCIDENT_ID,
-                "--user-email",
-                "a@example.com",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_bad.exit_code, CliExitCode::GeneralError);
-        assert!(
-            upd_bad.stderr.contains("unknown option '--user-email'"),
-            "unexpected stderr: {}",
-            upd_bad.stderr
-        );
-        Ok(())
-    }
-
-    const INCIDENT_ID: &str = "0b1c2d3e-4f50-4617-8899-aabbccddeeff";
-
-    #[tokio::test]
-    async fn add_note_defaults_to_an_internal_note() -> Result<(), Box<dyn std::error::Error>> {
-        let item_path = format!("/api/incident/{INCIDENT_ID}/get-item");
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                item_path.as_str(),
-                vec![Reply::ok(
-                    json!({ "_id": INCIDENT_ID, "currentIncidentStateId": "s1" }),
-                )],
-            ),
-            (
-                Method::POST,
-                "/api/incident-internal-note",
-                vec![Reply::ok(json!({ "_id": "n1" }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let text = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "add-note",
-                INCIDENT_ID,
-                "--note",
-                "  Rolled back  ",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(text.exit_code, CliExitCode::Success, "{}", text.stderr);
-        assert_eq!(
-            text.stdout,
-            format!("Added the note to Incident {INCIDENT_ID}. Only the people who can see the Incident can read it.")
-        );
-
-        let structured = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "add-note",
-                INCIDENT_ID,
-                "--note",
-                "Paged",
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            structured.exit_code,
-            CliExitCode::Success,
-            "{}",
-            structured.stderr
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(&structured.stdout)?,
-            json!({ "_id": "n1", "recordId": INCIDENT_ID, "visibility": "internal" })
-        );
-
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident-internal-note")
-                .await,
-            [
-                // Node sends the note as given.
-                json!({ "data": { "incidentId": INCIDENT_ID, "note": "  Rolled back  " } }),
-                json!({ "data": { "incidentId": INCIDENT_ID, "note": "Paged" } }),
-            ]
-        );
-        Ok(())
-    }
-
-    /// `resolveRecordId`'s refusals, the queries it sends, the answers it reads an ID from,
-    /// and a UUID taken as it is: the results Node's own resolveRecordId gave.
-    #[tokio::test]
-    async fn friendly_ids_are_resolved_and_refused_as_node_does(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let none = || Reply::ok(json!({ "data": [] }));
         let (base_url, fake) = spawn_fake(vec![
             (
                 Method::POST,
                 "/api/incident/get-list",
                 vec![
-                    none(),
-                    none(),
-                    none(),
-                    none(),
                     Reply::ok(json!([{ "_id": { "_type": "ObjectID", "value": "w1" } }])),
                     Reply::ok(json!({ "data": [{ "_id": { "_id": "w2" } }] })),
                     Reply::ok(json!({ "data": [{ "_id": 5 }] })),
@@ -9826,217 +6612,40 @@ mod tests {
         .await?;
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), &base_url)?;
-        let not_found = |id: &str| {
-            format!(
-                "Error: No Incident found with ID \"{id}\". Run `oneuptime incident list` to see available records."
-            )
-        };
-        let not_valid = |id: &str| {
-            format!(
-                "Error: \"{id}\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like INC-18): `oneuptime incident list` shows them."
-            )
-        };
-        let huge = "9".repeat(400);
-        let mut refusals = vec![
-            ("INC-99", not_found("INC-99")),
-            (" inc-99 ", not_found("inc-99")),
-            ("#007", not_found("#007")),
-            ("18446744073709551616", not_found("18446744073709551616")),
-        ];
-        for id in [
-            "#0",
-            "0",
-            "INC_18",
-            " x ",
-            "A-1-2",
-            &huge,
-            "\u{ff11}\u{ff18}",
-        ] {
-            refusals.push((id, not_valid(id)));
-        }
-        for (id, stderr) in &refusals {
-            assert_fails(
-                &rt,
-                &["incident", "acknowledge", id],
-                CliExitCode::GeneralError,
-                stderr,
-            )
-            .await;
-        }
-        let lookups = fake.bodies(Method::POST, "/api/incident/get-list").await;
-        assert_eq!(
-            lookups.first(),
-            Some(&json!({
-                "query": { "incidentNumberWithPrefix": "INC-99" },
-                "select": { "_id": true },
-                "skip": 0,
-                "limit": 1,
-                "sort": {}
-            }))
-        );
-        let queries: Vec<&Value> = lookups.iter().map(|body| &body["query"]).collect();
-        assert_eq!(
-            queries,
-            [
-                &json!({ "incidentNumberWithPrefix": "INC-99" }),
-                &json!({ "incidentNumberWithPrefix": "INC-99" }),
-                &json!({ "incidentNumber": 7 }),
-                &json!({ "incidentNumber": 18_446_744_073_709_552_000.0 }),
-            ]
-        );
-
-        // add-note takes friendly IDs too; the ID is read from a list or its `data`, as text
-        // or wrapped, and an answer without one finds nothing.
-        fn note(id: &str) -> Vec<&str> {
-            vec!["incident", "add-note", id, "--note", "Seen"]
-        }
+        let note = ["oneuptime", "incident", "add-note", "#5", "--note", "Seen"];
         for _ in 0..2 {
-            let mut argv = vec!["oneuptime"];
-            argv.extend(note("#5"));
-            let out = run_cli(&args(&argv), &rt).await;
+            let out = run_cli(&args(&note), &rt).await;
             assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         }
         for _ in 0..2 {
             assert_fails(
                 &rt,
-                &note("#5"),
+                &note[1..],
                 CliExitCode::GeneralError,
-                &not_found("#5"),
+                "Error: No Incident found with ID \"#5\". Run `oneuptime incident list` to see available records.",
             )
             .await;
         }
-        let uuid = "6F1C2A40-3B1E-4C55-9A0B-3E2F8D7C1A11";
-        let padded = format!("{uuid} ");
-        let mut argv = vec!["oneuptime"];
-        argv.extend(note(&padded));
-        let out = run_cli(&args(&argv), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         let noted: Vec<Value> = fake
             .bodies(Method::POST, "/api/incident-internal-note")
             .await
             .iter()
             .map(|body| body["data"]["incidentId"].clone())
             .collect();
-        assert_eq!(noted, [json!("w1"), json!("w2"), json!(uuid)]);
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident/get-list")
-                .await
-                .len(),
-            8
-        );
+        assert_eq!(noted, [json!("w1"), json!("w2")]);
+        let queries: Vec<Value> = fake
+            .bodies(Method::POST, "/api/incident/get-list")
+            .await
+            .iter()
+            .map(|body| body["query"].clone())
+            .collect();
+        assert_eq!(queries, vec![json!({ "incidentNumber": 5 }); 4]);
         Ok(())
     }
 
-    /// REGRESSION (#14472, finding 12): a log line named its service by ID and was never
-    /// painted, a service name no service has exited 3 with "API error (404)", and
-    /// `--interval 0.5` was refused.
-    #[tokio::test]
-    async fn logs_name_the_service_paint_the_line_and_take_a_fractional_interval(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let app = Router::new()
-            .route(
-                "/api/service/get-list",
-                post(|| async {
-                    Json(json!({ "data": [{ "_id": "svc-1", "name": "Checkout" }] }))
-                }),
-            )
-            .route(
-                "/api/logs/get-list",
-                post(|| async {
-                    Json(json!({ "data": [
-                        { "time": { "_type": "DateTime", "value": "2026-12-12T12:04:55.000Z" }, "severityText": "error", "primaryEntityId": "svc-1", "body": "card declined" },
-                        { "time": "2026-12-12T12:04:50.000Z", "primaryEntityId": "svc-2", "body": "started" }
-                    ] }))
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let base_url = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let plain = run_cli(
-            &args(&["oneuptime", "logs", "--service", "checkout", "-o", "table"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(plain.exit_code, CliExitCode::Success, "{}", plain.stderr);
-        assert_eq!(
-            plain.stdout,
-            "2026-12-12T12:04:50.000Z [INFO] [svc-2] started\n2026-12-12T12:04:55.000Z [ERROR] [Checkout] card declined"
-        );
-
-        let mut painted_rt = env_runtime(dir.path(), &base_url)?;
-        painted_rt.env = EnvSource::from_pairs([
-            ("HOME", dir.path().to_str().ok_or("utf8")?),
-            ("ONEUPTIME_URL", base_url.as_str()),
-            ("ONEUPTIME_API_KEY", "test-key-123456"),
-            ("FORCE_COLOR", "1"),
-        ]);
-        let painted = run_cli(
-            &args(&["oneuptime", "logs", "--service", "checkout", "-o", "table"]),
-            &painted_rt,
-        )
-        .await;
-        assert!(
-            painted.stdout.ends_with(
-                "\x1b[90m2026-12-12T12:04:55.000Z\x1b[39m [\x1b[31mERROR\x1b[39m] [\x1b[36mCheckout\x1b[39m] card declined"
-            ),
-            "{:?}",
-            painted.stdout
-        );
-
-        let unknown = run_cli(&args(&["oneuptime", "logs", "--service", "billing"]), &rt).await;
-        assert_eq!(unknown.exit_code, CliExitCode::NotFound);
-        assert!(
-            unknown.stderr.starts_with(
-                "Not found: Service \"billing\" not found. Run `oneuptime service list` to see available services."
-            ),
-            "{}",
-            unknown.stderr
-        );
-
-        let fraction = run_cli(
-            &args(&[
-                "oneuptime",
-                "logs",
-                "--follow",
-                "--interval",
-                "0.5",
-                "-o",
-                "json",
-            ]),
-            &{
-                let mut follow_rt = env_runtime(dir.path(), &base_url)?;
-                follow_rt.follow_max_polls = Some(1);
-                follow_rt
-            },
-        )
-        .await;
-        assert_eq!(
-            fraction.exit_code,
-            CliExitCode::Success,
-            "{}",
-            fraction.stderr
-        );
-        let refused = run_cli(
-            &args(&["oneuptime", "logs", "--follow", "--interval", "0"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(refused.exit_code, CliExitCode::GeneralError);
-        assert!(
-            refused
-                .stderr
-                .contains("Invalid --interval value \"0\". Provide a positive number of seconds."),
-            "{}",
-            refused.stderr
-        );
-        Ok(())
-    }
-
+    /// Stand-in: the 429 between two polls, and the server's clock in their `Date`, are not
+    /// a real server's to give on cue; following a real server is in
+    /// `tests/real_server/telemetry.rs`.
     #[tokio::test]
     async fn logs_follow_streams_deduplicates_handles_429_and_stops_cleanly(
     ) -> Result<(), Box<dyn std::error::Error>> {

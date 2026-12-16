@@ -25,9 +25,9 @@ use ou_db_pg::server_products::{
     SERVER_PRODUCTS_ENV_VAR,
 };
 use ou_db_pg::{
-    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError, PgService,
-    PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
-    WorkflowTriggerEmitter,
+    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError,
+    ModelEventEmitters, PgService, PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter,
+    SqlxPgExecutor, WorkflowTriggerEmitter,
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
@@ -4455,8 +4455,12 @@ pub struct PlatformDomainState {
     /// Optional realtime event emitter (`RealtimeEventEmitter`) for subscriber/domain writes.
     pub realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
     /// Cache backend holding single-use `WorkspaceOAuthState` entries
-    /// (`workspace-oauth-state-{sha256}`).
+    /// (`workspace-oauth-state-{sha256}`): for a server, the cache every
+    /// replica shares ([`Self::for_server`]), so a connect flow started on one
+    /// replica is finished on another.
     pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
+    /// Whether [`Self::oauth_state_cache`] is Valkey, which every replica shares.
+    oauth_states_in_valkey: bool,
     /// What Node keeps in its `GlobalCache` for the workspace routes, under
     /// Node's keys: how the last ask of a project's members to connect
     /// their Slack or Microsoft Teams accounts went
@@ -4484,6 +4488,7 @@ impl fmt::Debug for PlatformDomainState {
             .field("has_audit_emitter", &self.audit_emitter.is_some())
             .field("has_workflow_emitter", &self.workflow_emitter.is_some())
             .field("has_realtime_emitter", &self.realtime_emitter.is_some())
+            .field("oauth_states_in_valkey", &self.oauth_states_in_valkey)
             .finish()
     }
 }
@@ -4538,6 +4543,7 @@ impl PlatformDomainState {
             workflow_emitter: None,
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
+            oauth_states_in_valkey: false,
             workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
             hooked_service: None,
             receiving_coverage,
@@ -4549,15 +4555,25 @@ impl PlatformDomainState {
     /// [`crate::build_api_router`] or [`crate::build_router_without_probes`]
     /// (the server answers its own status checks): its records in `store`,
     /// its rate limits counted in `rate_limits` with the windows and limits
-    /// `env` sets, its server product switches from `GlobalConfig.serverProducts`
-    /// and `env`, and what it has no port of yet refused ([`NotServed`],
-    /// set up from `env`).
-    pub fn for_server(
+    /// `env` sets, the connect flows' single-use OAuth states (Zoom, Microsoft
+    /// Teams, Google Meet, Mattermost, the workspaces) kept in `oauth_states` -
+    /// the cache every replica shares, Valkey where there is one, as Node
+    /// keeps them in Redis - what a subscriber's write tells told through
+    /// `emitters` (the audit log, the workflows listening for it, the pages
+    /// open on it), its server product switches from
+    /// `GlobalConfig.serverProducts` and `env`, and what it has no port of yet
+    /// refused ([`NotServed`], set up from `env`).
+    pub fn for_server<C>(
         config: PlatformConfig,
         store: Arc<dyn PlatformStore>,
         rate_limits: Arc<dyn RateLimitStore>,
+        oauth_states: Arc<C>,
+        emitters: ModelEventEmitters,
         env: &EnvSource,
-    ) -> Self {
+    ) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
         let not_served = Arc::new(NotServed::from_env(env));
         let is_billing_enabled = config.is_billing_enabled;
         let host = config.host.clone();
@@ -4582,6 +4598,16 @@ impl PlatformDomainState {
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);
         state.mail_service = mail_service;
+        state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
+        state.oauth_state_cache = oauth_states;
+        let ModelEventEmitters {
+            audit,
+            workflow,
+            realtime,
+        } = emitters;
+        state.audit_emitter = audit;
+        state.workflow_emitter = Some(workflow);
+        state.realtime_emitter = Some(realtime);
         let mut sp_warnings = Vec::new();
         if let Some(pool) = store.pg_pool() {
             let service = Arc::new(PgService::new(
@@ -4609,10 +4635,17 @@ impl PlatformDomainState {
         state
     }
 
-    /// Overrides the OAuth state cache backend (e.g. with Valkey in HA or tests).
-    pub fn with_oauth_state_cache(mut self, cache: Arc<dyn AtomicCacheBackend>) -> Self {
-        self.oauth_state_cache = cache;
-        self
+    /// What this state was built with, for the server's start-up report:
+    /// whether the connect flows' OAuth states are kept in Valkey, and
+    /// whether a subscriber's write tells the audit log, the workflows and
+    /// the pages open on it.
+    pub fn wiring(&self) -> Vec<(&'static str, bool)> {
+        vec![
+            ("oauth_states_in_valkey", self.oauth_states_in_valkey),
+            ("has_audit_emitter", self.audit_emitter.is_some()),
+            ("has_workflow_emitter", self.workflow_emitter.is_some()),
+            ("has_realtime_emitter", self.realtime_emitter.is_some()),
+        ]
     }
 
     /// Keeps what the workspace routes keep in Node's `GlobalCache` in

@@ -28,15 +28,13 @@ pub const NEVER_CHANGED_BY_FIX: [&str; 6] = [
     "PROVISION_SSL",
     "SERVER_PRODUCTS",
 ];
-const INTEGER_SETTING_NAMES: [&str; 13] = [
+const INTEGER_SETTING_NAMES: [&str; 11] = [
     "DATABASE_STATEMENT_TIMEOUT_MS",
     "DATABASE_LOCK_TIMEOUT_MS",
-    "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS",
     "DATABASE_CONNECTION_TIMEOUT_MS",
     "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
     "DATABASE_MAX_OPEN_CONNECTIONS",
     "WORKFLOW_TIMEOUT_IN_MS",
-    "CLICKHOUSE_REQUEST_TIMEOUT_MS",
     "VALKEY_CONNECT_TIMEOUT_MS",
     "PROBE_MONITORING_WORKERS",
     "PROBE_MONITOR_FETCH_LIMIT",
@@ -367,7 +365,11 @@ fn day2_config_findings(settings: &Settings) -> Vec<Finding> {
             .filter(|key| is_probe_integer_key(key)),
     );
     for key in candidates {
-        if checked.contains(&key) || !settings.has(key) {
+        // A setting nothing reads is named as one (`not_read_findings`), not checked.
+        if checked.contains(&key)
+            || !settings.has(key)
+            || ou_config::setting_not_read(key).is_some()
+        {
             continue;
         }
         checked.push(key);
@@ -384,7 +386,7 @@ fn day2_config_findings(settings: &Settings) -> Vec<Finding> {
                 if invalid.len() == 1 { "setting" } else { "settings" },
                 invalid.join(", ")
             ),
-            format!("Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in {CONFIG_FILE}, then run npm start."),
+            format!("Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_CONNECTION_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in {CONFIG_FILE}, then run npm start."),
         ));
     }
     findings
@@ -1265,6 +1267,33 @@ pub fn log_level_findings(settings: &Settings) -> Vec<Finding> {
         findings.push(make_note("log-level-errors-only", "ERROR", &err_entries));
     }
     findings
+}
+
+/// ConfigSettings.js's `setting-no-longer-read`: each setting config.env sets
+/// that nothing reads any more (#14400), as the server names it when it
+/// starts. One still empty, or at a value a release ships, nobody set.
+pub fn not_read_findings(settings: &Settings) -> Vec<Finding> {
+    settings
+        .keys()
+        .iter()
+        .filter_map(|key| {
+            let setting = ou_config::setting_not_read(key)?;
+            if !setting.is_set_by(&settings.trimmed(key)) {
+                return None;
+            }
+            let last = setting
+                .last_shipped_in
+                .map(|last| format!(" {last} was the last release with it."))
+                .unwrap_or_default();
+            let mut finding = Finding::warn(
+                "setting-no-longer-read",
+                format!("{key} in {CONFIG_FILE} does nothing: {}{last}", setting.why),
+                format!("Delete {key} from {CONFIG_FILE}."),
+            );
+            finding.component = Some(key.clone());
+            Some(finding)
+        })
+        .collect()
 }
 
 /// Doctor.js's `configFindings`: Preflight's port, host, PROXY protocol, and
