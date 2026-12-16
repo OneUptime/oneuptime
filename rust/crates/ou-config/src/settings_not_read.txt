@@ -72,7 +72,6 @@ INCOMING_REQUEST_INGEST_COALESCE_ENABLED	18.7.0	OneUptime queues each request an
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
-INGEST_SNAPSHOT_THROTTLE_MS	18.7.0	OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).
 MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG		Nothing in this release of OneUptime reads it.
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET	18.7.0	OneUptime does not create message queues from the spans it receives yet (#14440).
 MESSAGE_QUEUE_MIN_SPANS	18.7.0	OneUptime does not create message queues from the spans it receives yet (#14440).
@@ -108,7 +107,7 @@ RECORDING_RULE_CONCURRENCY	18.7.0	OneUptime computes recording rules one at a ti
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	18.7.0	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.	true
 REDIS_COMMAND_TIMEOUT_MS		Nothing in this release of OneUptime reads it.
 REDIS_CONNECT_TIMEOUT_MS		Nothing in this release of OneUptime reads it.
-REDIS_IP_FAMILY		Nothing in this release of OneUptime reads it.
+REDIS_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 REDIS_QUEUE_DB		Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_PASSWORD		Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_PORT		Nothing in this release of OneUptime reads it.
@@ -157,7 +156,7 @@ TELEMETRY_WRITER_REQUEST_TIMEOUT_MS		Nothing in this release of OneUptime reads 
 TELEMETRY_WRITER_URL		Nothing in this release of OneUptime reads it.
 VALKEY_COMMAND_TIMEOUT_MS		Nothing in this release of OneUptime reads it.	10000
 VALKEY_CONNECT_TIMEOUT_MS		Nothing in this release of OneUptime reads it.	10000
-VALKEY_IP_FAMILY		Nothing in this release of OneUptime reads it.	4
+VALKEY_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 VALKEY_QUEUE_DB		Nothing in this release of OneUptime reads it.
 VALKEY_QUEUE_PORT		Nothing in this release of OneUptime reads it.
 VALKEY_QUEUE_SENTINELS		Nothing in this release of OneUptime reads it.

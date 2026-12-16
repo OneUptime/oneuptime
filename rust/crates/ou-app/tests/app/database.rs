@@ -46,7 +46,10 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &ou_domain_incidents::hooks::IncidentsHookDeps::new(false),
     )?;
-    ou_ai::hooks::register_model_hooks(&mut each_crates)?;
+    ou_ai::hooks::register_model_hooks(
+        &mut each_crates,
+        &ou_db_pg::server_products::ServerProductsSource::default(),
+    )?;
     ou_notifications::model_hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::network_parity::register_network_hooks(&mut each_crates)?;

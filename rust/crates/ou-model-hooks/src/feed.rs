@@ -336,7 +336,7 @@ pub fn address_name(email: Option<&str>) -> String {
 }
 
 /// Whether `text` is a UUID as Node's `ObjectID.isValidUUID` reads one.
-fn is_uuid(text: &str) -> bool {
+pub(crate) fn is_uuid(text: &str) -> bool {
     text.len() == 36
         && text.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -351,7 +351,7 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
 }
 
 /// A select of `columns`.
-fn columns(columns: &[&str]) -> Map<String, Value> {
+pub(crate) fn columns(columns: &[&str]) -> Map<String, Value> {
     columns
         .iter()
         .map(|column| ((*column).to_string(), json!(true)))
@@ -360,7 +360,7 @@ fn columns(columns: &[&str]) -> Map<String, Value> {
 
 /// The first row of `table_name` whose `_id` is `id`, read as OneUptime with `select`'s
 /// columns (`findOneById` with `{ isRoot: true }`).
-async fn find_by_id(
+pub(crate) async fn find_by_id(
     service: &PgService,
     table_name: &str,
     id: &str,
@@ -385,7 +385,7 @@ async fn find_by_id(
 }
 
 /// The text `row` holds under `column`, if any.
-fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub(crate) fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     row.get(column).and_then(Value::as_str)
 }
 

@@ -1314,7 +1314,6 @@ const EXTERNAL_DATASTORES = {
   VALKEY_PORT: "6380",
   VALKEY_DB: "3",
   VALKEY_USERNAME: "cacheuser",
-  VALKEY_IP_FAMILY: "6",
 };
 
 /*

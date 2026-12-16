@@ -2475,6 +2475,9 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
             })
         }
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
+        // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
+        // runs keeps every row from the reader it narrows.
+        ScopePredicate::AiRun(_) => false,
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
@@ -4816,13 +4819,15 @@ impl PgService {
         hooks.on_before_count(ctx, count_by).await
     }
 
-    /// The ids of the rows `branches` reach, a page of them.
+    /// The ids of the rows `branches` reach, a page of them: the rows deleted before too when
+    /// `include_deleted` (a delete for good, `DeleteBy::finds_deleted_rows`).
     async fn read_ids(
         &self,
         table: &'static PgTableDescriptor,
         branches: &[ScopedQueryBranch],
         props: &InteractionProps,
         page: (u64, u32),
+        include_deleted: bool,
     ) -> Result<Vec<Uuid>, DbError> {
         let mut select = Map::new();
         select.insert("_id".to_string(), Value::Bool(true));
@@ -4834,7 +4839,7 @@ impl PgService {
                 None,
                 page,
                 props,
-                false,
+                include_deleted,
                 false,
             )
             .await?;
@@ -4871,7 +4876,7 @@ impl PgService {
                 narrowed(checked.branches, &update_by.narrowed_by),
                 select,
                 page,
-                &update_by.props,
+                (&update_by.props, false),
             )
             .await?;
         update_by.limit = hold_query_to_rows(&mut update_by.query, &rows);
@@ -4903,7 +4908,7 @@ impl PgService {
                 narrowed(checked.branches, &delete_by.narrowed_by),
                 select,
                 page,
-                &delete_by.props,
+                (&delete_by.props, delete_by.finds_deleted_rows),
             )
             .await?;
         delete_by.limit = hold_query_to_rows(&mut delete_by.query, &rows);
@@ -4939,7 +4944,7 @@ impl PgService {
                 narrowed(checked.branches, &update_by.narrowed_by),
                 select,
                 page,
-                &update_by.props,
+                (&update_by.props, false),
             )
             .await?;
         if rows.len() > 1 {
@@ -4978,7 +4983,7 @@ impl PgService {
                 narrowed(checked.branches, &delete_by.narrowed_by),
                 select,
                 page,
-                &delete_by.props,
+                (&delete_by.props, delete_by.finds_deleted_rows),
             )
             .await?;
         if rows.len() > 1 {
@@ -4999,7 +5004,7 @@ impl PgService {
         branches: Vec<ScopedQueryBranch>,
         select: &Map<String, Value>,
         page: (u64, u32),
-        props: &InteractionProps,
+        (props, include_deleted): (&InteractionProps, bool),
     ) -> Result<Vec<PgRow>, DbError> {
         let mut select = select.clone();
         select.insert("_id".to_string(), Value::Bool(true));
@@ -5011,7 +5016,7 @@ impl PgService {
                 None,
                 page,
                 props,
-                false,
+                include_deleted,
                 false,
             )
             .await?;
@@ -5132,7 +5137,7 @@ impl PgService {
                 let page = (update_by.skip, update_by.limit);
                 let branches = narrowed(pre_query.branches, &update_by.narrowed_by);
                 let ids = self
-                    .read_ids(table, &branches, &update_by.props, page)
+                    .read_ids(table, &branches, &update_by.props, page, false)
                     .await?;
                 if ids.is_empty() {
                     return Ok(0);
@@ -5254,7 +5259,7 @@ impl PgService {
             Some(id) => vec![(id, branches.to_vec())],
             None => {
                 let page = (update_by.skip, update_by.limit);
-                let ids = self.read_ids(table, branches, props, page).await?;
+                let ids = self.read_ids(table, branches, props, page, false).await?;
                 ids.into_iter()
                     .map(|id| (id, branches_of_rows(branches, &[id])))
                     .collect()
@@ -5450,9 +5455,11 @@ impl PgService {
     async fn delete_with(
         &self,
         table: &'static PgTableDescriptor,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
         hard_delete: bool,
     ) -> Result<u64, DbError> {
+        // A delete for good takes the rows deleted before too (Node's `hardDeleteBy`).
+        delete_by.finds_deleted_rows |= hard_delete;
         let hooks = self.hooks_for(table.table_name);
         let ctx = HookContext {
             service: self,
@@ -5506,7 +5513,13 @@ impl PgService {
                     let page = (delete_by.skip, delete_by.limit);
                     let branches = narrowed(checked.branches, &delete_by.narrowed_by);
                     let ids = self
-                        .read_ids(table, &branches, &delete_by.props, page)
+                        .read_ids(
+                            table,
+                            &branches,
+                            &delete_by.props,
+                            page,
+                            delete_by.finds_deleted_rows,
+                        )
                         .await?;
                     if ids.is_empty() {
                         return Ok(0);
@@ -5573,7 +5586,9 @@ impl PgService {
             Some(id) => (branches.to_vec(), vec![id]),
             None => {
                 let page = (delete_by.skip, delete_by.limit);
-                let ids = self.read_ids(table, branches, props, page).await?;
+                let ids = self
+                    .read_ids(table, branches, props, page, delete_by.finds_deleted_rows)
+                    .await?;
                 if ids.is_empty() {
                     return Ok((0, ids));
                 }
@@ -5820,7 +5835,7 @@ impl PgService {
             scope_predicates: vec![condition],
         };
         let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        self.read_ids(table, &[branch], &unhooked_root(), (0, limit))
+        self.read_ids(table, &[branch], &unhooked_root(), (0, limit), false)
             .await
     }
 
@@ -5920,7 +5935,7 @@ impl PgService {
         let page = (update_by.skip, update_by.limit);
         let branches = narrowed(branches, &update_by.narrowed_by);
         let rows = self
-            .read_rows_of_write(table, branches, &select, page, props)
+            .read_rows_of_write(table, branches, &select, page, (props, false))
             .await?;
         if rows.iter().all(|row| id_in(row, parent.column) == Some(id)) {
             return Ok(());
