@@ -85,7 +85,6 @@ flowchart TB
 | 限制對象 | 限制 |
 | --- | --- |
 | 來自一個網路的註冊 | 15 分鐘內 60 次 |
-| 來自一個網路的簡訊註冊和簡訊管理連結，合計 | 15 分鐘內 10 次 |
 | 從一個網路要求的管理連結 | 15 分鐘內 30 次 |
 | 一個電子郵件地址、電話號碼、Slack 或 Microsoft Teams 頻道或 Webhook 的註冊，所有狀態頁合計 | 1 小時內 10 次 |
 | 一個電子郵件地址或電話號碼的管理連結（所有狀態頁合計），或一個狀態頁上一個 Slack 或 Microsoft Teams 工作區名稱的管理連結 | 1 小時內 5 次 |
@@ -98,7 +97,7 @@ flowchart TB
 
 **你的團隊傳送的內容也計數。** 你的團隊新增訂閱者的速度不受限制，無論是在儀表板上、批次、透過 API 還是透過工作流程。但被新增的訂閱者收到的訊息，也就是請其確認的郵件或告知其已訂閱的訊息，會計入該聯絡方式每小時 10 次註冊，超過之後，該次新增會以 `429` 被拒絕。不帶訊息新增的訂閱者從不計數：電子郵件地址選 **立即訂閱**，其他管道關閉 **傳送歡迎訊息**。如果無法連線到速率限制器，你的團隊的新增會不計數地繼續。
 
-在狀態頁的登入頁面上要求重設密碼連結也受到同樣的限制，而且無論該地址是否屬於該頁面的私人使用者都會計數：寄往一個地址的重設郵件在所有狀態頁合計 1 小時內最多 5 封，來自一個網路的在 15 分鐘內最多 30 封。邀請在寄出它的專案內依地址計數，無論是邀請加入私人狀態頁還是專案：從一個專案寄往一個地址的邀請兩種合計 1 小時內最多 10 封，所有專案合計寄往一個地址的邀請 1 小時內最多 50 封。在登入頁面上要求登入連結也受到限制，無論該地址是否屬於頁面的私人使用者都會計數：寄往一個地址的郵件在所有狀態頁合計 1 小時內最多 10 封，來自一個網路的在 15 分鐘內最多 30 封。
+在狀態頁的登入頁面上要求重設密碼連結也受到同樣的限制，而且無論該地址是否屬於該頁面的私人使用者都會計數：寄往一個地址的重設郵件在所有狀態頁合計 1 小時內最多 5 封，來自一個網路的在 15 分鐘內最多 30 封。在登入頁面上要求登入連結也受到限制，無論該地址是否屬於頁面的私人使用者都會計數：寄往一個地址的郵件在所有狀態頁合計 1 小時內最多 10 封，來自一個網路的在 15 分鐘內最多 30 封。
 
 在自行託管的安裝中，OneUptime 應用程式的以下環境變數用於變更限制：
 
@@ -107,7 +106,6 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | 依網路限制的時間窗口，以秒為單位。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | 依聯絡方式限制的時間窗口，以秒為單位。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | 每個窗口內來自一個位址的註冊數。 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | 每個窗口內來自一個位址的簡訊註冊和簡訊管理連結合計。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | 每個窗口內從一個位址要求的管理連結數。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | 每個窗口內一個聯絡方式的註冊數。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | 每個窗口內一個聯絡方式的管理連結數。 |
@@ -115,8 +113,6 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | 每個窗口內寄往一個位址的私人使用者密碼重設郵件數。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | 每個窗口內從一個位址要求的私人使用者登入連結數。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | 每個窗口內寄往一個位址的私人使用者登入連結郵件數。 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 每個窗口內從一個專案寄往一個位址的邀請數，該專案的私人狀態頁和團隊合計。 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 每個窗口內寄往一個位址的邀請數，所有專案合計。 |
 
 在 Docker Compose 上，請在 `config.env` 中設定它們，然後再次執行 `npm start`。Helm chart 的值不會傳遞它們：請自行將它們加入 `app` 容器的環境中，使用 `app.extraEnv` 或 chart 層級的 `extraEnv`。 `TRUSTED_PROXY_HOPS` 決定依網路的限制計算的是哪個位址。
 

@@ -4,7 +4,8 @@
 #![allow(dead_code)]
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_security::log_parsers::client_address_trust::to_trusted_proxies;
+use ou_security::log_parsers::access_log_format::read_access_log_format;
+use ou_security::log_parsers::client_address_trust::{to_trusted_proxies, NetworkAddressBlock};
 use ou_security::log_parsers::SecurityLogLine;
 use ou_security::normalized_event::{NormalizedEvent, StoredTimeRange};
 use serde_json::{json, Map, Value};
@@ -276,11 +277,36 @@ pub fn line_of_spec(spec: &Value) -> SecurityLogLine {
     let reads_forwarded_for = spec
         .get("readsAccessLogForwardedFor")
         .and_then(Value::as_bool);
+    let blocks = |key: &str| -> Option<Vec<NetworkAddressBlock>> {
+        spec.get(key).and_then(Value::as_array).map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(NetworkAddressBlock::parse)
+                .collect()
+        })
+    };
+    let proxy_blocks = blocks("proxyBlocks");
+    let untrusted_blocks = blocks("untrustedBlocks");
+    let format_text = text("accessLogFormatText");
 
-    if proxies_text.is_some() || trusts_private.is_some() || reads_forwarded_for.is_some() {
+    if proxies_text.is_some()
+        || trusts_private.is_some()
+        || reads_forwarded_for.is_some()
+        || proxy_blocks.is_some()
+        || format_text.is_some()
+    {
         let mut proxies = to_trusted_proxies(proxies_text.as_deref().unwrap_or(""));
         proxies.trusts_private_addresses = trusts_private;
         proxies.reads_access_log_forwarded_for = reads_forwarded_for;
+
+        if let Some(blocks) = proxy_blocks {
+            proxies.blocks = blocks;
+        }
+
+        proxies.untrusted_blocks = untrusted_blocks.unwrap_or_default();
+        proxies.access_log_format =
+            format_text.and_then(|text| read_access_log_format(&text).ok().flatten());
         line.trusted_proxies = Some(proxies);
     }
 

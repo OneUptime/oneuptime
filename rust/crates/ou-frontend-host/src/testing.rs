@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub mod docs;
+
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
