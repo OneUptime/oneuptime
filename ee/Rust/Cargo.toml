@@ -39,12 +39,15 @@ axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
 parking_lot = "0.12"
 rand = "0.8"
+regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -76,6 +79,7 @@ ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
 ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
 ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-jobs = { path = "../../rust/crates/ou-jobs" }
+ou-log-redaction = { path = "../../rust/crates/ou-log-redaction" }
 ou-notifications = { path = "../../rust/crates/ou-notifications" }
 ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }
 ou-security = { path = "../../rust/crates/ou-security" }
