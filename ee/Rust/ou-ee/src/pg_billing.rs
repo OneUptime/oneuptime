@@ -3362,7 +3362,10 @@ impl PgBillingStore {
         Ok(seats_u64)
     }
 
-    /// Syncs one project's seat count under a per-project distributed lock.
+    /// Syncs one project's seat count under a per-project distributed lock, held for a minute
+    /// and waited for five seconds, as Node's `updateSubscriptionSeatsByUniqueTeamMembersInProject`
+    /// took it. A lock that cannot be taken (another sync holds it, or Valkey is not reached)
+    /// fails the sync, so the run that asked for it is tried again rather than racing the other.
     pub async fn sync_project_seats_locked(
         &self,
         project_id: Uuid,
@@ -3373,14 +3376,16 @@ impl PgBillingStore {
             .lock(LockRequest {
                 namespace: TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE.to_string(),
                 key: project_id.to_string(),
-                lock_timeout: Some(Duration::from_secs(30)),
-                acquire_timeout: Some(Duration::from_secs(15)),
+                lock_timeout: Some(Duration::from_secs(60)),
+                acquire_timeout: Some(Duration::from_secs(5)),
                 ..LockRequest::default()
             })
             .await
-            .ok();
+            .map_err(|err| {
+                format!("the seats of project {project_id} were not synced: their lock was not taken ({err})")
+            })?;
         let res = self.sync_project_seats(project_id, provider).await;
-        release_optional_lock(semaphore, held).await;
+        let _ = semaphore.release(&held).await;
         res
     }
 

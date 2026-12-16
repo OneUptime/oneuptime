@@ -8,6 +8,7 @@ members = [
     "crates/ou-crypto",
     "crates/ou-i18n",
     "crates/ou-geoip",
+    "crates/ou-tz",
     "crates/ou-http-kit",
     "crates/ou-auth",
     "crates/ou-billing",
@@ -85,7 +86,6 @@ brotli = { version = "9", default-features = false, features = ["std"] }
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
 data-encoding = "2"
@@ -96,8 +96,16 @@ hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
+# Unicode's general categories and scripts, as JavaScript's `\p{L}` and `\p{Script=Han}` read them
+# (the docs reader of ou-frontend-host; already built for url's IDNA).
+icu_properties = "2"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
+# The IANA time zone database the server works out times in (ou-tz): jiff reads the copy
+# jiff-tzdb bundles, never the host's zoneinfo. jiff-tzdb is released with every IANA
+# release, so `cargo update -p jiff-tzdb` brings it up to date (#14528).
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat", "perf-inline"] }
+jiff-tzdb = "1.0"
 ruzstd = "0.8"
 maxminddb = "0.33"
 md-5 = "0.10"
@@ -185,6 +193,7 @@ ou-security = { version = "18.8.0", path = "crates/ou-security" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
+ou-tz = { version = "18.8.0", path = "crates/ou-tz" }
 ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
 
 [profile.dev]

@@ -14,12 +14,16 @@
 //! Pure: no database, no network. Every parser reads a line with `find` and slices, never a
 //! regular expression with a repeat, so the time it takes grows in line with the line.
 
+pub mod access_log_format;
 pub mod cef;
+pub mod cisco_asa;
 pub mod client_address_trust;
 pub mod cloud_audit_resources;
 pub mod cloudtrail;
 pub mod database_server;
 pub mod format;
+pub mod fortigate;
+pub mod haproxy;
 pub mod helpers;
 pub mod js;
 pub mod json;
@@ -27,10 +31,15 @@ pub mod kubernetes_audit;
 pub mod leef;
 pub mod log_line;
 pub mod ocsf;
+pub mod palo_alto;
+pub mod request_outcome;
 pub mod scrubbed;
 pub mod security_device;
+pub mod sensitive_file_answers;
+pub mod sensitive_file_probe;
 pub mod ssh;
 pub mod sudo;
+pub mod web_attack;
 
 pub use client_address_trust::{
     to_trusted_proxies, NetworkAddressBlock, TrustedProxies, NO_TRUSTED_PROXIES,
@@ -49,12 +58,16 @@ type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 /// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
 /// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
 /// it, never moved.
-const PARSERS: [LogLineParser; 5] = [
+const PARSERS: [LogLineParser; 9] = [
     kubernetes_audit::parse,
     cloudtrail::parse,
     security_device::parse,
+    palo_alto::parse,
+    fortigate::parse,
+    cisco_asa::parse,
     ssh::parse,
     sudo::parse,
+    web_attack::parse,
 ];
 
 /// The formats [`parse_security_log_line`] reads. Lines of every other format make no event
@@ -67,6 +80,10 @@ pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
         SecurityLogFormat::AwsCloudTrail,
         SecurityLogFormat::Cef,
         SecurityLogFormat::Leef,
+        SecurityLogFormat::WebAttack,
+        SecurityLogFormat::PaloAlto,
+        SecurityLogFormat::FortiGate,
+        SecurityLogFormat::CiscoAsa,
     ]
 }
 
@@ -136,6 +153,10 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
     any_of.push("invalid user ".to_owned());
     // sudo
     any_of.push("; command=".to_owned());
+    // Attack strings in requests.
+    for (_, markers) in web_attack::WEB_ATTACK_MARKERS {
+        any_of.extend(markers.iter().map(|marker| (*marker).to_owned()));
+    }
 
     let mut groups: Vec<SecurityLogPrefilterGroup> = Vec::new();
 
@@ -210,6 +231,52 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
             ..SecurityLogPrefilterGroup::default()
         });
     }
+
+    // A firewall's own syslog: a record of a type read, with the words that make it an event
+    // (Palo Alto Networks PAN-OS, Fortinet FortiGate, Cisco ASA and FTD).
+    for (requires, any_of) in palo_alto::palo_alto_prefilter_groups()
+        .into_iter()
+        .chain(fortigate::fortigate_prefilter_groups())
+        .chain(cisco_asa::cisco_asa_prefilter_groups())
+    {
+        groups.push(SecurityLogPrefilterGroup {
+            requires,
+            any_of,
+            ..SecurityLogPrefilterGroup::default()
+        });
+    }
+
+    // A request for a sensitive file or admin page that the site refused or does not have: a
+    // path's words and a 4xx (#10745).
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "/".to_owned(),
+        requires_any_of: words(&sensitive_file_probe::SENSITIVE_FILE_PROBE_WORDS),
+        any_of: words(&sensitive_file_probe::REFUSED_STATUS_LOG_WORDS),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // A file that holds secrets the site answered: its words and a 2xx (#10912).
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "/".to_owned(),
+        requires_any_of: words(&sensitive_file_probe::SENSITIVE_FILE_SECRET_WORDS),
+        any_of: words(&sensitive_file_probe::SERVED_STATUS_LOG_WORDS),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // The same requests in HAProxy's own line, which writes the status before the request
+    // (#11387): a sensitive path and a 4xx; a file that holds secrets and a No Content.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "/".to_owned(),
+        requires_any_of: words(&sensitive_file_probe::SENSITIVE_FILE_PROBE_WORDS),
+        any_of: haproxy::haproxy_refused_status_words(),
+        ..SecurityLogPrefilterGroup::default()
+    });
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "/".to_owned(),
+        requires_any_of: words(&sensitive_file_probe::SENSITIVE_FILE_SECRET_WORDS),
+        any_of: words(&haproxy::HAPROXY_NO_CONTENT_STATUS_WORDS),
+        ..SecurityLogPrefilterGroup::default()
+    });
 
     SecurityLogPrefilter { any_of, groups }
 }

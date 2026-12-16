@@ -1,0 +1,123 @@
+//! Markdown as plain text, for a line that can hold no markup: an email's preheader, the
+//! text an inbox shows beside its subject (Node's `Markdown.convertToPlainText`,
+//! `Common/Server/Types/Markdown.ts`).
+//!
+//! What a person wrote is kept and its markup taken off: emphasis, headings, quotes and list
+//! marks go, a link reads as its text, an image as its alt text, inline code as written, an
+//! HTML tag is left out and the text inside it kept, and a fenced code block - a log, a stack
+//! trace - is left out whole. Each block ends its line, and a blank line parts paragraphs.
+
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+/// `Markdown.convertToPlainText`: `markdown`'s text without its markup (see the module).
+pub fn convert_to_plain_text(markdown: &str) -> String {
+    if markdown.is_empty() {
+        return String::new();
+    }
+    let text = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let mut out = String::with_capacity(text.len());
+    let mut in_fenced_code = false;
+    let mut in_cell_row = false;
+    for event in Parser::new_ext(&text, options) {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => in_fenced_code = true,
+            Event::End(TagEnd::CodeBlock) => {
+                in_fenced_code = false;
+                end_block(&mut out, true);
+            }
+            _ if in_fenced_code => {}
+            Event::Text(words) | Event::Code(words) => out.push_str(&words),
+            Event::Html(html) => out.push_str(&without_tags(&html)),
+            Event::SoftBreak | Event::HardBreak => out.push('\n'),
+            Event::Start(Tag::TableRow | Tag::TableHead) => in_cell_row = false,
+            Event::Start(Tag::TableCell) => {
+                if in_cell_row {
+                    out.push(' ');
+                }
+                in_cell_row = true;
+            }
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::BlockQuote(_) | TagEnd::Table,
+            ) => end_block(&mut out, true),
+            Event::End(TagEnd::Item | TagEnd::TableRow | TagEnd::TableHead) => {
+                end_block(&mut out, false)
+            }
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// A block of HTML's text: each `<...>` tag left out, what lies between kept.
+fn without_tags(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// Ends the block just written: on a line of its own, and after a blank line for a paragraph.
+fn end_block(out: &mut String, is_paragraph: bool) {
+    let kept = out.trim_end_matches([' ', '\t']).len();
+    out.truncate(kept);
+    if out.is_empty() {
+        return;
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if is_paragraph && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_is_taken_off_and_the_words_kept() {
+        assert_eq!(
+            convert_to_plain_text("The **database** _ran out_ of `connections`."),
+            "The database ran out of connections."
+        );
+        assert_eq!(
+            convert_to_plain_text("See [the runbook](https://example.com/rb) now"),
+            "See the runbook now"
+        );
+        assert_eq!(
+            convert_to_plain_text("# Root cause\n\nA bad deploy."),
+            "Root cause\n\nA bad deploy."
+        );
+        assert_eq!(convert_to_plain_text("- one\n- two"), "one\ntwo");
+        assert_eq!(convert_to_plain_text("![chart](x.png) up"), "chart up");
+    }
+
+    #[test]
+    fn code_blocks_and_html_are_left_out() {
+        assert_eq!(
+            convert_to_plain_text("Before\n\n```\npanic: boom\n```\n\nAfter"),
+            "Before\n\nAfter"
+        );
+        assert_eq!(convert_to_plain_text("a <b>bold</b> word"), "a bold word");
+        assert_eq!(convert_to_plain_text("<div>\nkept\n</div>"), "kept");
+        assert_eq!(
+            convert_to_plain_text("    indented stays"),
+            "indented stays"
+        );
+        assert_eq!(convert_to_plain_text(""), "");
+        assert_eq!(
+            convert_to_plain_text("line one\r\nline two"),
+            "line one\nline two"
+        );
+    }
+}

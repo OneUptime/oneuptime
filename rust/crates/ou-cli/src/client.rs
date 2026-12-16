@@ -2,6 +2,7 @@
 //! `packages/CLI/Core/ApiClient.ts` (`#13728`).
 
 use crate::error::CliError;
+use crate::js_value::JsValue;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
@@ -11,8 +12,12 @@ use url::Url;
 /// Response returned by an API call along with selected metadata headers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiResponse {
-    /// Parsed JSON body (or string value for text/csv responses).
+    /// Parsed JSON body (or string value for text/csv responses), for the CLI to read: its
+    /// objects' keys sorted.
     pub body: Value,
+    /// The same body as `JSON.parse` gave it to Node's CLI: its objects' keys in the order the
+    /// server sent them, the order the CLI prints them in.
+    pub answer: JsValue,
     /// HTTP status code.
     pub status: u16,
     /// Optional `X-OneUptime-Fields-Left-Out` server header.
@@ -357,16 +362,17 @@ impl ApiClient {
             });
         }
 
-        let parsed = if expect_text {
-            Value::String(raw_text)
+        let answer = if expect_text {
+            JsValue::String(raw_text)
         } else if raw_text.trim().is_empty() {
-            Value::Null
+            JsValue::Null
         } else {
-            serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text))
+            JsValue::parse(&raw_text).unwrap_or(JsValue::String(raw_text))
         };
 
         Ok(ApiResponse {
-            body: parsed,
+            body: answer.to_value(),
+            answer,
             status,
             fields_left_out,
             retry_after,

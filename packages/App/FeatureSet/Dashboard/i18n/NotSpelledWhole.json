@@ -294,7 +294,6 @@
   "Count of ESTABLISHED network connections",
   "Count of LISTENing network sockets",
   "Counted per region. Per project, these come from Neutron's quotas, which the agent leaves off: delete the --disable-metric=neutron-quota_network line from the exporter to see them.",
-  "Coverage Gaps",
   "Create Note from Template",
   "Create Security Events Monitor",
   "Create Twilio Config",

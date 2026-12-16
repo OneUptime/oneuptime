@@ -405,7 +405,7 @@ describe("every setting of config.example.env is read by something (#12877)", ()
     expect(keysOf(TEMPLATE).length).toBeGreaterThan(300);
     expect(unreadSettings(TEMPLATE)).toEqual([]);
     // And config.cloud.example.env's, which Cloud's tooling adds to config.env (#12851).
-    expect(keysOf(CLOUD_TEMPLATE).length).toBeGreaterThan(50);
+    expect(keysOf(CLOUD_TEMPLATE).length).toBeGreaterThan(30);
     expect(unreadSettings(CLOUD_TEMPLATE)).toEqual([]);
   });
 
@@ -503,15 +503,33 @@ describe("a config.env made from an older copy keeps working", () => {
         return entry.name;
       }),
     ).toEqual([
+      "AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES",
+      "AVERAGE_LOG_ROW_SIZE_IN_BYTES",
+      "AVERAGE_METRIC_ROW_SIZE_IN_BYTES",
+      "AVERAGE_SPAN_ROW_SIZE_IN_BYTES",
       "DISABLE_TELEMETRY_FOR_TEST_SERVER",
       "ENABLE_PROFILING_FOR_TEST_SERVER",
       "FLUENT_LOGS_CONCURRENCY",
+      "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
+      "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
+      "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
+      "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
       "INBOUND_EMAIL_PROVIDER",
+      "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
+      "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
+      "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
+      "NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT",
+      "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
       "SESSION_REPLAY_INLINE_STAGING_MAX_BYTES",
       "SESSION_REPLAY_WORKER_CONCURRENCY",
       "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
       "TELEMETRY_FANIN_MAX_PENDING_ROWS",
       "TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS",
+      "VALKEY_IP_FAMILY",
+      "WATCHED_TABLES_INCLUDED_PER_PROJECT",
+      "WATCHED_TABLE_PRICE_IN_USD",
+      "WATCHED_TABLE_VOLUME_PRICE_IN_USD",
+      "WATCHED_TABLE_VOLUME_THRESHOLD",
     ]);
   });
 
