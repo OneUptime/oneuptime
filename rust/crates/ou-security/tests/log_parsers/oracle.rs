@@ -18,6 +18,54 @@ use serde_json::Value;
 
 use super::common::{line_of_spec, node_json};
 
+/// Node writes half of an astral character (a cut between its two UTF-16 halves) as a lone
+/// `\uD83D` escape, which UTF-8 - and so whatever stores the event - holds as U+FFFD: the
+/// corpus is read that way.
+fn lone_surrogates_as_replacement(raw: &str) -> String {
+    let surrogate = |at: usize| -> Option<u16> {
+        let escape = raw.get(at..at + 6)?;
+        let hex = escape.strip_prefix("\\u")?;
+        let unit = u16::from_str_radix(hex, 16).ok()?;
+
+        (0xd800..=0xdfff).contains(&unit).then_some(unit)
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut index = 0;
+
+    while index < raw.len() {
+        // An escaped backslash is no escape's start.
+        if raw[index..].starts_with("\\\\") {
+            out.push_str("\\\\");
+            index += 2;
+            continue;
+        }
+
+        if let Some(unit) = surrogate(index) {
+            let paired = (0xd800..=0xdbff).contains(&unit)
+                && surrogate(index + 6).is_some_and(|low| (0xdc00..=0xdfff).contains(&low));
+
+            if paired {
+                out.push_str(&raw[index..index + 12]);
+                index += 12;
+            } else {
+                out.push_str("\\ufffd");
+                index += 6;
+            }
+
+            continue;
+        }
+
+        let Some(character) = raw[index..].chars().next() else {
+            break;
+        };
+
+        out.push(character);
+        index += character.len_utf8();
+    }
+
+    out
+}
+
 fn check_corpus(text: &str) -> (usize, Vec<String>) {
     let mut checked = 0;
     let mut failures = Vec::new();
@@ -27,7 +75,8 @@ fn check_corpus(text: &str) -> (usize, Vec<String>) {
             continue;
         }
 
-        let case: Value = match serde_json::from_str(raw) {
+        let raw = lone_surrogates_as_replacement(raw);
+        let case: Value = match serde_json::from_str(&raw) {
             Ok(case) => case,
             Err(error) => {
                 failures.push(format!("line {index}: not JSON: {error}"));

@@ -1243,23 +1243,14 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `StatusPageAPI`'s, `ScheduledMaintenanceAPI`'s and
-/// `ScheduledMaintenanceExternalCalendarAPI`'s routes.
+/// `ScheduledMaintenanceAPI`'s and `ScheduledMaintenanceExternalCalendarAPI`'s routes.
 #[tokio::test]
-async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
+async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
     let router = common::router(state);
     let who = callers();
 
     let routes = vec![
-        Route::post("/api/status-page/test-email-report").answers(
-            not_served(
-                "Sending a status page's report is not served by this OneUptime server yet.",
-            ),
-            sign_in_required(),
-            not_authorized("You do not have permission to send this status page's report."),
-            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
-        ),
         Route::post(format!(
             "/api/scheduled-maintenance/generate-note-from-ai/{}",
             Uuid::new_v4()
@@ -1315,23 +1306,6 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
             )
         );
     }
-    // A status page's report is sent by whoever may edit the page.
-    let page_editor = member_headers(
-        leak(Uuid::new_v4().to_string()),
-        project,
-        "EditProjectStatusPage",
-    );
-    assert_eq!(
-        ask(
-            &router,
-            Method::POST,
-            "/api/status-page/test-email-report",
-            &page_editor,
-            None
-        )
-        .await?,
-        not_served("Sending a status page's report is not served by this OneUptime server yet.")
-    );
     Ok(())
 }
 
