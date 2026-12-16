@@ -25,8 +25,8 @@ pub fn auth_settings(env: &EnvSource, env_names: &[String], edition: &Edition) -
     let mut warnings = Vec::new();
     let plans = crate::env_vars(env, env_names);
     let settings = PgAuthSettings {
-        encryption_secret: env.get("ENCRYPTION_SECRET").map(str::to_string),
-        previous_encryption_secret: env.get("ENCRYPTION_SECRET_PREVIOUS").map(str::to_string),
+        encryption_secret: env.encryption_secret(),
+        previous_encryption_secret: env.previous_encryption_secret(),
         billing_enabled: crate::billing_enabled(env),
         subscription_plans: SubscriptionPlan::from_env(plans),
         mcp_oauth_enabled: !env.parse_switch("DISABLE_MCP_OAUTH", false, false, &mut warnings),
