@@ -86,7 +86,7 @@ pub(crate) fn turn_state(turn: &Turn) -> &'static str {
 }
 
 /// JavaScript's `trim`'s whitespace.
-fn is_js_space(character: char) -> bool {
+pub(crate) fn is_js_space(character: char) -> bool {
     (character.is_whitespace() && character != '\u{85}') || character == '\u{feff}'
 }
 
@@ -97,7 +97,7 @@ pub(crate) fn js_trim(text: &str) -> &str {
 
 /// The first `units` UTF-16 code units of `text`, as JavaScript's `substring(0, units)`
 /// takes them (never splitting a character).
-fn utf16_prefix(text: &str, units: usize) -> &str {
+pub(crate) fn utf16_prefix(text: &str, units: usize) -> &str {
     let mut taken = 0;
     for (index, character) in text.char_indices() {
         taken += character.len_utf16();
@@ -657,6 +657,13 @@ pub(crate) struct Subjects {
     security_cases: HashMap<Uuid, PgRow>,
 }
 
+impl Subjects {
+    /// The insight `id` names, as it was read: its title and type.
+    pub(crate) fn insight(&self, id: Uuid) -> Option<&PgRow> {
+        self.insights.get(&id)
+    }
+}
+
 /// `isFixOfSecurityCase`.
 fn is_fix_of_security_case(turn: &Turn) -> bool {
     turn.triggered_by_security_case_id.is_some()
@@ -665,13 +672,13 @@ fn is_fix_of_security_case(turn: &Turn) -> bool {
 }
 
 /// `isAboutInsight`.
-fn is_about_insight(turn: &Turn) -> bool {
+pub(crate) fn is_about_insight(turn: &Turn) -> bool {
     CodeFixTaskType::is_code_request(turn.code_fix_task_type.as_deref())
         && turn.triggered_by_ai_insight_id.is_some()
 }
 
 /// `isStartedByOneUptime`.
-fn is_started_by_oneuptime(turn: &Turn) -> bool {
+pub(crate) fn is_started_by_oneuptime(turn: &Turn) -> bool {
     is_about_insight(turn) && turn.user_id.is_none()
 }
 
@@ -1152,7 +1159,7 @@ fn describe_security_case(run: &Turn, subjects: &Subjects) -> Map<String, Value>
 
 /// `getGitHubTaskContext`: whether the run is about a pull request, and its or the issue's
 /// number.
-fn read_github_context(task_context: Option<&Value>) -> Option<(bool, String)> {
+pub(crate) fn read_github_context(task_context: Option<&Value>) -> Option<(bool, String)> {
     let github = task_context?.get("github")?;
     for key in [
         "codeRepositoryId",
@@ -1247,7 +1254,7 @@ fn read_cost_optimization_fix(value: Option<&Value>) -> Option<&Value> {
 }
 
 /// `getLlmQualityFixTaskContext`, as far as its origin is read.
-fn read_llm_quality_fix(value: Option<&Value>) -> Option<&Value> {
+pub(crate) fn read_llm_quality_fix(value: Option<&Value>) -> Option<&Value> {
     let fix = is_object(value)?;
     let has_cluster = fix
         .get("clusters")
