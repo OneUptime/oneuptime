@@ -1195,6 +1195,10 @@ fn validate_kubectl_command(
     Ok((program, args))
 }
 
+/// Why an AI command was not queued: Enable AI is off for its project (Node's
+/// `AI_COMMANDS_OFF_ENQUEUE_MESSAGE`, AiCommandKillSwitch.ts).
+pub const AI_COMMANDS_OFF_ENQUEUE_MESSAGE: &str = "OneUptime AI is turned off for this project (Enable AI, under Project Settings \u{2192} AI \u{2192} AI Features), so this command was not sent to its agent. Turn Enable AI on to let OneUptime AI run commands again.";
+
 async fn assert_project_ai_enabled_and_quota(
     pool: &PgPool,
     project_id: Uuid,
@@ -1208,7 +1212,7 @@ async fn assert_project_ai_enabled_and_quota(
     .await
     .map_err(|e| format!("failed to verify project AI kill switch: {e}"))?;
     if enabled != Some(true) {
-        return Err("OneUptime AI is disabled for this project.".to_string());
+        return Err(AI_COMMANDS_OFF_ENQUEUE_MESSAGE.to_string());
     }
     if let Some(run_id) = ai_run_id {
         let count: i64 = sqlx::query_scalar(
@@ -3875,6 +3879,53 @@ impl PgClickHouseToolExecutor {
             json!({ "sloId": slo_id.to_string(), "name": name, "targetPercentage": target }),
             1,
         ))
+    }
+}
+
+/// The production [`ObservabilityToolExecutor`] of `AiState`, shared by every project: each call
+/// runs read-only on PostgreSQL and ClickHouse for the project it names, as a
+/// [`PgClickHouseToolExecutor`] with no user, no AI run and no writes (#14408).
+#[derive(Debug, Clone)]
+pub struct ProjectScopedToolExecutor {
+    pool: PgPool,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+}
+
+impl ProjectScopedToolExecutor {
+    /// Reads on `pool` and, for telemetry, `clickhouse`.
+    pub fn new(pool: PgPool, clickhouse: Option<Arc<dyn ClickHouseQueryClient>>) -> Self {
+        Self { pool, clickhouse }
+    }
+
+    /// Whether telemetry (logs, metrics, traces, exceptions) can be read.
+    pub fn has_clickhouse(&self) -> bool {
+        self.clickhouse.is_some()
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| format!("Invalid projectId '{project_id}'."))?;
+        PgClickHouseToolExecutor::new(
+            self.pool.clone(),
+            self.clickhouse.clone(),
+            ToolCallerContext {
+                project_id: project_uuid,
+                user_id: None,
+                ai_run_id: None,
+                allow_mutations: false,
+                allowed_label_ids: Vec::new(),
+            },
+        )
+        .execute_observability_tool(project_id, tool_name, arguments)
+        .await
     }
 }
 

@@ -5,6 +5,7 @@
 mod admin;
 mod auth;
 mod boot;
+mod client_routes;
 mod compose;
 mod database;
 mod datastores;
