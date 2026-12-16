@@ -157,16 +157,7 @@ Un valor por encima del máximo se reduce al máximo.
 
 ### Autenticación integrada de Windows
 
-Para Microsoft SQL Server, elija **Autenticación integrada de Windows** en **Autenticación** para abrir una conexión de confianza con la identidad del proceso de la sonda. El formulario oculta entonces **Nombre de usuario** y **Contraseña**, y ninguno de los dos se pasa al controlador. Como la sonda necesita una identidad en la que confíe su dominio, use una sonda autoalojada para este modo de autenticación.
-
-| La sonda se ejecuta en | Qué configurar |
-|---|---|
-| **Windows** | Ejecutar el servicio de la sonda con una cuenta de dominio que tenga un inicio de sesión de SQL Server de solo lectura. |
-| **Linux o macOS** | Configurar Kerberos para el dominio de SQL Server y dar al proceso de la sonda un ticket válido (por ejemplo, mediante un keytab). La imagen oficial de Linux de la sonda incluye Microsoft ODBC Driver 18, unixODBC y el cliente de Kerberos. Monte la configuración de Kerberos y la caché de tickets en el contenedor, hágalas legibles para el proceso de la sonda y defina `KRB5_CONFIG` o `KRB5CCNAME` cuando sus ubicaciones no sean las predeterminadas. |
-
-La sonda necesita un Microsoft ODBC Driver for SQL Server instalado en el host que la ejecuta. La imagen oficial de la sonda incluye **ODBC Driver 18**. Cuando ejecuta una sonda autoalojada o personalizada, esta detecta y usa automáticamente el `ODBC Driver N for SQL Server` más reciente registrado en el host (por ejemplo, Driver 17 si es el que está instalado): no hace falta tener exactamente Driver 18. Para fijar un controlador concreto, defina la variable de entorno `SQL_SERVER_ODBC_DRIVER` en la sonda con el nombre exacto del controlador (por ejemplo, `ODBC Driver 17 for SQL Server`).
-
-SQL Server debe tener un nombre de entidad de servicio `MSSQLSvc` adecuado, los relojes de la sonda y del controlador de dominio deben estar sincronizados, y la sonda debe resolver y alcanzar SQL Server por el nombre de host que cubre esa entidad de servicio. Conceda a la identidad de confianza solo los permisos de base de datos que necesita la consulta de monitoreo.
+Para Microsoft SQL Server, **Autenticación** ofrece **Autenticación integrada de Windows**, que abre una conexión de confianza con la identidad del proceso de la sonda en lugar de un usuario y una contraseña. La sonda de esta versión aún no puede iniciar sesión así: una comprobación falla con `Windows Integrated Authentication is not available in this probe build` o, cuando la sonda no tiene un ticket de Kerberos, con `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Mientras tanto, dé al monitor un inicio de sesión de SQL Server de solo lectura en **Usuario y contraseña**.
 
 ## Escribir la consulta
 
@@ -274,7 +265,7 @@ El certificado de la base de datos es autofirmado, o la sonda no confía en él.
 :::
 
 :::details La autenticación integrada de Windows falla
-La sonda necesita un Microsoft ODBC Driver for SQL Server y una identidad en la que confíe su dominio. Use la imagen oficial de la sonda, o instale el controlador, y después revise la configuración en [Autenticación integrada de Windows](#autenticación-integrada-de-windows).
+La sonda de esta versión aún no puede iniciar sesión en SQL Server con una cuenta de Windows: consulte [Autenticación integrada de Windows](#autenticación-integrada-de-windows). Dé al monitor un inicio de sesión de SQL Server de solo lectura en **Usuario y contraseña**.
 :::
 
 ## Próximos pasos

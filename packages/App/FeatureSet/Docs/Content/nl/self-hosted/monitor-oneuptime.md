@@ -504,9 +504,6 @@ De sondes leggen deze vast, behalve de metrics `probe.scheduling.*`, `probe.disp
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Polls van netwerkapparaten die nu draaien |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | Het maximum dat tegelijk mag draaien (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Polls die nu op een slot wachten |
-| `probe.certificate_revocation.cache.lookup.count` | Teller | `1` | `cache`, `result` | Opzoekingen in de caches voor ingetrokken certificaten, per `cache` (`ocsp` of `crl`) en `result` |
-| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Lijsten met ingetrokken certificaten die nu worden bewaard |
-| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | Het geheugen dat ze innemen, begrensd door `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Teller | `1` | `outcome` | Batches met controleresultaten die naar OneUptime zijn gestuurd, per `outcome` |
 | `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hoe lang het versturen van elke batch duurde |
 | `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Controleresultaten in elke batch |

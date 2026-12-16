@@ -27,6 +27,7 @@ OneUptime API 的每個資源都是一個命令，共 450 多個，從 `incident
 ## 開始之前
 
 - **Node.js 和 npm**：目前的 LTS 版本，用於安裝 CLI。
+- **CLI 已為其建置的電腦**：glibc 2.38 或更新版本的 x64 或 arm64 Linux（例如 Ubuntu 24.04、Debian 13、Fedora 39 或 RHEL 10 及更新版本），Intel 或 Apple 晶片的 macOS，或 x64 的 Windows。Alpine Linux 及其他沒有 glibc 的 Linux 系統暫不支援。
 - **專案的 API 金鑰。** 在 **專案設定 → 進階 → API 金鑰** 中透過 **建立API 金鑰** 建立：請參閱 [建立 API 金鑰](/docs/api-reference/api-reference#建立-api-金鑰)。
 - **在 OneUptime Cloud 上，需要 Growth 方案或更高。** 專案的 API 金鑰只在該方案上有效：請參閱 [低於其方案時的 API 金鑰和 SCIM](/docs/api-reference/api-reference#低於其方案時的-api-金鑰和-scim)。
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+安裝時，此套件會從 GitHub 上的 OneUptime 版本下載為你的電腦建置的 CLI，並用套件內的檢查碼核對它。在代理伺服器之後，它會經過 `HTTPS_PROXY` 或 npm 的 `https-proxy` 設定指定的代理伺服器，並直接連線 `NO_PROXY` 列出的主機。無法存取 GitHub 時，把 `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` 設為存有該版本 `oneuptime-cli-*` 檔案的鏡像，或把 `ONEUPTIME_CLI_BINARY_PATH` 設為你自己建置的 CLI。
 
 CLI 與 OneUptime 一同發布，版本號也相同。在自行託管的 OneUptime 上，請安裝與你的 OneUptime 版本相同的 CLI，讓它的命令與你伺服器上的記錄一致：
 

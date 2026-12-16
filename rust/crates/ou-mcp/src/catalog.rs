@@ -366,11 +366,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     // Docs (DocsTools)
     "search_docs",
     "read_docs",
-    // Public status pages (PublicStatusPageTools)
-    "get_public_status_page_overview",
-    "get_public_status_page_incidents",
-    "get_public_status_page_scheduled_maintenance",
-    "get_public_status_page_announcements",
     // Setup (SetupTools)
     "set_up_website_monitoring",
     "set_up_monitor",
@@ -1691,6 +1686,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     ]
     .into_iter()
     .chain(crate::workflow_tools::workflow_tool_descriptors())
+    .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
     .collect()
 }
 
