@@ -300,13 +300,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/status-page/listing-monitors",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",

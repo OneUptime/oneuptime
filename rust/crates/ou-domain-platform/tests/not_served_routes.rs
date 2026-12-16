@@ -1253,23 +1253,29 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
     let who = callers();
 
     let routes = vec![
-        Route::post("/api/status-page/listing-monitors").answers(
-            not_served("Finding the status pages that list a monitor is not served by this OneUptime server yet."),
-            sign_in_required(),
-            not_served("Finding the status pages that list a monitor is not served by this OneUptime server yet."),
-            not_served("Finding the status pages that list a monitor is not served by this OneUptime server yet."),
-        ),
         Route::post("/api/status-page/test-email-report").answers(
-            not_served("Sending a status page's report is not served by this OneUptime server yet."),
+            not_served(
+                "Sending a status page's report is not served by this OneUptime server yet.",
+            ),
             sign_in_required(),
             not_authorized("You do not have permission to send this status page's report."),
             not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        Route::post(format!("/api/scheduled-maintenance-external-calendar/{}/read-now", Uuid::new_v4())).answers(
-            not_served("Reading an external calendar now is not served by this OneUptime server yet."),
+        Route::post(format!(
+            "/api/scheduled-maintenance-external-calendar/{}/read-now",
+            Uuid::new_v4()
+        ))
+        .answers(
+            not_served(
+                "Reading an external calendar now is not served by this OneUptime server yet.",
+            ),
             credentials_required(),
-            not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-            not_served("Reading an external calendar now is not served by this OneUptime server yet."),
+            not_served(
+                "Reading an external calendar now is not served by this OneUptime server yet.",
+            ),
+            not_served(
+                "Reading an external calendar now is not served by this OneUptime server yet.",
+            ),
         ),
     ];
     assert_routes(&router, &who, &routes).await?;
