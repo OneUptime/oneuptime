@@ -15,6 +15,8 @@
 //!   and grant-family revocation.
 //! - [`PgMcpAuditStore`]: implements [`McpAuditStore`] persisting [`McpAuditEntry`] records to
 //!   `ou_mcp_audit_log`.
+//! - [`PgProjectEventAccessGuard`]: implements [`ProjectEventAccessGuard`] for `/mcp/events` and
+//!   `/mcp/webhooks` over the live `"Project"` row (`ProjectService.isProjectBlocked`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -45,7 +47,9 @@ use crate::oauth::{
     REFRESH_TOKEN_TTL_SECS,
 };
 use crate::public_status_page_tools::run_public_status_page_tool;
-use crate::server::{ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore};
+use crate::server::{
+    ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore, ProjectEventAccessGuard,
+};
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -730,6 +734,51 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
                 })
             }
         }
+    }
+}
+
+/// [`ProjectEventAccessGuard`] over the live `"Project"` row, read through the shared
+/// [`AuthResolver`] on every subscription and webhook change (`ProjectService.isProjectBlocked`):
+/// a blocked project, a project that is gone, or a project whose row cannot be read is refused,
+/// as Node refused it.
+///
+/// An API key of a project whose plan has no API keys never reaches the guard: the
+/// [`AuthResolver`] that [`PgApiKeyVerifier`] asks refuses such a key itself
+/// (`PlanCutoffCredentialAccess.getRefusal`), so the guard has no plan refusal of its own.
+#[derive(Clone)]
+pub struct PgProjectEventAccessGuard {
+    resolver: Arc<dyn AuthResolver>,
+}
+
+impl fmt::Debug for PgProjectEventAccessGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgProjectEventAccessGuard")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgProjectEventAccessGuard {
+    /// A guard reading projects through `resolver`.
+    pub fn new(resolver: Arc<dyn AuthResolver>) -> Self {
+        Self { resolver }
+    }
+}
+
+#[async_trait]
+impl ProjectEventAccessGuard for PgProjectEventAccessGuard {
+    async fn is_project_blocked(&self, project_id: &str) -> bool {
+        match self.resolver.get_project(project_id.trim()).await {
+            Ok(Some(project)) => project.is_blocked,
+            Ok(None) => true,
+            Err(error) => {
+                tracing::warn!(%error, project_id, "MCP events: the project could not be read, so it is treated as blocked.");
+                true
+            }
+        }
+    }
+
+    async fn api_key_plan_cutoff_refusal(&self, _project_id: &str) -> Option<String> {
+        None
     }
 }
 
