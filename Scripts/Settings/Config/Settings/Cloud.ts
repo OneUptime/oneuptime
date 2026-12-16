@@ -597,14 +597,6 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "AIRTABLE_API_KEY",
-      type: SettingType.Secret,
-    },
-    {
-      name: "AIRTABLE_BASE_ID",
-      type: SettingType.String,
-    },
-    {
       name: "ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN",
       type: SettingType.Integer,
       defaultValue: "1",
@@ -635,28 +627,6 @@ const CloudSettings: SettingGroupDefinition = {
       defaultValue: "512",
       min: 0,
       isMinExcluded: true,
-    },
-    {
-      name: "AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "2048",
-      min: 0,
-      isMinExcluded: true,
-    },
-    {
-      name: "AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "49152",
-      min: 0,
-      isMinExcluded: true,
-    },
-    {
-      name: "BILLING_METERED_REPORT_CONCURRENCY",
-      type: SettingType.String,
-    },
-    {
-      name: "BILLING_STRIPE_MIN_INTERVAL_MS",
-      type: SettingType.String,
     },
     {
       name: "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY",
