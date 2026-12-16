@@ -952,6 +952,12 @@ async fn run_args(
         return Ok(serde_json::to_string(&config).unwrap_or_default());
     }
 
+    // Each setting set here that nothing reads, named once as the server or
+    // the probe starts (#14400): it does nothing, and nothing else says so.
+    for warning in ou_config::settings_set_and_not_read(env) {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+
     let app_name = match config.role {
         AppRole::Home => "home",
         AppRole::Probe => "probe",

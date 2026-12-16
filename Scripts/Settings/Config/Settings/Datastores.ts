@@ -93,11 +93,10 @@ const DatastoresSettings: SettingGroupDefinition = {
       template: {
         value: "",
         comment: [
-          "How requests to ClickHouse are compressed. Empty: uncompressed, which suits",
-          "the bundled ClickHouse on this host. Set CLICKHOUSE_COMPRESSION_REQUEST=true",
-          "when CLICKHOUSE_HOST is another machine: telemetry inserts then go as zstd,",
-          "or as gzip with CLICKHOUSE_INSERT_COMPRESSION=gzip for a proxy in front of",
-          "ClickHouse that cannot read zstd.",
+          "How telemetry inserts go to ClickHouse. Empty: uncompressed, which suits the",
+          "bundled ClickHouse on this host. Set CLICKHOUSE_COMPRESSION_REQUEST=true when",
+          "CLICKHOUSE_HOST is another machine: inserts then go as gzip, or as zstd with",
+          "CLICKHOUSE_INSERT_COMPRESSION=zstd, which ClickHouse spends less CPU on.",
         ],
       },
     },
