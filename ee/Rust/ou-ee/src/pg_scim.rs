@@ -6,6 +6,8 @@
 //! `User`, `Team`, `TeamMember`, `StatusPagePrivateUser`, `StatusPagePrivateUserSession`,
 //! and `Project`.
 
+use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
+use ou_db_pg::grant_ceiling::SsoProviderKind;
 use crate::billing::BillingMailer;
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
@@ -320,6 +322,12 @@ pub fn register_scim_model_hooks(
 ) -> Result<(), HookRegistryError> {
     let hooks: Arc<dyn ModelHooks> = Arc::new(ScimBearerTokenHooks::new(encryption_secret));
     registry.register(PROJECT_SCIM_TABLE, Arc::clone(&hooks))?;
+    // A SCIM connection can add people to any team of its project, Owners included: only
+    // someone who may hand on every permission saves one (Node's `SsoProviderTeamGrant`).
+    registry.register_additional(
+        PROJECT_SCIM_TABLE,
+        Arc::new(ProviderTeamGrantHooks::new(SsoProviderKind::Scim)),
+    )?;
     registry.register(STATUS_PAGE_SCIM_TABLE, hooks)
 }
 

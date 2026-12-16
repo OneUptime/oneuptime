@@ -1081,6 +1081,295 @@ pub fn custom_role_permission_problem(
     None
 }
 
+/// Which of `team_ids` of `project_id` `props` could not add someone to (Node's
+/// `TeamPermissionService.findTeamsCallerCannotGrant`): the ceiling of
+/// [`assert_can_grant_team_permissions`] over every row of those teams, for several teams at
+/// once and without stopping at the first refusal, so a save that hands several teams on can
+/// name every team it refuses. Nothing is refused to OneUptime or a master admin.
+pub async fn teams_caller_cannot_grant(
+    service: &PgService,
+    team_ids: &[String],
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<Vec<String>, DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(Vec::new());
+    }
+    assert_project_is_tenant(project_id, props, TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE)?;
+    if team_ids.is_empty() || can_grant_every_permission(props) {
+        return Ok(Vec::new());
+    }
+    let mut refused: Vec<String> = Vec::new();
+    for row in team_rows(service, team_ids, project_id, false).await? {
+        if refused.iter().any(|team| team.eq_ignore_ascii_case(&row.team_id)) {
+            continue;
+        }
+        if !may_give_team_permission(props, &row.permission, row.scope, &row.label_ids, None) {
+            refused.push(row.team_id.to_ascii_lowercase());
+        }
+    }
+    Ok(team_ids
+        .iter()
+        .filter(|team| refused.iter().any(|known| known.eq_ignore_ascii_case(team)))
+        .cloned()
+        .collect())
+}
+
+/// What hands the people arriving through it to teams: a project's SAML or OIDC provider, or a
+/// SCIM connection (Node's `SsoProviderKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SsoProviderKind {
+    /// A project's SAML provider (`ProjectSSO`).
+    Saml,
+    /// A project's OIDC provider (`ProjectOIDC`).
+    Oidc,
+    /// A project's SCIM connection (`ProjectSCIM`).
+    Scim,
+}
+
+impl SsoProviderKind {
+    /// How a refusal names the provider (Node's `PROVIDER_NAMES`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Saml => "SSO provider",
+            Self::Oidc => "OIDC provider",
+            Self::Scim => "SCIM connection",
+        }
+    }
+}
+
+/// A refusal names this many teams, then says how many more there are.
+pub const MAX_REFUSED_TEAM_NAMES: usize = 5;
+
+/// Node's `TEAMS_NOT_IN_PROJECT_MESSAGE`.
+pub const TEAMS_NOT_IN_PROJECT_MESSAGE: &str =
+    "One or more of the teams you picked are not in this project.";
+
+/// Node's `TEAMS_NOT_REFERENCES_MESSAGE`.
+pub const TEAMS_NOT_REFERENCES_MESSAGE: &str = "Teams must be given by their IDs.";
+
+/// Node's `TEAMS_WITHOUT_PROJECT_MESSAGE`.
+pub const TEAMS_WITHOUT_PROJECT_MESSAGE: &str =
+    "Teams can only be picked for a provider that belongs to a project.";
+
+/// Node's `SCIM_SAVE_REFUSAL_MESSAGE`.
+pub const SCIM_SAVE_REFUSAL_MESSAGE: &str = "You can't save this SCIM connection, because your identity provider can add people to any team in this project through SCIM, including Owners. Ask a Project Owner to save it.";
+
+/// "Owners", "Owners and Members", "Owners, Members and Admin", capped (Node's
+/// `joinTeamNames`).
+pub fn join_team_names(names: &[String]) -> String {
+    let listed: Vec<&str> = names
+        .iter()
+        .take(MAX_REFUSED_TEAM_NAMES)
+        .map(String::as_str)
+        .collect();
+    let more = names.len().saturating_sub(listed.len());
+    if more > 0 {
+        return format!("{} and {more} more", listed.join(", "));
+    }
+    match listed.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What the person saving a SAML or OIDC provider is told when its teams are beyond their
+/// access (Node's `getProviderTeamsRefusalMessage`).
+pub fn provider_teams_refusal_message(kind: SsoProviderKind, team_names: &[String]) -> String {
+    let names = join_team_names(team_names);
+    let gives = if team_names.len() == 1 {
+        format!("{names} gives")
+    } else {
+        "those teams give".to_string()
+    };
+    format!(
+        "You can't save this {} while it adds people to {names}, because {gives} more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save it.",
+        kind.name()
+    )
+}
+
+/// Node's `getProviderOutsideProjectMessage`.
+pub fn provider_outside_project_message(kind: SsoProviderKind) -> String {
+    format!(
+        "This {} can only be saved inside its own project.",
+        kind.name()
+    )
+}
+
+/// The team ids a provider's `teams` names (Node's `SsoProviderTeamGrant.getTeamIds`): none
+/// for none; an element that names no team id is refused rather than skipped.
+pub fn provider_team_ids(teams: &Value) -> Result<Vec<String>, DbError> {
+    let items: Vec<&Value> = match teams {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for item in items {
+        let id = crate::relation_id::read(item)
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| DbError::BadData(TEAMS_NOT_REFERENCES_MESSAGE.to_string()))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The teams `team_ids` name, oldest first, each an id and a name, refused unless every one of
+/// them is a team of `project_id` (Node's `findProjectTeams`). Asked of every caller.
+async fn provider_project_teams(
+    service: &PgService,
+    project_id: Option<&str>,
+    team_ids: &[String],
+) -> Result<Vec<(String, String)>, DbError> {
+    if team_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let project_id =
+        project_id.ok_or_else(|| DbError::BadData(TEAMS_WITHOUT_PROJECT_MESSAGE.to_string()))?;
+    let found = service
+        .find_by(
+            table("Team")?,
+            object(json!({
+                "_id": { "_type": "Includes", "value": team_ids },
+                "projectId": project_id,
+            })),
+            Some(&object(json!({ "_id": true, "name": true, "createdAt": true }))),
+            Some(&object(json!({ "createdAt": "ASC" }))),
+            0,
+            LIMIT_MAX,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    if found.rows.len() != team_ids.len() {
+        return Err(DbError::BadData(TEAMS_NOT_IN_PROJECT_MESSAGE.to_string()));
+    }
+    Ok(found
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("_id").and_then(crate::relation_id::read)?;
+            let name = row
+                .get("name")
+                .and_then(Value::as_str)
+                .map_or_else(|| id.clone(), str::to_string);
+            Some((id, name))
+        })
+        .collect())
+}
+
+/// Refuses a save of a provider of `kind` in `project_id` unless `props` could add someone to
+/// every team it reaches with `teams` - its teams after the save - and unless those teams are
+/// the project's own (Node's `SsoProviderTeamGrant.assertCanSaveTeams`): someone signing in
+/// with the provider, or provisioned by the connection, joins them. A SCIM connection reaches
+/// every team, so only someone who may hand on every permission saves one.
+pub async fn assert_can_save_provider_teams(
+    service: &PgService,
+    kind: SsoProviderKind,
+    project_id: Option<&str>,
+    teams: &Value,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let team_ids = provider_team_ids(teams)?;
+    if props.is_root || props.is_master_admin {
+        provider_project_teams(service, project_id, &team_ids).await?;
+        return Ok(());
+    }
+    let tenant = props.normalized_tenant_id();
+    let (Some(project), Some(tenant)) = (project_id, tenant.as_deref()) else {
+        return Err(DbError::NotAuthorized(provider_outside_project_message(kind)));
+    };
+    if !project.trim().eq_ignore_ascii_case(tenant) {
+        return Err(DbError::NotAuthorized(provider_outside_project_message(kind)));
+    }
+    let can_grant_every_team = can_grant_every_permission(props);
+    if kind == SsoProviderKind::Scim && !can_grant_every_team {
+        return Err(DbError::NotAuthorized(SCIM_SAVE_REFUSAL_MESSAGE.to_string()));
+    }
+    let teams = provider_project_teams(service, Some(project), &team_ids).await?;
+    if can_grant_every_team {
+        return Ok(());
+    }
+    let ids: Vec<String> = teams.iter().map(|(id, _)| id.clone()).collect();
+    let refused = teams_caller_cannot_grant(service, &ids, tenant, props).await?;
+    if refused.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = teams
+        .iter()
+        .filter(|(id, _)| refused.iter().any(|team| team.eq_ignore_ascii_case(id)))
+        .map(|(_, name)| name.clone())
+        .collect();
+    Err(DbError::NotAuthorized(provider_teams_refusal_message(kind, &names)))
+}
+
+/// A column's value as text, to tell whether an update changes it (Node's `asText`): nothing
+/// as empty; line endings and the space around the text do not count; `None` for a value whose
+/// text does not say what it holds, which never compares equal.
+fn as_text(value: Option<&Value>) -> Option<String> {
+    let text = match value {
+        None | Some(Value::Null) => return Some(String::new()),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Array(_) | Value::Object(_)) => return None,
+    };
+    Some(text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string())
+}
+
+/// The ids a relation's value names, as a set.
+fn relation_ids(value: Option<&Value>) -> Option<Vec<String>> {
+    let items: Vec<&Value> = match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(other) => vec![other],
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for item in items {
+        let id = crate::relation_id::read(item)?.to_ascii_lowercase();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    Some(ids)
+}
+
+/// Whether an update only switches a provider off (Node's `isOnlySwitchingOff`): it writes
+/// `isEnabled` false, and every other column it writes already holds what it writes - anything
+/// that cannot be compared counts as a change. `relations` are the columns that are relations,
+/// compared by the ids they name; `row` is the provider as stored, with every written column.
+pub fn is_only_switching_off(
+    row: &crate::service::PgRow,
+    update: &Map<String, Value>,
+    relations: &[&str],
+) -> bool {
+    if update.get("isEnabled") != Some(&Value::Bool(false)) {
+        return false;
+    }
+    update
+        .iter()
+        .filter(|(column, _)| column.as_str() != "isEnabled")
+        .all(|(column, written)| {
+            if !row.contains_key(column) {
+                return false;
+            }
+            if relations.contains(&column.as_str()) {
+                return relation_ids(row.get(column)).is_some_and(|stored| {
+                    relation_ids(Some(written)).is_some_and(|written| written == stored)
+                });
+            }
+            match (as_text(row.get(column)), as_text(Some(written))) {
+                (Some(stored), Some(written)) => stored == written,
+                _ => false,
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

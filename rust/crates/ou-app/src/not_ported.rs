@@ -616,25 +616,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the rules, the shared-cost split (Proportional by default), that percentages name groups of the same view and a per-view group limit, and kept people from changing automatic groups.",
     },
     NotPortedHook {
-        table: "DashboardOIDC",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new OIDC provider's defaults (discovery address, scopes, claims) and, when it was switched off, ended its dashboard sign-ins.",
-    },
-    NotPortedHook {
         table: "DashboardPlaylist",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
         issue: 14525,
         missing: "Checked a playlist's dashboard list was well formed and its rotation interval between 10 seconds and one day.",
-    },
-    NotPortedHook {
-        table: "DashboardSSO",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new SAML provider's defaults (signature and digest methods) and, when it was switched off, ended its dashboard sign-ins.",
     },
     NotPortedHook {
         table: "DataAsset",
@@ -656,20 +642,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14525,
         missing: "Made a project's first saved exception view its default, and took the default away from the others when another became the default.",
-    },
-    NotPortedHook {
-        table: "FormOIDC",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new OIDC provider's defaults and, when it was switched off, stamped when its form sign-ins ended, so sessions from before stopped counting.",
-    },
-    NotPortedHook {
-        table: "FormSSO",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
     },
     NotPortedHook {
         table: "HostConnectionTest",
