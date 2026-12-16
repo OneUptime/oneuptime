@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-En liste ber OneUptime om hvert felt i hver post nøkkelen kan lese. `--fields` ber i stedet om dem den nevner, og etter et punktum om et felt i en tilknyttet post, som i `currentIncidentState.name`. En tabell viser seks felter; JSON viser alle (se [Utdataformater](/docs/cli/output-formats)). `--all` leser hver side, 100 poster om gangen, opptil 100 000; `count` sier hvor mange det er. Hemmelige felt, som hemmeligheten til en telemetri-inntaksnøkkel eller nøkkelen til en probe, utelates med mindre `--fields` nevner dem.
+En liste ber OneUptime om hvert felt i hver post nøkkelen kan lese. `--fields` ber i stedet om dem den nevner, og etter et punktum om et felt i en tilknyttet post, som i `currentIncidentState.name`. En tabell viser seks felter; JSON viser alle (se [Utdataformater](/docs/cli/output-formats)). `--all` leser hver side, 100 poster om gangen, opptil 100 000; `count` sier hvor mange det er. Hemmelige felt, som hemmeligheten til en telemetri-inntaksnøkkel eller nøkkelen til en sonde, utelates med mindre `--fields` nevner dem.
 
 Etiketter listes etter navn i stedet for de nyeste først: etiketter der navnet begynner med et tall, kommer først, i rekkefølgen til tallet (`2. Team` før `10. Owner`), deretter de andre alfabetisk. Poster du ordner ved å dra dem, som hendelsestilstander, listes i den rekkefølgen. Vil du ha dem i en annen rekkefølge, oppgir du `--sort`.
 
