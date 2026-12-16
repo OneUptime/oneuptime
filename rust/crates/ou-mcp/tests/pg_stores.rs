@@ -664,13 +664,16 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
 
     // A tool this server does not offer yet answers an error the agent reads: nothing is
     // written, and nothing is recorded as done (#14465).
+    let members_before: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "TeamMember""#)
+        .fetch_one(&pool)
+        .await?;
     let ack = json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
         "params": {
-            "name": "acknowledge_incident",
-            "arguments": { "incidentId": Uuid::new_v4().to_string() }
+            "name": "invite_people",
+            "arguments": { "emails": ["dana@example.test"] }
         }
     });
     let resp = app
@@ -691,15 +694,15 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
     assert!(parsed["result"]["structuredContent"]["error"]
         .as_str()
         .is_some_and(|e| e.contains("not available on this OneUptime server yet")));
-    let timelines: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentStateTimeline""#)
+    let members_after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "TeamMember""#)
         .fetch_one(&pool)
         .await?;
-    assert_eq!(timelines, 0);
+    assert_eq!(members_before, members_after);
     let persisted: Vec<McpAuditEntry> = audit_store.list(Some(&project_id.to_string()), 10).await?;
     assert!(
         persisted
             .iter()
-            .all(|e| e.tool_name != "acknowledge_incident" || !e.success),
+            .all(|e| e.tool_name != "invite_people" || !e.success),
         "a refused call is never recorded as done"
     );
 
@@ -911,5 +914,389 @@ async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_cr
         .fetch_one(&pool)
         .await?;
     assert_eq!(before, after);
+    Ok(())
+}
+
+/// A state, severity or other row of an ordered list, seeded for the workflow tools.
+async fn seed_list_row(
+    pool: &PgPool,
+    table: &str,
+    project_id: Uuid,
+    name: &str,
+    order: i16,
+    flag: Option<&str>,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    let flag_column = flag.map(|f| format!(r#", "{f}""#)).unwrap_or_default();
+    let flag_value = flag.map(|_| ", true").unwrap_or_default();
+    let has_slug = table.ends_with("Severity") || table == "IncidentState";
+    let (slug_column, slug_value) = if has_slug {
+        (r#", "slug""#, ", $5")
+    } else {
+        ("", "")
+    };
+    let sql = format!(
+        r#"INSERT INTO "{table}" ("_id", "projectId", "name", "color", "order", "version"{slug_column}{flag_column})
+           VALUES ($1, $2, $3, '#dc2626', $4, 1{slug_value}{flag_value})"#
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(order);
+    if has_slug {
+        query = query.bind(format!("{}-{}", name.to_lowercase(), id.simple()));
+    }
+    query.execute(pool).await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn pg_mcp_workflow_tools_write_what_the_dashboard_writes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, _) =
+        seed_project_and_user(&pool, "Delta", "delta", "erin@delta.test").await?;
+    let (other_project, _, _) =
+        seed_project_and_user(&pool, "Omega", "omega", "olaf@omega.test").await?;
+
+    let created = seed_list_row(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Identified",
+        1,
+        Some("isCreatedState"),
+    )
+    .await?;
+    let acknowledged = seed_list_row(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Acknowledged",
+        2,
+        Some("isAcknowledgedState"),
+    )
+    .await?;
+    let investigating =
+        seed_list_row(&pool, "IncidentState", project_id, "Investigating", 3, None).await?;
+    let resolved = seed_list_row(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Resolved",
+        4,
+        Some("isResolvedState"),
+    )
+    .await?;
+    let critical =
+        seed_list_row(&pool, "IncidentSeverity", project_id, "Critical", 1, None).await?;
+    let major = seed_list_row(&pool, "IncidentSeverity", project_id, "Major", 2, None).await?;
+    let minor = seed_list_row(&pool, "IncidentSeverity", project_id, "Minor", 3, None).await?;
+    let incident = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "version")
+           VALUES ($1, $2, 'Checkout is down', $3, $4, $5, 1)"#,
+    )
+    .bind(incident)
+    .bind(project_id)
+    .bind(format!("checkout-{}", incident.simple()))
+    .bind(created)
+    .bind(critical)
+    .execute(&pool)
+    .await?;
+    // Another project's incident, in its own state.
+    let other_state = seed_list_row(
+        &pool,
+        "IncidentState",
+        other_project,
+        "Identified",
+        1,
+        Some("isCreatedState"),
+    )
+    .await?;
+    let other_severity = seed_list_row(
+        &pool,
+        "IncidentSeverity",
+        other_project,
+        "Critical",
+        1,
+        None,
+    )
+    .await?;
+    let other_incident = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "version")
+           VALUES ($1, $2, 'Not yours', $3, $4, $5, 1)"#,
+    )
+    .bind(other_incident)
+    .bind(other_project)
+    .bind(format!("not-yours-{}", other_incident.simple()))
+    .bind(other_state)
+    .bind(other_severity)
+    .execute(&pool)
+    .await?;
+
+    let alert_created = seed_list_row(
+        &pool,
+        "AlertState",
+        project_id,
+        "Created",
+        1,
+        Some("isCreatedState"),
+    )
+    .await?;
+    let alert_acknowledged = seed_list_row(
+        &pool,
+        "AlertState",
+        project_id,
+        "Acknowledged",
+        2,
+        Some("isAcknowledgedState"),
+    )
+    .await?;
+    let alert_resolved = seed_list_row(
+        &pool,
+        "AlertState",
+        project_id,
+        "Resolved",
+        3,
+        Some("isResolvedState"),
+    )
+    .await?;
+    let alert_severity = seed_list_row(&pool, "AlertSeverity", project_id, "High", 1, None).await?;
+    let alert = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "version")
+           VALUES ($1, $2, 'Disk is full', $3, $4, 1)"#,
+    )
+    .bind(alert)
+    .bind(project_id)
+    .bind(alert_created)
+    .bind(alert_severity)
+    .execute(&pool)
+    .await?;
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(test_pg_service(&pool), resolver);
+    let catalog = McpCatalog::build_from_schema_ir();
+    let ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        can_write: true,
+        ..ToolExecutionContext::default()
+    };
+    let run = |name: &'static str, arguments: Value| {
+        let backend = backend.clone();
+        let catalog = &catalog;
+        let ctx = ctx.clone();
+        async move {
+            let tool = catalog.find_tool(name).ok_or(name)?;
+            let arguments = arguments.as_object().cloned().ok_or("object")?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                backend.execute_tool(catalog, tool, &arguments, &ctx).await,
+            )
+        }
+    };
+    let timeline_states =
+        |table: &'static str, column: &'static str, state: &'static str, id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                let sql = format!(
+                    r#"SELECT "{state}" FROM "{table}" WHERE "{column}" = $1 ORDER BY "createdAt""#
+                );
+                sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_all(&pool)
+                    .await
+            }
+        };
+
+    // Acknowledge writes the incident's state timeline row for the project's Acknowledged state,
+    // as the dashboard's button does; its hooks move the incident.
+    let answer = run(
+        "acknowledge_incident",
+        json!({ "incidentId": incident.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["newState"], "Acknowledged");
+    assert_eq!(answer["message"], "Incident moved to state 'Acknowledged'.");
+    assert_eq!(
+        timeline_states(
+            "IncidentStateTimeline",
+            "incidentId",
+            "incidentStateId",
+            incident
+        )
+        .await?,
+        vec![acknowledged]
+    );
+    let row_project: Uuid = sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row_project, project_id);
+
+    // An incident in a state after Acknowledged is left as it is, and told so.
+    sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
+        .bind(investigating)
+        .bind(incident)
+        .execute(&pool)
+        .await?;
+    let refused = run(
+        "acknowledge_incident",
+        json!({ "incidentId": incident.to_string() }),
+    )
+    .await?
+    .err()
+    .ok_or("acknowledged twice")?;
+    assert_eq!(
+        refused,
+        format!("Incident {incident} is already acknowledged: it is in 'Investigating', which is 'Acknowledged' or a state after it. It was left as it is.")
+    );
+    assert_eq!(
+        timeline_states(
+            "IncidentStateTimeline",
+            "incidentId",
+            "incidentStateId",
+            incident
+        )
+        .await?,
+        vec![acknowledged]
+    );
+
+    // Resolve moves it to the Resolved state.
+    let answer = run(
+        "resolve_incident",
+        json!({ "incidentId": incident.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["newState"], "Resolved");
+    assert_eq!(
+        timeline_states(
+            "IncidentStateTimeline",
+            "incidentId",
+            "incidentStateId",
+            incident
+        )
+        .await?,
+        vec![acknowledged, resolved]
+    );
+
+    // Another project's incident is not written to.
+    assert!(run(
+        "resolve_incident",
+        json!({ "incidentId": other_incident.to_string() })
+    )
+    .await?
+    .is_err());
+    assert!(timeline_states(
+        "IncidentStateTimeline",
+        "incidentId",
+        "incidentStateId",
+        other_incident
+    )
+    .await?
+    .is_empty());
+
+    // Notes: public on the status page, internal otherwise.
+    let public = run(
+        "add_incident_note",
+        json!({ "incidentId": incident.to_string(), "note": "We are on it.", "visibility": "public" }),
+    )
+    .await??;
+    assert_eq!(public["visibility"], "public");
+    let internal = run(
+        "add_incident_note",
+        json!({ "incidentId": incident.to_string(), "note": "Rolled back 4.2." }),
+    )
+    .await??;
+    assert_eq!(internal["visibility"], "internal");
+    let public_note: String = sqlx::query_scalar(
+        r#"SELECT "note" FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "_id" = $2"#,
+    )
+    .bind(incident)
+    .bind(Uuid::parse_str(public["noteId"].as_str().ok_or("noteId")?)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(public_note, "We are on it.");
+    let internal_note: String =
+        sqlx::query_scalar(r#"SELECT "note" FROM "IncidentInternalNote" WHERE "incidentId" = $1"#)
+            .bind(incident)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(internal_note, "Rolled back 4.2.");
+
+    // Alerts, the same way.
+    let answer = run("acknowledge_alert", json!({ "alertId": alert.to_string() })).await??;
+    assert_eq!(answer["message"], "Alert moved to state 'Acknowledged'.");
+    run("resolve_alert", json!({ "alertId": alert.to_string() })).await??;
+    assert_eq!(
+        timeline_states("AlertStateTimeline", "alertId", "alertStateId", alert).await?,
+        vec![alert_acknowledged, alert_resolved]
+    );
+    run(
+        "add_alert_note",
+        json!({ "alertId": alert.to_string(), "note": "Freed 20 GB." }),
+    )
+    .await??;
+    let alert_note: String =
+        sqlx::query_scalar(r#"SELECT "note" FROM "AlertInternalNote" WHERE "alertId" = $1"#)
+            .bind(alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(alert_note, "Freed 20 GB.");
+
+    // A move takes the other row's place, and the list is numbered from the top again.
+    let moved = run(
+        "oneuptime_move_in_list",
+        json!({ "resource": "Incident Severity", "id": minor.to_string(), "placeOfId": critical.to_string() }),
+    )
+    .await??;
+    assert_eq!(moved["changedRows"].as_array().map(Vec::len), Some(3));
+    let orders: Vec<(Uuid, i16)> = sqlx::query_as(
+        r#"SELECT "_id", "order" FROM "IncidentSeverity" WHERE "projectId" = $1 ORDER BY "order""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(orders, vec![(minor, 1), (critical, 2), (major, 3)]);
+
+    // A read-only connection writes nothing; an ID that is no UUID is refused in Node's words.
+    let read_only = ToolExecutionContext {
+        can_write: false,
+        ..ctx.clone()
+    };
+    let tool = catalog
+        .find_tool("add_alert_note")
+        .ok_or("add_alert_note")?;
+    let args = json!({ "alertId": alert.to_string(), "note": "x" })
+        .as_object()
+        .cloned()
+        .ok_or("object")?;
+    assert!(backend
+        .execute_tool(&catalog, tool, &args, &read_only)
+        .await
+        .is_err());
+    let notes: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1"#)
+            .bind(alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(notes, 1);
+    let refused = run("acknowledge_alert", json!({ "alertId": "ALERT-7" }))
+        .await?
+        .err()
+        .ok_or("no UUID taken")?;
+    assert!(refused.starts_with("'alertId' must be a UUID like"));
     Ok(())
 }

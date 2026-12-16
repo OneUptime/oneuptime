@@ -27,7 +27,6 @@ use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission, UserType,
 };
-use ou_schema_ir::{ch_tables, pg_tables};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -45,6 +44,7 @@ use crate::oauth::{
     REFRESH_TOKEN_TTL_SECS,
 };
 use crate::server::{ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore};
+use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
 const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
@@ -313,26 +313,10 @@ impl McpToolBackend for PgMcpBackend {
                 }));
             }
             "oneuptime_list_resources" => {
-                let pg: Vec<&str> = pg_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                let ch: Vec<&str> = ch_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                return Ok(json!({ "postgresTables": pg, "clickhouseTables": ch }));
+                return Ok(catalog.list_resources_answer());
             }
             "oneuptime_describe_resource" => {
-                let tbl = arguments
-                    .get("tableName")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "tableName is required".to_owned())?;
-                return catalog
-                    .describe_resource(tbl)
-                    .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
+                return catalog.describe_resource_answer(arguments);
             }
             "oneuptime_whoami" => {
                 let mut projects: Vec<Value> = Vec::new();
@@ -413,6 +397,24 @@ impl McpToolBackend for PgMcpBackend {
                 return Ok(res);
             }
             _ => {}
+        }
+
+        // Acknowledge, resolve and notes of incidents and alerts, and moves in a list, as the
+        // caller through `PgService` (WorkflowTools, MoveInList).
+        if is_workflow_tool(&tool.name) {
+            let props = self.build_interaction_props(tool, ctx).await?;
+            if let Some(result) = run_workflow_tool(
+                &self.service,
+                &props,
+                ctx.project_id.as_deref(),
+                ctx.is_oauth,
+                &tool.name,
+                arguments,
+            )
+            .await
+            {
+                return result;
+            }
         }
 
         // A tool with neither a table nor a handler above did nothing, and says so (#14465).

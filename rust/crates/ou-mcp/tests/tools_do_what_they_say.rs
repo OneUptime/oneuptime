@@ -130,6 +130,14 @@ const RUN_HERE: &[&str] = &[
     "oneuptime_list_resources",
     "oneuptime_describe_resource",
     "oneuptime_whoami",
+    "oneuptime_call_read_tool",
+    "acknowledge_incident",
+    "resolve_incident",
+    "acknowledge_alert",
+    "resolve_alert",
+    "add_incident_note",
+    "add_alert_note",
+    "oneuptime_move_in_list",
 ];
 
 fn every_listing(catalog: &McpCatalog, policy: WritePolicy) -> Vec<(String, Vec<String>)> {
@@ -324,14 +332,14 @@ async fn a_backend_never_answers_ok_for_a_tool_it_cannot_run() -> TestResult {
         .find_tool("oneuptime_help")
         .ok_or("oneuptime_help")?
         .clone();
-    tool.name = "acknowledge_incident".to_string();
+    tool.name = "invite_people".to_string();
     let ctx = ToolExecutionContext {
         project_id: Some(PROJECT.to_string()),
         permissions: BTreeSet::from(["ProjectOwner".to_string()]),
         can_write: true,
         ..ToolExecutionContext::default()
     };
-    let args: Map<String, Value> = json!({ "incidentId": "x" })
+    let args: Map<String, Value> = json!({ "emails": ["dana@example.test"] })
         .as_object()
         .cloned()
         .ok_or("object")?;
@@ -398,7 +406,7 @@ async fn rpc(
 }
 
 #[tokio::test]
-async fn acknowledging_over_mcp_is_refused_in_words_and_not_audited_as_done() -> TestResult {
+async fn inviting_over_mcp_is_refused_in_words_and_not_audited_as_done() -> TestResult {
     let (state, _) = state();
     let app = build_router(Arc::clone(&state));
 
@@ -406,7 +414,7 @@ async fn acknowledging_over_mcp_is_refused_in_words_and_not_audited_as_done() ->
         &app,
         json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "acknowledge_incident", "arguments": { "incidentId": "550e8400-e29b-41d4-a716-446655440000" } }
+            "params": { "name": "invite_people", "arguments": { "emails": ["dana@example.test"] } }
         }),
         Some(RW_KEY),
     )
@@ -418,9 +426,7 @@ async fn acknowledging_over_mcp_is_refused_in_words_and_not_audited_as_done() ->
     let error = result["structuredContent"]["error"]
         .as_str()
         .ok_or("error")?;
-    assert!(
-        error.contains("'acknowledge_incident' tool is not available on this OneUptime server yet")
-    );
+    assert!(error.contains("'invite_people' tool is not available on this OneUptime server yet"));
     assert!(error.contains("Nothing was done"));
     assert_eq!(
         result["structuredContent"]["suggestion"],
@@ -490,5 +496,176 @@ async fn acknowledging_over_mcp_is_refused_in_words_and_not_audited_as_done() ->
             );
         }
     }
+    Ok(())
+}
+
+fn call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    })
+}
+
+#[tokio::test]
+async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestResult {
+    let (state, _) = state();
+    let app = build_router(Arc::clone(&state));
+    let refused = |body: &Value| -> (bool, String, String) {
+        let content = &body["result"]["structuredContent"];
+        (
+            body["result"]["isError"] == true,
+            content["error"].as_str().unwrap_or_default().to_owned(),
+            content["suggestion"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    };
+
+    // A read outside core runs as that read.
+    let (_, listed) = rpc(
+        &app,
+        call(
+            1,
+            "oneuptime_call_read_tool",
+            json!({ "tool": "list_labels", "arguments": { "limit": 5 } }),
+        ),
+        Some(RW_KEY),
+    )
+    .await?;
+    assert_ne!(listed["result"]["isError"], true, "{listed}");
+    assert!(state
+        .audit_entries()
+        .iter()
+        .any(|e| e.tool_name == "list_labels" && e.success));
+
+    for (arguments, error, suggestion) in [
+        (
+            json!({ "tool": "create_label", "arguments": { "name": "x" } }),
+            "Tool 'create_label' modifies data and cannot be invoked through 'oneuptime_call_read_tool', which is strictly read-only.",
+            "Do not retry write tools through 'oneuptime_call_read_tool'. Reconnect with ?toolsets=core,incidents or ?toolsets=all to call 'create_label' directly.",
+        ),
+        (
+            json!({ "tool": "oneuptime_help" }),
+            "Tool 'oneuptime_help' is a public tool already listed directly on this server and does not run through 'oneuptime_call_read_tool'.",
+            "Call 'oneuptime_help' directly instead of through 'oneuptime_call_read_tool'.",
+        ),
+        (
+            json!({ "tool": "oneuptime_call_read_tool" }),
+            "Cannot invoke 'oneuptime_call_read_tool' recursively.",
+            "Pass the name of the read-only resource or workflow tool directly in 'tool'.",
+        ),
+        (
+            json!({ "tool": "list_labels", "arguments": [1] }),
+            "Parameter 'arguments' must be a JSON object.",
+            "Pass an object matching the target tool's parameters, or omit 'arguments' if the tool takes none.",
+        ),
+        (
+            json!({ "tool": "no_such_tool" }),
+            "Tool 'no_such_tool' is not available in the active toolsets (or does not exist).",
+            "Use 'oneuptime_list_resources' to see available resources and their read-only tools, or connect with ?toolsets=all.",
+        ),
+    ] {
+        let (_, body) = rpc(&app, call(2, "oneuptime_call_read_tool", arguments), Some(RW_KEY)).await?;
+        assert_eq!(refused(&body), (true, error.to_owned(), suggestion.to_owned()), "{body}");
+    }
+
+    // A tool not offered yet is refused through it in the same words as directly.
+    let (_, body) = rpc(
+        &app,
+        call(
+            3,
+            "oneuptime_call_read_tool",
+            json!({ "tool": "who_is_told" }),
+        ),
+        Some(RW_KEY),
+    )
+    .await?;
+    let (is_error, error, suggestion) = refused(&body);
+    assert!(
+        is_error
+            && error.contains("'who_is_told' tool is not available on this OneUptime server yet")
+    );
+    assert_eq!(suggestion, NOT_OFFERED_YET_SUGGESTION);
+    Ok(())
+}
+
+#[tokio::test]
+async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_not_offered(
+) -> TestResult {
+    let (state, _) = state();
+    let app = build_router(Arc::clone(&state));
+    for name in [
+        "Incident Severity",
+        "IncidentSeverity",
+        "list_incident_severities",
+    ] {
+        let (_, body) = rpc(
+            &app,
+            call(
+                1,
+                "oneuptime_describe_resource",
+                json!({ "resource": name }),
+            ),
+            None,
+        )
+        .await?;
+        assert_eq!(
+            body["result"]["structuredContent"]["tableName"], "IncidentSeverity",
+            "{name}: {body}"
+        );
+    }
+    // The name it took before still works.
+    let (_, body) = rpc(
+        &app,
+        call(
+            2,
+            "oneuptime_describe_resource",
+            json!({ "tableName": "Incident" }),
+        ),
+        None,
+    )
+    .await?;
+    assert_eq!(body["result"]["structuredContent"]["tableName"], "Incident");
+    let (_, body) = rpc(
+        &app,
+        call(
+            3,
+            "oneuptime_describe_resource",
+            json!({ "resource": "Nope" }),
+        ),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        body["result"]["structuredContent"]["error"],
+        "Unknown resource \"Nope\". Use oneuptime_list_resources to see the resources."
+    );
+    // Telemetry is described, and says its tools are not offered yet.
+    let (_, body) = rpc(
+        &app,
+        call(
+            4,
+            "oneuptime_describe_resource",
+            json!({ "resource": "list_logs" }),
+        ),
+        None,
+    )
+    .await?;
+    assert!(body["result"]["structuredContent"]["toolsNotOfferedYet"]
+        .as_str()
+        .is_some_and(|why| why.contains("ClickHouse")));
+
+    let (_, body) = rpc(&app, call(5, "oneuptime_list_resources", json!({})), None).await?;
+    let answer = &body["result"]["structuredContent"];
+    assert!(answer["postgresTables"]
+        .as_array()
+        .is_some_and(|tables| tables.iter().any(|t| t == "Incident")));
+    assert!(answer.get("clickhouseTables").is_none());
+    assert!(answer["telemetryNotOfferedYet"]["tables"]
+        .as_array()
+        .is_some_and(|tables| tables
+            .iter()
+            .any(|t| t.as_str().is_some_and(|t| t.starts_with("LogItem")))));
     Ok(())
 }

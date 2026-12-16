@@ -831,12 +831,16 @@ async fn the_in_memory_backend_answers_and_refuses_each_tool(
     assert!(listed["postgresTables"]
         .as_array()
         .is_some_and(|t| !t.is_empty()));
-    assert!(listed["clickhouseTables"]
+    // Telemetry is listed apart, as what this server's tools do not read yet (#14465).
+    assert!(listed["telemetryNotOfferedYet"]["tables"]
         .as_array()
         .is_some_and(|t| !t.is_empty()));
     assert_eq!(
         run("oneuptime_describe_resource", json!({}), owner.clone()).await?,
-        Err("tableName is required".to_string())
+        Err(
+            "Unknown resource undefined. Use oneuptime_list_resources to see the resources."
+                .to_string()
+        )
     );
     assert_eq!(
         run(
@@ -845,7 +849,10 @@ async fn the_in_memory_backend_answers_and_refuses_each_tool(
             owner.clone()
         )
         .await?,
-        Err("Unknown resource table 'Nope'".to_string())
+        Err(
+            "Unknown resource \"Nope\". Use oneuptime_list_resources to see the resources."
+                .to_string()
+        )
     );
     for (table, kind) in [("Incident", "postgres"), ("LogItemV3", "clickhouse")] {
         let described = run(
