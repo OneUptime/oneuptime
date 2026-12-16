@@ -25,6 +25,13 @@ use ou_domain_core::{
     InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
     UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
+use ou_workers::executors::finding_alerts::ServerAlertChannel;
+use ou_workers::executors::server_alert_destinations::{
+    DestinationKind, DestinationTestResult, ServerAlertDestination as SentDestination,
+};
+use ou_workers::executors::server_alert_test::{
+    ServerAlertTestResult, ServerAlertTests, SERVER_ALERT_TESTS_NOT_SERVED,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -1729,10 +1736,60 @@ async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
     Ok(())
 }
 
-/// The Outage Notifications card counts the destinations, and a test goes
-/// to each of them.
+/// The Outage Notifications card's tests, as a stand-in for the server's
+/// senders takes them: who asked, and which destination.
+#[derive(Debug, Default)]
+struct KeptTests {
+    requested_by: parking_lot::Mutex<Vec<Option<String>>>,
+    tested: parking_lot::Mutex<Vec<SentDestination>>,
+}
+
+#[async_trait::async_trait]
+impl ServerAlertTests for KeptTests {
+    async fn send_test(
+        &self,
+        requester_email: Option<&str>,
+    ) -> Result<Vec<ServerAlertTestResult>, String> {
+        self.requested_by
+            .lock()
+            .push(requester_email.map(str::to_string));
+        Ok(vec![
+            ServerAlertTestResult {
+                channel: ServerAlertChannel::Push,
+                took: false,
+                said: Some("No master admin has a device push reaches: sign in to the OneUptime app as a master admin.".to_string()),
+            },
+            ServerAlertTestResult {
+                channel: ServerAlertChannel::MasterAdmins,
+                took: true,
+                said: None,
+            },
+        ])
+    }
+
+    async fn send_destination_test(&self, destination: &SentDestination) -> DestinationTestResult {
+        self.tested.lock().push(destination.clone());
+        DestinationTestResult {
+            took: false,
+            said: Some("The receiver answered 500.".to_string()),
+        }
+    }
+}
+
+/// The default world, its Outage Notifications tests taken by `tests`.
+fn with_tests(tests: &Arc<KeptTests>) -> Res<Fixture> {
+    let tests: Arc<dyn ServerAlertTests> = Arc::clone(tests) as Arc<dyn ServerAlertTests>;
+    Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.server_alert_tests = tests;
+    })
+}
+
+/// The Outage Notifications card counts the destinations; its Send Test
+/// answers, way by way, whether each took the test and what was said
+/// (`ServerAlertTestAnswer`), the master admins' own email tried on the admin
+/// who pressed it - and never says it sent what nothing sent.
 #[tokio::test]
-async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> TestResult {
+async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -> TestResult {
     let fx = Fixture::new()?;
     let alerts = "/api/global-config/server-alerts";
     let test = "/api/global-config/server-alerts/test";
@@ -1742,10 +1799,14 @@ async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> Te
         reply.json,
         json!({ "destinationCount": 0, "enabled": false })
     );
-    let reply = fx.post(test).by_master().send().await?;
-    reply.assert_ok();
-    assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 0 }));
+    fx.post(test)
+        .by_master()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, SERVER_ALERT_TESTS_NOT_SERVED);
 
+    let tests = Arc::new(KeptTests::default());
+    let fx = with_tests(&tests)?;
     configure(&fx, |cfg| {
         cfg.server_alert_destinations = vec![
             destination("d1", "slack", SLACK_HOOK),
@@ -1758,16 +1819,40 @@ async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> Te
         reply.json,
         json!({ "destinationCount": 2, "enabled": true })
     );
+    fx.post(test)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     let reply = fx.post(test).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 2 }));
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "results": [
+            {
+                "channel": "push",
+                "took": false,
+                "said": "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.",
+            },
+            { "channel": "masterAdmins", "took": true, "said": null },
+        ]})
+    );
+    assert_eq!(
+        *tests.requested_by.lock(),
+        vec![Some("master@oneuptime.test".to_string())]
+    );
+    // The destinations are tested one by one, as Node tests them.
+    assert!(tests.tested.lock().is_empty());
     Ok(())
 }
 
 /// A destination is added with its kind and where it goes, and removed or
-/// sent a test by its id.
+/// sent a test by its id; a test answers what the destination said
+/// (`{ took, said }`), never that it took what was not sent.
 #[tokio::test]
 async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id() -> TestResult {
-    let fx = Fixture::new()?;
+    let tests = Arc::new(KeptTests::default());
+    let fx = with_tests(&tests)?;
     for (body, message) in [
         (json!({ "target": SLACK_HOOK }), "kind is required."),
         (
@@ -1798,14 +1883,17 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
     .await?;
     let remove = "/api/global-config/server-alerts/destinations/remove";
     let test = "/api/global-config/server-alerts/destinations/test";
-    for uri in [remove, test] {
-        for body in [json!({}), json!({ "id": 1 })] {
-            fx.post(uri)
+    for route in [remove, test] {
+        for body in [json!({}), json!({ "id": 1 }), json!({ "id": " " })] {
+            fx.post(route)
                 .by_master()
                 .json(body)
                 .send()
                 .await?
-                .assert_error(StatusCode::BAD_REQUEST, "id is required.");
+                .assert_error(
+                    StatusCode::BAD_REQUEST,
+                    "Name the alert destination by its id.",
+                );
         }
     }
     fx.post(test)
@@ -1813,16 +1901,27 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         .json(json!({ "id": "d9" }))
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Server alert destination not found.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This alert destination was removed.",
+        );
+    assert!(tests.tested.lock().is_empty());
     let reply = fx
         .post(test)
         .by_master()
-        .json(json!({ "id": "d2" }))
+        .json(json!({ "id": " d2 " }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json["took"], json!(true));
-    assert_eq!(reply.json["said"], Value::Null);
+    assert_eq!(
+        reply.json,
+        json!({ "took": false, "said": "The receiver answered 500." })
+    );
+    let tested = tests.tested.lock().clone();
+    assert_eq!(tested.len(), 1);
+    assert_eq!(tested[0].id, "d2");
+    assert_eq!(tested[0].kind, DestinationKind::Webhook);
+    assert_eq!(tested[0].url, "https://alerts.example.com/in");
 
     let reply = fx
         .post(remove)
@@ -1836,7 +1935,7 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
     let reply = fx
         .post(remove)
         .by_master()
-        .json(json!({ "id": "d1" }))
+        .json(json!({ "id": " d1 " }))
         .send()
         .await?;
     assert_eq!(reply.json["removed"], json!(true));

@@ -42,6 +42,8 @@ use ou_notifications::voice_sms::{
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
+use ou_workers::executors::server_alert_destinations::{mask_address, read_destinations};
+use ou_workers::executors::server_alert_test::test_answer;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1878,6 +1880,12 @@ async fn global_config_server_alerts(
     })))
 }
 
+/// The Outage Notifications card's Send Test (Node's `ServerAlertTest.send`):
+/// a test through every way master admins chose, answering for each whether
+/// it took it and what the provider or the server said
+/// (`ServerAlertTestAnswer`). The master admins' own email is tried on the
+/// admin who pressed it alone. The alert destinations are tested one by one
+/// (`.../destinations/test`), as Node tests them.
 async fn global_config_test_server_alerts(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1885,76 +1893,21 @@ async fn global_config_test_server_alerts(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "sent": true,
-        "deliveredCount": cfg.server_alert_destinations.len(),
-    })))
-}
-
-/// What stands for the part of an address a destination's row leaves out
-/// (Node's `WebhookAddressMask.MASK`).
-const ADDRESS_MASK: &str = "•••";
-
-/// A destination's address as Node's `WebhookAddressMask.mask` keeps it: its
-/// scheme, host and port, and "/•••" when anything else was left out - a
-/// user and password, a path, a query or a fragment, where a webhook's
-/// address carries its secret. An address that is not an http(s) address
-/// with a host read here (letters, digits and `-._~!$&'()*+,;=`; Node also
-/// reads an IPv6 literal or a name in another script) is the mask alone;
-/// nothing is nothing.
-fn mask_address(address: &str) -> String {
-    let text = address.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    let Some((scheme, rest)) = text.split_once(':') else {
-        return ADDRESS_MASK.to_string();
+    let requester_email = match props.user_id.as_deref() {
+        Some(user_id) => state
+            .store
+            .get_user(user_id)
+            .await?
+            .map(|user| user.email)
+            .filter(|email| !email.trim().is_empty()),
+        None => None,
     };
-    let scheme = scheme.to_ascii_lowercase();
-    let default_port: u16 = match scheme.as_str() {
-        "http" => 80,
-        "https" => 443,
-        _ => return ADDRESS_MASK.to_string(),
-    };
-    // The authority follows any slashes, and ends where the path, the query
-    // or the fragment starts.
-    let rest = rest.trim_start_matches(['/', '\\']);
-    let (authority, tail) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
-    let (user_info, host_and_port) = authority.rsplit_once('@').unwrap_or(("", authority));
-    let (host, port) = host_and_port.split_once(':').unwrap_or((host_and_port, ""));
-    let port = if port.is_empty() {
-        Some(default_port)
-    } else if port.bytes().all(|b| b.is_ascii_digit()) {
-        port.parse::<u16>().ok()
-    } else {
-        None
-    };
-    let is_readable_host = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b));
-    let (true, Some(port)) = (is_readable_host, port) else {
-        return ADDRESS_MASK.to_string();
-    };
-    let host = host.to_ascii_lowercase();
-    let origin = if port == default_port {
-        format!("{scheme}://{host}")
-    } else {
-        format!("{scheme}://{host}:{port}")
-    };
-    let (path, after_path) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
-    let (before_fragment, fragment) = after_path.split_once('#').unwrap_or((after_path, ""));
-    let query = before_fragment.strip_prefix('?').unwrap_or(before_fragment);
-    let has_more = !user_info.is_empty()
-        || !matches!(path, "" | "/" | "\\")
-        || !query.is_empty()
-        || !fragment.is_empty();
-    if has_more {
-        format!("{origin}/{ADDRESS_MASK}")
-    } else {
-        origin
-    }
+    let results = state
+        .server_alert_tests
+        .send_test(requester_email.as_deref())
+        .await
+        .map_err(DomainError::BadData)?;
+    Ok(Json(test_answer(&results)))
 }
 
 /// A destination as the Admin Dashboard is shown it (Node's
@@ -2108,10 +2061,7 @@ async fn global_config_remove_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let id = payload
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("id is required.".to_string()))?;
+    let id = read_destination_id(&payload)?;
     let mut cfg = state.store.get_global_config().await?;
     let before = cfg.server_alert_destinations.len();
     cfg.server_alert_destinations.retain(|d| d.id != id);
@@ -2129,6 +2079,21 @@ async fn global_config_remove_alert_destination(
     })))
 }
 
+/// The alert destination a remove or a test names, by its id (Node's
+/// `GlobalConfigAPI.readDestinationId`).
+fn read_destination_id(payload: &Map<String, Value>) -> Result<String, DomainError> {
+    payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| DomainError::BadData("Name the alert destination by its id.".to_string()))
+}
+
+/// Sends one alert destination a test (Node's `ServerAlertDestinationSender.sendTest`):
+/// the event it would be sent, resolved at once where it opens an incident,
+/// answering whether it took it and what it said when not (`{ took, said }`).
 async fn global_config_test_alert_destination(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2138,19 +2103,20 @@ async fn global_config_test_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let id = payload
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("id is required.".to_string()))?;
+    let id = read_destination_id(&payload)?;
     let cfg = state.store.get_global_config().await?;
-    if !cfg.server_alert_destinations.iter().any(|d| d.id == id) {
-        return Err(DomainError::NotFound(
-            "Server alert destination not found.".to_string(),
-        ));
-    }
-    Ok(Json(
-        json!({ "took": true, "said": Value::Null, "sent": true, "id": id }),
-    ))
+    // Read as the job reads what is kept (`ServerAlertDestinationStore.find`).
+    let stored = crate::pg_store::alert_destinations_to_stored_json(&cfg.server_alert_destinations)
+        .map(Value::String);
+    let destination = read_destinations(stored.as_ref())
+        .into_iter()
+        .find(|destination| destination.id == id)
+        .ok_or_else(|| DomainError::BadData("This alert destination was removed.".to_string()))?;
+    let result = state
+        .server_alert_tests
+        .send_destination_test(&destination)
+        .await;
+    Ok(Json(result.to_json()))
 }
 
 /// Builds Node's `ServerProductsAnswer` JSON (`toServerProductsAnswerJSON`).

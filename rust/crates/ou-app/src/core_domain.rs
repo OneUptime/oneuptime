@@ -135,7 +135,10 @@ where
         env,
     );
     let cache_backend: Arc<dyn CacheBackend> = cache;
-    core.account_mailer = crate::mail::account_mailer(app, env, database, Some(cache_backend));
+    core.account_mailer =
+        crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
+    core.server_alert_tests =
+        server_alert_tests(app, env, datastores, database, edition, cache_backend);
     core.ssl_orderer = Arc::new(PgAcmeSslOrderer::new(
         datastores.postgres.clone(),
         env.clone(),
@@ -145,6 +148,32 @@ where
         core.ai_converter = Arc::new(LiveAiQueryConverter::new(ai));
     }
     Arc::new(core)
+}
+
+/// The Outage Notifications card's tests, sent as the Workers' outage
+/// notifications are: through the server's own push, SMS and email, and to
+/// the alert destinations.
+fn server_alert_tests(
+    app: &AppConfig,
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+    edition: &Edition,
+    cache: Arc<dyn CacheBackend>,
+) -> Arc<dyn ou_workers::executors::server_alert_test::ServerAlertTests> {
+    let mail_service = Arc::new(crate::mail::mail_service(
+        app,
+        env,
+        database,
+        Some(Arc::clone(&cache)),
+    ));
+    let deps =
+        ou_workers::ExecutorDeps::new(datastores.postgres.clone(), database.service(), cache)
+            .with_env(env.clone())
+            .with_billing_enabled(crate::billing_enabled(env))
+            .with_enterprise_edition(edition.is_enterprise())
+            .with_mail_service(mail_service);
+    Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
 }
 
 /// Builds `ou-domain-core`'s Axum router for the composed app, leaving
