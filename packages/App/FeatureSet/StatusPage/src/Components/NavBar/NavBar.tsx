@@ -1,6 +1,5 @@
 import { STATUS_PAGE_NAVIGATION_PATH } from "Common/Models/DatabaseModels/StatusPageHeaderLink";
 import { JSONObject } from "Common/Types/JSON";
-import { useLocation } from "react-router-dom";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
@@ -54,8 +53,7 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
-  const { search } = useLocation();
-  const category: string | null = new URLSearchParams(search).get("category");
+  const category: string | null = Navigation.getQueryStringByName("category");
   const navContainerRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
 
