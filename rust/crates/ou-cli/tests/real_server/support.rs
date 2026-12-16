@@ -20,6 +20,7 @@ use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalConfig, WalRecord};
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::secondary_stores::PgSecondaryFeedStore;
 use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestionSwitch,
@@ -182,7 +183,8 @@ impl IngestBuffer for ClickHouseInserts {
 
 /// The telemetry ingest (`/telemetry/...`) over the server's database and a ClickHouse
 /// database of the test's own, as the app serves it: the services an upload names are found
-/// or created in Postgres, and its rows are inserted into ClickHouse.
+/// or created in Postgres, what a data feed (dbt's artifacts, OpenLineage) says is kept there,
+/// and its rows are inserted into ClickHouse.
 pub struct RealIngest {
     /// Where the ingest answers: `http://127.0.0.1:<port>`, `/telemetry` under it.
     pub url: String,
@@ -293,6 +295,8 @@ impl RealServer {
         let (state, keys, _, _, _) = TelemetryState::in_memory();
         let mut state = state.with_otlp_service(otlp);
         state.ingest_buffer = Arc::new(ClickHouseInserts(clickhouse.clone()));
+        // The feeds Data Observability keeps (OpenLineage, dbt, ...) in the server's database.
+        state.feed_store = Some(Arc::new(PgSecondaryFeedStore::new(self.pool.clone())));
         keys.upsert_key(TelemetryKeyPolicy::server(
             INGESTION_KEY_ID,
             PROJECT_ID,

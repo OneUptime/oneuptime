@@ -12,6 +12,7 @@
 pub mod auth;
 pub mod compatible;
 pub mod compatible_decoders;
+pub mod dbt;
 pub mod dsym;
 pub mod dsym_macho;
 pub mod dsym_zip;

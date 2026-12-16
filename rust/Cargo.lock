@@ -3513,6 +3513,7 @@ dependencies = [
  "ou-markdown",
  "ou-notifications",
  "ou-realtime",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
