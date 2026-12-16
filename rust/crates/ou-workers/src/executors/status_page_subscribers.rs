@@ -481,6 +481,10 @@ struct IncidentReach {
     scoped_page_ids: Option<Vec<Uuid>>,
 }
 
+/// The resources each status page lists, by page: each resource's id and the
+/// name the page shows it under.
+type ResourcesByPage = HashMap<Uuid, Vec<(Uuid, String)>>;
+
 /// The status pages a set of incidents reaches (Node's
 /// `ResolvedIncidentStatusPages`).
 #[derive(Debug, Default)]
@@ -488,7 +492,7 @@ struct ReachedStatusPages {
     /// The resources each reached page lists that the incidents affect, only
     /// those their scope lets through: a page reached through one incident of
     /// an episode lists only that incident's resources.
-    resources_by_page: HashMap<Uuid, Vec<(Uuid, String)>>,
+    resources_by_page: ResourcesByPage,
     /// Whether any of the incidents is limited to status pages: email and SMS
     /// then go once per address across the pages of the send.
     is_scoped: bool,
@@ -1946,7 +1950,7 @@ async fn resolve_resources_by_page(
     pool: &PgPool,
     project_id: Uuid,
     monitor_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<(Uuid, String)>>, sqlx::Error> {
+) -> Result<ResourcesByPage, sqlx::Error> {
     if monitor_ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -1970,7 +1974,7 @@ async fn resolve_resources_by_page(
     .fetch_all(pool)
     .await?;
 
-    let mut by_page: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+    let mut by_page: ResourcesByPage = HashMap::new();
     for (page_id, res_id, display_name) in rows {
         by_page.entry(page_id).or_default().push((
             res_id,
@@ -2095,7 +2099,7 @@ async fn resolve_pages_for_reaches(
 
     // Unscoped incidents are looked up together; each scoped one on its own,
     // since its resources are kept to its own pages.
-    let mut batches: Vec<(HashMap<Uuid, Vec<(Uuid, String)>>, Option<&[Uuid]>)> = Vec::new();
+    let mut batches: Vec<(ResourcesByPage, Option<&[Uuid]>)> = Vec::new();
     let unscoped_monitors = distinct_ids(
         reaches
             .iter()
@@ -2145,7 +2149,7 @@ async fn resolve_pages_for_reaches(
     .into_iter()
     .collect();
 
-    let mut resources_by_page: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+    let mut resources_by_page: ResourcesByPage = HashMap::new();
     for (by_page, scope) in batches {
         for (page_id, resources) in by_page {
             let is_in_scope = match scope {
