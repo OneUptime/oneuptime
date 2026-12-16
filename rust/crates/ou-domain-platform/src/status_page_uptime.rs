@@ -492,3 +492,111 @@ pub async fn compute_uptime_history(
         monitor_group_merged_downtime: Value::Object(merged_downtime_map),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn at(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+        Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+    }
+
+    /// The days of `[start, end)` a status page read in `zone` shows, as
+    /// `(bucketStart, bucketEnd, daySeconds)`.
+    fn days(
+        start: &str,
+        end: &str,
+        zone: &str,
+    ) -> Result<Vec<(String, String, f64)>, chrono::ParseError> {
+        let (tz, name) = resolve_timezone(Some(zone));
+        assert_eq!(name, zone);
+        Ok(build_day_buckets(at(start)?, at(end)?, tz)
+            .into_iter()
+            .map(|day| (iso_millis(day.start), iso_millis(day.end), day.day_seconds))
+            .collect())
+    }
+
+    fn day(start: &str, end: &str, seconds: f64) -> (String, String, f64) {
+        (start.to_string(), end.to_string(), seconds)
+    }
+
+    /// British Columbia is on UTC-7 all year from 2026-11-01 (tzdata 2026b; #9999, #14528): a
+    /// status page read there starts each day at 07:00 UTC, its midnight, and 2026-11-01 is
+    /// 24 hours long. With the 2025b data the server had, that day was 25 hours and the days
+    /// after it started at 08:00 UTC, as Los Angeles's still do.
+    #[test]
+    fn a_day_in_british_columbia_starts_at_midnight_utc_minus_7_after_2026_11_01() -> TestResult {
+        for zone in ["America/Vancouver", "Canada/Pacific"] {
+            assert_eq!(
+                days("2026-10-31T07:00:00Z", "2026-11-03T07:00:00Z", zone)?,
+                vec![
+                    day(
+                        "2026-10-31T07:00:00.000Z",
+                        "2026-11-01T07:00:00.000Z",
+                        86_400.0
+                    ),
+                    day(
+                        "2026-11-01T07:00:00.000Z",
+                        "2026-11-02T07:00:00.000Z",
+                        86_400.0
+                    ),
+                    day(
+                        "2026-11-02T07:00:00.000Z",
+                        "2026-11-03T07:00:00.000Z",
+                        86_400.0
+                    ),
+                ],
+                "{zone}"
+            );
+            assert_eq!(
+                days("2027-01-15T07:00:00Z", "2027-01-16T07:00:00Z", zone)?,
+                vec![day(
+                    "2027-01-15T07:00:00.000Z",
+                    "2027-01-16T07:00:00.000Z",
+                    86_400.0
+                )],
+                "{zone}"
+            );
+        }
+        assert_eq!(
+            days(
+                "2026-10-31T07:00:00Z",
+                "2026-11-03T08:00:00Z",
+                "America/Los_Angeles"
+            )?,
+            vec![
+                day(
+                    "2026-10-31T07:00:00.000Z",
+                    "2026-11-01T07:00:00.000Z",
+                    86_400.0
+                ),
+                day(
+                    "2026-11-01T07:00:00.000Z",
+                    "2026-11-02T08:00:00.000Z",
+                    90_000.0
+                ),
+                day(
+                    "2026-11-02T08:00:00.000Z",
+                    "2026-11-03T08:00:00.000Z",
+                    86_400.0
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_zone_the_database_does_not_know_reads_as_utc() {
+        for requested in [None, Some(""), Some("  "), Some("Mars/Olympus_Mons")] {
+            let (tz, name) = resolve_timezone(requested);
+            assert_eq!((tz, name.as_str()), (ou_tz::UTC, DEFAULT_UPTIME_TIMEZONE));
+        }
+        let (tz, name) = resolve_timezone(Some(" America/Vancouver "));
+        assert_eq!(
+            (tz.name(), name.as_str()),
+            ("America/Vancouver", "America/Vancouver")
+        );
+    }
+}

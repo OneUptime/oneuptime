@@ -1168,6 +1168,82 @@ fn a_time_the_clocks_repeat_is_its_first_occurrence() -> TestResult {
     Ok(())
 }
 
+/// British Columbia is on UTC-7 all year from 2026-11-01 (tzdata 2026b; #9999, #14528), as
+/// `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` pins it for the browser: a
+/// turn handed off at 09:00 in Vancouver is handed off at 16:00 UTC that day and all winter.
+/// With the 2025b data the server had, Vancouver fell back to UTC-8 and every hand-off
+/// moved to 17:00 UTC. Los Angeles still falls back.
+#[test]
+fn a_turn_in_british_columbia_hands_off_at_09_00_utc_minus_7_from_2026_11_01() -> TestResult {
+    for zone in ["America/Vancouver", "Canada/Pacific"] {
+        // A from 09:00 on 2026-10-30, then B, then A, ... each day at 09:00.
+        let mut layer = rotating(
+            "L1",
+            1,
+            &[A, B],
+            "2026-10-30T16:00:00Z",
+            RotationUnit::Day,
+            1,
+        )?;
+        layer.config.timezone = Some(zone.to_string());
+        assert_eq!(
+            on_call_at(
+                &[layer],
+                &[
+                    "2026-11-01T15:59:59Z",
+                    "2026-11-01T16:00:30Z",
+                    "2026-11-02T15:59:59Z",
+                    "2026-11-02T16:00:30Z",
+                    "2026-12-15T15:59:59Z",
+                    "2026-12-15T16:00:30Z",
+                ]
+            )?,
+            each(&[B, A, A, B, B, A]),
+            "{zone}"
+        );
+    }
+
+    let mut los_angeles = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-10-30T16:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    los_angeles.config.timezone = Some("America/Los_Angeles".to_string());
+    assert_eq!(
+        on_call_at(
+            &[los_angeles],
+            &[
+                "2026-11-01T16:59:59Z",
+                "2026-11-01T17:00:30Z",
+                "2026-12-15T16:59:59Z",
+                "2026-12-15T17:00:30Z",
+            ]
+        )?,
+        each(&[B, A, B, A])
+    );
+    Ok(())
+}
+
+/// Working hours of 09:00 to 17:00 in Vancouver are 16:00 to 00:00 UTC in December 2026, not
+/// 17:00 to 01:00 as with the 2025b data the server had (#14528).
+#[test]
+fn working_hours_in_british_columbia_keep_utc_minus_7_in_winter() -> TestResult {
+    let mut layer = rotating("L1", 1, &[A], "2026-11-30T08:00:00Z", RotationUnit::Week, 1)?;
+    layer.config.timezone = Some("America/Vancouver".to_string());
+    layer.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    assert_eq!(
+        resolve(&[layer], "2026-12-01T00:00:00Z", "2026-12-03T00:00:00Z")?,
+        rows(&[
+            (A, "2026-12-01T16:00:00.000Z", "2026-12-02T00:00:00.000Z"),
+            (A, "2026-12-02T16:00:00.000Z", "2026-12-03T00:00:00.000Z"),
+        ])
+    );
+    Ok(())
+}
+
 /// A time of day, `(hour, minute, second)`.
 type Clock = (u32, u32, u32);
 
