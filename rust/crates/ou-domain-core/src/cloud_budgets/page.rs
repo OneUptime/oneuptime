@@ -140,7 +140,9 @@ pub fn read_forecast_request(body: &Map<String, Value>) -> Result<ForecastReques
                 Value::String(text) => text.trim().parse::<f64>().ok(),
                 _ => None,
             }
-            .filter(|months| months.fract() == 0.0 && *months >= 1.0 && *months <= MAX_MONTHS_AHEAD as f64);
+            .filter(|months| {
+                months.fract() == 0.0 && *months >= 1.0 && *months <= MAX_MONTHS_AHEAD as f64
+            });
             request.months_ahead = months.map(|months| months as i64).ok_or_else(|| {
                 DomainError::BadData(format!(
                     "A forecast is for 1 to {MAX_MONTHS_AHEAD}\u{a0}months ahead."
@@ -164,7 +166,11 @@ pub fn read_forecast_request(body: &Map<String, Value>) -> Result<ForecastReques
 
 /// `getCloudBudgetPlannedToDate`: a split year's plan up to the day reported; `None` when the
 /// year is not split.
-pub fn planned_to_date(window: &CheckWindow, today: NaiveDate, latest_day: Option<&str>) -> Option<f64> {
+pub fn planned_to_date(
+    window: &CheckWindow,
+    today: NaiveDate,
+    latest_day: Option<&str>,
+) -> Option<f64> {
     let plan = window.plan.as_ref()?;
     let this_month = to_month(today);
     let days = f64::from(days_in_month(today));
@@ -186,7 +192,12 @@ pub fn planned_to_date(window: &CheckWindow, today: NaiveDate, latest_day: Optio
 }
 
 /// One month of a budget's period, as its page lists it (`CloudBudgetPageMonth`).
-fn page_month(month: &str, kind: MonthKind, planned: Option<f64>, amount: f64) -> Map<String, Value> {
+fn page_month(
+    month: &str,
+    kind: MonthKind,
+    planned: Option<f64>,
+    amount: f64,
+) -> Map<String, Value> {
     let mut entry = Map::new();
     entry.insert("month".to_string(), json!(month));
     entry.insert("kind".to_string(), json!(kind.as_str()));
@@ -225,14 +236,21 @@ pub fn page_months(
         .iter()
         .enumerate()
         .map(|(index, month)| {
-            let planned = window.plan.as_ref().and_then(|plan| plan.get(index).copied());
+            let planned = window
+                .plan
+                .as_ref()
+                .and_then(|plan| plan.get(index).copied());
             if *month < this_month {
                 let amount = round_cents(past_months.get(month).copied().unwrap_or(0.0));
                 return Value::Object(page_month(month, MonthKind::Actual, planned, amount));
             }
             if *month == this_month {
-                let mut entry =
-                    page_month(month, MonthKind::Current, planned, round_cents(projected_month));
+                let mut entry = page_month(
+                    month,
+                    MonthKind::Current,
+                    planned,
+                    round_cents(projected_month),
+                );
                 entry.insert("spent".to_string(), json!(round_cents(month_to_date)));
                 return Value::Object(entry);
             }
