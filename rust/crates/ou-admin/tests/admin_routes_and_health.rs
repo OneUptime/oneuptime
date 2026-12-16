@@ -2197,8 +2197,8 @@ async fn a_process_says_in_valkey_that_it_runs_until_it_stops() -> TestResult {
 async fn a_process_that_starts_writes_its_start_and_a_new_version_to_the_change_log() -> TestResult
 {
     use ou_admin::instance_changes::{
-        process_started_changes, read_last_version, record_process_started, write_instance_change,
-        PROCESS_STARTED, VERSION_CHANGED,
+        process_started_changes, read_last_version, record_process_started,
+        write_instance_change_event, PROCESS_STARTED, VERSION_CHANGED,
     };
 
     let Some((_db, pool)) = fresh_pg().await? else {
@@ -2301,8 +2301,8 @@ async fn a_process_that_starts_writes_its_start_and_a_new_version_to_the_change_
     let last = read_last_version(&pool).await?.ok_or("a last version")?;
     let first = process_started_changes("all", "a", "19.1.0", Some(&last), now);
     let second = process_started_changes("all", "b", "19.1.0", Some(&last), now);
-    assert!(write_instance_change(&pool, first.last().ok_or("a change")?).await?);
-    assert!(!write_instance_change(&pool, second.last().ok_or("a change")?).await?);
+    assert!(write_instance_change_event(&pool, first.last().ok_or("a change")?).await?);
+    assert!(!write_instance_change_event(&pool, second.last().ok_or("a change")?).await?);
 
     // Without the change log, nothing is written and nothing fails.
     sqlx::query("DROP TABLE \"InstanceChangeEvent\"")

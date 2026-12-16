@@ -1,13 +1,17 @@
 //! What a server process writes to the instance's change log as it starts
 //! (`InstanceChangeEvent`, kinds `process-started` and `version-changed`),
 //! as the Node release's `InstanceChangeRecorder.recordProcessStarted`
-//! writes them (`Server/Utils/InstanceHealth/InstanceChangeRecorder.ts`,
-//! `InstanceChangeEventWrites.ts`): OneUptime Health shows them beside what
-//! needed attention, so an upgrade leaves a trace.
+//! writes them (`Server/Utils/InstanceHealth/InstanceChangeRecorder.ts`),
+//! with the change log's one writer ([`write_instance_change_event`]):
+//! OneUptime Health shows them beside what needed attention, so an upgrade
+//! leaves a trace.
 
 use chrono::{DateTime, Utc};
 use ou_config::js;
-use serde_json::{json, Value};
+pub use ou_db_pg::instance_change_events::{
+    write_instance_change_event, InstanceChangeEventToWrite,
+};
+use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -15,10 +19,6 @@ use uuid::Uuid;
 pub const PROCESS_STARTED: &str = "process-started";
 /// The version changed (`InstanceChangeKind.VersionChanged`).
 pub const VERSION_CHANGED: &str = "version-changed";
-/// `ColumnLength.ShortText`.
-const SHORT_TEXT: usize = 100;
-/// `ColumnLength.LongText`.
-const LONG_TEXT: usize = 500;
 
 const LAST_VERSION_QUERY: &str = r#"SELECT "_id", "appVersion" FROM "InstanceChangeEvent"
   WHERE "deletedAt" IS NULL
@@ -28,13 +28,6 @@ const LAST_VERSION_QUERY: &str = r#"SELECT "_id", "appVersion" FROM "InstanceCha
     AND lower(btrim("appVersion")) <> 'unknown'
   ORDER BY "occurredAt" DESC, "_id" DESC
   LIMIT 1"#;
-
-const WRITE_QUERY: &str = r#"INSERT INTO "InstanceChangeEvent" ("_id", "kind", "occurredAt",
-    "appVersion", "actorUserId", "summary", "metadata", "dedupeKey", "version")
-  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 1)
-  ON CONFLICT ("dedupeKey") WHERE "dedupeKey" IS NOT NULL
-    DO NOTHING
-  RETURNING "_id""#;
 
 /// A version that names a release: not blank, and not the "unknown" an
 /// unset one says (`isKnownAppVersion`).
@@ -99,79 +92,38 @@ pub async fn read_last_version(pool: &PgPool) -> Result<Option<LastVersion>, sql
     }))
 }
 
-/// An entry to write (`InstanceChangeEventToWrite`): no person is behind
-/// those a process writes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InstanceChange {
-    /// [`PROCESS_STARTED`] or [`VERSION_CHANGED`].
-    pub kind: &'static str,
-    /// When it happened.
-    pub occurred_at: DateTime<Utc>,
-    /// The release it happened on.
-    pub app_version: String,
-    /// The sentence the change log shows.
-    pub summary: String,
-    /// What else it records.
-    pub metadata: Value,
-    /// A change more than one process may write is written once per key.
-    pub dedupe_key: Option<String>,
-}
-
-/// Writes `change`, each text cut to its column; whether it was written, as
-/// one with a key already written is not (`writeInstanceChangeEvent`).
-pub async fn write_instance_change(
-    pool: &PgPool,
-    change: &InstanceChange,
-) -> Result<bool, sqlx::Error> {
-    let written = sqlx::query(WRITE_QUERY)
-        .bind(Uuid::now_v7())
-        .bind(change.kind)
-        .bind(change.occurred_at)
-        .bind(js::substring(&change.app_version, SHORT_TEXT))
-        .bind(None::<Uuid>)
-        .bind(js::substring(&change.summary, LONG_TEXT))
-        .bind(change.metadata.to_string())
-        .bind(
-            change
-                .dedupe_key
-                .as_deref()
-                .map(|key| js::substring(key, LONG_TEXT)),
-        )
-        .fetch_optional(pool)
-        .await?;
-    Ok(written.is_some())
-}
-
 /// What a process that started writes: that it started, and that the
 /// version changed when it runs a known version other than the one `last`
-/// recorded (`recordProcessStarted`).
+/// recorded (`recordProcessStarted`). No person is behind either.
 pub fn process_started_changes(
     role: &str,
     hostname: &str,
     app_version: &str,
     last: Option<&LastVersion>,
     now: DateTime<Utc>,
-) -> Vec<InstanceChange> {
-    let mut changes = vec![InstanceChange {
-        kind: PROCESS_STARTED,
+) -> Vec<InstanceChangeEventToWrite> {
+    let mut changes = vec![InstanceChangeEventToWrite {
+        kind: PROCESS_STARTED.to_string(),
         occurred_at: now,
-        app_version: app_version.to_string(),
+        app_version: Some(app_version.to_string()),
+        actor_user_id: None,
         summary: process_started_summary(role, hostname, app_version),
-        metadata: json!({ "role": role, "hostname": hostname }),
+        metadata: Some(json!({ "role": role, "hostname": hostname })),
         dedupe_key: None,
     }];
     if let Some(last) = last {
         if is_known_app_version(app_version) && last.app_version != app_version {
-            changes.push(InstanceChange {
-                kind: VERSION_CHANGED,
+            changes.push(InstanceChangeEventToWrite {
+                kind: VERSION_CHANGED.to_string(),
                 occurred_at: now,
-                app_version: app_version.to_string(),
+                app_version: Some(app_version.to_string()),
+                actor_user_id: None,
                 summary: version_changed_summary(&last.app_version, app_version),
-                metadata: json!({
+                metadata: Some(json!({
                     "fromVersion": last.app_version,
                     "role": role,
                     "hostname": hostname,
-                }),
+                })),
                 dedupe_key: Some(format!("version-changed:{}:{app_version}", last.event_id)),
             });
         }
@@ -189,13 +141,13 @@ pub async fn record_process_started(
     hostname: &str,
     app_version: &str,
     now: DateTime<Utc>,
-) -> Vec<&'static str> {
+) -> Vec<String> {
     let mut written = Vec::new();
     // Read first: what this process compares its version with.
     let result = async {
         let last = read_last_version(pool).await?;
         for change in process_started_changes(role, hostname, app_version, last.as_ref(), now) {
-            if write_instance_change(pool, &change).await? {
+            if write_instance_change_event(pool, &change).await? {
                 written.push(change.kind);
             }
         }
@@ -255,9 +207,11 @@ mod tests {
         let first = process_started_changes("all", "oneuptime-7c9d", "18.8.0", None, now);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].kind, PROCESS_STARTED);
+        assert_eq!(first[0].app_version.as_deref(), Some("18.8.0"));
+        assert_eq!(first[0].actor_user_id, None);
         assert_eq!(
             first[0].metadata,
-            json!({ "role": "all", "hostname": "oneuptime-7c9d" })
+            Some(json!({ "role": "all", "hostname": "oneuptime-7c9d" }))
         );
         assert_eq!(first[0].dedupe_key, None);
 
@@ -295,11 +249,11 @@ mod tests {
         );
         assert_eq!(
             changed.metadata,
-            json!({
+            Some(json!({
                 "fromVersion": "18.8.0",
                 "role": "worker",
                 "hostname": "oneuptime-worker-7c9d",
-            })
+            }))
         );
         assert_eq!(
             changed.dedupe_key.as_deref(),
