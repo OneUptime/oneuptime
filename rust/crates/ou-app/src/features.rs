@@ -1555,6 +1555,18 @@ fn ai(
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
     )));
+    // The investigation card's buttons refuse while the incident's or alert's product is
+    // switched off on this server, as Node's `ServerProductRoutes` refuse them (#14462).
+    let mut warnings = Vec::new();
+    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    state_builder = state_builder.with_server_products(server_products);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
