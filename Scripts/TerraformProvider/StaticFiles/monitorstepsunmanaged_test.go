@@ -94,6 +94,10 @@ func unmanagedFullWire(t *testing.T) map[string]interface{} {
 		"description":              "The shop does not answer.",
 		"incidentSeverityId":       unmanagedSeverity,
 		"autoResolveIncident":      true,
+		"escalationAfterMinutes":   float64(30),
+		"escalationSeverityId":     unmanagedSeverity,
+		"incidentLifecycleKey":     "shop-availability",
+		"linkedIncidentActionId":   "a1000000-0000-4000-8000-000000010980",
 		"remediationNotes":         "Restart the shop.",
 		"onCallPolicyIds":          ids,
 		"labelIds":                 ids,
@@ -810,6 +814,22 @@ var unmanagedKeptKeys = []unmanagedKeptKey{
 			return unmanagedCriteriaNamed(steps, criteria)
 		}},
 	{"a newer OneUptime's setting of an incident template", "postmortemTemplateId", "a1000000-0000-4000-8000-000000010990", false,
+		func(steps interface{}, criteria string) map[string]interface{} {
+			return unmanagedFirstTemplate(unmanagedCriteriaNamed(steps, criteria), "incidents")
+		}},
+	{"the timed incident escalation delay", "escalationAfterMinutes", float64(30), false,
+		func(steps interface{}, criteria string) map[string]interface{} {
+			return unmanagedFirstTemplate(unmanagedCriteriaNamed(steps, criteria), "incidents")
+		}},
+	{"the timed incident escalation severity", "escalationSeverityId", unmanagedSeverity, false,
+		func(steps interface{}, criteria string) map[string]interface{} {
+			return unmanagedFirstTemplate(unmanagedCriteriaNamed(steps, criteria), "incidents")
+		}},
+	{"the legacy incident lifecycle group", "incidentLifecycleKey", "shop-availability", false,
+		func(steps interface{}, criteria string) map[string]interface{} {
+			return unmanagedFirstTemplate(unmanagedCriteriaNamed(steps, criteria), "incidents")
+		}},
+	{"the linked incident action", "linkedIncidentActionId", "a1000000-0000-4000-8000-000000010980", false,
 		func(steps interface{}, criteria string) map[string]interface{} {
 			return unmanagedFirstTemplate(unmanagedCriteriaNamed(steps, criteria), "incidents")
 		}},
