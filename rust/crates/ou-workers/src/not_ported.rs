@@ -932,11 +932,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
-    partial(
-        "PostmortemDocument:Settle",
-        14513,
-        "Settles postmortem documents, but a postmortem first published from the editor does not queue the subscriber notification Node queued.",
-    ),
     not_run(
         "Probe:NotifyMajorReleaseBehind",
         14514,
