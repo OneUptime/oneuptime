@@ -112,5 +112,20 @@ async fn probes_register_and_stay_alive_in_nodes_tables() -> TestResult {
     let path = format!("/incoming-email/sendgrid/{webhook_secret}");
     let refused = post_json(&unconfigured, &path, &email, &[]).await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
+    // A secret the guide prints proves nothing: every delivery is refused,
+    // with 503, which the provider retries (`getUsableInboundEmailWebhookSecret`).
+    let placeholder = services.env(&[
+        ("INBOUND_EMAIL_DOMAIN", "inbound.example.com"),
+        ("INBOUND_EMAIL_WEBHOOK_SECRET", "Your-Secret"),
+    ]);
+    let from_the_guide = probes::router(&placeholder, &datastores, &database);
+    let refused = post_json(
+        &from_the_guide,
+        "/incoming-email/sendgrid/Your-Secret",
+        &email,
+        &[],
+    )
+    .await?;
+    assert_eq!(refused.status, 503, "{}", refused.body);
     Ok(())
 }

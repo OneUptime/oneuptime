@@ -91,7 +91,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/telemetry/scrub-rule-value-counts", "#14411"),
     ("POST", "/api/telemetry/scrub-rules-hiding-addresses", "#14411"),
     ("POST", "/api/telemetry/traces/drop-filter-impact", "#14411"),
-    ("POST", "/api/workflow-variable/{}/refresh-oauth-token", "#14411"),
     ("POST", "/api/workspace-ask-to-connect/MicrosoftTeams", "#14411"),
     ("POST", "/api/workspace-ask-to-connect/Slack", "#14411"),
     ("GET", "/api/workspace-channel-members/alert-episode/{}", "#14411"),
@@ -290,7 +289,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
     // #14518: other routes that refuse (ou_app::not_ported).
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
-    ("POST", "/api/status-page/listing-monitors", "#14518"),
     ("POST", "/status-page-api/test-email-report", "#14518"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),

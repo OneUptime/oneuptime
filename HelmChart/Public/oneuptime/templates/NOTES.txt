@@ -165,6 +165,22 @@ npm run config -- check --kubernetes --namespace {{ .Release.Namespace }}, run
 in a OneUptime checkout, names the setting each probably means.
 {{- end }}
 {{- /*
+  What the values set that OneUptime no longer reads (#14400,
+  _setting-names.tpl): an extraEnv entry, or a value the chart no longer has.
+*/}}
+{{- $notRead := (include "oneuptime.settingsNotRead" . | fromJson).lines }}
+{{- if $notRead }}
+
+WARNING -- the values set what OneUptime no longer reads, so each does nothing:
+{{- range $notRead }}
+  {{ . }}
+{{- end }}
+
+Delete each from the values (extraEnv included), and run helm upgrade. The
+settings reference lists what OneUptime no longer reads, and why:
+https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads
+{{- end }}
+{{- /*
   A LOG_LEVEL in extraEnv, which wins over logLevel and the service's own
   logLevel, where it is another level than those give (#13019,
   templates/_log-level.tpl).
