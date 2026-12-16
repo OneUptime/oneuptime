@@ -124,7 +124,8 @@ const NODE_HAND_WRITTEN_TOOLS: &[&str] = &[
 ];
 
 /// The hand-written tools this server runs. Every other tool it lists is a generated CRUD tool of
-/// a Postgres model, run through `PgService`.
+/// a Postgres model, run through `PgService`, or a telemetry tool of a ClickHouse model, run
+/// through the model's analytics route.
 const RUN_HERE: &[&str] = &[
     "oneuptime_help",
     "oneuptime_list_resources",
@@ -183,17 +184,16 @@ fn every_listed_tool_is_one_this_server_runs() -> TestResult {
             let tool = catalog
                 .find_tool(&name)
                 .ok_or_else(|| format!("{listing} lists {name}, which the catalog cannot find"))?;
-            let generated = tool
-                .table_name
-                .as_deref()
-                .is_some_and(|t| ou_schema_ir::find_pg_table(t).is_some());
+            let generated = tool.table_name.as_deref().is_some_and(|t| {
+                if tool.is_analytics {
+                    ou_schema_ir::find_ch_table(t).is_some_and(|ch| ch.crud_api_path.is_some())
+                } else {
+                    ou_schema_ir::find_pg_table(t).is_some()
+                }
+            });
             assert!(
                 generated || RUN_HERE.contains(&name.as_str()),
                 "{listing} lists '{name}', which nothing here runs"
-            );
-            assert!(
-                !tool.is_analytics,
-                "{listing} lists the ClickHouse tool '{name}'"
             );
             assert!(
                 catalog.not_offered_yet(&name).is_none(),
@@ -228,31 +228,143 @@ fn each_of_nodes_tools_is_offered_or_refused_in_words() -> TestResult {
         }
     }
     // Every name the server refuses this way is one of Node's, or one this server offered in
-    // place of one of Node's, or a ClickHouse model's.
+    // place of one of Node's.
     for name in catalog.tools_not_offered_yet() {
-        let analytics = name.starts_with("list_") || name.starts_with("count_");
         assert!(
-            NODE_HAND_WRITTEN_TOOLS.contains(&name)
-                || TOOLS_NOT_OFFERED_YET.contains(&name)
-                || analytics,
+            NODE_HAND_WRITTEN_TOOLS.contains(&name) || TOOLS_NOT_OFFERED_YET.contains(&name),
             "'{name}' is said to be not offered yet, but no OneUptime server offered it"
         );
     }
     Ok(())
 }
 
+/// Node's telemetry tools: a `list_` and a `count_` tool for each ClickHouse model that has an
+/// API path and MCP (`generateAnalyticsModelTools`).
+const NODE_TELEMETRY_TOOLS: &[&str] = &[
+    "list_change_events",
+    "count_change_events",
+    "list_exception_instances",
+    "count_exception_instances",
+    "list_kubernetes_cost_allocations",
+    "count_kubernetes_cost_allocations",
+    "list_logs",
+    "count_logs",
+    "list_metrics",
+    "count_metrics",
+    "list_monitor_logs",
+    "count_monitor_logs",
+    "list_security_events",
+    "count_security_events",
+    "list_spans",
+    "count_spans",
+    "list_threat_intel_indicators",
+    "count_threat_intel_indicators",
+];
+
 #[test]
-fn clickhouse_tools_are_refused_until_this_server_reads_clickhouse() -> TestResult {
+fn the_telemetry_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResult {
     let catalog = McpCatalog::build_from_schema_ir();
-    assert!(catalog.ch_mcp_table_count() > 0);
-    for name in ["list_logs", "count_logs", "list_spans", "list_metrics"] {
-        assert!(catalog.find_tool(name).is_none(), "{name} is offered");
-        let why = catalog.not_offered_yet(name).ok_or(name)?;
-        assert!(why.contains("ClickHouse"), "{name}: {why}");
+    assert_eq!(catalog.ch_mcp_table_count(), NODE_TELEMETRY_TOOLS.len() / 2);
+    for name in NODE_TELEMETRY_TOOLS {
+        let tool = catalog.find_tool(name).ok_or(*name)?;
+        assert!(tool.is_analytics, "{name}");
+        assert!(!tool.is_mutating(), "{name}");
+        assert!(catalog.not_offered_yet(name).is_none(), "{name}");
+        assert!(
+            catalog
+                .resolve_callable_tool(name, None, WritePolicy::default())
+                .is_ok(),
+            "{name}"
+        );
     }
-    // The Postgres models' tools are not touched.
-    assert!(catalog.find_tool("list_incidents").is_some());
-    assert!(catalog.find_tool("create_incident").is_some());
+    // Nothing else is made of a ClickHouse model: telemetry is never written by an agent.
+    let listed = catalog.list_tools(Some(&["all"]), WritePolicy::default());
+    let telemetry: BTreeSet<&str> = listed
+        .iter()
+        .filter(|t| t.is_analytics)
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(
+        telemetry,
+        NODE_TELEMETRY_TOOLS
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+    );
+
+    // The core profile lists the logs, spans, metrics, exceptions and changes, as Node's does.
+    let core: BTreeSet<String> = catalog
+        .list_tools(None, WritePolicy::default())
+        .into_iter()
+        .map(|t| t.name.clone())
+        .collect();
+    for name in [
+        "list_logs",
+        "list_spans",
+        "list_metrics",
+        "list_exception_instances",
+        "list_change_events",
+    ] {
+        assert!(core.contains(name), "core lacks {name}");
+    }
+
+    // Each is in the domain toolsets Node's `Toolsets` put its table in, and no other.
+    let in_toolset = |toolset: &str| -> BTreeSet<String> {
+        catalog
+            .list_tools(Some(&[toolset]), WritePolicy::default())
+            .into_iter()
+            .filter(|t| t.is_analytics)
+            .map(|t| t.name.clone())
+            .collect()
+    };
+    let named =
+        |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| (*n).to_string()).collect() };
+    assert_eq!(
+        in_toolset("telemetry"),
+        named(&[
+            "list_logs",
+            "count_logs",
+            "list_metrics",
+            "count_metrics",
+            "list_spans",
+            "count_spans",
+            "list_exception_instances",
+            "count_exception_instances",
+            "list_monitor_logs",
+            "count_monitor_logs",
+            "list_change_events",
+            "count_change_events",
+        ])
+    );
+    let monitor_logs = named(&["list_monitor_logs", "count_monitor_logs"]);
+    assert_eq!(in_toolset("monitors"), monitor_logs);
+    assert_eq!(in_toolset("infrastructure"), monitor_logs);
+    assert_eq!(
+        in_toolset("security"),
+        named(&[
+            "list_security_events",
+            "count_security_events",
+            "list_threat_intel_indicators",
+            "count_threat_intel_indicators",
+        ])
+    );
+    assert_eq!(
+        in_toolset("cloud-costs"),
+        named(&[
+            "list_kubernetes_cost_allocations",
+            "count_kubernetes_cost_allocations",
+        ])
+    );
+    for toolset in [
+        "incidents",
+        "alerts",
+        "on-call",
+        "status-pages",
+        "slos",
+        "workflows",
+    ] {
+        assert!(in_toolset(toolset).is_empty(), "{toolset}");
+    }
     Ok(())
 }
 
@@ -441,7 +553,8 @@ async fn inviting_over_mcp_is_refused_in_words_and_not_audited_as_done() -> Test
         "a refused call is never recorded as done"
     );
 
-    // A ClickHouse model's tool says why.
+    // A telemetry tool, on a backend that holds no telemetry, says so rather than answer that
+    // there is none.
     let (_, logs) = rpc(
         &app,
         json!({
@@ -454,7 +567,7 @@ async fn inviting_over_mcp_is_refused_in_words_and_not_audited_as_done() -> Test
     assert_eq!(logs["result"]["isError"], true);
     assert!(logs["result"]["structuredContent"]["error"]
         .as_str()
-        .is_some_and(|e| e.contains("ClickHouse")));
+        .is_some_and(|e| e.contains("Nothing was read")));
 
     // The public status page tools no longer answer "Operational" for any address.
     let (_, page) = rpc(
@@ -645,7 +758,7 @@ async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_
         body["result"]["structuredContent"]["error"],
         "Unknown resource \"Nope\". Use oneuptime_list_resources to see the resources."
     );
-    // Telemetry is described, and says its tools are not offered yet.
+    // Telemetry is described, with the tools that read it.
     let (_, body) = rpc(
         &app,
         call(
@@ -656,20 +769,27 @@ async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_
         None,
     )
     .await?;
-    assert!(body["result"]["structuredContent"]["toolsNotOfferedYet"]
-        .as_str()
-        .is_some_and(|why| why.contains("ClickHouse")));
+    assert_eq!(
+        body["result"]["structuredContent"]["tableName"],
+        "LogItemV3"
+    );
+    assert_eq!(
+        body["result"]["structuredContent"]["tools"],
+        json!({ "list": "list_logs", "count": "count_logs" })
+    );
+    assert!(body["result"]["structuredContent"]
+        .get("toolsNotOfferedYet")
+        .is_none());
 
     let (_, body) = rpc(&app, call(5, "oneuptime_list_resources", json!({})), None).await?;
     let answer = &body["result"]["structuredContent"];
     assert!(answer["postgresTables"]
         .as_array()
         .is_some_and(|tables| tables.iter().any(|t| t == "Incident")));
-    assert!(answer.get("clickhouseTables").is_none());
-    assert!(answer["telemetryNotOfferedYet"]["tables"]
+    assert!(answer.get("telemetryNotOfferedYet").is_none());
+    assert!(answer["telemetryTables"]
         .as_array()
-        .is_some_and(|tables| tables
-            .iter()
-            .any(|t| t.as_str().is_some_and(|t| t.starts_with("LogItem")))));
+        .is_some_and(|tables| tables.iter().any(|t| t["name"] == "LogItemV3"
+            && t["tools"] == json!({ "list": "list_logs", "count": "count_logs" }))));
     Ok(())
 }

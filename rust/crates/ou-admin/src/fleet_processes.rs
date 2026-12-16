@@ -8,23 +8,23 @@
 //! What this release can know of them, and nothing else:
 //!
 //! - this process, as it says itself now;
-//! - what the processes said in Valkey's hash `fleet-processes`, which the
-//!   Node release's `FleetProcessRegistry` keeps: the global probes'
-//!   replicas, which this release's check-ins record there
-//!   (`ou_ingest::probe_heartbeat`), and the Node release's own processes
-//!   where they run beside this one;
+//! - what the processes said in Valkey's hash `fleet-processes`: every
+//!   server process says there every minute that it runs
+//!   ([`report_fleet_process`], which `ou-app` starts as the routes are
+//!   mounted, as the Node release's `FleetProcessRegistry.start`), and the
+//!   global probes' replicas are recorded there as they check in
+//!   (`ou_ingest::probe_heartbeat`);
 //! - the global Runners, as their last check-in left them in `Runner`: the
 //!   host its `hostInfo` names, its release and when it checked in, which
 //!   the Node release recorded in the hash as it took the check-in.
-//!
-//! This release's other server processes do not say yet that they run
-//! (#14399): only the one that answers is listed.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ou_cache::{CacheError, ValkeyCacheBackend};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -461,7 +461,7 @@ pub fn running_processes_answer(reading: FleetReading, now: DateTime<Utc>) -> Va
 /// The entries of the hash at `key` (the processes' [`FLEET_PROCESSES_KEY`])
 /// and Valkey's release, or why the hash could not be read.
 pub async fn read_valkey(
-    cache: Option<&ou_cache::ValkeyCacheBackend>,
+    cache: Option<&ValkeyCacheBackend>,
     key: &str,
 ) -> (Result<HashMap<String, String>, String>, Option<Value>) {
     let Some(valkey) = cache else {
@@ -518,11 +518,25 @@ pub async fn collect_running_processes(state: &AdminState) -> Value {
         Some(now - running_for),
         now,
     );
-    let (entries, valkey) = read_valkey(
-        state.cache_backend().and_then(|cache| cache.as_valkey()),
-        FLEET_PROCESSES_KEY,
-    )
-    .await;
+    let cache = state.cache_backend().and_then(|cache| cache.as_valkey());
+    let (entries, valkey) = read_valkey(cache, FLEET_PROCESSES_KEY).await;
+    if let (Some(cache), Ok(entries)) = (cache, &entries) {
+        let own_field = own.as_ref().map(FleetProcess::field);
+        if let Err(err) = forget_invalid_fleet_processes(
+            cache,
+            FLEET_PROCESSES_KEY,
+            entries,
+            own_field.as_deref(),
+            now,
+        )
+        .await
+        {
+            // Taken out by the next prune or read.
+            tracing::debug!(
+                "Could not take what is no process out of the running OneUptime processes: {err}"
+            );
+        }
+    }
     let runners = match (&entries, state.postgres_pool()) {
         (Ok(_), Some(pool)) => read_global_runners(pool).await,
         _ => Vec::new(),
@@ -536,6 +550,185 @@ pub async fn collect_running_processes(state: &AdminState) -> Value {
         },
         now,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Saying that this process runs (`FleetProcessRegistry.start`, `record`,
+// `prune`, `stop`)
+// ---------------------------------------------------------------------------
+
+/// How long the hash outlives its last write: a day and an hour
+/// (`KEY_TTL_SECONDS`).
+pub const FLEET_PROCESSES_KEY_TTL: Duration = Duration::from_secs(90_720);
+/// A process prunes the hash once every this many reports: once an hour
+/// (`PRUNE_EVERY_REPORTS`).
+pub const FLEET_PROCESS_PRUNE_EVERY_REPORTS: u32 = 60;
+
+/// What a process says of itself (`FleetProcessReport`): when it was last
+/// seen is when it says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetProcessReport {
+    /// One of [`FLEET_ROLES`].
+    pub role: String,
+    /// Its pod's or container's name.
+    pub hostname: String,
+    /// The release it runs.
+    pub version: Option<String>,
+    /// The commit its image was built from.
+    pub git_sha: Option<String>,
+    /// When it started.
+    pub started_at: Option<DateTime<Utc>>,
+}
+
+impl FleetProcessReport {
+    /// The process as the hash keeps it, seen `now`; `None` when it names no
+    /// host (`toProcess`).
+    pub fn seen(&self, now: DateTime<Utc>) -> Option<FleetProcess> {
+        process_seen_now(
+            &self.role,
+            &self.hostname,
+            self.version.as_deref(),
+            self.git_sha.as_deref(),
+            self.started_at,
+            now,
+        )
+    }
+}
+
+/// What a call to Valkey answered, or why it failed: it did not answer in
+/// [`FLEET_PROCESS_READ_TIMEOUT`] too.
+async fn within_time<T>(
+    call: impl std::future::Future<Output = Result<T, CacheError>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(FLEET_PROCESS_READ_TIMEOUT, call).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err("Valkey did not answer in time".to_string()),
+    }
+}
+
+/// Says in the hash at `key` that `report`'s process runs, seen `now`; the
+/// hash is kept a day and an hour from then (`FleetProcessRegistry.record`).
+pub async fn record_fleet_process(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    report: &FleetProcessReport,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let Some(process) = report.seen(now) else {
+        return Ok(());
+    };
+    let value = serde_json::to_string(&process).map_err(|err| err.to_string())?;
+    within_time(valkey.hash_set_with_expiry(key, &process.field(), &value, FLEET_PROCESSES_KEY_TTL))
+        .await
+}
+
+/// Takes `fields` out of the hash at `key` (`forget`): how many were there.
+async fn forget(valkey: &ValkeyCacheBackend, key: &str, fields: &[String]) -> Result<u64, String> {
+    if fields.is_empty() {
+        return Ok(0);
+    }
+    within_time(valkey.hash_delete(key, fields)).await
+}
+
+/// The fields of `entries` that hold no process seen in the last day, but
+/// `own_field`, which its process says itself (`FleetProcessRegistry.parse`).
+fn forgotten_fields(
+    entries: &HashMap<String, String>,
+    own_field: Option<&str>,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let mut fields: Vec<String> = entries
+        .iter()
+        .filter(|(field, value)| {
+            Some(field.as_str()) != own_field && parse_entry(field, value, now).is_none()
+        })
+        .map(|(field, _)| field.clone())
+        .collect();
+    fields.sort();
+    fields
+}
+
+/// Takes out of the hash at `key` what `entries`, read from it, hold that is
+/// no process seen in the last day, but `own_field` (as
+/// `FleetProcessRegistry.read` does): how many it took out.
+pub async fn forget_invalid_fleet_processes(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    entries: &HashMap<String, String>,
+    own_field: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    forget(valkey, key, &forgotten_fields(entries, own_field, now)).await
+}
+
+/// Takes out of the hash at `key` what is unseen for a day, or is not a
+/// process (`FleetProcessRegistry.prune`): how many it took out.
+pub async fn prune_fleet_processes(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let entries = within_time(valkey.hash_entries(key)).await?;
+    forget_invalid_fleet_processes(valkey, key, &entries, None, now).await
+}
+
+/// Takes `report`'s process out of the hash at `key`: it no longer runs
+/// (`FleetProcessRegistry.stop`).
+pub async fn forget_fleet_process(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    report: &FleetProcessReport,
+) -> Result<(), String> {
+    let Some(process) = report.seen(Utc::now()) else {
+        return Ok(());
+    };
+    forget(valkey, key, &[process.field()]).await.map(|_| ())
+}
+
+/// Says in the hash at `key` that `report`'s process runs, at once and then
+/// every [`FLEET_PROCESS_REPORT_EVERY_MS`]; prunes the hash once an hour;
+/// and takes the process out once `stop` resolves
+/// (`FleetProcessRegistry.start` and `stop`). Nothing it does fails the
+/// process: what Valkey refuses is logged.
+pub async fn report_fleet_process(
+    valkey: Arc<ValkeyCacheBackend>,
+    key: String,
+    report: FleetProcessReport,
+    stop: impl std::future::Future<Output = ()>,
+) {
+    tokio::pin!(stop);
+    let mut every = tokio::time::interval(Duration::from_millis(
+        u64::try_from(FLEET_PROCESS_REPORT_EVERY_MS).unwrap_or(60_000),
+    ));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut reports_since_prune: u32 = 0;
+    loop {
+        tokio::select! {
+            () = &mut stop => break,
+            _ = every.tick() => {
+                if let Err(err) = record_fleet_process(&valkey, &key, &report, Utc::now()).await {
+                    tracing::debug!(
+                        "Could not say that {} process {} runs: {err}",
+                        report.role,
+                        report.hostname
+                    );
+                }
+                reports_since_prune += 1;
+                if reports_since_prune >= FLEET_PROCESS_PRUNE_EVERY_REPORTS {
+                    reports_since_prune = 0;
+                    if let Err(err) = prune_fleet_processes(&valkey, &key, Utc::now()).await {
+                        tracing::debug!("Could not prune the running OneUptime processes: {err}");
+                    }
+                }
+            }
+        }
+    }
+    if let Err(err) = forget_fleet_process(&valkey, &key, &report).await {
+        tracing::debug!(
+            "Could not take this process out of the running OneUptime processes: {err}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -758,6 +951,79 @@ mod tests {
             Some("worker-0000")
         );
         assert!(!answer.processes.iter().any(|p| p.hostname == "worker-0501"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_process_says_itself_as_the_node_release_writes_it() -> TestResult {
+        let now = at("2026-12-16T09:30:00.123456Z")?;
+        let report = FleetProcessReport {
+            role: "worker".to_string(),
+            hostname: " oneuptime-worker-7c9d ".to_string(),
+            version: Some("19.0.0".to_string()),
+            git_sha: Some("unknown".to_string()),
+            started_at: Some(at("2026-12-16T07:00:00Z")?),
+        };
+        let process = report.seen(now).ok_or("a process")?;
+        assert_eq!(process.field(), r#"["worker","oneuptime-worker-7c9d"]"#);
+        assert_eq!(
+            serde_json::to_value(&process)?,
+            json!({
+                "role": "worker",
+                "hostname": "oneuptime-worker-7c9d",
+                "version": "19.0.0",
+                "gitSha": null,
+                "startedAt": "2026-12-16T07:00:00.000Z",
+                "lastSeenAt": "2026-12-16T09:30:00.123Z",
+            })
+        );
+        // What it writes reads back as the same process.
+        let written = serde_json::to_string(&process)?;
+        assert_eq!(parse_entry(&process.field(), &written, now), Some(process));
+
+        let nameless = FleetProcessReport {
+            hostname: "  ".to_string(),
+            ..report
+        };
+        assert_eq!(nameless.seen(now), None);
+        assert_eq!(FLEET_PROCESSES_KEY_TTL.as_secs(), 90_720);
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_no_process_seen_in_the_last_day_is_forgotten_but_the_readers_own() -> TestResult {
+        let now = at("2026-12-16T09:30:00Z")?;
+        let (fresh, fresh_value) = entry(&json!({
+            "role": "app", "hostname": "app-1", "lastSeenAt": "2026-12-16T09:29:00Z",
+        }))?;
+        let (stopped, stopped_value) = entry(&json!({
+            "role": "app", "hostname": "app-2", "lastSeenAt": "2026-12-15T10:00:00Z",
+        }))?;
+        let (gone, gone_value) = entry(&json!({
+            "role": "app", "hostname": "app-3", "lastSeenAt": "2026-12-15T09:00:00Z",
+        }))?;
+        let entries: HashMap<String, String> = [
+            (fresh.clone(), fresh_value),
+            (stopped.clone(), stopped_value.clone()),
+            (gone.clone(), gone_value),
+            ("not-a-process".to_string(), "{".to_string()),
+            // Written under another process's field.
+            (r#"["app","app-9"]"#.to_string(), stopped_value),
+            (r#"["app","app-own"]"#.to_string(), "{".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            forgotten_fields(&entries, Some(r#"["app","app-own"]"#), now),
+            vec![
+                gone,
+                r#"["app","app-9"]"#.to_string(),
+                "not-a-process".to_string(),
+            ]
+        );
+        assert_eq!(forgotten_fields(&entries, None, now).len(), 4);
+        assert!(!forgotten_fields(&entries, None, now).contains(&fresh));
+        assert!(!forgotten_fields(&entries, None, now).contains(&stopped));
         Ok(())
     }
 }
