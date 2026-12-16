@@ -1176,4 +1176,52 @@ mod tests {
         ));
         Ok(())
     }
+
+    /// The line that defines `column` in `table`'s `CREATE TABLE` of `schema`, trimmed. The
+    /// dump quotes a name only where it must: `"order"`, a keyword, but `priority` as it is.
+    fn baseline_column<'a>(schema: &'a str, table: &str, column: &str) -> Option<&'a str> {
+        let start = schema.find(&format!("CREATE TABLE public.\"{table}\" (\n"))?;
+        let body = &schema[start..];
+        let body = &body[..body.find("\n)")?];
+        let (quoted, bare) = (format!("\"{column}\" "), format!("{column} "));
+        body.lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(&quoted) || line.starts_with(&bare))
+    }
+
+    /// A list's place column the frozen baseline holds NOT NULL with no default - an `order` or
+    /// `priority` - is NOT NULL in the schema IR as well (#14400): Node's models left it
+    /// NOT NULL, the create fills it (`PgService::create` appends the record, as Node's
+    /// `ListOrderMaintainer.planCreate` did), and the SDK and OpenAPI the IR generates say a
+    /// read never holds null.
+    #[test]
+    fn list_places_the_baseline_holds_not_null_are_not_null_in_the_schema_ir(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut checked = Vec::new();
+        for spec in crate::metadata::LIST_ORDER_SPECS {
+            let Some(line) = baseline_column(SCHEMA_SQL, spec.table_name, spec.column) else {
+                continue;
+            };
+            if !line.contains(" NOT NULL") || line.contains(" DEFAULT ") {
+                continue;
+            }
+            let table = crate::metadata::find_table(spec.table_name).ok_or(spec.table_name)?;
+            let column = crate::metadata::find_column(table, spec.column).ok_or(spec.column)?;
+            assert!(
+                !column.nullable,
+                "{}.{} is NOT NULL with no default in the baseline ({line}) but nullable in the schema IR",
+                spec.table_name, spec.column
+            );
+            checked.push(format!("{}.{}", spec.table_name, spec.column));
+        }
+        assert!(checked.len() >= 20, "{checked:?}");
+        for place in [
+            "MonitorStatus.priority",
+            "StatusPageResource.order",
+            "AlertState.order",
+        ] {
+            assert!(checked.iter().any(|c| c == place), "{place} not checked");
+        }
+        Ok(())
+    }
 }
