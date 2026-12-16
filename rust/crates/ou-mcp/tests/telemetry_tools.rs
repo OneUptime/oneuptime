@@ -386,6 +386,15 @@ async fn a_read_the_caller_may_not_make_or_the_api_would_not_read_is_refused() -
         refused["suggestion"],
         json!("Use 'oneuptime_help' for guidance on available tools and workflows.")
     );
+    // As Node's OneUptimeApiError: the status the route refused the read with, and its answer.
+    assert_eq!(refused["statusCode"], json!(422));
+    let details = refused["details"]["error"]
+        .as_str()
+        .ok_or_else(|| format!("the route's answer, in details: {refused}"))?;
+    assert!(
+        details.starts_with("You do not have permission to read logs."),
+        "{details}"
+    );
     assert!(refused.get("data").is_none());
     // Monitor logs are what it may read.
     let (failed, monitor_logs) = call(
@@ -411,6 +420,8 @@ async fn a_read_the_caller_may_not_make_or_the_api_would_not_read_is_refused() -
         .as_str()
         .is_some_and(|e| e.starts_with("Not a value or an operator OneUptime reads: time")));
     assert_eq!(unread["suggestion"], json!(FILTER_PROBLEM_SUGGESTION));
+    // Nothing was sent, so no route answered: no status code, no details.
+    assert!(unread.get("statusCode").is_none() && unread.get("details").is_none());
 
     // A date that is no date is refused rather than read as some other date.
     let (failed, no_date) = call(
