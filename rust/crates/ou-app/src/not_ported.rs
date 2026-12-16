@@ -1440,13 +1440,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked and normalized a binary's UUID, symbols, name and architecture and recorded size and symbol count for writes through the generic API.",
     },
     NotPortedHook {
-        table: "TelemetryExceptionActivity",
-        when: &[When::Read],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Showed an exception's activity only to people who can read that exception, and required a read to name at most 100 exceptions.",
-    },
-    NotPortedHook {
         table: "TelemetryIngestionTeamLabelBudget",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
@@ -1459,20 +1452,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14525,
         missing: "Made a project's first saved trace view its default and took the default away from its other views when another became the default.",
-    },
-    NotPortedHook {
-        table: "UserNotificationEmailRollupBatch",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Refused anyone but the server itself, master admins included, creating, changing or deleting email rollup batches.",
-    },
-    NotPortedHook {
-        table: "UserNotificationEmailRollupItem",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Refused anyone but the server itself, master admins included, creating, changing or deleting queued rollup emails.",
     },
     NotPortedHook {
         table: "UserNotificationEmailRollupSetting",
@@ -1529,13 +1508,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14522,
         missing: "Wrote a vCenter feed entry when a person was added to or removed from its owners.",
-    },
-    NotPortedHook {
-        table: "VercelMarketplaceInstallation",
-        when: &[When::Read],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Never returned an installation's Vercel access token through the API, not even to master admins.",
     },
     NotPortedHook {
         table: "XcpNgConnectionTest",
