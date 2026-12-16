@@ -31,7 +31,7 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{list_order_spec, InteractionProps};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -385,8 +385,11 @@ impl PgCoreStore {
         Ok(counts.into_iter().filter(|held| held.count > 0).collect())
     }
 
-    /// The fields of `project` that copy the monitor field `name`: each
-    /// resource's, newest first, as Node lists them.
+    /// The fields of `project` that copy the monitor field `name`, each
+    /// resource's in the order Node's `findBy` reads them (`getReadSort`, then
+    /// `_id`): a list kept in order - an incident's fields - in its order,
+    /// the oldest first where two share a place; the others newest first. A
+    /// field with no name is left out once read, as Node leaves it out.
     async fn copying_fields(
         &self,
         project: Uuid,
@@ -394,10 +397,23 @@ impl PgCoreStore {
     ) -> Result<Vec<CustomFieldCopier>, DomainError> {
         let mut copiers = Vec::new();
         for (resource, table) in MAPPING_TARGETS {
-            let names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            let order = match list_order_spec(table) {
+                Some(spec) => format!(
+                    r#""{}" {}{}, "_id" ASC"#,
+                    spec.column,
+                    if spec.descending { "DESC" } else { "ASC" },
+                    if spec.is_numbered_list {
+                        ""
+                    } else {
+                        r#", "createdAt" ASC"#
+                    }
+                ),
+                None => r#""createdAt" DESC, "_id" ASC"#.to_string(),
+            };
+            let names: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "name" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL
                    AND "mapFromResourceType" = 'Monitor' AND "mapFromCustomFieldName" = $2
-                   AND "name" <> '' ORDER BY "createdAt" DESC LIMIT $3"#
+                   ORDER BY {order} LIMIT $3"#
             )))
             .bind(project)
             .bind(name)
@@ -405,10 +421,16 @@ impl PgCoreStore {
             .fetch_all(self.pool())
             .await
             .map_err(failed)?;
-            copiers.extend(names.into_iter().map(|field_name| CustomFieldCopier {
-                resource: resource.to_string(),
-                field_name,
-            }));
+            copiers.extend(
+                names
+                    .into_iter()
+                    .flatten()
+                    .filter(|field_name| !field_name.is_empty())
+                    .map(|field_name| CustomFieldCopier {
+                        resource: resource.to_string(),
+                        field_name,
+                    }),
+            );
         }
         Ok(copiers)
     }
@@ -543,6 +565,28 @@ impl SettingsStore for PgCoreStore {
             entry.copied_by = self.copying_fields(project, &name).await?;
         }
         Ok(Some(entry))
+    }
+
+    async fn get_custom_field_definition_project(
+        &self,
+        table_path: &str,
+        field_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        let tables = DEFINITION_TABLES
+            .into_iter()
+            .find(|(path, ..)| path.eq_ignore_ascii_case(table_path));
+        let (Some((_, definition, _)), Some(field)) = (tables, id_of(field_id)) else {
+            return Ok(None);
+        };
+        let project: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "projectId" FROM "{definition}"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "name" <> ''"#
+        )))
+        .bind(field)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(project.map(|project| project.to_string()))
     }
 
     async fn get_custom_domain(
