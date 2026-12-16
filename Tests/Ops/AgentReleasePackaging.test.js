@@ -385,6 +385,102 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
     expect(toolchain).toHaveLength(1);
     expect(toolchain[0].with.targets).toBe("${{ matrix.target }}");
   });
+
+  // The packages installed, started, upgraded and removed as a service on
+  // each system, as before #14322 (#14469): the release's own MSIs on
+  // Windows x64 and Arm, and the docs' commands on Linux and macOS.
+  describe("test.infrastructure-agent-service.yaml", () => {
+    const SERVICE_TEST =
+      ".github/workflows/test.infrastructure-agent-service.yaml";
+    const serviceTest = yaml.load(read(SERVICE_TEST));
+    const serviceJobs = serviceTest.jobs;
+    const windowsLegs = build.strategy.matrix.include.filter((leg) => {
+      return leg.os === "windows";
+    });
+
+    test("runs for every pull request that changes the agent, its MSI or its checks", () => {
+      for (const trigger of [
+        serviceTest.on.pull_request,
+        serviceTest.on.push,
+      ]) {
+        expect(trigger.paths).toEqual(
+          expect.arrayContaining([
+            "rust/bins/oneuptime-agent/**",
+            "rust/crates/ou-agent/**",
+            "rust/Cargo.lock",
+            `${SCRIPTS}/BuildMsi.sh`,
+            `${SCRIPTS}/StandInOneUptime.py`,
+            `${SCRIPTS}/TestServiceLifecycle.sh`,
+            `${SCRIPTS}/windows/**`,
+            SERVICE_TEST,
+          ]),
+        );
+      }
+      expect(serviceTest.on.push.branches).toEqual(["main"]);
+    });
+
+    test("builds every Windows program the release builds, for two versions, and the MSIs with BuildMsi.sh", () => {
+      const built = serviceJobs["windows-build"].strategy.matrix.include.map(
+        (leg) => {
+          return [leg.target, leg.arch];
+        },
+      );
+      expect(built).toEqual(
+        windowsLegs.map((leg) => {
+          return [leg.target, leg.arch];
+        }),
+      );
+      const buildCommands = serviceJobs["windows-build"].steps
+        .map(stepCommand)
+        .join("\n");
+      expect(buildCommands).toContain("for version in 1.0.0 1.0.1; do");
+      expect(buildCommands).toContain(
+        'APP_VERSION="$version" cargo build --locked --bin oneuptime-agent --target "$TARGET"',
+      );
+      const msiCommands = serviceJobs["msi-build"].steps
+        .map(stepCommand)
+        .join("\n");
+      expect(msiCommands).toContain(
+        "bash ./Scripts/PackageManagers/BuildMsi.sh",
+      );
+      expect(msiCommands).toContain('--amd64-exe "$programs/agent-amd64.exe"');
+      expect(msiCommands).toContain('--arm64-exe "$programs/agent-arm64.exe"');
+    });
+
+    test("installs each MSI on its own Windows, and the service on Linux and macOS", () => {
+      const windows = serviceJobs.windows;
+      expect(windows.needs).toBe("msi-build");
+      expect(
+        windows.strategy.matrix.include.map((leg) => {
+          return [leg.arch, leg.runner];
+        }),
+      ).toEqual([
+        ["amd64", "windows-latest"],
+        ["arm64", "windows-11-arm"],
+      ]);
+      expect(windows.steps.map(stepCommand).join("\n")).toContain(
+        "./Scripts/PackageManagers/windows/TestMsiUpgrade.ps1 -Arch $env:ARCH",
+      );
+      expect(
+        fs.existsSync(
+          path.join(REPO_ROOT, SCRIPTS, "windows", "TestMsiUpgrade.ps1"),
+        ),
+      ).toBe(true);
+
+      const unix = serviceJobs.unix;
+      expect(
+        unix.strategy.matrix.include.map((leg) => {
+          return leg.runner;
+        }),
+      ).toEqual(["ubuntu-latest", "macos-latest"]);
+      expect(unix.steps.map(stepCommand).join("\n")).toContain(
+        "sudo bash ./Scripts/PackageManagers/TestServiceLifecycle.sh rust/target/debug/oneuptime-agent",
+      );
+      for (const job of Object.values(serviceJobs)) {
+        expect(Number.isInteger(job["timeout-minutes"])).toBe(true);
+      }
+    });
+  });
 });
 
 describe.each(PUBLISH_JOB_NAMES)(`${RELEASE}: %s`, (name) => {
@@ -511,6 +607,7 @@ describe(`${SCRIPTS}: scripts and stale-path hygiene`, () => {
       "PublishPackageRepository.sh",
       "PublishWingetManifests.sh",
       "ReleaseStatus.sh",
+      "TestServiceLifecycle.sh",
     ]);
   });
 
