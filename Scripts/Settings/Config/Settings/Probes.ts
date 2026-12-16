@@ -677,10 +677,6 @@ const ProbesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
-      name: "PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS",
-      type: SettingType.String,
-    },
-    {
       name: "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
       type: SettingType.Integer,
       min: 0,

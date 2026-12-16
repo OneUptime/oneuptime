@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub mod docs;
+
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_testkit::TestPgDatabase;

@@ -49,6 +49,7 @@ pub mod runner;
 pub mod runner_job;
 pub mod service_references;
 pub mod settings;
+pub mod settings_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
@@ -105,10 +106,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "GlobalConfig",
-            Arc::new(global_config::GlobalConfigHooks::new(
-                deps.cache.clone(),
-                deps.access_changes.clone(),
-            )),
+            Arc::new(
+                global_config::GlobalConfigHooks::new(
+                    deps.cache.clone(),
+                    deps.access_changes.clone(),
+                )
+                .with_change_log(deps.postgres.clone(), deps.app_version.clone()),
+            ),
         ),
         (
             "Runner",
