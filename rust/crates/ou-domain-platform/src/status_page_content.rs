@@ -1321,7 +1321,7 @@ async fn shown_incidents_by_episode(
     if inc_ids.is_empty() {
         return Ok(map);
     }
-    let shown_incidents = state
+    let mut shown_incidents = state
         .store
         .read_content(&ContentRead::of(
             incident_selection,
@@ -1344,6 +1344,10 @@ async fn shown_incidents_by_episode(
             DECLARED_DESC,
         ))
         .await?;
+    if shown_incidents.iter().any(|row| row.contains_key("labels")) {
+        let categories = crate::incident_categories::mappings(state, page_id).await?;
+        crate::incident_categories::map_labels(&mut shown_incidents, &categories);
+    }
     let by_id: HashMap<Uuid, NodeRow> = shown_incidents
         .into_iter()
         .filter_map(|row| id(&row, "_id").map(|rid| (rid, row)))
@@ -1779,9 +1783,11 @@ pub(crate) async fn shown_episodes(
                         status_page_id: page_id,
                         only_show_scoped,
                     },
-                    Filter::IncidentReach {
-                        status_page_id: page_id,
-                        monitor_ids: page_monitors.clone(),
+                    Filter::Pairs {
+                        join_table: "IncidentMonitor",
+                        owner: "incidentId",
+                        other: "monitorId",
+                        ids: page_monitors.clone(),
                     },
                 ],
                 NEWEST_FIRST,
@@ -1820,9 +1826,11 @@ pub(crate) async fn shown_episodes(
                         status_page_id: page_id,
                         only_show_scoped,
                     },
-                    Filter::IncidentReach {
-                        status_page_id: page_id,
-                        monitor_ids: page_monitors.clone(),
+                    Filter::Pairs {
+                        join_table: "IncidentMonitor",
+                        owner: "incidentId",
+                        other: "monitorId",
+                        ids: page_monitors.clone(),
                     },
                     Filter::Within("createdAt", now - Duration::days(hist_days), now),
                 ],
@@ -3904,6 +3912,9 @@ pub(crate) async fn incident_episode_public_note_attachment(
         return Err(attachment_not_found());
     }
     let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
+    if page_monitors.is_empty() {
+        return Err(attachment_not_found());
+    }
     let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
 
     // Episode must have at least one shown, non-private, in-scope member incident on page monitors.
@@ -3933,9 +3944,11 @@ pub(crate) async fn incident_episode_public_note_attachment(
                 status_page_id: page_uuid,
                 only_show_scoped,
             },
-            Filter::IncidentReach {
-                status_page_id: page_uuid,
-                monitor_ids: page_monitors,
+            Filter::Pairs {
+                join_table: "IncidentMonitor",
+                owner: "incidentId",
+                other: "monitorId",
+                ids: page_monitors,
             },
         ],
         NEWEST_FIRST,
