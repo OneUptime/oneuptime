@@ -36,11 +36,11 @@ fn describe(target_type: &str, id: &str) -> String {
     }
 }
 
-fn is_guid(value: &str) -> bool {
+pub(crate) fn is_guid(value: &str) -> bool {
     uuid::Uuid::parse_str(value.trim()).is_ok() && value.trim().len() == 36
 }
 
-fn is_tenant(value: &str) -> bool {
+pub(crate) fn is_tenant(value: &str) -> bool {
     let value = value.trim();
     if is_guid(value) {
         return true;
@@ -79,7 +79,8 @@ fn explain_expired_secret(error: CloudError) -> CloudError {
     error
 }
 
-async fn sign_in(
+/// A Resource Manager token for the connection's app, kept until a minute before it ends.
+pub(crate) async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     us_government: bool,
