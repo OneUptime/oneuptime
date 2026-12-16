@@ -72,7 +72,6 @@ INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incomi
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
-INGEST_SNAPSHOT_THROTTLE_MS	OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).
 MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG	Nothing in this release of OneUptime reads it.
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET	OneUptime does not create message queues from the spans it receives yet (#14440).
 MESSAGE_QUEUE_MIN_SPANS	OneUptime does not create message queues from the spans it receives yet (#14440).

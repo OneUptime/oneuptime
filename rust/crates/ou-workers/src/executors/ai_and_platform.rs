@@ -131,8 +131,13 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:RevokeMintedRepositoryTokens" => {
                 revoke_minted_repository_tokens(&self.deps, &ctx.deadline).await?
             }
+            // It reads each pull request from its code host: it is
+            // `ou_ai::code_fix::pull_request_sync`'s, which the server registers over this one.
             "AIAgent:SyncPullRequestStates" => {
-                sync_pull_request_states(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the AI pull request sync (ou_ai::code_fix::pull_request_sync), which this process did not register.",
+                    spec.name
+                )));
             }
             "AIAgent:FindPullRequestsToReviewInProduction" => {
                 find_pull_requests_to_review_in_production(&self.deps, &ctx.deadline).await?
@@ -1443,40 +1448,6 @@ async fn revoke_minted_repository_tokens(
            )"#,
     )
     .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `AIAgent:SyncPullRequestStates`: advances due open (`pullRequestState = 'open'`)
-/// `AIAgentTaskPullRequest` sync schedules.
-async fn sync_pull_request_states(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(30);
-    let res = sqlx::query(
-        r#"UPDATE "AIAgentTaskPullRequest"
-           SET "nextSyncAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgentTaskPullRequest"
-               WHERE "deletedAt" IS NULL
-                 AND "pullRequestState" = 'open'
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await

@@ -3,6 +3,7 @@
 //! installation has.
 
 mod audit_regression_fixes;
+mod container_host_counts;
 mod domains;
 mod fixtures;
 mod health_record;

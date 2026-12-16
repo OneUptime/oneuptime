@@ -31,6 +31,7 @@
 //!   `AIService.executeWithLogging` does: [`ProjectLlm`], and [`AiService`] over the stores.
 
 pub mod agentic;
+pub mod ai_context;
 pub mod api;
 pub mod billing;
 pub mod code_connect;
@@ -59,6 +60,7 @@ pub mod run_transcript;
 pub mod service;
 pub mod store;
 pub mod telemetry;
+pub mod telemetry_ai;
 pub mod tokens;
 pub mod toolbox;
 pub mod usage;
