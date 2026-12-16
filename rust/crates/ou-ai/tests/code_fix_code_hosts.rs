@@ -16,7 +16,7 @@ use http_body_util::BodyExt as _;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::store::{
     AiAgentRecord, AiPipelineStore, AiRunRecord, CodeFixAgentSource, CodeFixRepositoryRecord,
-    InMemoryAiPipelinesStore,
+    CodeFixTaskRecord, InMemoryAiPipelinesStore,
 };
 use ou_ai::*;
 use ou_cache::LocalCacheBackend;
@@ -388,6 +388,18 @@ impl Harness {
         );
         run.code_fix_task_type = Some("FixException".to_string());
         run.ai_agent_id = Some(worker_id.to_string());
+        // The in-memory store reports on a run through the code fix task it keeps for it,
+        // which it makes with a run of its own: the claimed run is written over it.
+        self.store
+            .create_code_fix_task(CodeFixTaskRecord {
+                id: run_id.clone(),
+                project_id: self.project_id.to_string(),
+                task_type: "FixException".to_string(),
+                status: "Running".to_string(),
+                source_id: None,
+                pull_request_url: None,
+            })
+            .await?;
         self.store.create_run(run).await?;
         // The run is in the database too, as a token made for it is recorded against it.
         sqlx::query(

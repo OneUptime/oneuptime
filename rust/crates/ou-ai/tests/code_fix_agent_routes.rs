@@ -766,7 +766,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["hostPullRequestId"], json!(9_000_000_041_i64));
     assert_eq!(body["title"], json!("Fix checkout null dereference"));
     assert_eq!(body["isNew"], json!(true));
-    let seen = github.seen();
+    // What opening it asked GitHub, after the tokens the Runner was handed before.
+    let seen = github.seen().split_off(asked_before);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0].path, "/app/installations/4242/access_tokens");
     assert_eq!(
