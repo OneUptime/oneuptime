@@ -520,13 +520,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14503,
     },
     NotPortedRoute {
-        answer: "Sending a status page's report is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/status-page/test-email-report",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
