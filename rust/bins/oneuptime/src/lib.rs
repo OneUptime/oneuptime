@@ -9,8 +9,8 @@ use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::{
-    init_tracing_on, GateState, LogStream, RuntimeState, ShutdownController, ShutdownSignal,
-    StartupGate,
+    init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
+    ShutdownController, ShutdownSignal, StartupGate,
 };
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
@@ -585,18 +585,19 @@ pub async fn serve_with_shutdown_and_drain(
     let (active_router_tx, active_router_rx) = watch::channel::<Option<Router>>(None);
     let (routes_tx, routes_rx) = watch::channel::<Option<ou_app::Routes>>(None);
     let (fatal_tx, fatal_rx) = watch::channel::<Option<String>>(None);
+    let overall_timeout = Duration::from_millis(config.graceful_shutdown_timeout_ms);
     let internal_shutdown = Arc::new(ShutdownController::new());
-    let shutdown_started: Arc<Mutex<Option<tokio::time::Instant>>> = Arc::new(Mutex::new(None));
+    let shutdown_budget: Arc<Mutex<Option<GracefulShutdownBudget>>> = Arc::new(Mutex::new(None));
 
     let gate_shutdown = shutdown_signal;
     let gate_ref = state.gate().clone();
     let internal_for_gate = Arc::clone(&internal_shutdown);
-    let started_for_gate = Arc::clone(&shutdown_started);
+    let budget_for_gate = Arc::clone(&shutdown_budget);
     let mut fatal_for_gate = fatal_rx.clone();
     let gate_task = tokio::spawn(async move {
         tokio::select! {
             () = gate_shutdown.wait() => {
-                *started_for_gate.lock().await = Some(tokio::time::Instant::now());
+                *budget_for_gate.lock().await = Some(GracefulShutdownBudget::start(overall_timeout));
                 internal_for_gate.trigger(&gate_ref);
             }
             () = async {
@@ -604,7 +605,7 @@ pub async fn serve_with_shutdown_and_drain(
                     std::future::pending::<()>().await;
                 }
             } => {
-                *started_for_gate.lock().await = Some(tokio::time::Instant::now());
+                *budget_for_gate.lock().await = Some(GracefulShutdownBudget::start(overall_timeout));
                 internal_for_gate.trigger(&gate_ref);
             }
         }
@@ -759,21 +760,23 @@ pub async fn serve_with_shutdown_and_drain(
     compose_task.abort();
     let _ = compose_task.await;
 
-    let overall_timeout = Duration::from_millis(config.graceful_shutdown_timeout_ms);
-    let started = shutdown_started
+    let budget = shutdown_budget
         .lock()
         .await
-        .unwrap_or_else(tokio::time::Instant::now);
+        .unwrap_or_else(|| GracefulShutdownBudget::start(overall_timeout));
 
     let mut grpc_error = None;
     if let Some(mut task) = grpc_task {
-        match tokio::time::timeout(drain_timeout, &mut task).await {
+        let grpc_budget = budget
+            .tier_budget(Duration::ZERO, Some(drain_timeout))
+            .max(Duration::from_millis(50));
+        match tokio::time::timeout(grpc_budget, &mut task).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(err))) => grpc_error = Some(err),
             Ok(Err(err)) => grpc_error = Some(format!("OTLP gRPC server task failed: {err}")),
             Err(_) => {
                 tracing::warn!(
-                    drain_ms = u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX),
+                    drain_ms = u64::try_from(grpc_budget.as_millis()).unwrap_or(u64::MAX),
                     "OTLP gRPC server did not finish draining within timeout; aborting task"
                 );
                 task.abort();
@@ -784,13 +787,16 @@ pub async fn serve_with_shutdown_and_drain(
 
     let mut mqtt_error = None;
     if let Some(mut task) = mqtt_task {
-        match tokio::time::timeout(drain_timeout, &mut task).await {
+        let mqtt_budget = budget
+            .tier_budget(Duration::ZERO, Some(drain_timeout))
+            .max(Duration::from_millis(50));
+        match tokio::time::timeout(mqtt_budget, &mut task).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(err))) => mqtt_error = Some(err),
             Ok(Err(err)) => mqtt_error = Some(format!("MQTT TCP server task failed: {err}")),
             Err(_) => {
                 tracing::warn!(
-                    drain_ms = u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX),
+                    drain_ms = u64::try_from(mqtt_budget.as_millis()).unwrap_or(u64::MAX),
                     "MQTT TCP server did not finish draining within timeout; aborting task"
                 );
                 task.abort();
@@ -801,8 +807,7 @@ pub async fn serve_with_shutdown_and_drain(
 
     let routes = routes_rx.borrow().clone();
     if let Some(routes) = routes {
-        let remaining = overall_timeout.saturating_sub(started.elapsed());
-        let drain_budget = remaining.max(Duration::from_millis(100));
+        let drain_budget = budget.remaining().max(Duration::from_millis(100));
         let _ = routes.drain_background_tasks(drain_budget).await;
     }
 

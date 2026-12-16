@@ -49,6 +49,11 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_ai::hooks::register_model_hooks(&mut each_crates)?;
     ou_notifications::model_hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
+    ou_domain_core::network_parity::register_network_hooks(&mut each_crates)?;
+    each_crates.register_additional(
+        "Monitor",
+        Arc::new(ou_domain_core::monitors_parity::MonitorLifecycleHooks),
+    )?;
     ou_workflow::hooks::register_model_hooks(&mut each_crates, &workflow)?;
     ou_domain_platform::security_data_hooks::register_model_hooks(
         &mut each_crates,
@@ -98,6 +103,13 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "Service",
         "Host",
         "KubernetesCluster",
+        "NetworkSite",
+        "NetworkDevice",
+        "NetworkAlertPolicy",
+        "NetworkDeviceDiscoveryScan",
+        "VideoCallConnection",
+        "IncidentVideoCall",
+        "AlertVideoCall",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }
@@ -135,6 +147,7 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     assert!(config.realtime_emitter.is_some());
     assert!(config.audit_emitter.is_none());
     assert!(config.workflow_emitter.is_some());
+    assert!(database.workspace_messaging().is_filled());
     // An install that does not bill its projects, as BILLING_ENABLED says.
     assert!(!config.rbac.is_billing_enabled);
     let mut hooks = PgHookRegistry::new();

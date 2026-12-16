@@ -39,7 +39,7 @@ use ou_workflow::{
     PagedPerson, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
     ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot, RunbookStartBackend,
     RunbookStartRequest, RunbookStartResult, SloObservation, ValkeyApprovalStorage, WorkflowEngine,
-    WorkflowError, WorkflowQueue, WorkflowState, WorkflowStore,
+    WorkflowEngineConfig, WorkflowError, WorkflowQueue, WorkflowState, WorkflowStore,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -161,6 +161,7 @@ fn build_parts(
         .with_production_health_reader(health_reader);
 
     let mut engine = WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
+    engine.config = WorkflowEngineConfig::from_lookup(|key| env.get(key).map(ToString::to_string));
     engine.model_store = Arc::clone(&model_store);
     engine.approval_store = Arc::new(ApprovalStore::new(approval_storage));
     engine.integration_backend = Arc::new(integration_backend);
@@ -174,10 +175,23 @@ fn build_parts(
 
 /// Builds the production [`WorkflowEngine`] on PostgreSQL (`PgWorkflowStore`,
 /// `PgWorkflowQueue`, `PgBaseModelStore`), Valkey (`ValkeyApprovalStorage`) or
-/// shared PostgreSQL (`PgApprovalStorage`), and [`LiveIntegrationBackend`].
+/// shared PostgreSQL (`PgApprovalStorage`), and [`LiveIntegrationBackend`],
+/// honoring `WORKFLOW_TIMEOUT_IN_MS`, `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`,
+/// `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`
+/// from `env` (`#14459` F8).
+pub fn engine_with_env(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    env: &EnvSource,
+) -> Arc<WorkflowEngine> {
+    build_parts(datastores, database, env, None).engine
+}
+
+/// Builds the production [`WorkflowEngine`] reading workflow runtime settings
+/// from the current process environment.
 pub fn engine(datastores: &Datastores, database: &AppDatabase) -> Arc<WorkflowEngine> {
     let env = EnvSource::from_process_env().unwrap_or_default();
-    build_parts(datastores, database, &env, None).engine
+    engine_with_env(datastores, database, &env)
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed

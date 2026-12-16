@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_ai::{AiLogRequest, AiService, LLMMessage, MessageRole, ProjectLlm};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -17,9 +18,17 @@ use ou_billing::BillingProvider;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::DbError;
-use ou_domain_core::state::{AiQueryConverter, CoreDomainConfig, CoreDomainState};
+use ou_domain_core::state::{AiQueryConverter, CoreDomainConfig, CoreDomainState, SslOrderer};
 use ou_domain_core::{build_router_without_webauthn, DomainError, PgCoreStore};
+use ou_frontend_host::acme::{
+    AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, EnsureCertificateOutcome, PgAcmeStorage,
+    DEFAULT_RENEWAL_LEAD_DAYS,
+};
+use ou_frontend_host::tls::{
+    AcmeChallengeStore, AcmeConfig, Dns01Provider, Route53Dns01Provider, DEFAULT_ACME_DIRECTORY_URL,
+};
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::database::AppDatabase;
@@ -124,6 +133,10 @@ where
     );
     let cache_backend: Arc<dyn CacheBackend> = cache;
     core.account_mailer = crate::mail::account_mailer(app, env, database, Some(cache_backend));
+    core.ssl_orderer = Arc::new(PgAcmeSslOrderer::new(
+        datastores.postgres.clone(),
+        env.clone(),
+    ));
     core.billing_provider = billing_provider;
     if let Some(ai) = ai_service {
         core.ai_converter = Arc::new(LiveAiQueryConverter::new(ai));
@@ -252,5 +265,163 @@ impl AiQueryConverter for LiveAiQueryConverter {
             "explanation": "",
             "sourceFormat": source_format,
         }))
+    }
+}
+
+/// Builds [`AcmeConfig`] from the installation's environment (`ACME_DIRECTORY_URL`,
+/// `LETS_ENCRYPT_NOTIFICATION_EMAIL` / `ACME_EMAIL`, `ACME_EAB_KID`, `ACME_EAB_HMAC_KEY`).
+pub(crate) fn acme_config_from_env(env: &EnvSource) -> AcmeConfig {
+    AcmeConfig {
+        directory_url: env
+            .get_non_empty("ACME_DIRECTORY_URL")
+            .unwrap_or_else(|| DEFAULT_ACME_DIRECTORY_URL.to_string()),
+        contact_email: env
+            .get_non_empty("LETS_ENCRYPT_NOTIFICATION_EMAIL")
+            .or_else(|| env.get_non_empty("ACME_EMAIL")),
+        eab_kid: env.get_non_empty("ACME_EAB_KID"),
+        eab_hmac_key: env.get_non_empty("ACME_EAB_HMAC_KEY"),
+    }
+}
+
+/// Builds an [`AcmeOrderExecutor`] configured from `env`.
+///
+/// When `allow_dns01` is `true` (used only for the primary `HOST` certificate),
+/// honors `ACME_DNS_PROVIDER`; custom-domain orders always pass `false` and
+/// verify via HTTP-01 stored in PostgreSQL `"AcmeChallenge"`.
+pub(crate) fn build_acme_executor(
+    env: &EnvSource,
+    allow_dns01: bool,
+) -> Result<AcmeOrderExecutor, String> {
+    let config = acme_config_from_env(env);
+    let dns_provider: Option<Arc<dyn Dns01Provider>> = if allow_dns01 {
+        match env
+            .get_non_empty("ACME_DNS_PROVIDER")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("route53") => {
+                let zone_id = env
+                    .get_non_empty("ACME_DNS_ROUTE53_HOSTED_ZONE_ID")
+                    .ok_or_else(|| {
+                        "ACME_DNS_PROVIDER=route53 requires ACME_DNS_ROUTE53_HOSTED_ZONE_ID"
+                            .to_string()
+                    })?;
+                let access_key_id = env
+                    .get_non_empty("ACME_DNS_ROUTE53_ACCESS_KEY_ID")
+                    .ok_or_else(|| {
+                        "ACME_DNS_PROVIDER=route53 requires ACME_DNS_ROUTE53_ACCESS_KEY_ID"
+                            .to_string()
+                    })?;
+                let secret_access_key = env
+                    .get_non_empty("ACME_DNS_ROUTE53_SECRET_ACCESS_KEY")
+                    .ok_or_else(|| {
+                        "ACME_DNS_PROVIDER=route53 requires ACME_DNS_ROUTE53_SECRET_ACCESS_KEY"
+                            .to_string()
+                    })?;
+                let provider =
+                    Route53Dns01Provider::new(zone_id, access_key_id, secret_access_key, None)
+                        .map_err(|err| err.to_string())?;
+                Some(Arc::new(provider))
+            }
+            Some("cloudflare") => {
+                let _token = env
+                    .get_non_empty("ACME_DNS_CLOUDFLARE_API_TOKEN")
+                    .ok_or_else(|| {
+                        "ACME_DNS_PROVIDER=cloudflare requires ACME_DNS_CLOUDFLARE_API_TOKEN"
+                            .to_string()
+                    })?;
+                return Err(
+                    "ACME_DNS_PROVIDER=cloudflare requires automatic zone lookup before TXT creation"
+                        .to_string(),
+                );
+            }
+            Some(other) => {
+                return Err(format!("Unsupported ACME_DNS_PROVIDER '{other}'"));
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let executor = AcmeOrderExecutor::new(config, AcmeChallengeStore::new(), dns_provider)
+        .map_err(|err| err.to_string())?
+        .with_account_key_pem(env.get_non_empty("LETS_ENCRYPT_ACCOUNT_KEY"));
+    Ok(executor)
+}
+
+/// Live [`SslOrderer`] backed by [`AcmeOrderExecutor`] and [`PgAcmeStorage`]
+/// so custom-domain `check-dns` / `order-ssl` / `reissue` routes perform real
+/// RFC 8555 HTTP-01 issuance and persist certificates to PostgreSQL (`#14444`).
+#[derive(Debug, Clone)]
+pub struct PgAcmeSslOrderer {
+    pool: PgPool,
+    env: EnvSource,
+}
+
+impl PgAcmeSslOrderer {
+    /// Creates a PostgreSQL-backed ACME orderer reading ACME settings from `env`.
+    pub fn new(pool: PgPool, env: EnvSource) -> Self {
+        Self { pool, env }
+    }
+
+    async fn run_order(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+        on_demand: bool,
+        force_reissue: bool,
+    ) -> Result<Value, DomainError> {
+        let executor = build_acme_executor(&self.env, false).map_err(DomainError::BadData)?;
+        let storage = PgAcmeStorage::new(self.pool.clone());
+        let outcome = executor
+            .ensure_certificate_for_domain(
+                full_domain,
+                &storage,
+                ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
+                force_reissue,
+                Utc::now(),
+                &AcmeOrderOptions::default(),
+            )
+            .await
+            .map_err(|err| match err {
+                AcmeOrderError::CaProblem { .. } => DomainError::BadData(err.real_reason()),
+                AcmeOrderError::Tls(_) => DomainError::Internal(err.real_reason()),
+            })?;
+        let cert = outcome.certificate();
+        let status = match outcome {
+            EnsureCertificateOutcome::StillValid(_) => "valid",
+            EnsureCertificateOutcome::Issued(_) => "ordered",
+            EnsureCertificateOutcome::Renewed(_) => "reissued",
+        };
+        Ok(json!({
+            "domainId": domain_id,
+            "domain": cert.domain,
+            "status": status,
+            "onDemand": on_demand,
+            "issuedAt": cert.issued_at.to_rfc3339(),
+            "expiresAt": cert.expires_at.to_rfc3339(),
+        }))
+    }
+}
+
+#[async_trait]
+impl SslOrderer for PgAcmeSslOrderer {
+    async fn order_certificate(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+        on_demand: bool,
+    ) -> Result<Value, DomainError> {
+        self.run_order(domain_id, full_domain, on_demand, false)
+            .await
+    }
+
+    async fn reissue_certificate(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+    ) -> Result<Value, DomainError> {
+        self.run_order(domain_id, full_domain, true, true).await
     }
 }

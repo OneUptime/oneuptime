@@ -5,11 +5,13 @@
 //! the environment sets none (`#14453`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_frontend_host::spa::{
-    frontend_environment, frontend_environment_script, inline_script_json, VAPID_PUBLIC_KEY_SETTING,
+    frontend_environment, frontend_environment_script, inline_script_json, ProductBranding,
+    VAPID_PUBLIC_KEY_SETTING,
 };
 use ou_notifications::push_support::load_or_create_vapid_keys_with_pool;
 use serde_json::{Map, Value};
@@ -17,7 +19,29 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
 use crate::edition::{is_enterprise_edition_requested, Edition};
+use crate::enterprise::EnterpriseModule;
 use crate::keys::DEFAULT_ENCRYPTION_SECRET;
+
+/// The `env.js` key that carries Enterprise product branding (`PRODUCT_BRANDING_ENVIRONMENT_KEY`).
+pub const PRODUCT_BRANDING_ENVIRONMENT_KEY: &str = "PRODUCT_BRANDING";
+
+/// The `env.js` key that carries Enterprise Help & Support settings (`HELP_AND_SUPPORT_ENVIRONMENT_KEY`).
+pub const HELP_AND_SUPPORT_ENVIRONMENT_KEY: &str = "HELP_AND_SUPPORT";
+
+/// The 6 Help & Support items carried to Dashboard/Accounts via `env.js`
+/// (`HELP_AND_SUPPORT_ENVIRONMENT_ITEMS`).
+const HELP_AND_SUPPORT_ENVIRONMENT_ITEMS: [&str; 6] = [
+    "supportEmail",
+    "chat",
+    "helpLink",
+    "requestDemo",
+    "mobileApp",
+    "gitHub",
+];
+
+/// The subset of Help & Support items whose `value` is safe to expose publicly
+/// in `env.js` (`HELP_AND_SUPPORT_PUBLIC_VALUE_ITEMS`).
+const HELP_AND_SUPPORT_PUBLIC_VALUE_ITEMS: [&str; 2] = ["supportEmail", "helpLink"];
 
 /// The frontends' environment: what the server's environment gives, read
 /// once, and the browser-push key PostgreSQL keeps (or auto-generates on first
@@ -31,6 +55,7 @@ pub struct FrontendEnvironment {
     env_vapid_private_key: Option<String>,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    enterprise: Option<Arc<dyn EnterpriseModule>>,
 }
 
 impl FrontendEnvironment {
@@ -45,6 +70,7 @@ impl FrontendEnvironment {
             env_vapid_private_key: env.get_non_empty("VAPID_PRIVATE_KEY"),
             encryption_secret: env.get_non_empty("ENCRYPTION_SECRET").unwrap_or_default(),
             previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            enterprise: None,
         }
     }
 
@@ -61,12 +87,21 @@ impl FrontendEnvironment {
         ] {
             self.variables.insert(name.to_string(), value.to_string());
         }
+        self.enterprise = edition.module().cloned();
         self
     }
 
     /// The variables, with the stored (or newly generated) browser-push key
-    /// when the environment sets no key pair (Node's `VapidKeys.getPublicKey`).
+    /// when the environment sets no key pair (Node's `VapidKeys.getPublicKey`)
+    /// and any active Enterprise `PRODUCT_BRANDING`.
     pub async fn variables(&self) -> Map<String, Value> {
+        self.variables_for(false).await
+    }
+
+    /// The variables for a specific frontend: includes `HELP_AND_SUPPORT` only
+    /// when `include_help_and_support` is `true` (Dashboard and Accounts),
+    /// matching `shouldCarryHelpAndSupport` in `HelpAndSupport.ts` (`#14482`).
+    pub async fn variables_for(&self, include_help_and_support: bool) -> Map<String, Value> {
         let mut variables: Map<String, Value> = self
             .variables
             .iter()
@@ -75,6 +110,35 @@ impl FrontendEnvironment {
         if !variables.contains_key(VAPID_PUBLIC_KEY_SETTING) {
             if let Some(key) = self.stored_vapid_key().await {
                 variables.insert(VAPID_PUBLIC_KEY_SETTING.to_string(), Value::String(key));
+            }
+        }
+        if let Some(module) = self.enterprise.as_ref() {
+            if let Some(branding) = module.product_branding().await {
+                if let Some(serialized) = serialize_product_branding_env(&branding) {
+                    variables.insert(
+                        PRODUCT_BRANDING_ENVIRONMENT_KEY.to_string(),
+                        Value::String(serialized),
+                    );
+                }
+            }
+            if include_help_and_support {
+                match module.help_and_support_settings().await {
+                    Ok(Some(settings)) => {
+                        if let Some(serialized) = serialize_help_and_support_env(&settings) {
+                            variables.insert(
+                                HELP_AND_SUPPORT_ENVIRONMENT_KEY.to_string(),
+                                Value::String(serialized),
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::debug!(
+                            error = %err,
+                            "Enterprise help_and_support_settings unavailable for env.js"
+                        );
+                    }
+                }
             }
         }
         variables
@@ -132,12 +196,73 @@ impl FrontendEnvironment {
 
     /// `env.js`: the environment as a script (Node's `getFrontendEnvironmentScript`).
     pub async fn script(&self) -> String {
-        frontend_environment_script(&Value::Object(self.variables().await).to_string())
+        self.script_for(false).await
+    }
+
+    /// `env.js` for a specific frontend (`include_help_and_support` is `true` for Dashboard/Accounts).
+    pub async fn script_for(&self, include_help_and_support: bool) -> String {
+        frontend_environment_script(
+            &Value::Object(self.variables_for(include_help_and_support).await).to_string(),
+        )
     }
 
     /// The same, written for a `<script>` element in a page
     /// (Node's `getInlineFrontendEnvironmentScript`).
     pub async fn inline_script(&self) -> String {
-        frontend_environment_script(&inline_script_json(&Value::Object(self.variables().await)))
+        self.inline_script_for(false).await
     }
+
+    /// Inline `<script>` environment for a specific frontend.
+    pub async fn inline_script_for(&self, include_help_and_support: bool) -> String {
+        frontend_environment_script(&inline_script_json(&Value::Object(
+            self.variables_for(include_help_and_support).await,
+        )))
+    }
+}
+
+fn serialize_product_branding_env(branding: &ProductBranding) -> Option<String> {
+    let mut obj = Map::new();
+    for (key, value) in [
+        ("productName", branding.product_name.as_deref()),
+        ("faviconUrl", branding.favicon_url.as_deref()),
+        ("logoUrl", branding.logo_url.as_deref()),
+        ("darkLogoUrl", branding.dark_logo_url.as_deref()),
+    ] {
+        if let Some(trimmed) = value.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert(key.to_string(), Value::String(trimmed.to_string()));
+        }
+    }
+    (!obj.is_empty()).then(|| Value::Object(obj).to_string())
+}
+
+fn serialize_help_and_support_env(settings: &Value) -> Option<String> {
+    let source = settings.as_object()?;
+    let mut out = Map::new();
+    for item in HELP_AND_SUPPORT_ENVIRONMENT_ITEMS {
+        let Some(entry) = source.get(item).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(choice) = entry
+            .get("choice")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "default")
+        else {
+            continue;
+        };
+        let mut encoded = Map::new();
+        encoded.insert("choice".to_string(), Value::String(choice.to_string()));
+        if HELP_AND_SUPPORT_PUBLIC_VALUE_ITEMS.contains(&item) {
+            if let Some(value) = entry
+                .get("value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                encoded.insert("value".to_string(), Value::String(value.to_string()));
+            }
+        }
+        out.insert(item.to_string(), Value::Object(encoded));
+    }
+    (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
