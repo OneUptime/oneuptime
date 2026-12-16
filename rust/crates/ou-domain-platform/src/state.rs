@@ -286,7 +286,7 @@ impl PlatformConfig {
             encryption_secret: server.encryption_secret,
             token_signing_key: server.token_signing_key,
             issues_free_custom_domain_certificates: server.issues_free_custom_domain_certificates,
-            previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            previous_encryption_secret: env.previous_encryption_secret(),
             is_billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, warnings),
             disable_on_call_calendar_feed: AtomicBool::new(env.parse_switch(
                 "DISABLE_ON_CALL_CALENDAR_FEED",

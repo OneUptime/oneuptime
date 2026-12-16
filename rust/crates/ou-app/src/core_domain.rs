@@ -55,7 +55,7 @@ pub fn config(app: &AppConfig, env: &EnvSource) -> CoreDomainConfig {
         .unwrap_or(10);
     CoreDomainConfig {
         encryption_secret: keys::encryption_secret(env),
-        previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        previous_encryption_secret: env.previous_encryption_secret(),
         github_webhook_secret: env.get_non_empty("GITHUB_APP_WEBHOOK_SECRET"),
         ip_whitelist_csv: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
         status_page_cname_record: env
@@ -115,7 +115,7 @@ where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
     let encryption_secret = keys::encryption_secret(env);
-    let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous = env.previous_encryption_secret();
     let mut store = PgCoreStore::new(datastores.postgres.clone())
         .with_encryption_secret(&encryption_secret)
         .with_previous_encryption_secret(previous.as_deref())

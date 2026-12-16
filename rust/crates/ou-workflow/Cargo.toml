@@ -20,6 +20,7 @@ hmac.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
+ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
@@ -47,7 +48,6 @@ uuid.workspace = true
 [dev-dependencies]
 flate2.workspace = true
 http-body-util.workspace = true
-ou-config.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

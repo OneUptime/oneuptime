@@ -106,7 +106,7 @@ pub async fn encrypt_credentials_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.get_non_empty("ENCRYPTION_SECRET") else {
+    let Some(secret) = deps.env.encryption_secret() else {
         return Ok(0);
     };
 
@@ -696,9 +696,9 @@ pub async fn check_server_sending_credentials(
     }
     let encryption_secret = deps
         .env
-        .get_non_empty("ENCRYPTION_SECRET")
+        .encryption_secret()
         .unwrap_or_default();
-    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous_secret = deps.env.previous_encryption_secret();
     let cfg = load_server_telephony_config_with_pool(
         &deps.pool,
         &|k| deps.env.get(k).map(str::to_owned),
@@ -3032,9 +3032,9 @@ pub async fn poll_telegram_updates(
     };
     let secret = deps
         .env
-        .get_non_empty("ENCRYPTION_SECRET")
+        .encryption_secret()
         .unwrap_or_default();
-    let prev = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let prev = deps.env.previous_encryption_secret();
     let token = if raw_token.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
         ou_crypto::decrypt_with_rotation(&raw_token, &secret, prev.as_deref()).unwrap_or(raw_token)
     } else {
