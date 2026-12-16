@@ -1068,12 +1068,16 @@ const FINDING_KIND_EMAIL_EVENT: [(&str, &str); 5] = [
 /// (`CAPACITY_RESOLVED_EMAIL_COVERS_MS`).
 const RESOLVED_EMAIL_COVERS: Duration = Duration::hours(1);
 
+/// The newest `InstanceHealthLog` row of an email's event: its `status`,
+/// `metadata` and `createdAt`.
+type EmailLogRow = (String, Option<Value>, DateTime<Utc>);
+
 /// Whether the stream's latest row says its email told master admins
 /// `condition` (`CapacityEmailCoverage.isFindingToldBy`): that it needs
 /// fixing while its notification is on, that it is over within the hour
 /// its resolved email went out.
 fn is_finding_told_by(
-    log: Option<&(String, Option<Value>, DateTime<Utc>)>,
+    log: Option<&EmailLogRow>,
     condition: ServerAlertCondition,
     now: DateTime<Utc>,
 ) -> bool {
@@ -1110,7 +1114,7 @@ async fn are_findings_told_by_email(
         else {
             return false;
         };
-        let log: Result<Option<(String, Option<Value>, DateTime<Utc>)>, sqlx::Error> =
+        let log: Result<Option<EmailLogRow>, sqlx::Error> =
             sqlx::query_as(
                 r#"SELECT "status", "metadata", "createdAt" FROM "InstanceHealthLog"
                    WHERE "eventType" = $1 AND "deletedAt" IS NULL
