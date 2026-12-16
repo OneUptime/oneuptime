@@ -1638,7 +1638,13 @@ fn ai(
     )
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
-    )));
+    )))
+    // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
+    // each repository's connection, its server reached through the egress guard.
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        block_private,
+    ));
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

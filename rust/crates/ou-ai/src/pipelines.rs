@@ -735,6 +735,10 @@ pub struct AiState {
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
+    /// What GitLab, Forgejo and Gitea are reached with, to open a fix's merge or pull
+    /// request there through the repository's connection; none on a server that reaches
+    /// them for nothing.
+    code_hosts: Option<pull_request_opener::CodeHosts>,
     /// Whether global Runners stay out of repositories reached with their connection's own
     /// token (OneUptime Cloud, or `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
     keeps_connection_tokens_off_global_runners: bool,
@@ -868,6 +872,7 @@ impl AiState {
             project_llm: None,
             llm_provider_store: None,
             github_app: None,
+            code_hosts: None,
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
         }
@@ -1009,6 +1014,13 @@ impl AiState {
     /// OneUptime GitHub App (`/api/ai-agent-data/open-pull-request`, `/post-github-review`).
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
         self.github_app = Some(app);
+        self
+    }
+
+    /// Opens code fixes' merge and pull requests on GitLab, Forgejo and Gitea through each
+    /// repository's connection, reaching their servers as `code_hosts` does.
+    pub fn with_code_hosts(mut self, code_hosts: pull_request_opener::CodeHosts) -> Self {
+        self.code_hosts = Some(code_hosts);
         self
     }
 
@@ -5723,10 +5735,18 @@ async fn code_fix_get_repository_token(
         .as_deref()
         .unwrap_or(&repo.repository_hosted_at);
     // Only where this server opens the pull request itself: a GitHub repository, with the
-    // GitHub App configured. Elsewhere it opens none (`open-pull-request` refuses, saying so).
-    let server_opens_pull_request = state.github_app.is_some()
-        && CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str()))
-            == CodeRepositoryType::GitHub;
+    // GitHub App configured; a GitLab, Forgejo or Gitea one whose connection this server
+    // reaches (`CodeHostRunnerToken`). Elsewhere it opens none (`open-pull-request` refuses,
+    // saying so), and the Runner pushes the branch.
+    let server_opens_pull_request =
+        match CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str())) {
+            CodeRepositoryType::GitHub => state.github_app.is_some(),
+            kind if kind.has_pull_requests() => match state.code_hosts.as_ref() {
+                Some(code_hosts) => code_hosts.connection_api(&repo.id).await?.is_some(),
+                None => false,
+            },
+            _ => false,
+        };
     Ok(Json(json!({
         "token": token,
         "expiresAt": expires_at,
@@ -5829,6 +5849,7 @@ async fn code_fix_open_pr(
     let opened = pull_request_opener::open(
         state.pipeline_store.as_ref(),
         state.github_app.as_deref(),
+        state.code_hosts.as_ref(),
         &repository,
         &request,
     )
