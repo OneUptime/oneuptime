@@ -165,7 +165,10 @@ async fn read_existing_monitors(
         .filter_map(|row| {
             let id: String = row.try_get("id").ok()?;
             let monitor_type: String = row.try_get::<Option<String>, _>("monitorType").ok()??;
-            let steps: Option<Value> = row.try_get::<Option<Value>, _>("monitorSteps").ok().flatten();
+            let steps: Option<Value> = row
+                .try_get::<Option<Value>, _>("monitorSteps")
+                .ok()
+                .flatten();
             Some(ExistingMonitor {
                 address_key: address_key_of(&monitor_type, steps.as_ref()),
                 id,
@@ -245,7 +248,14 @@ fn existing_of(row: &sqlx::postgres::PgRow) -> Option<ExistingRecord> {
 async fn read_incident_defaults(
     pool: &PgPool,
     project: Uuid,
-) -> Result<(Option<ExistingRecord>, Option<ExistingRecord>, Option<ExistingRecord>), DbError> {
+) -> Result<
+    (
+        Option<ExistingRecord>,
+        Option<ExistingRecord>,
+        Option<ExistingRecord>,
+    ),
+    DbError,
+> {
     let states = sqlx::query(
         r#"SELECT "_id"::text AS id, "name",
                   COALESCE("isCreatedState", false) AS is_created,
@@ -328,7 +338,10 @@ pub async fn read_state(
         .map(|(kind, records)| {
             (
                 *kind,
-                records.iter().map(|record| record.id.to_lowercase()).collect(),
+                records
+                    .iter()
+                    .map(|record| record.id.to_lowercase())
+                    .collect(),
             )
         })
         .collect();
@@ -483,7 +496,11 @@ fn caller_rows(props: &InteractionProps, project_id: &str, block: bool) -> Vec<U
 
 /// Whether a caller's row covers handing on a row of its permission at
 /// `scope` with `labels` (`permissionCoversGrant`).
-fn covers_grant(caller: &UserPermission, scope: Option<PermissionScope>, labels: &[String]) -> bool {
+fn covers_grant(
+    caller: &UserPermission,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+) -> bool {
     if caller.scope != Some(PermissionScope::Owned) && !caller.is_limited_to_labels() {
         return true;
     }
@@ -929,4 +946,169 @@ pub fn note_value(note: &ToolImportNote, key: &str) -> Option<Value> {
     note.values
         .as_ref()
         .and_then(|values| values.get(key).cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::UserTenantAccessPermission;
+
+    const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+    const PERSON: &str = "22222222-2222-4222-8222-222222222222";
+    const LABEL_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const LABEL_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    /// A member of the project holding `rows` there.
+    fn member(rows: Vec<UserPermission>) -> InteractionProps {
+        let mut props = InteractionProps::for_user(PERSON, Some(PROJECT));
+        props.user_tenant_access_permission.insert(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                permissions: rows,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    }
+
+    /// A row of `team`, as the teams' permissions are read.
+    fn row(
+        team: &str,
+        permission: &str,
+        is_block: bool,
+        scope: Option<&str>,
+        labels: &[&str],
+    ) -> PermissionRow {
+        PermissionRow {
+            team_id: team.to_string(),
+            permission: permission.to_string(),
+            is_block,
+            scope: scope.map(ToString::to_string),
+            label_ids: labels.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn refused(props: &InteractionProps, rows: &[PermissionRow]) -> Vec<String> {
+        let mut teams: Vec<String> = teams_caller_cannot_grant(props, PROJECT, rows)
+            .into_iter()
+            .collect();
+        teams.sort();
+        teams
+    }
+
+    /// Root, a master admin and an unblocked Project Owner hand on every team.
+    #[test]
+    fn whoever_may_grant_every_permission_may_invite_to_every_team() {
+        let rows = [row("admins", "ProjectAdmin", false, Some("All"), &[])];
+        assert!(refused(&InteractionProps::root(), &rows).is_empty());
+        let mut admin = member(Vec::new());
+        admin.is_master_admin = true;
+        assert!(refused(&admin, &rows).is_empty());
+        let owner = member(vec![UserPermission::allow("ProjectOwner")]);
+        assert!(can_grant_every_permission(&owner, PROJECT));
+        assert!(refused(&owner, &rows).is_empty());
+        // A Project Owner whose ownership a block takes away is weighed row by row.
+        let blocked = member(vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ProjectOwner"),
+        ]);
+        assert!(!can_grant_every_permission(&blocked, PROJECT));
+        assert_eq!(refused(&blocked, &rows), vec!["admins"]);
+        // Ownership limited to labels is not ownership of the whole project.
+        let mut labelled = UserPermission::allow("ProjectOwner").with_labels([LABEL_A]);
+        labelled.scope = Some(PermissionScope::Labels);
+        assert!(!can_grant_every_permission(
+            &member(vec![labelled]),
+            PROJECT
+        ));
+    }
+
+    /// Everyone else may invite only to a team whose every row, allow or block,
+    /// they hold at the same or a broader scope themselves.
+    #[test]
+    fn a_team_is_offered_only_when_the_inviter_could_grant_each_of_its_rows() {
+        let props = member(vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::allow("EditMonitor").with_labels([LABEL_A]),
+            UserPermission::allow("ReadIncident"),
+            UserPermission::block("ReadIncident").with_labels([LABEL_B]),
+        ]);
+        let rows = [
+            // Held for the whole project: theirs to hand on.
+            row("members", "ProjectMember", false, Some("All"), &[]),
+            // A permission they do not hold.
+            row("admins", "ProjectMember", false, Some("All"), &[]),
+            row("admins", "ProjectAdmin", false, Some("All"), &[]),
+            // A block is handed on too, so it needs the permission it blocks.
+            row("no-deletes", "DeleteMonitor", true, None, &[]),
+            // Labels the inviter holds the permission for: covered.
+            row("label-a", "EditMonitor", false, Some("Labels"), &[LABEL_A]),
+            // A label they do not hold it for, or the whole project: not.
+            row(
+                "label-ab",
+                "EditMonitor",
+                false,
+                Some("Labels"),
+                &[LABEL_A, LABEL_B],
+            ),
+            row("all-monitors", "EditMonitor", false, Some("All"), &[]),
+            // Their own block reaches what the row grants.
+            row("incidents", "ReadIncident", false, Some("All"), &[]),
+            row(
+                "incidents-b",
+                "ReadIncident",
+                false,
+                Some("Labels"),
+                &[LABEL_B],
+            ),
+            // A label their block does not name is theirs to hand on.
+            row(
+                "incidents-a",
+                "ReadIncident",
+                false,
+                Some("Labels"),
+                &[LABEL_A],
+            ),
+        ];
+        assert_eq!(
+            refused(&props, &rows),
+            vec![
+                "admins",
+                "all-monitors",
+                "incidents",
+                "incidents-b",
+                "label-ab",
+                "no-deletes"
+            ]
+        );
+    }
+
+    /// What its holder owns differs from one person to the next, so a grant
+    /// scoped to Owned covers handing on none - whatever scope the row has.
+    #[test]
+    fn a_grant_scoped_to_what_its_holder_owns_hands_on_nothing() {
+        let mut owned = UserPermission::allow("EditMonitor");
+        owned.scope = Some(PermissionScope::Owned);
+        let props = member(vec![owned]);
+        let rows = [
+            row("owned", "EditMonitor", false, Some("Owned"), &[]),
+            row("labelled", "EditMonitor", false, Some("Labels"), &[LABEL_A]),
+        ];
+        assert_eq!(refused(&props, &rows), vec!["labelled", "owned"]);
+    }
+
+    /// The global permissions every signed-in person holds are theirs to hand
+    /// on; while the project waits for an SSO sign-in, only the project's own
+    /// rows count.
+    #[test]
+    fn the_global_permissions_count_unless_the_project_waits_for_sso() {
+        let rows = [row("public", "Public", false, None, &[])];
+        let props = member(Vec::new());
+        assert!(refused(&props, &rows).is_empty());
+        let mut awaiting = member(Vec::new());
+        if let Some(tenant) = awaiting.user_tenant_access_permission.get_mut(PROJECT) {
+            tenant.is_sso_sign_in_awaited = true;
+        }
+        assert_eq!(refused(&awaiting, &rows), vec!["public"]);
+    }
 }

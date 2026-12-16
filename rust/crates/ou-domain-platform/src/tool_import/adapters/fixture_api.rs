@@ -10,8 +10,7 @@
 //! pass.
 
 use crate::tool_import::http::{
-    HttpError, HttpErrorKind, HttpRequest, HttpResponse, Pacer, ToolImportTransport,
-    TransportError,
+    HttpError, HttpErrorKind, HttpRequest, HttpResponse, Pacer, ToolImportTransport, TransportError,
 };
 use crate::tool_import::support::ReadContext;
 use async_trait::async_trait;
@@ -21,6 +20,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use url::Url;
+
+/// An answer worked out from the request and its parsed URL.
+pub type AnswerFn = Arc<dyn Fn(&HttpRequest, &Url) -> HttpResponse + Send + Sync>;
 
 /// What a route answers to one request.
 #[derive(Clone)]
@@ -37,7 +39,7 @@ pub enum FixtureAnswer {
     /// The request never reached the tool (Node's `new Error(...)`).
     Unreachable(String),
     /// Worked out from the request (Node's function answer).
-    With(Arc<dyn Fn(&HttpRequest, &Url) -> HttpResponse + Send + Sync>),
+    With(AnswerFn),
 }
 
 impl fmt::Debug for FixtureAnswer {
@@ -197,7 +199,9 @@ impl ToolImportTransport for FixtureApi {
                 return Err(TransportError::Failed(format!(
                     "The fixture API has no route for {}{}",
                     url.path(),
-                    url.query().map(|query| format!("?{query}")).unwrap_or_default()
+                    url.query()
+                        .map(|query| format!("?{query}"))
+                        .unwrap_or_default()
                 )));
             };
             let index = route.calls.min(route.answers.len().saturating_sub(1));

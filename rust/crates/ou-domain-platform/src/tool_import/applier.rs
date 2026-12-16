@@ -1180,7 +1180,9 @@ impl ApplyRun<'_> {
         if let Some(description) = source.description.filter(|text| !text.is_empty()) {
             data.insert("description".into(), json!(description));
         }
-        let (id, _) = self.create_record("IncidentState", data, Map::new()).await?;
+        let (id, _) = self
+            .create_record("IncidentState", data, Map::new())
+            .await?;
         self.finish_simple(item, &id, Vec::new()).await
     }
 
@@ -1360,7 +1362,11 @@ impl ApplyRun<'_> {
             let title: String = title.chars().take(TOOL_IMPORT_MAX_NAME_LENGTH).collect();
             data.insert("pageTitle".into(), json!(title));
         }
-        if let Some(text) = source.page_description.clone().filter(|text| !text.is_empty()) {
+        if let Some(text) = source
+            .page_description
+            .clone()
+            .filter(|text| !text.is_empty())
+        {
             data.insert("pageDescription".into(), json!(text));
         }
         // The days of uptime the page shows, up to the 90 a status page can.
@@ -1400,7 +1406,11 @@ impl ApplyRun<'_> {
             for (index, group) in source.groups.iter().enumerate() {
                 let mut part = self.base();
                 part.insert("statusPageId".into(), json!(page_id));
-                let name: String = group.name.chars().take(TOOL_IMPORT_MAX_NAME_LENGTH).collect();
+                let name: String = group
+                    .name
+                    .chars()
+                    .take(TOOL_IMPORT_MAX_NAME_LENGTH)
+                    .collect();
                 part.insert("name".into(), json!(name));
                 part.insert("order".into(), json!(index + 1));
                 if let Some(description) = group.description.clone().filter(|text| !text.is_empty())
@@ -1445,7 +1455,10 @@ impl ApplyRun<'_> {
             part.insert("order".into(), json!(order));
             order += 1;
             part.insert("showCurrentStatus".into(), json!(true));
-            part.insert("showUptimePercent".into(), json!(resource.show_uptime_percent));
+            part.insert(
+                "showUptimePercent".into(),
+                json!(resource.show_uptime_percent),
+            );
             part.insert(
                 "showStatusHistoryChart".into(),
                 json!(resource.show_status_history_chart),
@@ -1465,7 +1478,12 @@ impl ApplyRun<'_> {
                 part.insert("statusPageGroupId".into(), json!(group_id));
             }
             if let Some(id) = self
-                .add_part(&mut notes, &resource.display_name, "StatusPageResource", part)
+                .add_part(
+                    &mut notes,
+                    &resource.display_name,
+                    "StatusPageResource",
+                    part,
+                )
                 .await
             {
                 resource_ids.insert(resource.key.clone(), id);
@@ -1504,9 +1522,11 @@ impl ApplyRun<'_> {
             );
             return Ok(());
         }
-        let source = source_of(&self.input.snapshot.status_page_subscribers, item, |subscriber| {
-            &subscriber.source_id
-        })?;
+        let source = source_of(
+            &self.input.snapshot.status_page_subscribers,
+            item,
+            |subscriber| &subscriber.source_id,
+        )?;
         let page_ids = self.resolved_ids(Kind::StatusPage, &source.status_page_source_id);
         let Some(page_id) = page_ids.first() else {
             self.report(
@@ -1768,6 +1788,10 @@ impl ApplyRun<'_> {
         if let Some(description) = &source.description {
             data.insert("description".into(), json!(description));
         }
+        // Node held the policy's "On-Call Policy Created" announcement until the
+        // owner teams added below were in (`CreatedNotificationHold`, as the
+        // `Caller`). No announcement of a new policy is ported yet (#14706), so
+        // there is nothing to hold; the owner rows are written told, as Node's.
         let (policy_id, _) = self
             .create_named("OnCallDutyPolicy", &source.name, data, &mut notes)
             .await?;

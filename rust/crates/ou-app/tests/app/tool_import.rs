@@ -500,11 +500,8 @@ impl Project {
             Utc::now(),
         )
         .await?;
-        let outcome = runs::execute_run(
-            &self.executor(LocalTransport::new(HashMap::new())),
-            run_id,
-        )
-        .await?;
+        let outcome =
+            runs::execute_run(&self.executor(LocalTransport::new(HashMap::new())), run_id).await?;
         let run = self.run(run_id).await?;
         let error: Option<String> = run.try_get("error")?;
         assert_eq!(outcome, ExecuteOutcome::Imported, "{error:?}");
@@ -538,14 +535,16 @@ impl Project {
     }
 }
 
-/// What an uptime tool's account reads as: four monitors (one paused), a
-/// status page that shows three of them in a group - one of which was never
-/// read - two people following it, and an incident tool's settings.
-fn uptime_and_incident_snapshot() -> Value {
+/// What a status page tool's account reads as: four monitors (one paused),
+/// a status page that shows three of them in a group - one of which was never
+/// read - and two people following it.
+fn status_page_snapshot() -> Value {
     json!({
-        "source": "UptimeRobot",
+        "source": "AtlassianStatuspage",
         "readAt": "2026-01-01T00:00:00.000Z",
         "accountName": "acme",
+        // Every list a read writes, the empty ones too.
+        "people": [], "teams": [], "schedules": [], "policies": [], "services": [], "notes": [],
         "monitors": [
             {
                 "sourceId": "m1", "name": "Home page", "sourceType": "http",
@@ -599,7 +598,18 @@ fn uptime_and_incident_snapshot() -> Value {
                 "sourceId": "s2", "email": " BOB@Example.com ", "statusPageSourceId": "p1",
                 "resourceKeys": ["r3"], "notes": []
             }
-        ],
+        ]
+    })
+}
+
+/// What an incident tool's account reads as: its severities, states, roles
+/// and custom fields.
+fn incident_settings_snapshot() -> Value {
+    json!({
+        "source": "IncidentIo",
+        "readAt": "2026-01-01T00:00:00.000Z",
+        "accountName": "acme",
+        "people": [], "teams": [], "schedules": [], "policies": [], "services": [], "notes": [],
         "incidentSeverities": [
             { "sourceId": "sev", "name": "Catastrophic", "order": 2, "notes": [] }
         ],
@@ -615,7 +625,7 @@ fn uptime_and_incident_snapshot() -> Value {
     })
 }
 
-const UPTIME_KEYS: [&str; 12] = [
+const PAGE_KEYS: [&str; 8] = [
     "Monitor:m1",
     "Monitor:m2",
     "Monitor:m3",
@@ -623,12 +633,15 @@ const UPTIME_KEYS: [&str; 12] = [
     "StatusPage:p1",
     "StatusPageSubscriber:s1",
     "StatusPageSubscriber:s2",
+    // Named by the page, never read: not in the plan, so nothing is made of it.
+    "Monitor:gone",
+];
+
+const INCIDENT_SETTING_KEYS: [&str; 4] = [
     "IncidentSeverity:sev",
     "IncidentState:fix",
     "IncidentRole:scribe",
     "IncidentCustomField:tier",
-    // Named by the page, never read: not in the plan, so nothing is made of it.
-    "Monitor:gone",
 ];
 
 fn item<'a>(items: &'a Value, key: &str) -> TestResult<&'a Value> {
@@ -1219,7 +1232,8 @@ async fn runs_are_stopped_swept_and_never_block_a_later_import() -> TestResult {
 }
 
 #[tokio::test]
-async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the_person() -> TestResult {
+async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the_person(
+) -> TestResult {
     let Some(project) = project().await? else {
         return Ok(());
     };
@@ -1235,16 +1249,22 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     .bind(format!("probe-{}", probe_id.simple()))
     .execute(&project.pool)
     .await?;
-    let snapshot = uptime_and_incident_snapshot();
-    let (run_id, preview) = project.ready(&snapshot).await?;
+    let pages = status_page_snapshot();
+    let (run_id, preview) = project.ready(&pages).await?;
     let items = &preview["plan"]["items"];
-    for key in &UPTIME_KEYS[..11] {
+    for key in &PAGE_KEYS[..7] {
         assert_eq!(item(items, key)?["action"], "Create", "{key}");
     }
     // Paused in the tool, and subscribers: offered, not ticked.
     assert_eq!(item(items, "Monitor:m2")?["isSelectedByDefault"], false);
-    assert_eq!(item(items, "StatusPageSubscriber:s1")?["isSelectedByDefault"], false);
-    assert_eq!(item(items, "Monitor:m1")?["summary"]["intervalSeconds"], 300);
+    assert_eq!(
+        item(items, "StatusPageSubscriber:s1")?["isSelectedByDefault"],
+        false
+    );
+    assert_eq!(
+        item(items, "Monitor:m1")?["summary"]["intervalSeconds"],
+        300
+    );
     assert_eq!(item(items, "StatusPage:p1")?["summary"]["groupCount"], 1);
 
     // Subscribers come over only with the person's word.
@@ -1253,7 +1273,7 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
         &project.project_id,
         &project.owner_id,
         &run_id,
-        &json!({ "selectedKeys": UPTIME_KEYS }),
+        &json!({ "selectedKeys": PAGE_KEYS }),
         Utc::now(),
     )
     .await
@@ -1264,8 +1284,8 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
         "Confirm that you may move the subscribers you ticked, or untick them."
     );
 
-    let report = project.import_keys(&run_id, &UPTIME_KEYS, true).await?;
-    for key in &UPTIME_KEYS[..11] {
+    let report = project.import_keys(&run_id, &PAGE_KEYS, true).await?;
+    for key in &PAGE_KEYS[..7] {
         assert_eq!(outcome_of(&report, key)?, "Created", "{key}: {report}");
     }
     assert_eq!(
@@ -1282,7 +1302,8 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     assert_eq!(home["monitorType"], "Website");
     assert_eq!(home["monitoringInterval"], "*/5 * * * *");
     let step = &home["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
-    assert_eq!(step["monitorDestination"]["value"], "https://example.com");
+    // As Node's `URL` writes it.
+    assert_eq!(step["monitorDestination"]["value"], "https://example.com/");
     assert_eq!(step["requestType"], "GET");
     assert_eq!(home["disableActiveMonitoring"], false);
     // One import, one report: no "created" message for each monitor.
@@ -1301,7 +1322,10 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     // Checked from the project's probe, as a monitor made in the form is; a
     // heartbeat and a manual monitor are checked by no probe.
     let probes_of = |monitor: &Value| -> TestResult<String> {
-        Ok(monitor["_id"].as_str().ok_or("the monitor's id")?.to_string())
+        Ok(monitor["_id"]
+            .as_str()
+            .ok_or("the monitor's id")?
+            .to_string())
     };
     for (monitor, probes) in [
         (&home, 1),
@@ -1374,15 +1398,39 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     .bind(ann["_id"].as_str().ok_or("ann's id")?)
     .fetch_all(&project.pool)
     .await?;
-    assert_eq!(followed, vec![resources[0]["_id"].as_str().unwrap_or_default().to_string()]);
+    assert_eq!(
+        followed,
+        vec![resources[0]["_id"].as_str().unwrap_or_default().to_string()]
+    );
     // A part never read: the whole page.
     let bob = project
         .row("StatusPageSubscriber", "subscriberEmail", "bob@example.com")
         .await?;
     assert_eq!(bob["isSubscribedToAllResources"], true);
 
-    // The incident tool's settings.
-    let severity = project.row("IncidentSeverity", "name", "Catastrophic").await?;
+    // An incident tool's settings, read from its own account.
+    let settings = incident_settings_snapshot();
+    let (settings_run_id, settings_preview) = project.ready(&settings).await?;
+    for key in &INCIDENT_SETTING_KEYS {
+        assert_eq!(
+            item(&settings_preview["plan"]["items"], key)?["action"],
+            "Create",
+            "{key}"
+        );
+    }
+    let settings_report = project
+        .import_keys(&settings_run_id, &INCIDENT_SETTING_KEYS, false)
+        .await?;
+    for key in &INCIDENT_SETTING_KEYS {
+        assert_eq!(
+            outcome_of(&settings_report, key)?,
+            "Created",
+            "{key}: {settings_report}"
+        );
+    }
+    let severity = project
+        .row("IncidentSeverity", "name", "Catastrophic")
+        .await?;
     assert_eq!(severity["color"], "#f97316");
     let state = project.row("IncidentState", "name", "Fixing").await?;
     assert_eq!(state["color"], "#ec4899");
@@ -1393,7 +1441,9 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     assert_eq!(role["isPrimaryRole"], false);
     assert_eq!(role["isDeleteable"], true);
     assert_eq!(role["canAssignMultipleUsers"], false);
-    let field = project.row("IncidentCustomField", "name", "Customer tier").await?;
+    let field = project
+        .row("IncidentCustomField", "name", "Customer tier")
+        .await?;
     assert_eq!(field["customFieldType"], "Dropdown");
     assert_eq!(field["dropdownOptions"], "gold\nsilver");
 
@@ -1406,13 +1456,18 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
         )
         .await?;
     assert_eq!(complete, 11);
-    let (_, again) = project.ready(&snapshot).await?;
-    for key in &UPTIME_KEYS[..11] {
-        assert_eq!(
-            item(&again["plan"]["items"], key)?["action"],
-            "AlreadyImported",
-            "{key}"
-        );
+    for (snapshot, keys) in [
+        (&pages, &PAGE_KEYS[..7]),
+        (&settings, &INCIDENT_SETTING_KEYS[..]),
+    ] {
+        let (_, again) = project.ready(snapshot).await?;
+        for key in keys {
+            assert_eq!(
+                item(&again["plan"]["items"], key)?["action"],
+                "AlreadyImported",
+                "{key}"
+            );
+        }
     }
     Ok(())
 }

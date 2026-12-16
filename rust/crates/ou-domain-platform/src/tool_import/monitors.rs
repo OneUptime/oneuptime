@@ -149,7 +149,9 @@ pub fn to_heartbeat_minutes(seconds: f64) -> i64 {
 }
 
 /// `mergeStatusCodeRanges`: sorted, with overlapping and touching ranges joined.
-pub fn merge_status_code_ranges(ranges: &[ImportedStatusCodeRange]) -> Vec<ImportedStatusCodeRange> {
+pub fn merge_status_code_ranges(
+    ranges: &[ImportedStatusCodeRange],
+) -> Vec<ImportedStatusCodeRange> {
     let mut sorted = ranges.to_vec();
     sorted.sort_by_key(|range| range.from);
     let mut merged: Vec<ImportedStatusCodeRange> = Vec::new();
@@ -414,10 +416,8 @@ pub fn monitor_match_key(
     }
     Some(match monitor_type {
         "Website" | "API" | "SSL Certificate" => {
-            url_from_string(&to_url_with_bracketed_ipv6_host(destination)).map_or_else(
-                |_| destination.to_lowercase(),
-                |url| url.to_lowercase(),
-            )
+            url_from_string(&to_url_with_bracketed_ipv6_host(destination))
+                .map_or_else(|_| destination.to_lowercase(), |url| url.to_lowercase())
         }
         "Port" => format!(
             "{}:{}",
@@ -730,7 +730,11 @@ fn status_code_filters(range: &ImportedStatusCodeRange) -> Vec<Value> {
             "Greater Than Or Equal To",
             Some(json!(range.from)),
         ),
-        filter("Response Status Code", "Less Than", Some(json!(range.to + 1))),
+        filter(
+            "Response Status Code",
+            "Less Than",
+            Some(json!(range.to + 1)),
+        ),
     ]
 }
 
@@ -790,7 +794,11 @@ fn http_criteria(monitor: &ImportedMonitor, defaults: &MonitorDefaults) -> Optio
         let mut offline_filters = vec![
             filter("Is Online", "False", None),
             filter("Response Status Code", "Less Than", Some(json!(range.from))),
-            filter("Response Status Code", "Greater Than", Some(json!(range.to))),
+            filter(
+                "Response Status Code",
+                "Greater Than",
+                Some(json!(range.to)),
+            ),
         ];
         offline_filters.extend(keyword_offline);
         let mut online_filters = vec![filter("Is Online", "True", None)];
@@ -1035,7 +1043,8 @@ pub fn build_monitor(
             }
         }
     }
-    if (monitor_type == "Website" || monitor_type == "API") && monitor.follow_redirects == Some(false)
+    if (monitor_type == "Website" || monitor_type == "API")
+        && monitor.follow_redirects == Some(false)
     {
         step.insert("doNotFollowRedirects".into(), json!(true));
     }
@@ -1134,7 +1143,10 @@ mod tests {
             Some(MonitorProblem::Address)
         );
         assert_eq!(monitor_problem(&monitor("DNS", Some("example.com."))), None);
-        assert_eq!(monitor_problem(&monitor("Website", Some("http://[::1]:8080/x"))), None);
+        assert_eq!(
+            monitor_problem(&monitor("Website", Some("http://[::1]:8080/x"))),
+            None
+        );
         assert_eq!(monitor_problem(&monitor("Manual", None)), None);
         assert_eq!(monitor_problem(&monitor("Ping", Some("10.0.0.1"))), None);
     }
@@ -1153,7 +1165,10 @@ mod tests {
             monitor_match_key(Some("DNS"), Some("Example.com."), None, None).as_deref(),
             Some("example.com A")
         );
-        assert_eq!(monitor_match_key(Some("Incoming Request"), None, None, None), None);
+        assert_eq!(
+            monitor_match_key(Some("Incoming Request"), None, None, None),
+            None
+        );
         let steps = json!({
             "_type": "MonitorSteps",
             "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": {
@@ -1230,7 +1245,10 @@ mod tests {
     ) -> Result<(), String> {
         let mut defaults = defaults();
         defaults.warning_alert_severity_id = None;
-        let built = build_monitor(&monitor("SSL Certificate", Some("https://example.com")), &defaults)?;
+        let built = build_monitor(
+            &monitor("SSL Certificate", Some("https://example.com")),
+            &defaults,
+        )?;
         let warning = built
             .monitor_steps
             .as_ref()
@@ -1254,6 +1272,9 @@ mod tests {
         assert!(is_ip("10.0.0.1"));
         assert!(!is_ip("010.0.0.1"));
         assert!(!is_ip("fe80::1%"));
-        assert_eq!(monitor_problem(&monitor("Ping", Some("[fe80::1%eth0]"))), None);
+        assert_eq!(
+            monitor_problem(&monitor("Ping", Some("[fe80::1%eth0]"))),
+            None
+        );
     }
 }

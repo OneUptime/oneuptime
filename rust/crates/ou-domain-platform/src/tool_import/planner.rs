@@ -585,7 +585,10 @@ impl PlanBuilder<'_> {
                 status_page_name: page.as_ref().map(|page| page.name.clone()),
                 ..ToolImportItemSummary::default()
             },
-            vec![item_key(Kind::StatusPage, &subscriber.status_page_source_id)],
+            vec![item_key(
+                Kind::StatusPage,
+                &subscriber.status_page_source_id,
+            )],
         );
         if let Some(reason) = subscriber.skip_reason.clone() {
             self.skip(item, reason);
@@ -1493,7 +1496,13 @@ mod tests {
             is_paused: true,
             ..monitor("5")
         };
-        snapshot.monitors = vec![monitor("1"), every_three_minutes, heartbeat, manual("4"), paused];
+        snapshot.monitors = vec![
+            monitor("1"),
+            every_three_minutes,
+            heartbeat,
+            manual("4"),
+            paused,
+        ];
         let plan = build_plan(&snapshot, &ProjectState::default(), &Access::default());
         let first = found(&plan, Kind::Monitor, "1");
         assert_eq!(first.action, ToolImportAction::Create);
@@ -1520,7 +1529,10 @@ mod tests {
                 ..ToolImportItemSummary::default()
             }
         );
-        assert_eq!(found(&plan, Kind::Monitor, "4").action, ToolImportAction::Create);
+        assert_eq!(
+            found(&plan, Kind::Monitor, "4").action,
+            ToolImportAction::Create
+        );
         // Paused in the tool: offered unticked.
         let paused = found(&plan, Kind::Monitor, "5");
         assert_eq!(paused.action, ToolImportAction::Create);
@@ -1611,14 +1623,22 @@ mod tests {
                 "{id}"
             );
         }
-        assert_eq!(found(&plan, Kind::Monitor, "ping").action, ToolImportAction::Create);
+        assert_eq!(
+            found(&plan, Kind::Monitor, "ping").action,
+            ToolImportAction::Create
+        );
         // Nothing is dropped.
         assert_eq!(plan.items.len(), 9);
     }
 
     #[test]
     fn the_projects_own_monitor_is_used_when_its_type_name_and_address_all_match() {
-        let existing = |id: &str, name: &str, monitor_type: &str, destination: &str, port: Option<i64>, record: Option<&str>| {
+        let existing = |id: &str,
+                        name: &str,
+                        monitor_type: &str,
+                        destination: &str,
+                        port: Option<i64>,
+                        record: Option<&str>| {
             ExistingMonitor {
                 id: id.into(),
                 name: name.into(),
@@ -1628,8 +1648,22 @@ mod tests {
         };
         let state = ProjectState {
             existing_monitors: vec![
-                existing("m-home", "Home page", "Website", "https://EXAMPLE.com", None, None),
-                existing("m-db", "Database", "Port", "db.example.com", Some(5432), None),
+                existing(
+                    "m-home",
+                    "Home page",
+                    "Website",
+                    "https://EXAMPLE.com",
+                    None,
+                    None,
+                ),
+                existing(
+                    "m-db",
+                    "Database",
+                    "Port",
+                    "db.example.com",
+                    Some(5432),
+                    None,
+                ),
                 existing("m-mx", "Mail", "DNS", "example.com", None, Some("MX")),
             ],
             ..ProjectState::default()
@@ -1677,22 +1711,36 @@ mod tests {
             ))
         );
         assert_eq!(
-            found(&plan, Kind::Monitor, "5").existing_record_id.as_deref(),
+            found(&plan, Kind::Monitor, "5")
+                .existing_record_id
+                .as_deref(),
             Some("m-db")
         );
         assert_eq!(
-            found(&plan, Kind::Monitor, "7").existing_record_id.as_deref(),
+            found(&plan, Kind::Monitor, "7")
+                .existing_record_id
+                .as_deref(),
             Some("m-mx")
         );
         for id in ["2", "3", "4", "6", "8"] {
-            assert_eq!(found(&plan, Kind::Monitor, id).action, ToolImportAction::Create, "{id}");
+            assert_eq!(
+                found(&plan, Kind::Monitor, id).action,
+                ToolImportAction::Create,
+                "{id}"
+            );
         }
     }
 
     #[test]
     fn the_plans_room_counts_monitors_that_are_checked_and_a_paused_one_never_takes_the_last() {
         let mut snapshot = uptime_snapshot();
-        snapshot.monitors = vec![monitor("1"), manual("2"), monitor("3"), monitor("4"), manual("5")];
+        snapshot.monitors = vec![
+            monitor("1"),
+            manual("2"),
+            monitor("3"),
+            monitor("4"),
+            manual("5"),
+        ];
         let plan = build_plan(
             &snapshot,
             &ProjectState::default(),
@@ -1728,7 +1776,10 @@ mod tests {
                 [("limit", NoteValue::from(3_i64))]
             ))
         );
-        assert_eq!(found(&plan, Kind::Monitor, "2").action, ToolImportAction::Create);
+        assert_eq!(
+            found(&plan, Kind::Monitor, "2").action,
+            ToolImportAction::Create
+        );
 
         let paused = |id: &str| ImportedMonitor {
             is_paused: true,
@@ -1776,7 +1827,13 @@ mod tests {
         let mut matched = status_page("matched", &[]);
         matched.name = "acme STATUS".into();
         matched.is_public = false;
-        snapshot.status_pages = vec![grouped, status_page("flat", &[]), private, choosing, matched];
+        snapshot.status_pages = vec![
+            grouped,
+            status_page("flat", &[]),
+            private,
+            choosing,
+            matched,
+        ];
         let mut state = ProjectState::default();
         state.existing_by_kind.insert(
             Kind::StatusPage,
@@ -1869,7 +1926,10 @@ mod tests {
 
         // The plan's room counts status pages.
         let plan = build_plan(&snapshot, &state, &with_plan_room(Kind::StatusPage, 1, 1));
-        assert_eq!(found(&plan, Kind::StatusPage, "p1").action, ToolImportAction::Create);
+        assert_eq!(
+            found(&plan, Kind::StatusPage, "p1").action,
+            ToolImportAction::Create
+        );
         assert_eq!(
             found(&plan, Kind::StatusPage, "flat").reason,
             Some(note_with(
@@ -1920,7 +1980,10 @@ mod tests {
         );
         let twice = found(&plan, Kind::StatusPageSubscriber, "ann-2");
         assert_eq!(twice.action, ToolImportAction::Skip);
-        assert_eq!(twice.reason, Some(note(NoteCode::SubscriberAlreadySubscribed)));
+        assert_eq!(
+            twice.reason,
+            Some(note(NoteCode::SubscriberAlreadySubscribed))
+        );
         assert_eq!(
             found(&plan, Kind::StatusPageSubscriber, "ann-3").action,
             ToolImportAction::Create
@@ -1982,7 +2045,10 @@ mod tests {
         let ann = found(&plan, Kind::StatusPageSubscriber, "ann");
         assert_eq!(ann.action, ToolImportAction::Match);
         assert_eq!(ann.existing_record_id.as_deref(), Some("SP-1"));
-        assert_eq!(ann.reason, Some(note(NoteCode::SubscriberAlreadySubscribed)));
+        assert_eq!(
+            ann.reason,
+            Some(note(NoteCode::SubscriberAlreadySubscribed))
+        );
         // Someone new to that page joins it.
         assert_eq!(
             found(&plan, Kind::StatusPageSubscriber, "bob").action,
@@ -2076,10 +2142,15 @@ mod tests {
             ))
         );
         assert_eq!(
-            found(&plan, Kind::IncidentState, "closed").existing_record_id.as_deref(),
+            found(&plan, Kind::IncidentState, "closed")
+                .existing_record_id
+                .as_deref(),
             Some("st-resolved")
         );
-        assert_eq!(found(&plan, Kind::IncidentState, "fixing").action, ToolImportAction::Create);
+        assert_eq!(
+            found(&plan, Kind::IncidentState, "fixing").action,
+            ToolImportAction::Create
+        );
         assert_eq!(
             found(&plan, Kind::IncidentState, "declined").reason,
             Some(note_with(
@@ -2088,14 +2159,19 @@ mod tests {
             ))
         );
         assert_eq!(
-            found(&plan, Kind::IncidentRole, "lead").existing_record_id.as_deref(),
+            found(&plan, Kind::IncidentRole, "lead")
+                .existing_record_id
+                .as_deref(),
             Some("role-commander")
         );
         assert_eq!(
             found(&plan, Kind::IncidentRole, "reporter").reason,
             Some(note(NoteCode::RoleReporter))
         );
-        assert_eq!(found(&plan, Kind::IncidentRole, "scribe").action, ToolImportAction::Create);
+        assert_eq!(
+            found(&plan, Kind::IncidentRole, "scribe").action,
+            ToolImportAction::Create
+        );
         let team = found(&plan, Kind::IncidentCustomField, "team");
         assert_eq!(team.action, ToolImportAction::Create);
         assert_eq!(team.summary.field_type.as_deref(), Some("Dropdown"));
