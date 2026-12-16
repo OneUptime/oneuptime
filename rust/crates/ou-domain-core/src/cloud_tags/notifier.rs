@@ -406,8 +406,10 @@ pub async fn recipients(
         let (users, emails): (Vec<Uuid>, &[(Uuid, String)]) = if users.is_empty() {
             // Nobody who made or owns it can be told: the project's owners are.
             if project_owners.is_none() {
-                project_owners =
-                    Some(read_tellable(pool, project_id, None, Some(["ProjectOwner"].as_slice())).await?);
+                project_owners = Some(
+                    read_tellable(pool, project_id, None, Some(["ProjectOwner"].as_slice()))
+                        .await?,
+                );
             }
             let owners = project_owners.as_deref().unwrap_or_default();
             (owners.iter().map(|(id, _)| *id).collect(), owners)

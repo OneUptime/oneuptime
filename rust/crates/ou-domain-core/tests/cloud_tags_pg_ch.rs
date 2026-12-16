@@ -495,7 +495,7 @@ async fn findings(pool: &PgPool, project: Uuid) -> Result<Vec<(Uuid, Finding)>, 
     Ok(found)
 }
 
-fn finding_of<'a>(found: &'a [(Uuid, Finding)], resource: Uuid) -> Result<&'a Finding, AnyError> {
+fn finding_of(found: &[(Uuid, Finding)], resource: Uuid) -> Result<&Finding, AnyError> {
     found
         .iter()
         .find(|(id, _)| *id == resource)
