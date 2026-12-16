@@ -32,6 +32,7 @@ pub mod agentic;
 pub mod api;
 pub mod ask_ai_ratings;
 pub mod billing;
+pub mod closed_loop;
 pub mod code_fix;
 pub mod code_task;
 pub mod daily_limits;
