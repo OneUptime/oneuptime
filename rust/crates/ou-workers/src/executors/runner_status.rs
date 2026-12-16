@@ -721,31 +721,36 @@ async fn move_by_episode(
     reads: &mut RunReads,
     run: &mut RunnerLiveStatusRun,
 ) -> Result<(), sqlx::Error> {
-    match decide(&runner.read(), look) {
-        Some(RunnerOfflineEpisodeAction::WentOffline) => {
-            if mark_offline(&deps.pool, runner, look.now).await? {
-                run.went_offline += 1;
-                let told =
-                    tell_runner_owners(deps, runner, RunnerConnectionChange::WentOffline, reads)
-                        .await?;
-                run.told = run.told.saturating_add(told);
-            }
+    let Some(action) = decide(&runner.read(), look) else {
+        return Ok(());
+    };
+    let moved = match action {
+        RunnerOfflineEpisodeAction::WentOffline | RunnerOfflineEpisodeAction::StillOffline => {
+            mark_offline(&deps.pool, runner, look.now).await?
         }
-        Some(RunnerOfflineEpisodeAction::StillOffline) => {
-            if mark_offline(&deps.pool, runner, look.now).await? {
-                run.still_offline += 1;
-            }
+        RunnerOfflineEpisodeAction::BackOnline => clear_offline(&deps.pool, runner).await?,
+    };
+    // Another run moved it first: that run tells.
+    if !moved {
+        return Ok(());
+    }
+    let change = match action {
+        RunnerOfflineEpisodeAction::WentOffline => {
+            run.went_offline += 1;
+            Some(RunnerConnectionChange::WentOffline)
         }
-        Some(RunnerOfflineEpisodeAction::BackOnline) => {
-            if clear_offline(&deps.pool, runner).await? {
-                run.back_online += 1;
-                let told =
-                    tell_runner_owners(deps, runner, RunnerConnectionChange::BackOnline, reads)
-                        .await?;
-                run.told = run.told.saturating_add(told);
-            }
+        RunnerOfflineEpisodeAction::StillOffline => {
+            run.still_offline += 1;
+            None
         }
-        None => {}
+        RunnerOfflineEpisodeAction::BackOnline => {
+            run.back_online += 1;
+            Some(RunnerConnectionChange::BackOnline)
+        }
+    };
+    if let Some(change) = change {
+        let told = tell_runner_owners(deps, runner, change, reads).await?;
+        run.told = run.told.saturating_add(told);
     }
     Ok(())
 }
