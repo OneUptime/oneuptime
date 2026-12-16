@@ -608,7 +608,7 @@ impl CodeHostTransport for UnguardedTransportForTests {
         })?;
         let host = host_of(&url);
         let body = checked_body(&request, &host)?;
-        let client = reqwest::Client::builder()
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(request.timeout)
