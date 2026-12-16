@@ -6,6 +6,7 @@
 pub mod health;
 pub mod inventory;
 pub mod js;
+pub mod js_builtins;
 pub mod node_benchmark;
 pub mod object_parser;
 pub mod object_refresh;
