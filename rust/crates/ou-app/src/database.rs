@@ -1236,6 +1236,9 @@ fn register_model_hooks_inner(
         project_billing,
     )?;
     register_network_hooks(registry)?;
+    // Network rules, hidden map nodes and site status history; infrastructure tables.
+    ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
+    ou_domain_core::infra_hooks::register_infra_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;

@@ -12,6 +12,9 @@ use crate::rules::js_number;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
+use crate::telegram_updates::{
+    handle_telegram_update, TelegramUpdateContext, DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
+};
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, rewrite_twilio_public_path,
     verify_gateway_status_callback, verify_twilio_webhook_signature, AlternativeProviderConfig,
@@ -37,7 +40,8 @@ use ou_db_pg::PgService;
 use ou_http_kit::SsrfPolicy;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
-    SlackAuthorization, WrongClusterKeyLimit,
+    SlackAuthorization, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+    WrongClusterKeyLimit,
 };
 use ou_wire::ExceptionCode;
 use push_relay::push_relay_routes;
@@ -159,6 +163,11 @@ pub struct NotificationRouterState {
     /// Optional server-level Telegram bot token used when `/telegram/send` omits `bot_token`.
     pub telegram_bot_token: Option<String>,
     pub telegram_webhook_secret: Option<String>,
+    /// Where the Telegram bot's `/start` attempts are counted (`VerificationCodeRateLimit`):
+    /// in the process, or the shared store [`Self::with_shared_rate_limit_store`] wires.
+    pub verification_rate_limit_store: Arc<dyn RateLimitStore>,
+    /// How long a Telegram verification link lasts (`NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES`).
+    pub verification_code_expiry_minutes: i64,
     pub whatsapp_client: Option<Arc<WhatsAppClient>>,
     /// Optional server-level WhatsApp access token used when `/whatsapp/send` omits `access_token`.
     pub whatsapp_access_token: Option<String>,
@@ -272,6 +281,8 @@ impl Default for NotificationRouterState {
             telegram_client: None,
             telegram_bot_token: None,
             telegram_webhook_secret: None,
+            verification_rate_limit_store: Arc::new(InMemoryRateLimitStore::new()),
+            verification_code_expiry_minutes: DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
             whatsapp_client: None,
             whatsapp_access_token: None,
             whatsapp_phone_number_id: None,
@@ -325,6 +336,7 @@ impl NotificationRouterState {
             self.client_ip_resolver,
         ));
         self.slack_replay_store = Arc::clone(&store);
+        self.verification_rate_limit_store = Arc::clone(&store);
         self.push_relay_rate_limits = PushRelayRateLimits::with_rate_limit_store(store);
         self
     }
@@ -3445,8 +3457,9 @@ async fn handle_telegram_test(
 
 /// Telegram's webhook, as Node's `API/Telegram.ts` serves it: reads `telegramWebhookSecretToken`
 /// from `GlobalConfig` per request (falling back to startup state), disables the webhook (`503`)
-/// when missing/weak, rejects bad secrets (`403`), and processes `/start <code>` account linking
-/// via `claim_telegram_verification_code` + bot reply (`#14451` Finding 2, `#14455` Finding 5).
+/// when missing/weak, rejects bad secrets (`403`), and hands the update to
+/// [`handle_telegram_update`], as polling does (`TelegramBotUpdates`): `/start <code>` links
+/// the chat (`#14451` Finding 2, `#14455` Finding 5).
 async fn handle_telegram_webhook(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -3486,51 +3499,32 @@ async fn handle_telegram_webhook(
     };
     let update_id = update.get("update_id").and_then(Value::as_i64);
 
-    // Handle `/start [<code>]` linking command (`TelegramBotUpdates.ts`).
-    if let Some(msg) = update.get("message") {
-        let text = msg.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        let chat_id = msg.pointer("/chat/id").and_then(|v| {
-            v.as_i64()
-                .map(|n| n.to_string())
-                .or_else(|| v.as_str().map(str::to_owned))
-        });
-        if let (Some(chat_id), true) = (chat_id, text.starts_with("/start")) {
-            let code = text.split_whitespace().nth(1);
-            let reply_text = if let Some(code) = code {
-                if let Some(store) = &state.data_store {
-                    match store.claim_telegram_verification_code(code, &chat_id).await {
-                        Ok(Some(_claimed)) => {
-                            "🎉 Verified! You'll now receive OneUptime alerts here.\n\n🔔 Head back to OneUptime to pick which events you want delivered."
-                        }
-                        Ok(None) => {
-                            "❌ That verification link is invalid, expired, or has already been used. Please open OneUptime and request a new one."
-                        }
-                        Err(e) => {
-                            tracing::error!(error = %e, "Failed to claim Telegram verification code");
-                            return json_error(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "failed to process telegram verification",
-                            );
-                        }
-                    }
-                } else {
-                    "❌ That verification link is invalid, expired, or has already been used. Please open OneUptime and request a new one."
-                }
-            } else {
-                "ℹ️ Please include your verification code like this:\n\n/start <code>\n\nOpen OneUptime → User Settings → Notification Methods → Telegram to grab your link."
-            };
-            let bot_token = global_cfg
-                .bot_token
-                .as_deref()
-                .or(state.telegram_bot_token.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let Some(bot_token) = bot_token {
-                let client = telegram_client_for_state(&state);
-                let _ = client
-                    .send_message(bot_token, &chat_id, reply_text, None)
-                    .await;
-            }
+    // The same handling as a message fetched by polling (`TelegramBotUpdates`).
+    if let Some(store) = &state.data_store {
+        let bot_token = global_cfg
+            .bot_token
+            .as_deref()
+            .or(state.telegram_bot_token.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let client = telegram_client_for_state(&state);
+        let rate_limit = VerificationCodeRateLimit::new(
+            Arc::clone(&state.verification_rate_limit_store),
+            VerificationCodeRateLimitConfig::default(),
+        );
+        let ctx = TelegramUpdateContext {
+            store: store.as_ref(),
+            rate_limit: Some(&rate_limit),
+            client: &client,
+            bot_token,
+            code_expiry_minutes: state.verification_code_expiry_minutes,
+        };
+        if let Err(e) = handle_telegram_update(ctx, &update).await {
+            tracing::error!(error = %e, "Failed to claim Telegram verification code");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to process telegram verification",
+            );
         }
     }
 
