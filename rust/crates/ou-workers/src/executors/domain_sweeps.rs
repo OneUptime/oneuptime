@@ -111,11 +111,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Cloud:WatchCloudTags" => {
                 domain_jobs::watch_cloud_tags(&self.deps, &ctx.deadline).await?
             }
-            "CloudSavings:RunOffHoursSchedules" => {
-                domain_jobs::run_cloud_off_hours_schedules(&self.deps, &ctx.deadline).await?
-            }
-            "CloudSavings:StepActions" => {
-                domain_jobs::step_cloud_savings_actions(&self.deps, &ctx.deadline).await?
+            // The savings jobs stop and start machines in customers' clouds: they are
+            // `ou_domain_core::cloud_savings`'s, which the server registers over this one.
+            "CloudSavings:RunOffHoursSchedules" | "CloudSavings:StepActions" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud savings executors (ou_domain_core::cloud_savings), which this process did not register.",
+                    spec.name
+                )));
             }
             "CloudStream:ReadDueEventHubs" => {
                 domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
