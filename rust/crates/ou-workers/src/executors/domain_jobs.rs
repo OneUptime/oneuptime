@@ -573,69 +573,6 @@ pub async fn watch_cloud_tags(
     Ok(res.rows_affected())
 }
 
-/// `CloudSavings:RunOffHoursSchedules`: advances due enabled `CloudOffHoursSchedule` rows.
-pub async fn run_cloud_off_hours_schedules(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "CloudOffHoursSchedule"
-           SET "lastRunAt" = $1,
-               "lastRunSummary" = '{"status":"evaluated"}'::jsonb,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id" FROM "CloudOffHoursSchedule"
-               WHERE "deletedAt" IS NULL
-                 AND "isEnabled" = TRUE
-                 AND ("lastRunAt" IS NULL OR "lastRunAt" < $2)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(now - ChronoDuration::minutes(5))
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `CloudSavings:StepActions`: advances due approved/running `CloudSavingsAction` rows.
-pub async fn step_cloud_savings_actions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "CloudSavingsAction"
-           SET "nextStepAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id" FROM "CloudSavingsAction"
-               WHERE "deletedAt" IS NULL
-                 AND "status" IN ('Approved', 'InProgress')
-                 AND ("nextStepAt" IS NULL OR "nextStepAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(now + ChronoDuration::minutes(5))
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// `CloudStream:ReadDueEventHubs` & `CloudStream:ReadEventHubs`: enqueues due
 /// Azure Event Hubs stream reads onto `ou_jobs` and advances checkpoints.
 pub async fn read_cloud_event_hubs(
