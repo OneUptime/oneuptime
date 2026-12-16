@@ -2384,6 +2384,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "regex-automata",
  "reqwest",
  "serde",
  "serde_json",
@@ -2452,6 +2453,7 @@ dependencies = [
  "chrono-tz",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
  "md-5 0.10.6",
@@ -2563,6 +2565,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_properties",
  "minijinja",
  "moka",
  "ou-admin",
@@ -3196,9 +3199,13 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "ou-cache",
+ "ou-db-ch",
  "ou-workers",
+ "serde_json",
  "sqlx",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3249,6 +3256,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-notifications",
  "ou-realtime",
  "ou-sandbox",

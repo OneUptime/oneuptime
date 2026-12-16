@@ -483,6 +483,29 @@ master admin turned off ClickHouse's disk notification.
   the Rust worker image with `deployment.worker.strategy.type: Recreate`.
   Rust workers also inspect Valkey at startup and log a warning if
   leftover BullMQ jobs remain.
+- **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
+  cost agent and AI agent from the `oneuptime/agent` image.** The
+  `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
+  images are no longer built: 18.7.0 is their last version. If your nodes pull
+  through a mirror or an image allowlist, add `oneuptime/agent` to it before
+  you upgrade the chart. An upgrade that would still run one of the old
+  images, as `helm upgrade --reuse-values` does with the values of the chart
+  you installed, stops before it changes anything, with a message that names
+  its setting: `logs.api.image.repository`, `cost.agent.image.repository` or
+  `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values`
+  instead, and where you set one of those to a mirror of an old image, set it
+  to your mirror of `oneuptime/agent`.
+- **From the release after 18.7.0, the infrastructure agent is no longer
+  published for Alpine Linux (`.apk`), Arch Linux, Termux, FreeBSD or
+  OpenBSD.** It is published for Linux, macOS and Windows, on x86-64 and
+  ARM64, in the ways the [Server / VM Monitor](/docs/monitor/server-monitor)
+  page installs it. On Arch Linux, run the agent's `stop` and `uninstall`,
+  remove its package with `sudo pacman -R oneuptime-infrastructure-agent`,
+  then install it with the install script and run `configure` and `start`
+  again. On Alpine Linux and Termux, which have no systemd, the agent cannot
+  install itself as a service, and no agent is built for FreeBSD or OpenBSD:
+  on those systems, keep the agent of 18.7.0, which goes on reporting to an
+  upgraded server but gets none of the fixes that come after it.
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of

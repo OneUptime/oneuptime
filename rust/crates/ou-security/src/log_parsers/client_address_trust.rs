@@ -490,6 +490,10 @@ pub struct TrustedProxies {
     /// Whether the project says its access logs end with the X-Forwarded-For header
     /// (`Project.securityReadAccessLogForwardedFor`). Read by the web access log parser.
     pub reads_access_log_forwarded_for: Option<bool>,
+    /// The project's own access log format, when it gave one
+    /// (`Project.securityAccessLogFormat`, read with
+    /// `access_log_format::read_access_log_format`): a line in it is read field by field.
+    pub access_log_format: Option<super::access_log_format::AccessLogFormat>,
 }
 
 /// `NO_TRUSTED_PROXIES`: only what every project trusts, the private addresses.
@@ -498,6 +502,7 @@ pub const NO_TRUSTED_PROXIES: TrustedProxies = TrustedProxies {
     untrusted_blocks: Vec::new(),
     trusts_private_addresses: None,
     reads_access_log_forwarded_for: None,
+    access_log_format: None,
 };
 
 /// The most addresses and ranges a project's Trusted Proxies hold.
@@ -612,6 +617,7 @@ pub fn is_vouched_proxy(address: &str, proxies: Option<&TrustedProxies>) -> bool
             .unwrap_or_default(),
         trusts_private_addresses: Some(false),
         reads_access_log_forwarded_for: None,
+        access_log_format: None,
     };
 
     is_trusted_proxy(address, Some(&vouched))
