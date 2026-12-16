@@ -505,7 +505,7 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
         &result.content,
         result.stop_note.as_deref(),
         &citations,
-        u64::try_from(result.tool_call_count).unwrap_or(u64::MAX),
+        result.tool_call_count,
         Some(result.model_name.as_str()),
     );
     let remediation_handoff_settled = match subject_kind {
