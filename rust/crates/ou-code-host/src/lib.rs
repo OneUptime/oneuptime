@@ -8,7 +8,8 @@
 //! - [`pull_request_state`]: a pull request's state (`PullRequestState`).
 //! - [`connections`]: the connections a project reaches its Git servers with
 //!   (`CodeRepositoryConnectionService`).
-//! - [`github`]: GitHub, reached through the OneUptime GitHub App.
+//! - [`github`]: GitHub, reached through the OneUptime GitHub App: which project an
+//!   installation is bound to, and what the server asks GitHub as the App.
 //!
 //! What reads and writes OneUptime's database is built only with the `server` feature,
 //! on by default. Without it, only the Git-server clients are built, as the Runner links

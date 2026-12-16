@@ -4589,8 +4589,8 @@ async fn sweep_stale_tool_imports(
                "snapshot" = NULL,
                "progress" = NULL,
                "error" = CASE
-                   WHEN "status" = 'Reading' THEN 'Reading from the source tool timed out before finishing.'
-                   ELSE 'Importing resources timed out before finishing.'
+                   WHEN "status" = 'Reading' THEN 'The read stopped before it finished. Read the tool again.'
+                   ELSE 'The import stopped before it finished. What it created is kept: run the import again to bring over the rest.'
                END,
                "completedAt" = $1,
                "updatedAt" = $1
@@ -4641,29 +4641,27 @@ async fn sweep_stale_tool_imports(
         .saturating_add(expired_res.rows_affected()))
 }
 
-async fn run_tool_import(deps: &ExecutorDeps, ctx: &WorkerJobContext) -> Result<u64, HandlerError> {
+/// `ToolImport:RunToolImport` reads a tool or makes what was chosen, which
+/// `ou-domain-platform` does (`tool_import::worker`, registered over this
+/// default by the server). A job naming no run has nothing to do; a worker
+/// without the platform's executor refuses a job naming one rather than
+/// claiming a run it did not do.
+async fn run_tool_import(
+    _deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<u64, HandlerError> {
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let run_id = data
-        .get("toolImportRunId")
-        .or_else(|| data.get("runId"))
+    let names_a_run = data
+        .get("runId")
         .and_then(serde_json::Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(id) = run_id else {
+        .is_some_and(|id| Uuid::parse_str(id).is_ok());
+    if !names_a_run {
         return Ok(0);
-    };
-    let res = sqlx::query(
-        r#"UPDATE "ToolImportRun"
-           SET "status" = 'Completed',
-               "updatedAt" = NOW()
-           WHERE "_id" = $1
-             AND "deletedAt" IS NULL
-             AND "status" IN ('Reading', 'Importing')"#,
-    )
-    .bind(id)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+    }
+    Err(HandlerError::Failed(
+        "This worker cannot read tools or import from them: ToolImport:RunToolImport is run by the platform's executor."
+            .to_string(),
+    ))
 }
 
 #[cfg(test)]

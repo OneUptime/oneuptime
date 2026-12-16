@@ -1073,10 +1073,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
-    not_run(
+    partial(
         "ToolImport:RunToolImport",
         14473,
-        "Ran one queued step of an import from another tool; the API imports inline, and the job here only marked a run completed.",
+        "Reads and imports PagerDuty and Opsgenie people, teams, schedules, policies and services only; Node also read the other eight tools and Uptime Kuma files and made monitors, status pages, subscribers and incidents.",
     ),
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
