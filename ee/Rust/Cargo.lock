@@ -2453,6 +2453,7 @@ dependencies = [
  "chrono-tz",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
  "md-5 0.10.6",
@@ -3198,9 +3199,13 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "ou-cache",
+ "ou-db-ch",
  "ou-workers",
+ "serde_json",
  "sqlx",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
