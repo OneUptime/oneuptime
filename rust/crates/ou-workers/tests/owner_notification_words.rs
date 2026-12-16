@@ -367,8 +367,8 @@ fn email_to<'a>(sent: &'a [EmailMessage], address: &str) -> Result<&'a EmailMess
     match (to.pop(), to.is_empty()) {
         (Some(message), true) => Ok(message),
         _ => Err(format!(
-            "expected one email to {address}, got {}",
-            sent.len()
+            "expected one email to {address}, got {:?}",
+            sent.iter().map(|m| (&m.to, &m.subject)).collect::<Vec<_>>()
         )),
     }
 }
@@ -506,7 +506,14 @@ async fn reach_by_phone(
     user_id: Uuid,
     event_type: &str,
 ) -> Result<(), sqlx::Error> {
-    for table in ["UserSms", "UserCall"] {
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE, "enableCallNotifications" = TRUE
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    for table in ["UserSMS", "UserCall"] {
         let sql = format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "userId", "phone", "isVerified",
                    "verificationCode", "createdAt", "updatedAt", "version")
@@ -527,6 +534,15 @@ async fn reach_by_phone(
            ON CONFLICT DO NOTHING"#,
     )
     .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(event_type)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "UserNotificationSetting" SET "alertBySMS" = TRUE, "alertByCall" = TRUE
+           WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3"#,
+    )
     .bind(project_id)
     .bind(user_id)
     .bind(event_type)
@@ -558,32 +574,214 @@ async fn texts_and_calls(
 /// Node's `runResourceOwnerAddedJob` words for each resource's owners: the job, the record's
 /// table and the owner tables' column for it, then Node's noun, title and dashboard page.
 const RESOURCE_OWNER_JOBS: &[(&str, &str, &str, &str, &str, &str)] = &[
-    ("CephClusterOwner:SendOwnerAddedNotification", "CephCluster", "cephClusterId", "Ceph cluster", "Ceph Cluster", "ceph"),
-    ("DashboardOwner:SendOwnerAddedNotification", "Dashboard", "dashboardId", "dashboard", "Dashboard", "dashboards"),
-    ("DatabaseServerOwner:SendOwnerAddedNotification", "DatabaseServer", "databaseServerId", "database", "Database", "databases"),
-    ("DockerHostOwner:SendOwnerAddedNotification", "DockerHost", "dockerHostId", "Docker host", "Docker Host", "docker"),
-    ("DockerSwarmClusterOwner:SendOwnerAddedNotification", "DockerSwarmCluster", "dockerSwarmClusterId", "Docker Swarm cluster", "Docker Swarm Cluster", "docker-swarm"),
-    ("HostOwner:SendOwnerAddedNotification", "Host", "hostId", "host", "Host", "host"),
-    ("IncomingCallPolicyOwner:SendOwnerAddedNotification", "IncomingCallPolicy", "incomingCallPolicyId", "incoming call policy", "Incoming Call Policy", "on-call-duty/incoming-call-policies"),
-    ("IoTFleetOwner:SendOwnerAddedNotification", "IoTFleet", "iotFleetId", "IoT fleet", "IoT Fleet", "iot"),
-    ("KubernetesClusterOwner:SendOwnerAddedNotification", "KubernetesCluster", "kubernetesClusterId", "Kubernetes cluster", "Kubernetes Cluster", "kubernetes"),
-    ("MessageQueueOwner:SendOwnerAddedNotification", "MessageQueue", "messageQueueId", "queue", "Queue", "queues"),
-    ("MonitorGroupOwner:SendOwnerAddedNotification", "MonitorGroup", "monitorGroupId", "monitor group", "Monitor Group", "monitor-groups"),
-    ("NetworkDeviceOwner:SendOwnerAddedEmail", "NetworkDevice", "networkDeviceId", "network device", "Network Device", "network-devices"),
-    ("OnCallDutyPolicyOwner:SendOwnerAddedNotification", "OnCallDutyPolicy", "onCallDutyPolicyId", "on-call policy", "On-Call Policy", "on-call-duty/policies"),
-    ("OnCallDutyPolicyScheduleOwner:SendOwnerAddedNotification", "OnCallDutyPolicySchedule", "onCallDutyPolicyScheduleId", "on-call schedule", "On-Call Schedule", "on-call-duty/schedules"),
-    ("OpenStackCloudOwner:SendOwnerAddedNotification", "OpenStackCloud", "openStackCloudId", "OpenStack cloud", "OpenStack Cloud", "openstack"),
-    ("PodmanHostOwner:SendOwnerAddedNotification", "PodmanHost", "podmanHostId", "Podman host", "Podman Host", "podman"),
-    ("ProxmoxClusterOwner:SendOwnerAddedNotification", "ProxmoxCluster", "proxmoxClusterId", "Proxmox cluster", "Proxmox Cluster", "proxmox"),
-    ("RumApplicationOwner:SendOwnerAddedNotification", "RumApplication", "rumApplicationId", "RUM application", "RUM Application", "rum"),
-    ("RunbookOwner:SendOwnerAddedNotification", "Runbook", "runbookId", "runbook", "Runbook", "runbooks"),
-    ("RunnerOwner:SendOwnerAddedNotification", "Runner", "runnerId", "Runner", "Runner", "runbooks/runners"),
-    ("ServerlessFunctionOwner:SendOwnerAddedNotification", "ServerlessFunction", "serverlessFunctionId", "serverless function", "Serverless Function", "serverless"),
-    ("ServiceOwner:SendOwnerAddedNotification", "Service", "serviceId", "service", "Service", "service"),
-    ("StorageArrayOwner:SendOwnerAddedNotification", "StorageArray", "storageArrayId", "storage array", "Storage Array", "storage-arrays"),
-    ("VMwareVCenterOwner:SendOwnerAddedNotification", "VMwareVCenter", "vmwareVCenterId", "VMware vCenter", "VMware vCenter", "vmware"),
-    ("WorkflowOwner:SendOwnerAddedNotification", "Workflow", "workflowId", "workflow", "Workflow", "workflows"),
-    ("XcpNgPoolOwner:SendOwnerAddedNotification", "XcpNgPool", "xcpNgPoolId", "XCP-ng pool", "XCP-ng Pool", "xcp-ng"),
+    (
+        "CephClusterOwner:SendOwnerAddedNotification",
+        "CephCluster",
+        "cephClusterId",
+        "Ceph cluster",
+        "Ceph Cluster",
+        "ceph",
+    ),
+    (
+        "DashboardOwner:SendOwnerAddedNotification",
+        "Dashboard",
+        "dashboardId",
+        "dashboard",
+        "Dashboard",
+        "dashboards",
+    ),
+    (
+        "DatabaseServerOwner:SendOwnerAddedNotification",
+        "DatabaseServer",
+        "databaseServerId",
+        "database",
+        "Database",
+        "databases",
+    ),
+    (
+        "DockerHostOwner:SendOwnerAddedNotification",
+        "DockerHost",
+        "dockerHostId",
+        "Docker host",
+        "Docker Host",
+        "docker",
+    ),
+    (
+        "DockerSwarmClusterOwner:SendOwnerAddedNotification",
+        "DockerSwarmCluster",
+        "dockerSwarmClusterId",
+        "Docker Swarm cluster",
+        "Docker Swarm Cluster",
+        "docker-swarm",
+    ),
+    (
+        "HostOwner:SendOwnerAddedNotification",
+        "Host",
+        "hostId",
+        "host",
+        "Host",
+        "host",
+    ),
+    (
+        "IncomingCallPolicyOwner:SendOwnerAddedNotification",
+        "IncomingCallPolicy",
+        "incomingCallPolicyId",
+        "incoming call policy",
+        "Incoming Call Policy",
+        "on-call-duty/incoming-call-policies",
+    ),
+    (
+        "IoTFleetOwner:SendOwnerAddedNotification",
+        "IoTFleet",
+        "iotFleetId",
+        "IoT fleet",
+        "IoT Fleet",
+        "iot",
+    ),
+    (
+        "KubernetesClusterOwner:SendOwnerAddedNotification",
+        "KubernetesCluster",
+        "kubernetesClusterId",
+        "Kubernetes cluster",
+        "Kubernetes Cluster",
+        "kubernetes",
+    ),
+    (
+        "MessageQueueOwner:SendOwnerAddedNotification",
+        "MessageQueue",
+        "messageQueueId",
+        "queue",
+        "Queue",
+        "queues",
+    ),
+    (
+        "MonitorGroupOwner:SendOwnerAddedNotification",
+        "MonitorGroup",
+        "monitorGroupId",
+        "monitor group",
+        "Monitor Group",
+        "monitor-groups",
+    ),
+    (
+        "NetworkDeviceOwner:SendOwnerAddedEmail",
+        "NetworkDevice",
+        "networkDeviceId",
+        "network device",
+        "Network Device",
+        "network-devices",
+    ),
+    (
+        "OnCallDutyPolicyOwner:SendOwnerAddedNotification",
+        "OnCallDutyPolicy",
+        "onCallDutyPolicyId",
+        "on-call policy",
+        "On-Call Policy",
+        "on-call-duty/policies",
+    ),
+    (
+        "OnCallDutyPolicyScheduleOwner:SendOwnerAddedNotification",
+        "OnCallDutyPolicySchedule",
+        "onCallDutyPolicyScheduleId",
+        "on-call schedule",
+        "On-Call Schedule",
+        "on-call-duty/schedules",
+    ),
+    (
+        "OpenStackCloudOwner:SendOwnerAddedNotification",
+        "OpenStackCloud",
+        "openStackCloudId",
+        "OpenStack cloud",
+        "OpenStack Cloud",
+        "openstack",
+    ),
+    (
+        "PodmanHostOwner:SendOwnerAddedNotification",
+        "PodmanHost",
+        "podmanHostId",
+        "Podman host",
+        "Podman Host",
+        "podman",
+    ),
+    (
+        "ProxmoxClusterOwner:SendOwnerAddedNotification",
+        "ProxmoxCluster",
+        "proxmoxClusterId",
+        "Proxmox cluster",
+        "Proxmox Cluster",
+        "proxmox",
+    ),
+    (
+        "RumApplicationOwner:SendOwnerAddedNotification",
+        "RumApplication",
+        "rumApplicationId",
+        "RUM application",
+        "RUM Application",
+        "rum",
+    ),
+    (
+        "RunbookOwner:SendOwnerAddedNotification",
+        "Runbook",
+        "runbookId",
+        "runbook",
+        "Runbook",
+        "runbooks",
+    ),
+    (
+        "RunnerOwner:SendOwnerAddedNotification",
+        "Runner",
+        "runnerId",
+        "Runner",
+        "Runner",
+        "runbooks/runners",
+    ),
+    (
+        "ServerlessFunctionOwner:SendOwnerAddedNotification",
+        "ServerlessFunction",
+        "serverlessFunctionId",
+        "serverless function",
+        "Serverless Function",
+        "serverless",
+    ),
+    (
+        "ServiceOwner:SendOwnerAddedNotification",
+        "Service",
+        "serviceId",
+        "service",
+        "Service",
+        "service",
+    ),
+    (
+        "StorageArrayOwner:SendOwnerAddedNotification",
+        "StorageArray",
+        "storageArrayId",
+        "storage array",
+        "Storage Array",
+        "storage-arrays",
+    ),
+    (
+        "VMwareVCenterOwner:SendOwnerAddedNotification",
+        "VMwareVCenter",
+        "vmwareVCenterId",
+        "VMware vCenter",
+        "VMware vCenter",
+        "vmware",
+    ),
+    (
+        "WorkflowOwner:SendOwnerAddedNotification",
+        "Workflow",
+        "workflowId",
+        "workflow",
+        "Workflow",
+        "workflows",
+    ),
+    (
+        "XcpNgPoolOwner:SendOwnerAddedNotification",
+        "XcpNgPool",
+        "xcpNgPoolId",
+        "XCP-ng pool",
+        "XCP-ng Pool",
+        "xcp-ng",
+    ),
 ];
 
 #[tokio::test]
@@ -601,13 +799,28 @@ async fn a_resources_new_owners_are_told_in_nodes_words() -> TestResult {
         .bind(owner)
         .execute(&pool)
         .await?;
-    reach_by_phone(&pool, project_id, owner, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED).await?;
+    reach_by_phone(
+        &pool,
+        project_id,
+        owner,
+        EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
+    )
+    .await?;
     let mail = Arc::new(RecordingMail::default());
     let deps = deps_with_mail(&pool, Arc::clone(&mail));
     for (job, table, record_column, noun, title, path) in RESOURCE_OWNER_JOBS {
         let record = insert_named(&pool, table, project_id, "prod-1").await?;
         let owner_table = format!("{table}OwnerUser");
-        add_owner(&pool, &owner_table, record_column, "userId", project_id, record, owner).await?;
+        add_owner(
+            &pool,
+            &owner_table,
+            record_column,
+            "userId",
+            project_id,
+            record,
+            owner,
+        )
+        .await?;
         run_job(&deps, job).await?;
         let sent = mail.take_sent();
         let email = email_to(&sent, "ana@acme.test").map_err(|e| format!("{job}: {e}"))?;
@@ -630,7 +843,9 @@ async fn a_resources_new_owners_are_told_in_nodes_words() -> TestResult {
     let (texts, calls) = texts_and_calls(&pool, project_id).await?;
     let host_sentence = "You have been added as an owner of the host prod-1.";
     assert!(
-        texts.contains(&ou_notifications::telephony_config::build_notification_sms(host_sentence)),
+        texts.contains(&ou_notifications::telephony_config::build_notification_sms(
+            host_sentence
+        )),
         "the SMS is Node's buildNotificationSms sentence: {texts:?}"
     );
     let call = format!(
@@ -640,12 +855,11 @@ async fn a_resources_new_owners_are_told_in_nodes_words() -> TestResult {
         calls.iter().any(|data| data.contains(&call)),
         "the call says Node's words: {calls:?}"
     );
-    let feed_items: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "HostFeed" WHERE "projectId" = $1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
+    let feed_items: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "HostFeed" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(feed_items, 0, "Node's owner-added jobs wrote no feed item");
     Ok(())
 }
@@ -678,14 +892,45 @@ async fn a_person_added_twice_to_a_record_is_told_once_and_a_non_member_never() 
     .execute(&pool)
     .await?;
     let host = insert_named(&pool, "Host", project_id, "web-01").await?;
-    add_owner(&pool, "HostOwnerTeam", "hostId", "teamId", project_id, host, team).await?;
-    add_owner(&pool, "HostOwnerUser", "hostId", "userId", project_id, host, owner).await?;
-    add_owner(&pool, "HostOwnerUser", "hostId", "userId", project_id, host, outsider).await?;
+    add_owner(
+        &pool,
+        "HostOwnerTeam",
+        "hostId",
+        "teamId",
+        project_id,
+        host,
+        team,
+    )
+    .await?;
+    add_owner(
+        &pool,
+        "HostOwnerUser",
+        "hostId",
+        "userId",
+        project_id,
+        host,
+        owner,
+    )
+    .await?;
+    add_owner(
+        &pool,
+        "HostOwnerUser",
+        "hostId",
+        "userId",
+        project_id,
+        host,
+        outsider,
+    )
+    .await?;
     let mail = Arc::new(RecordingMail::default());
     let deps = deps_with_mail(&pool, Arc::clone(&mail));
     run_job(&deps, "HostOwner:SendOwnerAddedNotification").await?;
     let sent = mail.take_sent();
-    assert_eq!(sent.len(), 1, "Ana is told once; Bo, not a member, is not told");
+    assert_eq!(
+        sent.len(),
+        1,
+        "Ana is told once; Bo, not a member, is not told"
+    );
     assert_eq!(sent[0].to, "ana@acme.test");
     let untold: i64 = sqlx::query_scalar(
         r#"SELECT (SELECT COUNT(*) FROM "HostOwnerTeam" WHERE "hostId" = $1 AND NOT "isOwnerNotified")
@@ -702,8 +947,13 @@ async fn a_person_added_twice_to_a_record_is_told_once_and_a_non_member_never() 
 async fn records_with_their_own_words_tell_their_new_owners_as_node_did() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     configure_smtp(&pool).await?;
-    let (project_id, owner) =
-        project_with_member(&pool, "Ana Lee", "ana@acme.test", EVENT_INCIDENT_OWNER_ADDED).await?;
+    let (project_id, owner) = project_with_member(
+        &pool,
+        "Ana Lee",
+        "ana@acme.test",
+        EVENT_INCIDENT_OWNER_ADDED,
+    )
+    .await?;
     reach_by_phone(&pool, project_id, owner, EVENT_INCIDENT_OWNER_ADDED).await?;
     for event_type in [
         EVENT_MONITOR_OWNER_ADDED,
@@ -731,7 +981,16 @@ async fn records_with_their_own_words_tell_their_new_owners_as_node_did() -> Tes
         .bind(incident)
         .execute(&pool)
         .await?;
-    add_owner(&pool, "IncidentOwnerUser", "incidentId", "userId", project_id, incident, owner).await?;
+    add_owner(
+        &pool,
+        "IncidentOwnerUser",
+        "incidentId",
+        "userId",
+        project_id,
+        incident,
+        owner,
+    )
+    .await?;
     run_job(&deps, "IncidentOwner:SendOwnerAddedEmail").await?;
     let sent = mail.take_sent();
     let email = email_to(&sent, "ana@acme.test")?;
@@ -740,9 +999,12 @@ async fn records_with_their_own_words_tell_their_new_owners_as_node_did() -> Tes
         "You have been added as the owner of Incident #7 - Payments down"
     );
     let (texts, calls) = texts_and_calls(&pool, project_id).await?;
-    assert!(texts.contains(&ou_notifications::telephony_config::build_notification_sms(
-        "You have been added as the owner of the incident #7 (Payments down)."
-    )));
+    assert!(
+        texts.contains(&ou_notifications::telephony_config::build_notification_sms(
+            "You have been added as the owner of the incident #7 (Payments down)."
+        )),
+        "the SMS is Node's: {texts:?} {calls:?}"
+    );
     assert!(calls.iter().any(|data| data.contains(
         "This is a message from OneUptime. You have been added as the owner of the incident #7 (Payments down). To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye."
     )));
@@ -756,36 +1018,88 @@ async fn records_with_their_own_words_tell_their_new_owners_as_node_did() -> Tes
 
     // A monitor: where it checks.
     let monitor = insert_named(&pool, "Monitor", project_id, "Checkout API").await?;
-    sqlx::query(r#"UPDATE "Monitor" SET "monitorType" = 'API', "monitorSteps" = $2 WHERE "_id" = $1"#)
-        .bind(monitor)
-        .bind(json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [
+    sqlx::query(
+        r#"UPDATE "Monitor" SET "monitorType" = 'API', "monitorSteps" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(monitor)
+    .bind(
+        json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [
             {"_type": "MonitorStep", "value": {
                 "monitorDestination": {"_type": "URL", "value": "https://api.acme.com/health"},
                 "requestType": "POST"
             }}
-        ]}}))
-        .execute(&pool)
-        .await?;
-    add_owner(&pool, "MonitorOwnerUser", "monitorId", "userId", project_id, monitor, owner).await?;
+        ]}}),
+    )
+    .execute(&pool)
+    .await?;
+    add_owner(
+        &pool,
+        "MonitorOwnerUser",
+        "monitorId",
+        "userId",
+        project_id,
+        monitor,
+        owner,
+    )
+    .await?;
     run_job(&deps, "MonitorOwner:SendOwnerAddedEmail").await?;
     let sent = mail.take_sent();
     let email = email_to(&sent, "ana@acme.test")?;
-    assert_eq!(email.subject, "You have been added as the owner of the monitor.");
+    assert_eq!(
+        email.subject,
+        "You have been added as the owner of the monitor."
+    );
     assert!(email.html.contains("https://api.acme.com/health"));
 
     // A scheduled maintenance event, a status page and a probe.
-    let event = insert_row(&pool, "ScheduledMaintenance", project_id, "title", "DB upgrade").await?;
-    sqlx::query(r#"UPDATE "ScheduledMaintenance" SET "scheduledMaintenanceNumber" = 3 WHERE "_id" = $1"#)
-        .bind(event)
-        .execute(&pool)
-        .await?;
-    add_owner(&pool, "ScheduledMaintenanceOwnerUser", "scheduledMaintenanceId", "userId", project_id, event, owner).await?;
+    let event = insert_row(
+        &pool,
+        "ScheduledMaintenance",
+        project_id,
+        "title",
+        "DB upgrade",
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance" SET "scheduledMaintenanceNumber" = 3 WHERE "_id" = $1"#,
+    )
+    .bind(event)
+    .execute(&pool)
+    .await?;
+    add_owner(
+        &pool,
+        "ScheduledMaintenanceOwnerUser",
+        "scheduledMaintenanceId",
+        "userId",
+        project_id,
+        event,
+        owner,
+    )
+    .await?;
     run_job(&deps, "ScheduledMaintenanceOwner:SendOwnerAddedEmail").await?;
     let page = insert_named(&pool, "StatusPage", project_id, "Acme Status").await?;
-    add_owner(&pool, "StatusPageOwnerUser", "statusPageId", "userId", project_id, page, owner).await?;
+    add_owner(
+        &pool,
+        "StatusPageOwnerUser",
+        "statusPageId",
+        "userId",
+        project_id,
+        page,
+        owner,
+    )
+    .await?;
     run_job(&deps, "StatusPageOwner:SendOwnerAddedEmail").await?;
     let probe = insert_named(&pool, "Probe", project_id, "eu-west").await?;
-    add_owner(&pool, "ProbeOwnerUser", "probeId", "userId", project_id, probe, owner).await?;
+    add_owner(
+        &pool,
+        "ProbeOwnerUser",
+        "probeId",
+        "userId",
+        project_id,
+        probe,
+        owner,
+    )
+    .await?;
     run_job(&deps, "ProbeOwner:SendOwnerAddedEmail").await?;
     let subjects: Vec<String> = mail.take_sent().into_iter().map(|m| m.subject).collect();
     assert_eq!(
@@ -798,14 +1112,29 @@ async fn records_with_their_own_words_tell_their_new_owners_as_node_did() -> Tes
     );
 
     // An SLO and a data table, told as Node's jobs told them.
-    let slo = insert_named(&pool, "ServiceLevelObjective", project_id, "Checkout availability").await?;
+    let slo = insert_named(
+        &pool,
+        "ServiceLevelObjective",
+        project_id,
+        "Checkout availability",
+    )
+    .await?;
     sqlx::query(
         r#"UPDATE "ServiceLevelObjective" SET "targetPercentage" = 99.9, "windowType" = 'Rolling', "windowDays" = 28 WHERE "_id" = $1"#,
     )
     .bind(slo)
     .execute(&pool)
     .await?;
-    add_owner(&pool, "ServiceLevelObjectiveOwnerUser", "serviceLevelObjectiveId", "userId", project_id, slo, owner).await?;
+    add_owner(
+        &pool,
+        "ServiceLevelObjectiveOwnerUser",
+        "serviceLevelObjectiveId",
+        "userId",
+        project_id,
+        slo,
+        owner,
+    )
+    .await?;
     run_job(&deps, "SloOwners:SendOwnerAddedNotification").await?;
     let sent = mail.take_sent();
     let email = email_to(&sent, "ana@acme.test")?;
@@ -813,16 +1142,30 @@ async fn records_with_their_own_words_tell_their_new_owners_as_node_did() -> Tes
         email.subject,
         "You have been added as the owner of the service level objective."
     );
-    assert!(email.html.contains("Its objective is 99.9% over a rolling 28 days."));
+    assert!(email
+        .html
+        .contains("Its objective is 99.9% over a rolling 28 days."));
     let table = insert_named(&pool, "DataAsset", project_id, "orders").await?;
     sqlx::query(r#"UPDATE "DataAsset" SET "schemaName" = 'public' WHERE "_id" = $1"#)
         .bind(table)
         .execute(&pool)
         .await?;
-    add_owner(&pool, "DataAssetOwnerUser", "dataAssetId", "userId", project_id, table, owner).await?;
+    add_owner(
+        &pool,
+        "DataAssetOwnerUser",
+        "dataAssetId",
+        "userId",
+        project_id,
+        table,
+        owner,
+    )
+    .await?;
     run_job(&deps, "DataAssetOwner:SendOwnerAddedNotification").await?;
     let sent = mail.take_sent();
     let email = email_to(&sent, "ana@acme.test")?;
-    assert_eq!(email.subject, "You have been added as an owner of the table public.orders");
+    assert_eq!(
+        email.subject,
+        "You have been added as an owner of the table public.orders"
+    );
     Ok(())
 }

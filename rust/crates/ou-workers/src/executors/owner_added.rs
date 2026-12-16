@@ -1,5 +1,5 @@
-//! The owner-added notifications: whoever is made an owner of a record - by name, or with a team
-//! - is told so, in Node's words (Node's `<Record>Owners/SendOwnerAddedNotification` jobs,
+//! The owner-added notifications: whoever is made an owner of a record, by name or with a team,
+//! is told so in Node's words (Node's `<Record>Owners/SendOwnerAddedNotification` jobs,
 //! `ResourceOwnersAdded` and `OwnersAdded`).
 //!
 //! Each run reads the owner rows not yet told of, team rows before person rows, and takes them

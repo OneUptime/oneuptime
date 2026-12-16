@@ -8827,11 +8827,6 @@ async fn send_incident_member_added_emails(
     Ok(processed)
 }
 
-// ============================================================================
-// GROUP F: All 40 Owner-Added Jobs (13 Explicit + 27 ResourceOwnersAdded)
-// ============================================================================
-
-#[derive(Debug, Clone, Copy)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8870,6 +8865,8 @@ mod tests {
 
     #[test]
     fn owner_added_specs_have_40_unique_entries_and_distinct_event_types() {
+        use crate::executors::owner_added::{find_owner_added_spec_by_job, OWNER_ADDED_SPECS};
+        use crate::user_notifications::{EVENT_ALERT_OWNER_ADDED, EVENT_INCIDENT_OWNER_ADDED};
         assert_eq!(OWNER_ADDED_SPECS.len(), 40);
         let job_names: HashSet<&str> = OWNER_ADDED_SPECS.iter().map(|s| s.job_name).collect();
         assert_eq!(job_names.len(), 40);
