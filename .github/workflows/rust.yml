@@ -103,9 +103,14 @@ jobs:
   check-and-test:
     name: Rust Tests, Coverage & Migrate
     runs-on: ubuntu-latest
-    # A build with a cold cache takes most of this: the workspace is built
-    # once, instrumented, and every test runs once.
-    timeout-minutes: 60
+    # Every run builds the workspace cold (the cache below keeps the tools,
+    # not the target): about 12 to 17 minutes, instrumented. Then every test
+    # runs once, about 9,400 of them in 40 to 45 minutes, and the generate,
+    # migrate and backup checks take a few more. 60 minutes stopped run
+    # 49775890758 with 350 tests left to run. A test that hangs is stopped by
+    # nextest after five minutes (rust/.config/nextest.toml), so this only
+    # bounds a job that is slow throughout.
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
