@@ -236,6 +236,22 @@ mod tests {
     }
 
     #[test]
+    fn action_ids_and_saved_group_names_have_separate_namespaces() {
+        let mut legacy = criteria("legacy", "other", None, true);
+        legacy["value"]["incidents"][0]["incidentLifecycleKey"] = json!("foo");
+        let links = IncidentLifecycles::of_steps(&steps(vec![
+            criteria("root", "legacy:foo", None, true),
+            criteria("child", "major", Some("legacy:foo"), true),
+            legacy,
+        ]));
+        assert!(links.key("root", "legacy:foo").is_some());
+        assert_ne!(
+            links.key("root", "legacy:foo"),
+            links.key("legacy", "other")
+        );
+    }
+
+    #[test]
     fn escalation_requires_a_safe_whole_minute_delay() {
         for value in [json!(0), json!(-1), json!(0.5), json!("5"), json!(i64::MAX)] {
             assert_eq!(
