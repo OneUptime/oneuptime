@@ -750,8 +750,10 @@ fn feature_set_name(feature_set: Option<FeatureSet>) -> &'static str {
 }
 
 impl FeatureMounts {
-    /// Says in the log what was mounted, and what was not and why.
+    /// Says in the log what was mounted, and what was not and why, and what
+    /// the server does less of than Node did ([`crate::not_ported::log`]).
     pub fn log(&self) {
+        crate::not_ported::log();
         for mounted in &self.mounted {
             let (feature_set, router) = (feature_set_name(mounted.feature_set), mounted.router);
             tracing::info!(feature_set, router, "mounted");
@@ -923,7 +925,9 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
 }
 
 /// `/api/runtime-info`: the role, its feature sets, and what they mounted
-/// (empty lists, and `mounted: false`, until the boot has mounted them).
+/// (empty lists, and `mounted: false`, until the boot has mounted them),
+/// and what this server does less of than Node did (`notPorted`, with the
+/// issue that tracks each gap).
 pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
     let role = config.role.as_str();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
@@ -935,6 +939,7 @@ pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
             body["routesMounted"] = json!(mounts.is_some());
             body["role"] = json!(role);
             body["features"] = json!(features);
+            body["notPorted"] = crate::not_ported::to_json();
             async move { Json(body) }
         }),
     )
