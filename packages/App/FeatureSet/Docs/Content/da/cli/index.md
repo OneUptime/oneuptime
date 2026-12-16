@@ -105,7 +105,7 @@ Listen viser hver slags post, du kan arbejde med, og dens kommando, for eksempel
 | `oneuptime whoami` | Viser den URL og API-nøgle, som den næste kommando vil bruge, og med `--check` om OneUptime tager imod nøglen | [Godkendelse](/docs/cli/authentication#tjek-hvad-clien-vil-bruge) |
 | `oneuptime doctor` | Kontrollerer legitimationsoplysninger, servertilgængelighed og versionsmatch for CLI og viser med en master-API-nøgle, hvad serverens egne tjek har fundet | [Kommandoreference](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Forespørger eller følger applikationslogfiler filtreret efter tjeneste, alvorlighedsgrad eller tid | [Kommandoreference](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Udskriver et shell-fuldførelsesscript til `bash`, `zsh` eller `fish` | [Kommandoreference](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Udskriver et shell-fuldførelsesscript til `bash`, `zsh`, `fish` eller `powershell` | [Kommandoreference](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerer en udrulning eller en anden ændring til grafer og OneUptime AI | [Udrulninger og ændringer](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Får projektets datatjek til at matche en fil i dit repository | [Kommandoreference](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sender et dbt-projekts artefakter efter et build til Dataobservabilitet | [Kommandoreference](/docs/cli/command-reference#oneuptime-dbt-upload) |

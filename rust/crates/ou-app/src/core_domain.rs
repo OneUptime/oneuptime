@@ -11,14 +11,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_ai::{AiLogRequest, AiService, LLMMessage, MessageRole, ProjectLlm};
+use ou_ai::AiService;
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::BillingProvider;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
-use ou_db_pg::DbError;
-use ou_domain_core::state::{AiQueryConverter, CoreDomainConfig, CoreDomainState, SslOrderer};
+use ou_domain_core::state::{CoreDomainConfig, CoreDomainState, SslOrderer};
 use ou_domain_core::{build_router_without_webauthn, DomainError, PgCoreStore};
 use ou_frontend_host::acme::{
     AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, EnsureCertificateOutcome, PgAcmeStorage,
@@ -29,13 +28,13 @@ use ou_frontend_host::tls::{
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise;
 use crate::features::Context;
+use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
@@ -101,7 +100,7 @@ where
 }
 
 /// Builds [`CoreDomainState`] wired with optional live Enterprise [`BillingProvider`]
-/// (`#13892`) and [`AiService`]-backed [`LiveAiQueryConverter`] (`#14036`).
+/// (`#13892`) and [`AiService`]-backed [`LiveImportQueryConverter`] (`#14036`).
 #[allow(clippy::too_many_arguments)]
 pub fn state_with_providers<C>(
     app: &AppConfig,
@@ -145,7 +144,7 @@ where
     ));
     core.billing_provider = billing_provider;
     if let Some(ai) = ai_service {
-        core.ai_converter = Arc::new(LiveAiQueryConverter::new(ai));
+        core.ai_converter = Arc::new(LiveImportQueryConverter::new(ai));
     }
     Arc::new(core)
 }
@@ -208,96 +207,6 @@ where
         billing_provider,
         ai_service,
     ))
-}
-
-/// Live [`AiQueryConverter`] backed by [`ProjectLlm`] / [`AiService`] so
-/// `POST /api/monitor/import/convert-query-with-ai` translates third-party
-/// observability queries into PromQL through metered AI (`#14036`).
-#[derive(Debug, Clone)]
-pub struct LiveAiQueryConverter {
-    llm: Arc<dyn ProjectLlm>,
-}
-
-impl LiveAiQueryConverter {
-    /// Wraps an [`AiService`] (or any [`ProjectLlm`]) as a live query converter.
-    pub fn new(llm: Arc<dyn ProjectLlm>) -> Self {
-        Self { llm }
-    }
-}
-
-#[async_trait]
-impl AiQueryConverter for LiveAiQueryConverter {
-    async fn convert_query(
-        &self,
-        project_id: &str,
-        source_query: &str,
-        source_format: &str,
-    ) -> Result<Value, DomainError> {
-        let project_uuid = Uuid::parse_str(project_id.trim())
-            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
-        let system = LLMMessage {
-            role: MessageRole::System,
-            content: "You convert monitoring and observability queries into PromQL for OneUptime. Respond with a strict JSON object containing keys \"promQL\" (string) and \"explanation\" (short string).".to_string(),
-            tool_calls: None,
-            tool_call_id: None,
-        };
-        let user = LLMMessage {
-            role: MessageRole::User,
-            content: format!(
-                "Convert the following {source_format} query into PromQL:\n\n{source_query}"
-            ),
-            tool_calls: None,
-            tool_call_id: None,
-        };
-        let mut req =
-            AiLogRequest::new(project_uuid, "Monitor Query Conversion", vec![system, user]);
-        req.max_tokens = Some(1024);
-        req.temperature = Some(0.1);
-        req.use_fast_model = true;
-
-        let reply = self
-            .llm
-            .execute_with_logging(req)
-            .await
-            .map_err(|err| match err {
-                DbError::BadData(msg) => DomainError::BadData(msg),
-                DbError::NotAuthorized(msg) => DomainError::NotAuthorized(msg),
-                DbError::PaymentRequired(msg) => DomainError::BadData(msg),
-                other => DomainError::Internal(other.to_string()),
-            })?;
-
-        let trimmed = reply.content.trim();
-        let stripped = trimmed
-            .strip_prefix("```json")
-            .or_else(|| trimmed.strip_prefix("```"))
-            .map(str::trim)
-            .and_then(|s| s.strip_suffix("```"))
-            .map(str::trim)
-            .unwrap_or(trimmed);
-
-        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(stripped) {
-            let promql = obj
-                .get("promQL")
-                .or_else(|| obj.get("promql"))
-                .or_else(|| obj.get("query"))
-                .and_then(Value::as_str)
-                .unwrap_or(stripped);
-            let explanation = obj.get("explanation").and_then(Value::as_str).unwrap_or("");
-            return Ok(json!({
-                "promQL": promql,
-                "convertedQuery": promql,
-                "explanation": explanation,
-                "sourceFormat": source_format,
-            }));
-        }
-
-        Ok(json!({
-            "promQL": stripped,
-            "convertedQuery": stripped,
-            "explanation": "",
-            "sourceFormat": source_format,
-        }))
-    }
 }
 
 /// Builds [`AcmeConfig`] from the installation's environment (`ACME_DIRECTORY_URL`,

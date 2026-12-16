@@ -521,16 +521,31 @@ describe("denominators, units and caps", () => {
   });
 
   test("the cached process count's refresh rate is the host heartbeat window", () => {
-    const secondaryStores: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../../../../rust/crates/ou-ingest/src/secondary_stores.rs",
-      ),
-      "utf8",
+    /*
+     * The metrics ingest's host enrichment (ou-telemetry's host_readings.rs)
+     * writes Host.processCount in the same statement that marks the host
+     * connected and seen, so the count moves when the heartbeat does. Node
+     * held that write to once a minute; Rust does not yet (#14649).
+     */
+    const hostReadings: string = fs
+      .readFileSync(
+        path.resolve(
+          __dirname,
+          "../../../../../rust/crates/ou-telemetry/src/host_readings.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, " ");
+    const heartbeatStart: number = hostReadings.indexOf(
+      `r#"UPDATE "Host" SET "otelCollectorStatus" = 'connected',`,
     );
+    const heartbeatEnd: number = hostReadings.indexOf('"#', heartbeatStart + 3);
+    expect(heartbeatStart).toBeGreaterThan(-1);
+    expect(heartbeatEnd).toBeGreaterThan(heartbeatStart);
+    const heartbeat: string = hostReadings.slice(heartbeatStart, heartbeatEnd);
 
-    expect(secondaryStores).toContain('"lastSeenAt"');
-    expect(secondaryStores).toContain('"otelCollectorStatus"');
+    expect(heartbeat).toContain('"lastSeenAt" = CURRENT_TIMESTAMP');
+    expect(heartbeat).toContain('"processCount" = COALESCE(');
   });
 
   test("the Windows fallback of the Processes tile is disclosed", () => {

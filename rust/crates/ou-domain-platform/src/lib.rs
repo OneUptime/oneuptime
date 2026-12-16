@@ -58,6 +58,7 @@ pub mod tool_import;
 pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
+pub mod workspace_routes;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -567,6 +568,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(security_data::routes())
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
+        .merge(workspace_routes::routes())
 }
 
 fn routes(
