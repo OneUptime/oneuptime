@@ -12,8 +12,8 @@
 //!   updating SLA target due times, and writing `SecurityCaseFeed` timeline lines.
 
 use super::common::{
-    date_of, date_text, enqueue, id_of, now, object, person_of, select, table, text_of,
-    truthy_text_of, worker_job, SecurityDataHookDeps,
+    date_of, date_text, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
+    SecurityDataHookDeps,
 };
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
 use async_trait::async_trait;
@@ -23,11 +23,10 @@ use ou_db_pg::{
     OnCreate, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
-use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
-/// `SecurityCaseFeedEventType.CaseCreated`.
-pub const EVENT_CASE_CREATED: &str = "CaseCreated";
+/// `SecurityCaseFeedEventType.CaseOpened`.
+pub const EVENT_CASE_OPENED: &str = "CaseOpened";
 /// `SecurityCaseFeedEventType.StatusChanged`.
 pub const EVENT_STATUS_CHANGED: &str = "StatusChanged";
 /// `SecurityCaseFeedEventType.PriorityChanged`.
@@ -356,124 +355,6 @@ impl SecurityCaseHooks {
             None => Ok((1, "#1".to_string())),
         }
     }
-
-    async fn launch_matching_playbooks(
-        &self,
-        ctx: HookContext<'_>,
-        project_id: &str,
-        case_id: &str,
-        priority_id: Option<&str>,
-    ) {
-        let Some(pool) = self.deps.postgres.as_ref() else {
-            return;
-        };
-        let (Ok(project_uuid), Ok(case_uuid)) = (
-            Uuid::parse_str(project_id.trim()),
-            Uuid::parse_str(case_id.trim()),
-        ) else {
-            return;
-        };
-
-        // Determine the case's priority order so we only fire playbooks whose
-        // minimumSecurityCasePriorityId has order >= case_priority.order (lower order = higher urgency).
-        let case_priority_order: Option<i16> = if let Some(pid_str) = priority_id {
-            if let Ok(pid) = Uuid::parse_str(pid_str.trim()) {
-                sqlx::query_scalar(
-                    r#"SELECT "order" FROM "SecurityCasePriority"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let playbooks: Vec<(Uuid, String, Option<Value>, Option<i16>)> = match sqlx::query_as(
-            r#"SELECT pb."_id", pb."name", pb."steps", minp."order" AS "minOrder"
-               FROM "SecurityPlaybook" pb
-               LEFT JOIN "SecurityCasePriority" minp
-                 ON minp."_id" = pb."minimumSecurityCasePriorityId" AND minp."deletedAt" IS NULL
-               WHERE pb."projectId" = $1
-                 AND pb."deletedAt" IS NULL
-                 AND pb."isEnabled" = TRUE
-                 AND pb."trigger" = 'Case Opened'
-               ORDER BY pb."createdAt" ASC
-               LIMIT 25"#,
-        )
-        .bind(project_uuid)
-        .fetch_all(pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                tracing::warn!(%err, project_id, case_id, "SecurityCaseHooks: failed to query enabled playbooks");
-                return;
-            }
-        };
-
-        let Ok(run_table) = table("SecurityPlaybookRun") else {
-            return;
-        };
-
-        for (pb_id, pb_name, steps_val, min_order) in playbooks {
-            if let (Some(c_ord), Some(m_ord)) = (case_priority_order, min_order) {
-                if c_ord > m_ord {
-                    continue;
-                }
-            }
-            let steps_arr = steps_val
-                .as_ref()
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let step_results = build_initial_step_results(&steps_arr);
-
-            let mut run_data = PgRow::new();
-            run_data.insert("projectId".to_string(), json!(project_id));
-            run_data.insert("securityCaseId".to_string(), json!(case_uuid.to_string()));
-            run_data.insert("securityPlaybookId".to_string(), json!(pb_id.to_string()));
-            run_data.insert("playbookName".to_string(), json!(pb_name));
-            run_data.insert("trigger".to_string(), json!("Case Opened"));
-            run_data.insert("status".to_string(), json!("Queued"));
-            run_data.insert("steps".to_string(), Value::Array(steps_arr));
-            run_data.insert("stepResults".to_string(), Value::Array(step_results));
-            run_data.insert("currentStepIndex".to_string(), json!(0));
-
-            let mut root = InteractionProps::root();
-            root.ignore_hooks = true;
-            match ctx
-                .service
-                .create_with(run_table, CreateBy::new(run_data, root))
-                .await
-            {
-                Ok(created_run) => {
-                    if let Some(run_id) = id_of(&created_run.record, "_id") {
-                        let job = worker_job(
-                            RUN_PLAYBOOK_JOB_NAME,
-                            json!({ "projectId": project_id, "runId": run_id }),
-                            StdDuration::ZERO,
-                            Some(format!("security-playbook-run-{run_id}")),
-                        );
-                        enqueue(
-                            Some(pool),
-                            &job,
-                            "SecurityCaseHooks: could not enqueue SecurityPlaybooks:RunPlaybook:",
-                        )
-                        .await;
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(%err, project_id, case_id, playbook_id = %pb_id, "SecurityCaseHooks: failed to create playbook run");
-                }
-            }
-        }
-    }
 }
 
 /// Builds initial pending step results from a playbook's `steps` JSON array.
@@ -716,24 +597,26 @@ impl ModelHooks for SecurityCaseHooks {
         let Some(case_id) = id_of(&created, "_id") else {
             return Ok(created);
         };
-        let title = truthy_text_of(&created, "title")
-            .or_else(|| truthy_text_of(&on_create.create_by.data, "title"))
-            .unwrap_or("Security Case");
-        let case_num = truthy_text_of(&created, "caseNumberWithPrefix").unwrap_or("");
-        let source = truthy_text_of(&created, "source").unwrap_or("Manual");
-        let label = if case_num.is_empty() {
-            format!("Case opened: **{title}** (source: {source}).")
-        } else {
-            format!("Case {case_num} opened: **{title}** (source: {source}).")
-        };
+        // A case the detection ingest opened has its first detection attached right after: the
+        // ingest - not this hook - writes its line and starts the Case Opened playbooks, once
+        // the case has the detection their conditions read (`openedByDetection`).
+        let opened_by_detection = on_create
+            .create_by
+            .misc_data_props
+            .get(crate::security_case_ingest::OPENED_BY_DETECTION_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if opened_by_detection {
+            return Ok(created);
+        }
 
         create_security_case_feed_item(
             ctx.service,
             &SecurityCaseFeedItem {
                 project_id: &project_id,
                 security_case_id: &case_id,
-                feed_info_in_markdown: &label,
-                event_type: EVENT_CASE_CREATED,
+                feed_info_in_markdown: "🗂️ Opened this case.",
+                event_type: EVENT_CASE_OPENED,
                 more_information_in_markdown: None,
                 display_color: None,
                 user_id: person_of(&on_create.create_by.props),
@@ -742,11 +625,22 @@ impl ModelHooks for SecurityCaseHooks {
         )
         .await;
 
-        let priority_id = id_of(&created, "securityCasePriorityId")
-            .or_else(|| id_of(&on_create.create_by.data, "securityCasePriorityId"));
         if !is_setup_test_case(&created) {
-            self.launch_matching_playbooks(ctx, &project_id, &case_id, priority_id.as_deref())
+            if let (Some(pool), Ok(project), Ok(case)) = (
+                self.deps.postgres.as_ref(),
+                Uuid::parse_str(project_id.trim()),
+                Uuid::parse_str(case_id.trim()),
+            ) {
+                crate::security_case_ingest::launch_playbooks_for_case(
+                    ctx.service,
+                    pool,
+                    project,
+                    case,
+                    crate::security_case_ingest::TRIGGER_CASE_OPENED,
+                    None,
+                )
                 .await;
+            }
         }
 
         Ok(created)

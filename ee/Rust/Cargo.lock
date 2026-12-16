@@ -2454,6 +2454,7 @@ dependencies = [
  "chrono-tz",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
  "md-5 0.10.6",
