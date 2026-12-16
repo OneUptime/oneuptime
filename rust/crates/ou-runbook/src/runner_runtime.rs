@@ -477,6 +477,14 @@ impl RunnerConfig {
             ));
         }
 
+        // Settings Node's Runner read that this one does not: said once at start, so an
+        // operator who set one knows it has no effect (#14472, finding 13).
+        for (key, message) in SETTINGS_THIS_RUNNER_IGNORES {
+            if env.get_non_empty(key).is_some() {
+                warnings.push((*message).to_string());
+            }
+        }
+
         // Node's `parseMcpStdioAllowlist`: valid commands only, split at
         // commas, semicolons and line ends.
         let mcp_stdio_allowlist = crate::mcp_proxy::parse_stdio_allowlist(
@@ -836,6 +844,23 @@ fn default_shutdown_overall_timeout_ms() -> u64 {
 /// reads it (`parseClampedShutdownTimeoutMs`): unset or blank, 45 seconds;
 /// else whole milliseconds, digits alone, kept from 5 to 300 seconds;
 /// anything else the default, and Node's warning says so.
+/// Settings Node's Runner read that this Runner does not, and what to tell an operator who
+/// set one.
+const SETTINGS_THIS_RUNNER_IGNORES: &[(&str, &str)] = &[
+    (
+        "ONEUPTIME_RUNNER_NAME",
+        "ONEUPTIME_RUNNER_NAME is set, but this Runner does not read it.",
+    ),
+    (
+        "ONEUPTIME_RUNNER_DESCRIPTION",
+        "ONEUPTIME_RUNNER_DESCRIPTION is set, but this Runner does not read it.",
+    ),
+    (
+        "CODE_AGENT_TYPE",
+        "CODE_AGENT_TYPE is set, but this Runner has one code agent, the in-house one, and ignores it.",
+    ),
+];
+
 fn read_shutdown_overall_timeout_ms(env: &EnvSource, warnings: &mut Vec<String>) -> u64 {
     let name = "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS";
     let default = default_shutdown_overall_timeout_ms();
