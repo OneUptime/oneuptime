@@ -7,7 +7,8 @@ pub mod js;
 pub mod setup;
 
 pub use datastores::{
-    ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings, PostgresTls,
+    postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings,
+    PostgresTls,
 };
 pub use setup::{
     is_shipped_secret_value, ClickhouseCapacitySettings, EncryptionSettings, FirstAdminSettings,

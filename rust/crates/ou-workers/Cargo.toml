@@ -18,6 +18,7 @@ fred.workspace = true
 futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
+ou-admin.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true

@@ -23,12 +23,12 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, is_distribution_point_type, is_mutable_metric_name,
     parse_datetime_value, to_array_text, AggregateRequest, AggregationInterval, AggregationType,
     ChParamType, CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter,
-    MetricRoutingHints, ParamOptions, QuerySettings, SortOrder, SpanProjectionRouter, Statement,
+    MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter, Statement,
     StatementGenerator, TopKConfig,
 };
 use ou_db_pg::InteractionProps;
@@ -42,7 +42,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// FOCUS specification version header emitted by `POST /cloud-cost/export`.
-pub const CLOUD_COST_FOCUS_VERSION: &str = "1.2";
+pub use crate::cloud_cost::focus::CLOUD_COST_FOCUS_VERSION;
 
 /// Query string parameters for `get-list`. As in Node, the page is read from
 /// the query string only, each number as a `PositiveNumber` reads it.
@@ -160,8 +160,14 @@ pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
             "/audit-log/{id}/related-record-names",
             get(handle_audit_log_related_record_names),
         )
-        .route("/cloud-cost/breakdown", post(handle_cloud_cost_breakdown))
-        .route("/cloud-cost/export", post(handle_cloud_cost_export))
+        .route(
+            "/cloud-cost/breakdown",
+            post(crate::cloud_cost::routes::handle_cloud_cost_breakdown),
+        )
+        .route(
+            "/cloud-cost/export",
+            post(crate::cloud_cost::routes::handle_cloud_cost_export),
+        )
         .with_state(state)
         .layer(axum::middleware::from_fn(crate::attach_request_id))
 }
@@ -1065,250 +1071,6 @@ async fn handle_audit_log_related_record_names(
     Ok((StatusCode::OK, Json(body)).into_response())
 }
 
-async fn handle_cloud_cost_breakdown(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    Json(raw_body): Json<Value>,
-) -> Result<Response, RouteError> {
-    let table = schema_table("CloudCostV1")?;
-    let caller = headers
-        .caller_for(Some(&raw_body), table, OperationKind::Read)
-        .await?;
-
-    let safe_body = copy_safe_json_value(&raw_body);
-    let body = safe_body.as_object().cloned().unwrap_or_default();
-
-    let (start_day, end_day) = parse_cloud_cost_window(&body, Utc::now())?;
-    let by = body
-        .get("by")
-        .and_then(Value::as_str)
-        .unwrap_or("service")
-        .trim();
-    let tag_key = body.get("tagKey").and_then(Value::as_str).map(str::trim);
-    let format = body
-        .get("format")
-        .and_then(Value::as_str)
-        .unwrap_or("json")
-        .trim()
-        .to_lowercase();
-
-    enum BreakdownGroup<'a> {
-        Column(&'static str),
-        Tag(&'a str),
-    }
-
-    let group = match by {
-        "service" => BreakdownGroup::Column("service"),
-        "region" => BreakdownGroup::Column("region"),
-        "account" | "cloudAccountId" => BreakdownGroup::Column("cloudAccountId"),
-        "resource" | "resourceId" => BreakdownGroup::Column("resourceId"),
-        "tag" => {
-            let Some(tk) = tag_key.filter(|s| !s.is_empty()) else {
-                return Err(RouteError::from(AnalyticsApiError::BadData(
-                    "tagKey is required when breaking down cloud costs by tag.".to_string(),
-                )));
-            };
-            BreakdownGroup::Tag(tk)
-        }
-        other => {
-            return Err(RouteError::from(AnalyticsApiError::BadData(format!(
-                "Unsupported cloud cost breakdown dimension: {other}"
-            ))));
-        }
-    };
-
-    let mut scope_query = Map::new();
-    if let Some(ids) = parse_optional_uuid_list(body.get("cloudAccountIds"))? {
-        scope_query.insert(
-            "cloudAccountId".to_string(),
-            json!({ "_type": "Includes", "value": ids }),
-        );
-    }
-    authorize_and_scope_query(&caller, table, OperationKind::Read, &mut scope_query, &[])?;
-
-    let gen = StatementGenerator::new(table, state.client.database());
-    let where_stmt = gen.to_where_statement(&scope_query, None)?;
-
-    let mut stmt = Statement::new();
-    stmt.push_sql("SELECT ");
-    match group {
-        BreakdownGroup::Column(col) => {
-            stmt.push_sql(col);
-        }
-        BreakdownGroup::Tag(tk) => {
-            stmt.push_sql("tags[");
-            stmt.push_text_param(tk, ParamOptions::plain());
-            stmt.push_sql("]");
-        }
-    }
-    stmt.push_sql(
-        " AS groupKey, sum(billedCost) AS billedCost, sum(effectiveCost) AS effectiveCost FROM ",
-    );
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".CloudCostV1 WHERE TRUE");
-    stmt.append(&where_stmt);
-    stmt.push_sql(" AND day >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_day));
-    stmt.push_sql(" AND day <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_day));
-    stmt.push_sql(" GROUP BY groupKey ORDER BY billedCost DESC LIMIT 500");
-
-    let rows = state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-
-    let mut total_billed = 0.0f64;
-    let mut total_effective = 0.0f64;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let key = row
-            .get("groupKey")
-            .and_then(Value::as_str)
-            .unwrap_or("(untagged)")
-            .to_string();
-        let billed = json_as_f64(row.get("billedCost"));
-        let effective = json_as_f64(row.get("effectiveCost"));
-        total_billed += billed;
-        total_effective += effective;
-        items.push(json!({
-            "key": key,
-            "billedCost": billed,
-            "effectiveCost": effective,
-        }));
-    }
-
-    if format == "csv" {
-        let cols = vec![
-            "key".to_string(),
-            "billedCost".to_string(),
-            "effectiveCost".to_string(),
-        ];
-        let csv = rows_to_csv(&cols, &items);
-        return Ok(csv_response(
-            csv,
-            &format!(
-                "cloud-costs-{}-{}-{}.csv",
-                by,
-                start_day.format("%Y-%m-%d"),
-                end_day.format("%Y-%m-%d")
-            ),
-            false,
-        ));
-    }
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "by": by,
-            "tagKey": tag_key,
-            "start": start_day.format("%Y-%m-%d").to_string(),
-            "lastDay": end_day.format("%Y-%m-%d").to_string(),
-            "totalBilledCost": total_billed,
-            "totalEffectiveCost": total_effective,
-            "items": items,
-        })),
-    )
-        .into_response())
-}
-
-async fn handle_cloud_cost_export(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    Json(raw_body): Json<Value>,
-) -> Result<Response, RouteError> {
-    let table = schema_table("CloudCostV1")?;
-    let caller = headers
-        .caller_for(Some(&raw_body), table, OperationKind::Read)
-        .await?;
-
-    let safe_body = copy_safe_json_value(&raw_body);
-    let body = safe_body.as_object().cloned().unwrap_or_default();
-    let (start_day, end_day) = parse_cloud_cost_window(&body, Utc::now())?;
-
-    let mut scope_query = Map::new();
-    if let Some(ids) = parse_optional_uuid_list(body.get("cloudAccountIds"))? {
-        scope_query.insert(
-            "cloudAccountId".to_string(),
-            json!({ "_type": "Includes", "value": ids }),
-        );
-    }
-    authorize_and_scope_query(&caller, table, OperationKind::Read, &mut scope_query, &[])?;
-
-    let gen = StatementGenerator::new(table, state.client.database());
-    let where_stmt = gen.to_where_statement(&scope_query, None)?;
-
-    let mut stmt = Statement::from_sql(
-        "SELECT billedCost, effectiveCost, currency, day, provider, service, region, resourceId, resourceName, cloudAccountId, tags FROM ",
-    );
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".CloudCostV1 WHERE TRUE");
-    stmt.append(&where_stmt);
-    stmt.push_sql(" AND day >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_day));
-    stmt.push_sql(" AND day <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_day));
-    stmt.push_sql(" ORDER BY day ASC LIMIT 100000");
-
-    let rows = state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::export())
-        .await?;
-
-    let focus_headers = [
-        "BilledCost",
-        "EffectiveCost",
-        "BillingCurrency",
-        "ChargePeriodStart",
-        "ChargePeriodEnd",
-        "ProviderName",
-        "ServiceName",
-        "RegionId",
-        "ResourceId",
-        "ResourceName",
-        "SubAccountId",
-        "Tags",
-    ];
-    let mut csv = String::with_capacity(rows.len() * 128 + 256);
-    csv.push_str(&focus_headers.join(","));
-    csv.push('\n');
-
-    for row in &rows {
-        let day_str = row.get("day").and_then(Value::as_str).unwrap_or("");
-        let tags_json = row
-            .get("tags")
-            .map_or_else(|| "{}".to_string(), Value::to_string);
-        let fields = [
-            value_to_csv_cell(row.get("billedCost")),
-            value_to_csv_cell(row.get("effectiveCost")),
-            value_to_csv_cell(row.get("currency")),
-            day_str.to_string(),
-            day_str.to_string(),
-            value_to_csv_cell(row.get("provider")),
-            value_to_csv_cell(row.get("service")),
-            value_to_csv_cell(row.get("region")),
-            value_to_csv_cell(row.get("resourceId")),
-            value_to_csv_cell(row.get("resourceName")),
-            value_to_csv_cell(row.get("cloudAccountId")),
-            tags_json,
-        ];
-        for (idx, cell) in fields.iter().enumerate() {
-            if idx > 0 {
-                csv.push(',');
-            }
-            csv.push_str(&escape_csv_field(cell));
-        }
-        csv.push('\n');
-    }
-
-    let filename = format!(
-        "cloud-costs-focus-{CLOUD_COST_FOCUS_VERSION}-{}-{}.csv",
-        start_day.format("%Y-%m-%d"),
-        end_day.format("%Y-%m-%d")
-    );
-    Ok(csv_response(csv, &filename, true))
-}
-
 // ============================================================================
 // Shared Parsing, Compilation & CSV Helpers
 // ============================================================================
@@ -1808,98 +1570,6 @@ fn parse_aggregate_request(
     })
 }
 
-fn parse_cloud_cost_window(
-    body: &Map<String, Value>,
-    now: DateTime<Utc>,
-) -> Result<(DateTime<Utc>, DateTime<Utc>), AnalyticsApiError> {
-    if body.contains_key("startDate") || body.contains_key("endDate") {
-        let start = body
-            .get("startDate")
-            .ok_or_else(|| {
-                AnalyticsApiError::BadData(
-                    "Send startDate and endDate as dates, such as 2026-11-01 and 2026-11-30."
-                        .to_string(),
-                )
-            })
-            .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
-        let end = body
-            .get("endDate")
-            .ok_or_else(|| {
-                AnalyticsApiError::BadData(
-                    "Send startDate and endDate as dates, such as 2026-11-01 and 2026-11-30."
-                        .to_string(),
-                )
-            })
-            .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
-        if end < start {
-            return Err(AnalyticsApiError::BadData(
-                "endDate must be on or after startDate.".to_string(),
-            ));
-        }
-        return Ok((start, end));
-    }
-
-    let period = body
-        .get("period")
-        .and_then(Value::as_str)
-        .unwrap_or("last-month")
-        .trim()
-        .to_lowercase();
-
-    match period.as_str() {
-        "this-month" | "month-to-date" => {
-            let start = Utc
-                .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
-                .single()
-                .unwrap_or(now);
-            Ok((start, now))
-        }
-        "last-month" => {
-            let first_of_this = Utc
-                .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
-                .single()
-                .unwrap_or(now);
-            let last_of_prev = first_of_this - ChronoDuration::days(1);
-            let first_of_prev = Utc
-                .with_ymd_and_hms(last_of_prev.year(), last_of_prev.month(), 1, 0, 0, 0)
-                .single()
-                .unwrap_or(last_of_prev);
-            Ok((first_of_prev, last_of_prev))
-        }
-        "last-week" => Ok((now - ChronoDuration::days(7), now)),
-        "last-30-days" => Ok((now - ChronoDuration::days(30), now)),
-        _ => Err(AnalyticsApiError::BadData(
-            "Send period as this-month, last-month, last-week or last-30-days, or send startDate and endDate."
-                .to_string(),
-        )),
-    }
-}
-
-fn parse_optional_uuid_list(val: Option<&Value>) -> Result<Option<Vec<String>>, AnalyticsApiError> {
-    let Some(v) = val else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    let Some(arr) = v.as_array() else {
-        return Err(AnalyticsApiError::BadData(
-            "Send cloudAccountIds as a list of IDs.".to_string(),
-        ));
-    };
-    let mut ids = Vec::with_capacity(arr.len());
-    for elem in arr {
-        let s = elem.as_str().map(str::trim).unwrap_or("");
-        if Uuid::parse_str(s).is_err() {
-            return Err(AnalyticsApiError::BadData(
-                "Send each of cloudAccountIds as an ID.".to_string(),
-            ));
-        }
-        ids.push(s.to_string());
-    }
-    Ok(Some(ids))
-}
-
 /// Converts JSON rows into RFC 4180 CSV text.
 pub fn rows_to_csv(columns: &[String], rows: &[Value]) -> String {
     let mut cols: Vec<String> = columns.to_vec();
@@ -2011,14 +1681,6 @@ fn value_to_csv_cell(val: Option<&Value>) -> String {
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::Bool(b)) => b.to_string(),
         Some(other) => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
-fn json_as_f64(val: Option<&Value>) -> f64 {
-    match val {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        Some(Value::String(s)) => s.parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
     }
 }
 
@@ -2177,21 +1839,4 @@ pub fn serialize_analytics_row_for_wire(table: &ChTableDescriptor, row: &mut Val
             _ => {}
         }
     }
-}
-
-fn csv_response(csv: String, filename: &str, focus_version: bool) -> Response {
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{filename}\""),
-            ),
-            (header::CACHE_CONTROL, "no-store".to_string()),
-        ],
-        focus_version.then_some([("X-FOCUS-Version", CLOUD_COST_FOCUS_VERSION)]),
-        csv,
-    )
-        .into_response()
 }

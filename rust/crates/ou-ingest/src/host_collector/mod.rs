@@ -9,7 +9,8 @@
 //! its page, else the first Collector Config of the project that applies to it, else
 //! OneUptime's default for its system.
 //!
-//! - [`policy`] and [`catalog`]: what a Collector Config may do, checked on every save.
+//! - [`policy`] and [`catalog`]: what a Collector Config may do, checked on every save, on
+//!   the config read as Node read it (js-yaml 4's core schema).
 //! - [`defaults`]: OneUptime's default config for each system.
 //! - [`resolution`]: which config a host runs.
 //! - [`opamp`]: the OpAMP messages and one exchange, without a database.
@@ -17,6 +18,7 @@
 //! - [`hooks`]: the Collector Config's model hooks (Node's `HostCollectorConfigService`).
 
 pub mod catalog;
+mod core_yaml;
 pub mod defaults;
 pub mod hooks;
 pub mod opamp;

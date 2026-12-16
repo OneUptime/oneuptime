@@ -14,6 +14,7 @@ use crate::config::ProbeConfig;
 use crate::wire::ProbeMonitorResponse;
 use futures::stream::{self, StreamExt};
 use http::StatusCode;
+use ou_runtime::app_metrics::{probe, Metric};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -110,6 +111,88 @@ pub enum BatcherError {
     },
 }
 
+/// The metrics a batcher of results records as it sends them
+/// (`ProbeResponseBatcher.recordBatchDelivery` and `recordDropped`).
+#[derive(Debug)]
+pub(crate) struct BatchMetrics {
+    count: &'static Metric,
+    duration: &'static Metric,
+    size: &'static Metric,
+    bytes: &'static Metric,
+    dropped: &'static Metric,
+    queue_size: &'static Metric,
+    queue_bytes: &'static Metric,
+}
+
+/// The metrics of the batches of monitor check results.
+pub(crate) static MONITOR_BATCHES: BatchMetrics = BatchMetrics {
+    count: &probe::INGEST_BATCH_COUNT,
+    duration: &probe::INGEST_BATCH_DURATION,
+    size: &probe::INGEST_BATCH_SIZE,
+    bytes: &probe::INGEST_BATCH_BYTES,
+    dropped: &probe::INGEST_DROPPED_COUNT,
+    queue_size: &probe::INGEST_QUEUE_SIZE,
+    queue_bytes: &probe::INGEST_QUEUE_BYTES,
+};
+
+/// The metrics of the batches of network device poll results.
+pub(crate) static NETWORK_DEVICE_BATCHES: BatchMetrics = BatchMetrics {
+    count: &probe::NETWORK_DEVICE_INGEST_BATCH_COUNT,
+    duration: &probe::NETWORK_DEVICE_INGEST_BATCH_DURATION,
+    size: &probe::NETWORK_DEVICE_INGEST_BATCH_SIZE,
+    bytes: &probe::NETWORK_DEVICE_INGEST_BATCH_BYTES,
+    dropped: &probe::NETWORK_DEVICE_INGEST_DROPPED_COUNT,
+    queue_size: &probe::NETWORK_DEVICE_INGEST_QUEUE_SIZE,
+    queue_bytes: &probe::NETWORK_DEVICE_INGEST_QUEUE_BYTES,
+};
+
+impl BatchMetrics {
+    /// A batch sent, as `outcome` says: `success`, `fallback` (sent one result at a time)
+    /// or `error`.
+    pub(crate) fn delivered(
+        &'static self,
+        outcome: &str,
+        results: usize,
+        bytes: usize,
+        took: Duration,
+    ) {
+        let attributes = [("outcome", outcome)];
+        self.count.add(1.0, &attributes);
+        self.duration
+            .record(took.as_secs_f64() * 1000.0, &attributes);
+        self.size.record(results as f64, &attributes);
+        if bytes > 0 {
+            self.bytes.add(bytes as f64, &attributes);
+        }
+    }
+
+    /// Results refused (`queue_full`) or never delivered (`delivery_failed`).
+    pub(crate) fn dropped(&'static self, results: usize, reason: &str) {
+        if results > 0 {
+            self.dropped.add(results as f64, &[("reason", reason)]);
+        }
+    }
+
+    /// Reads the results waiting now, and their bytes, with `read` each time the metrics
+    /// are sent.
+    pub(crate) fn observe_queue(
+        &'static self,
+        read: impl Fn() -> Option<(usize, usize)> + Send + Sync + Clone + 'static,
+    ) {
+        let read_size = read.clone();
+        self.queue_size.observe(move || {
+            read_size()
+                .map(|(size, _)| vec![(size as f64, Vec::new())])
+                .unwrap_or_default()
+        });
+        self.queue_bytes.observe(move || {
+            read()
+                .map(|(_, bytes)| vec![(bytes as f64, Vec::new())])
+                .unwrap_or_default()
+        });
+    }
+}
+
 struct QueuedItem {
     response: ProbeMonitorResponse,
     what: String,
@@ -152,10 +235,18 @@ impl ProbeResponseBatcher {
     /// Creates a new `ProbeResponseBatcher` backed by `client`.
     pub fn new(client: ProbeApiClient, config: BatcherConfig) -> Self {
         let max_flushes = config.max_concurrent_flushes.max(1);
+        let state = Arc::new(Mutex::new(QueueState::default()));
+        let queue = Arc::downgrade(&state);
+        MONITOR_BATCHES.observe_queue(move || {
+            queue.upgrade().map(|state| {
+                let state = state.lock();
+                (state.items.len(), state.queued_bytes)
+            })
+        });
         Self {
             client,
             config,
-            state: Arc::new(Mutex::new(QueueState::default())),
+            state,
             flush_sem: Arc::new(Semaphore::new(max_flushes)),
             drain_done: Arc::new(Notify::new()),
             dropped_count: Arc::new(AtomicU64::new(0)),
@@ -213,6 +304,7 @@ impl ProbeResponseBatcher {
             let mut guard = self.state.lock();
             if guard.items.len() >= self.config.max_queue_size {
                 self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                MONITOR_BATCHES.dropped(1, "queue_full");
                 return Err(BatcherError::QueueFull {
                     what: what_str,
                     step_id,
@@ -331,9 +423,15 @@ impl ProbeResponseBatcher {
     }
 
     async fn deliver_batch(&self, batch: Vec<QueuedItem>) {
+        let started = Instant::now();
+        let results = batch.len();
+        let bytes: usize = batch.iter().map(|item| item.estimated_bytes).sum();
+        let delivered =
+            |outcome: &str| MONITOR_BATCHES.delivered(outcome, results, bytes, started.elapsed());
         if self.is_batch_fallback_active() {
             self.deliver_items_individually(batch).await;
             self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
+            delivered("fallback");
             return;
         }
 
@@ -344,6 +442,7 @@ impl ProbeResponseBatcher {
             match self.client.ingest_response_batch(&responses).await {
                 Ok(()) => {
                     self.batches_delivered.fetch_add(1, Ordering::Relaxed);
+                    delivered("success");
                     for item in batch {
                         let _ = item.tx.send(Ok(()));
                     }
@@ -361,6 +460,7 @@ impl ProbeResponseBatcher {
                     tracing::warn!(%status, "{BATCH_UNSUPPORTED_WARNING}");
                     self.deliver_items_individually(batch).await;
                     self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
+                    delivered("fallback");
                     return;
                 }
                 Err(ProbeClientError::HttpStatus { status, .. })
@@ -371,6 +471,7 @@ impl ProbeResponseBatcher {
                     tracing::warn!(%status, batch_len = batch.len(), "{BATCH_SPLIT_WARNING}");
                     self.deliver_items_individually(batch).await;
                     self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
+                    delivered("fallback");
                     return;
                 }
                 Err(err)
@@ -385,6 +486,8 @@ impl ProbeResponseBatcher {
                     let reason = err.to_string();
                     self.dropped_count
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    MONITOR_BATCHES.dropped(batch.len(), "delivery_failed");
+                    delivered("error");
                     for item in batch {
                         let err = BatcherError::DeliveryFailed {
                             what: item.what,
@@ -425,6 +528,7 @@ impl ProbeResponseBatcher {
                 }
                 Err(err) => {
                     self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                    MONITOR_BATCHES.dropped(1, "delivery_failed");
                     let _ = item.tx.send(Err(BatcherError::DeliveryFailed {
                         what: item.what,
                         step_id: item.response.monitor_step_id.as_str().to_string(),
@@ -693,6 +797,13 @@ mod tests {
         batcher.flush().await;
         assert_eq!(batcher.batches_delivered(), 1);
         assert_eq!(st.batch_calls.load(Ordering::SeqCst), 2);
+        // OneUptime's own metrics of the batch: one sent, of two results.
+        let success = [("outcome", "success")];
+        assert_eq!(probe::INGEST_BATCH_COUNT.sum_of(&success), 1.0);
+        assert_eq!(probe::INGEST_BATCH_SIZE.count_of(&success), 1);
+        assert_eq!(probe::INGEST_BATCH_SIZE.sum_of(&success), 2.0);
+        assert_eq!(probe::INGEST_BATCH_DURATION.count_of(&success), 1);
+        assert!(probe::INGEST_BATCH_BYTES.sum_of(&success) > 0.0);
 
         // 2. Split on 400/413 isolating one malformed item while delivering good item
         *st.batch_mode.lock() = "413";
@@ -707,6 +818,10 @@ mod tests {
         assert!(matches!(p_res, Err(BatcherError::DeliveryFailed { .. })));
         assert_eq!(b_split.fallback_deliveries(), 1);
         assert_eq!(b_split.dropped_count(), 1);
+        let fallback = [("outcome", "fallback")];
+        let delivery_failed = [("reason", "delivery_failed")];
+        assert_eq!(probe::INGEST_BATCH_COUNT.sum_of(&fallback), 1.0);
+        assert_eq!(probe::INGEST_DROPPED_COUNT.sum_of(&delivery_failed), 1.0);
 
         // 3. 404 activates rolling-upgrade fallback to /probe/response/ingest
         *st.batch_mode.lock() = "404";
@@ -722,6 +837,7 @@ mod tests {
         b_fb.enqueue(ProbeMonitorResponse::new("p1", "m4", "s4", "probe-1"), "m4")
             .await?;
         assert_eq!(st.batch_calls.load(Ordering::SeqCst), before_batch_calls);
+        assert_eq!(probe::INGEST_BATCH_COUNT.sum_of(&fallback), 3.0);
 
         // 4. Exhausted 500 retries reject callers and increment dropped_count
         *st.batch_mode.lock() = "500";
@@ -735,6 +851,11 @@ mod tests {
             .await;
         assert!(matches!(err, Err(BatcherError::DeliveryFailed { .. })));
         assert_eq!(b_fail.dropped_count(), 1);
+        assert_eq!(
+            probe::INGEST_BATCH_COUNT.sum_of(&[("outcome", "error")]),
+            1.0
+        );
+        assert_eq!(probe::INGEST_DROPPED_COUNT.sum_of(&delivery_failed), 2.0);
 
         // 5. Queue full rejects immediately
         let mut full_cfg = cfg;
@@ -756,6 +877,16 @@ mod tests {
             .await;
         assert!(matches!(qf, Err(BatcherError::QueueFull { .. })));
         assert_eq!(b_full.dropped_count(), 1);
+        assert_eq!(
+            probe::INGEST_DROPPED_COUNT.sum_of(&[("reason", "queue_full")]),
+            1.0
+        );
+        // The result still waiting is read as the queue now, the newest batcher's.
+        assert_eq!(probe::INGEST_QUEUE_SIZE.read_now(), vec![(1.0, Vec::new())]);
+        assert!(probe::INGEST_QUEUE_BYTES
+            .read_now()
+            .first()
+            .is_some_and(|(bytes, _)| *bytes > 0.0));
         *st.batch_mode.lock() = "ok";
         b_full.flush().await;
         let _ = hold.await;

@@ -187,7 +187,7 @@ pub fn answer_to(proof: &str, headers: &HeaderMap, trusted_proxy_hops: usize) ->
 }
 
 /// `body` as JSON, with Node's `Response.setNoCacheHeaders`.
-fn no_cache_json(body: Value) -> Response {
+pub(crate) fn no_cache_json(body: Value) -> Response {
     let mut response = Json(body).into_response();
     let headers = response.headers_mut();
     headers.insert(

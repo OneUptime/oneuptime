@@ -1,7 +1,9 @@
 //! Wave 6 & 5.9: `DashboardAPI`, `DashboardHeaderCountsAPI`, `DashboardHomeOverviewAPI`,
 //! `PublicDashboard` (`/llms.txt` + 404/`noindex` for missing/archived/private),
 //! `MattermostAPI`, `VideoCallConnectionAPI`, `VideoCallOAuthAPI` (Zoom, Google Meet,
-//! Microsoft Teams), and `TopologyAPI` & telemetry dependency/status/receiving-gaps/rule-run routes.
+//! Microsoft Teams), and `TopologyAPI` & the rule-run route. The Service Map's details
+//! ([`crate::service_map_details`]) and receiving gaps ([`crate::receiving_gaps`]) are mounted
+//! here beside them.
 
 use crate::file_response::cached_image_response;
 use crate::live_data_source::resolve_and_validate_url;
@@ -22,9 +24,7 @@ use crate::state::{
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
-use crate::unserved::{
-    refusing, Check, Envelope, Holding, Model, Permissions, TableRead, Unserved,
-};
+use crate::unserved::{refusing, Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
 use crate::{
     assert_authenticated_project_principal, extract_principal, ip_allowlist_allows,
@@ -358,15 +358,15 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/telemetry/service-dependency-timeseries",
-            refusing(MethodFilter::POST, &SERVICE_DEPENDENCY_TIMESERIES),
+            post(crate::service_map_details::post_service_dependency_timeseries),
         )
         .route(
             "/telemetry/service-operational-status",
-            refusing(MethodFilter::POST, &SERVICE_OPERATIONAL_STATUS),
+            post(crate::service_map_details::post_service_operational_status),
         )
         .route(
             "/receiving-gaps",
-            refusing(MethodFilter::POST, &RECEIVING_GAPS),
+            post(crate::receiving_gaps::post_receiving_gaps),
         )
         .route(
             "/rule-run/{ruleType}/{ruleId}/run",
@@ -2065,7 +2065,8 @@ const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
     "Reconciliation Could Not Run",
 ];
 
-fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
+/// A `PgService` over `pool` reading with the platform's secrets and RBAC.
+pub(crate) fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
     let config = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
@@ -2079,7 +2080,7 @@ fn db_table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbEr
     find_table(name).ok_or_else(|| DbError::Database(format!("Unknown table: {name}")))
 }
 
-fn map_db_error(err: DbError) -> PlatformError {
+pub(crate) fn map_db_error(err: DbError) -> PlatformError {
     match err {
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }
@@ -4542,71 +4543,6 @@ pub static INVENTORY_ITEM_RELATIONSHIP_READ: TableRead = TableRead {
     records: "inventory item relationships",
     permissions: INVENTORY_READERS,
 };
-
-/// What the trace routes refuse a caller who may not read traces with.
-const TRACES_REFUSED: &str = "You do not have permission to read traces for this project.";
-
-/// `/telemetry/service-dependency-timeseries`.
-static SERVICE_DEPENDENCY_TIMESERIES: Unserved = Unserved::thrown(
-    &[
-        Check::Credentials,
-        Check::ProjectInRequest,
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("SpanItemV3")),
-            TRACES_REFUSED,
-        ),
-    ],
-    "Service dependency charts are not served by this OneUptime server yet.",
-);
-
-/// The read of the project's services' names that
-/// `/telemetry/service-operational-status` makes. `Service` declares some
-/// of its readers twice, and Node's refusal names them as declared.
-pub static SERVICE_NAMES_READ: TableRead = TableRead {
-    table: "Service",
-    columns: &["_id", "name"],
-    singular_name: "Service",
-    records: "services",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ReadService", "Read Service"),
-        ("ServiceAdmin", "Service Admin"),
-        ("ServiceMember", "Service Member"),
-        ("ServiceViewer", "Service Viewer"),
-    ],
-};
-
-/// `/telemetry/service-operational-status`: it asks for the project alone,
-/// and reads the project's services with the caller's props, which is
-/// what refuses a caller who may not read them.
-static SERVICE_OPERATIONAL_STATUS: Unserved = Unserved::thrown(
-    &[Check::ProjectInRequest, Check::Reads(&SERVICE_NAMES_READ)],
-    "Service operational status is not served by this OneUptime server yet.",
-);
-
-/// `/receiving-gaps`.
-static RECEIVING_GAPS: Unserved = Unserved::thrown(
-    &[
-        Check::Credentials,
-        Check::ProjectInRequest,
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("MetricItemV3")),
-            "You do not have permission to read metrics for this project.",
-        ),
-    ],
-    "Receiving gaps are not served by this OneUptime server yet.",
-);
 
 /// `/rule-run/:ruleType/:ruleId/run`: enforces product switch, tenant scope,
 /// `RuleRunType` validation, and `RuleRunPermission.assertCanRun` per rule type.

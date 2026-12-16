@@ -32,7 +32,10 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
-use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
+use ou_admin::{
+    build_admin_router, fleet_processes, instance_changes, AdminServices, AdminSettings,
+    AdminState, HealthSettings,
+};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -459,6 +462,46 @@ impl Composition {
     pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
         drain_handles(&self.started.background, budget).await
     }
+
+    /// Says that this process runs, once its routes are mounted, as Node's
+    /// `packages/App/Index.ts` does: in Valkey, with its role, its host and
+    /// its release, every minute until it begins to shut down
+    /// (`FleetProcessRegistry.start`), which OneUptime Health > Running
+    /// processes lists; and in the change log, with the version it changed
+    /// to (`InstanceChangeRecorder.recordProcessStarted`). Neither waits, and
+    /// neither can fail the boot.
+    fn say_it_runs(&self) {
+        let app_role = self.config.role.as_str();
+        let report = fleet_processes::FleetProcessReport {
+            role: fleet_processes::fleet_role_of_app_role(app_role).to_string(),
+            hostname: fleet_processes::machine_hostname(),
+            version: Some(app_version(&self.env)),
+            git_sha: self.env.get_non_empty("GIT_SHA"),
+            started_at: Some(chrono::Utc::now()),
+        };
+        if let Some(valkey) = self.datastores.cache.clone() {
+            let gate = self.gate.clone();
+            tokio::spawn(fleet_processes::report_fleet_process(
+                valkey,
+                fleet_processes::FLEET_PROCESSES_KEY.to_string(),
+                report.clone(),
+                async move { gate.wait_for_shutdown().await },
+            ));
+        }
+        let pool = self.datastores.postgres.clone();
+        let role = app_role.to_string();
+        let version = app_version(&self.env);
+        tokio::spawn(async move {
+            instance_changes::record_process_started(
+                &pool,
+                &role,
+                &report.hostname,
+                &version,
+                chrono::Utc::now(),
+            )
+            .await;
+        });
+    }
 }
 
 /// The feature sets' routes, once the boot has mounted them.
@@ -503,6 +546,7 @@ impl Routes {
                 routes
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
+                composition.say_it_runs();
                 Ok(report)
             }
         })
@@ -1108,11 +1152,13 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
-    .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
-    .with_health_settings(HealthSettings::from_env(
-        env,
-        context.edition.is_enterprise(),
-    ))
+    .with_monitored_queues(ou_admin::health_findings::MONITORED_QUEUES)
+    // The role the server runs as, `--role` too: the one its process says
+    // in Valkey that it runs as (`Composition::say_it_runs`).
+    .with_health_settings(HealthSettings {
+        app_role: context.config.role.as_str().to_string(),
+        ..HealthSettings::from_env(env, context.edition.is_enterprise())
+    })
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
@@ -1464,6 +1510,9 @@ fn not_served_yet(router: Router) -> Router {
 /// The Code product's routes' name in the report.
 const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
+/// Code's connection routes' name in the report.
+const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection_router (Code's GitLab, Forgejo, Gitea and Git connections: /api/code-repository-connection repositories, connect, connect-git, list and token) on PostgreSQL, reaching Git servers through the egress guard, telling callers apart with the shared PgAuthResolver";
+
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
@@ -1509,6 +1558,41 @@ fn ai(
         not_served_yet(Router::new().nest(
             "/api",
             ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
+    );
+    // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
+    // guard: private addresses are kept out on OneUptime Cloud, and wherever
+    // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES says so (`DataSourceEgressGuard`).
+    let mut warnings = Vec::new();
+    let billing_enabled = crate::billing_enabled(context.env);
+    let block_private = billing_enabled
+        || context.env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut warnings,
+        );
+    let products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let connection_state = ou_ai::code_connect::CodeConnectionApiState::guarded(
+        Arc::clone(&resolver),
+        context.database.service(),
+        block_private,
+        products,
+        billing_enabled,
+    );
+    builder.mount(
+        feature_set,
+        CODE_CONNECTION_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_connect::build_code_connection_router(Arc::new(connection_state)),
         )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
