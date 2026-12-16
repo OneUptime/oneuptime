@@ -183,11 +183,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
     ),
     partial(
-        "ActiveMonitoring:ReportUsage",
-        14512,
-        "Reports to Stripe, but reads the project from the wrong place in the job, so every event sweeps every project.",
-    ),
-    partial(
         "AlertEpisodeOwner:SendAlertAddedEmail",
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED,
@@ -752,25 +747,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14510,
         "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
     ),
-    not_run(
-        "Monitor:ClearStoredLogScreenshots",
-        14514,
-        "Stripped Synthetic monitor screenshots from the stored check logs of timelines, incidents and alerts; the job here deleted old monitor tests instead.",
-    ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    not_run(
-        "Monitor:TrimAgedStoredChecks",
-        14514,
-        "Trimmed stored check logs past their retention to a summary; the job here only counted rows.",
-    ),
-    not_run(
-        "Monitor:TrimOversizedStoredChecks",
-        14514,
-        "Trimmed stored checks of 256 KB or more to a summary and marked each table done; the job here only counted monitors.",
     ),
     partial(
         "MonitorGroupOwner:SendOwnerAddedNotification",
@@ -1246,11 +1226,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "StorageArrayOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "TeamMember:SyncSubscriptionSeats",
-        14512,
-        "Syncs seats to Stripe, but reads the project from the wrong place in the job, so each change syncs every project and errors are not retried.",
     ),
     partial(
         "Telegram:PollUpdates",

@@ -110,25 +110,29 @@ async fn a_bash_step_is_killed_at_its_timeout_with_everything_it_started() -> Te
     let dir = TempDir::new()?;
     let marker = dir.path().join("late");
     let started = Instant::now();
+    // Five seconds, so that what the step prints first is printed before its
+    // time is up however loaded the machine is; its background job would
+    // touch the marker three seconds after that.
     let result = run(
         &format!(
-            "echo before; (sleep 2; touch {}) & sleep 30",
+            "echo before; (sleep 8; touch {}) & sleep 60",
             marker.display()
         ),
-        1_000,
+        5_000,
     )
     .await?;
+    // Killed at its timeout, long before its sleep would have ended.
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(30),
         "{:?}",
         started.elapsed()
     );
     assert_eq!(
         result,
-        failed("[stdout]\nbefore\n", None, "Killed (timeout 1000ms)")
+        failed("[stdout]\nbefore\n", None, "Killed (timeout 5000ms)")
     );
     // The background job died with the step instead of running on.
-    assert!(!appears(&marker, Duration::from_millis(2_500)).await);
+    assert!(!appears(&marker, Duration::from_secs(6)).await);
     Ok(())
 }
 

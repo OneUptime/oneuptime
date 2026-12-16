@@ -30,7 +30,6 @@ import {
   isValkeyMemoryAtFixLine,
   isValkeyMemoryShareAtFixLine,
   isValkeyRefusingTelemetry,
-  readTelemetryBodyLifetimeSeconds,
 } from "../../../Types/InstanceHealth/HealthThresholds";
 import ServerAlertsUtil, {
   ServerAlertPostgresConnectionsSignal,
@@ -533,21 +532,8 @@ describe("the background jobs: the card and Capacity's email agree", () => {
 });
 
 describe("a Telemetry batch that waited longer than its body lives is lost", () => {
-  test("six hours unless TELEMETRY_BODY_TTL_SECONDS says otherwise", () => {
+  test("six hours", () => {
     expect(TELEMETRY_BODY_LIFETIME_SECONDS).toBe(6 * 60 * 60);
-    expect(readTelemetryBodyLifetimeSeconds({})).toBe(6 * 60 * 60);
-    expect(
-      readTelemetryBodyLifetimeSeconds({ TELEMETRY_BODY_TTL_SECONDS: "86400" }),
-    ).toBe(86400);
-    expect(
-      readTelemetryBodyLifetimeSeconds({ TELEMETRY_BODY_TTL_SECONDS: " 900 " }),
-    ).toBe(900);
-
-    for (const value of ["0", "-60", "a while", "30s", "1.5", ""]) {
-      expect(
-        readTelemetryBodyLifetimeSeconds({ TELEMETRY_BODY_TTL_SECONDS: value }),
-      ).toBe(TELEMETRY_BODY_LIFETIME_SECONDS);
-    }
   });
 
   test("past it, the Telemetry queue's finding says telemetry is being lost, not only that the workers are behind", () => {
