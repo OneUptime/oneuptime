@@ -1568,7 +1568,7 @@ fn ai(
             context.datastores.postgres.clone(),
             context.database.service(),
             keys::encryption_secret(context.env),
-            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            context.env.previous_encryption_secret(),
         )),
         external_mcp_settings,
     );

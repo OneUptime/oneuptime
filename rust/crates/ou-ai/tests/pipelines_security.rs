@@ -960,7 +960,9 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
         // What the test found is recorded, and only that it failed.
         let recorded = f.mcp_servers.recorded(&server);
         assert_eq!(
-            recorded.as_ref().map(|data| (data.contains_key("lastError"), data.contains_key("tools"))),
+            recorded
+                .as_ref()
+                .map(|data| (data.contains_key("lastError"), data.contains_key("tools"))),
             Some((true, false)),
             "{blocked}"
         );

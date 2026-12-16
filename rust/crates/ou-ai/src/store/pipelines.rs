@@ -2,9 +2,9 @@
 //! (`ou_ai::pipelines`), matching Node's PostgreSQL tables:
 //! `"AIConversation"`, `"AIConversationMessage"`, `"AIRun"`, `"AIRunEvent"`,
 //! `"AutoRemediationSuggestion"`, `"AutoRemediationDecision"`,
-//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"ExternalMcpServer"`,
-//! `"SecurityCase"`, `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`,
-//! `"LlmProvider"`, and `"AIAgent"`.
+//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"SecurityCase"`,
+//! `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`, `"LlmProvider"`, and
+//! `"AIAgent"`.
 
 use std::fmt;
 use std::sync::Arc;

@@ -2535,6 +2535,5 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
         .await?;
     assert!(!store.heartbeat_ai_agent(&agent_id.to_string(), now).await?);
 
-
     Ok(())
 }
