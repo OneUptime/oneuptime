@@ -3512,6 +3512,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-testkit",
  "ou-tz",
  "ou-workers",

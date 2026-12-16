@@ -34,7 +34,7 @@ use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
 use crate::host_readings::run_batch_host_enrichment;
-use crate::inventory::{LogInventoryBatch, MetricInventoryBatch};
+use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
@@ -693,7 +693,7 @@ impl OtlpIngestService {
         let mut metric_inventory = MetricInventoryBatch::new();
 
         for rm in &req.resource_metrics {
-            let (ctx, resolved) = self
+            let (mut ctx, resolved) = self
                 .row_context(
                     project_id,
                     rm.resource.as_ref(),
@@ -703,7 +703,45 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
-            metric_inventory.observe_resource_metrics(&resolved.infra_ids, rm, now);
+            // A generic ephemeral volume's usage names its claim before its rows are
+            // built, as the receiver names any other claim's volume (Node's
+            // `KubernetesEphemeralVolumeClaims.nameClaim`).
+            let volume_claim = match inventory::kubernetes::cluster_id(&resolved.infra_ids) {
+                Some(cluster_id) => {
+                    inventory::kubernetes::volume_claims::name_volume_claim(
+                        self.service_resolver.pg_pool(),
+                        project_id,
+                        cluster_id,
+                        rm.resource
+                            .as_ref()
+                            .map_or(&[][..], |resource| resource.attributes.as_slice()),
+                    )
+                    .await
+                }
+                None => None,
+            };
+            if let Some(claim) = &volume_claim {
+                ctx.resource_stamps.insert(
+                    format!(
+                        "resource.{}",
+                        inventory::kubernetes::volume_claims::K8S_CLAIM_NAME_ATTRIBUTE
+                    ),
+                    claim.clone(),
+                );
+                ctx.resource_stamps.insert(
+                    format!(
+                        "resource.{}",
+                        inventory::kubernetes::volume_claims::K8S_VOLUME_TYPE_ATTRIBUTE
+                    ),
+                    inventory::kubernetes::volume_claims::K8S_CLAIM_VOLUME_TYPE.to_string(),
+                );
+            }
+            metric_inventory.observe_resource_metrics(
+                &resolved.infra_ids,
+                rm,
+                volume_claim.as_deref(),
+                now,
+            );
 
             let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
                 && !ctx.primary_entity_id.is_empty())
