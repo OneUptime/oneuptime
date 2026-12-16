@@ -754,7 +754,7 @@ pub fn is_analysis_pending(
         return false;
     }
     let since = (now - completed_at).num_milliseconds();
-    since >= -ANALYSIS_COMPLETION_CLOCK_SKEW_MS && since < ANALYSIS_FINALIZATION_TIMEOUT_MS
+    (-ANALYSIS_COMPLETION_CLOCK_SKEW_MS..ANALYSIS_FINALIZATION_TIMEOUT_MS).contains(&since)
 }
 
 /// The run statuses of a run that is over (`AIRunStatusHelper.terminalStatuses`).
