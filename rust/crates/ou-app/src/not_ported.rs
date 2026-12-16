@@ -980,13 +980,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
     },
     NotPortedHook {
-        table: "SecurityLogSource",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Allowed one log source per project, started scanning from now on create and when turned back on, and cleared the last error.",
-    },
-    NotPortedHook {
         table: "SecurityPlaybook",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,

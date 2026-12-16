@@ -226,3 +226,77 @@ async fn an_exception_is_checked_tidied_and_held_to_a_hundred_a_rule() -> TestRe
     );
     Ok(())
 }
+
+/// `SecurityLogSource` (`SecurityLogSourceService`): one "Your logs" source a project, reading
+/// from the moment it is made and from each time it is turned back on, its error then cleared.
+#[tokio::test]
+async fn your_logs_is_one_source_a_project_and_reads_from_when_it_is_turned_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, _rule) = seed_rule(&pool).await?;
+    let service = service(&pool)?;
+    let root = InteractionProps::root();
+    let table =
+        ou_db_pg::metadata::find_table("SecurityLogSource").ok_or("no SecurityLogSource")?;
+    let before = Utc::now() - Duration::seconds(1);
+    let made = service
+        .create(
+            table,
+            record(
+                json!({ "projectId": project.to_string(), "cursor": "2020-01-01T00:00:00.000Z" }),
+            ),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let id = made
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or("no id")?;
+    let read = |pool: PgPool| async move {
+        sqlx::query(r#"SELECT "cursor", "isEnabled", "lastError" FROM "SecurityLogSource" WHERE "_id" = $1"#)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+    };
+    let row = read(pool.clone()).await?;
+    let cursor: String = row.get("cursor");
+    let cursor = chrono::DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc);
+    assert!(
+        cursor >= before,
+        "a new source reads from now, never the logs of before"
+    );
+    assert!(row.get::<bool, _>("isEnabled"));
+
+    let second = service
+        .create(
+            table,
+            record(json!({ "projectId": project.to_string() })),
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        refusal(second),
+        "Your logs are already a security source in this project. Turn the existing one on or off instead."
+    );
+
+    // Off, with an error; turned back on, it reads from then and the error is gone.
+    sqlx::query(
+        r#"UPDATE "SecurityLogSource" SET "isEnabled" = false, "cursor" = '2020-01-01T00:00:00.000Z', "lastError" = 'ClickHouse could not be read' WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    let turned_on = Utc::now() - Duration::seconds(1);
+    service
+        .update_one_by_id(table, id, record(json!({ "isEnabled": true })), None, &root)
+        .await?;
+    let row = read(pool.clone()).await?;
+    let cursor: String = row.get("cursor");
+    let cursor = chrono::DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc);
+    assert!(cursor >= turned_on);
+    assert!(row.get::<Option<String>, _>("lastError").is_none());
+    Ok(())
+}
