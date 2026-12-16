@@ -216,6 +216,8 @@ async fn build_stateless_docs_server(
     )
     .await?;
     let files = ou_app::AppFiles::from_env(&docs_env);
+    // The documentation alone serves no Admin Dashboard and reads no raise.
+    let log_levels = Arc::new(ou_app::features::log_level_controller(config, &docs_env));
     let (mounted, mounts) = ou_app::features::mount(&ou_app::features::Context {
         config,
         env: &docs_env,
@@ -231,6 +233,7 @@ async fn build_stateless_docs_server(
         otlp: None,
         mcp_broadcaster: None,
         email_event_secrets: Default::default(),
+        log_levels: &log_levels,
         migrations: None,
     });
     for missing in &mounts.not_mounted {

@@ -409,6 +409,10 @@ pub struct HealthFinding {
     pub admin_path: Option<String>,
     /// The guide that says more.
     pub guide_path: Option<String>,
+    /// Links to pages of OneUptime Health beside its own, such as each
+    /// setting's row in Settings > Configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<HealthLink>>,
     /// The fix the page offers under it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<HealthAction>,
@@ -416,6 +420,16 @@ pub struct HealthFinding {
     pub sentence: String,
     /// `fix`, filled in English.
     pub fix_sentence: Option<String>,
+}
+
+/// A link a finding names (`InstallationHealthLink`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthLink {
+    /// What it says: a setting's name.
+    pub text: String,
+    /// The page of the Admin Dashboard it opens.
+    pub admin_path: String,
 }
 
 /// A finding being worded: [`finding`], then what it names, then [`FindingBuilder::build`].
@@ -432,6 +446,7 @@ pub struct FindingBuilder {
     details: Vec<String>,
     admin_path: Option<String>,
     guide_path: Option<Option<String>>,
+    links: Vec<HealthLink>,
     action: Option<HealthAction>,
     install_kind: InstallKind,
 }
@@ -459,12 +474,25 @@ pub fn finding(
         details: Vec::new(),
         admin_path: None,
         guide_path: None,
+        links: Vec::new(),
         action: None,
         install_kind,
     }
 }
 
 impl FindingBuilder {
+    /// A title of its own, in place of the catalogue's.
+    pub fn title(mut self, title: &str) -> Self {
+        self.title = title.to_string();
+        self
+    }
+
+    /// Links to pages beside its own.
+    pub fn links(mut self, links: Vec<HealthLink>) -> Self {
+        self.links = links;
+        self
+    }
+
     /// Words of its own, in place of the catalogue's.
     pub fn words(mut self, words: &str) -> Self {
         self.words = words.to_string();
@@ -556,6 +584,7 @@ impl FindingBuilder {
             details: (!self.details.is_empty()).then_some(self.details),
             admin_path: self.admin_path,
             guide_path,
+            links: (!self.links.is_empty()).then_some(self.links),
             action: self.action,
             sentence,
             fix_sentence,
