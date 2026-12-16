@@ -168,6 +168,44 @@ impl HealthSettings {
     }
 }
 
+/// OneUptime Health's checks as this server's settings make them: the
+/// evaluator the Admin Dashboard asks, for the Workers' record of what it
+/// finds (`InstanceHealth:RecordFindings`, #14399) - the same checks,
+/// thresholds and words, so the record says what the page says.
+pub fn server_health_evaluator(
+    pool: PgPool,
+    env: &EnvSource,
+    is_enterprise_edition: bool,
+    clickhouse: Option<Arc<ClickHouseClient>>,
+    cache: Option<Arc<dyn CacheBackend>>,
+) -> PgInstallationHealthFindings {
+    let settings = HealthSettings::from_env(env, is_enterprise_edition);
+    let app_version = env.app_version();
+    let mut evaluator = PgInstallationHealthFindings::new(pool)
+        .with_thresholds(HealthThresholds::default())
+        .with_monitored_queues(health_findings::MONITORED_QUEUES)
+        .with_self_heartbeat_host(
+            env.get_non_empty("SELF_HEARTBEAT_URL")
+                .as_deref()
+                .and_then(parse_self_heartbeat_host),
+        )
+        .with_install_kind(settings.install_kind)
+        .with_enterprise_edition(settings.is_enterprise_edition)
+        .with_app_version(&app_version)
+        .with_migration_fix_on(health_findings::migration_fix_on(
+            settings.install_kind,
+            settings.migrate_job.as_ref(),
+            &app_version,
+        ));
+    if let Some(clickhouse) = clickhouse {
+        evaluator = evaluator.with_clickhouse(clickhouse);
+    }
+    if let Some(cache) = cache {
+        evaluator = evaluator.with_cache(cache);
+    }
+    evaluator
+}
+
 impl fmt::Debug for AdminState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AdminState")

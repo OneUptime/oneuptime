@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_admin::health_history::{self, iso, HistoryPeriod, MAX_PERIODS};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -44,6 +44,7 @@ use uuid::Uuid;
 
 use crate::cron::{HandlerError, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY};
 use crate::execution::JobDeadline;
+use crate::executors::health_record::{run_with_instance_health_lease, SERVER_ALERTS_LEASE};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 
@@ -533,15 +534,21 @@ pub fn plan(
         opened.push(to_item(period, iso(period.opened_at), None));
     }
 
-    let told_before: Vec<(String, FindingAlertFindingState)> = state
+    // In the order Node read them in: as PostgreSQL keeps a jsonb object's
+    // keys, shorter first.
+    let mut told_before: Vec<(String, FindingAlertFindingState)> = state
         .iter()
         .map(|(key, told)| (key.clone(), told.clone()))
         .collect();
+    told_before.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
     for (key, told) in &told_before {
         if told.told != ServerAlertCondition::Failing || open_keys.contains(key.as_str()) {
             continue;
         }
-        let periods = closed.get(key.as_str()).map(Vec::as_slice).unwrap_or_default();
+        let periods = closed
+            .get(key.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let period = periods
             .iter()
             .find(|candidate| iso(candidate.opened_at) == told.opened_at)
@@ -704,7 +711,7 @@ pub fn text(message: &FindingAlertMessage, server: &str, now: DateTime<Utc>) -> 
             ),
         ),
         (FindingAlertChange::Cleared, None) => {
-            let lasted: Vec<String> = items
+            let each_lasted: Vec<String> = items
                 .iter()
                 .take(FINDINGS_NAMED)
                 .map(|item| format!("{} ({})", item.title, lasted(item, now)))
@@ -714,7 +721,7 @@ pub fn text(message: &FindingAlertMessage, server: &str, now: DateTime<Utc>) -> 
                 format!("{} things no longer to fix on {server}", items.len()),
                 format!(
                     "On {server}, OneUptime Health no longer finds these: {}{}.",
-                    lasted.join(", "),
+                    each_lasted.join(", "),
                     if more > 0 {
                         format!(" and {more} more")
                     } else {
@@ -771,7 +778,10 @@ pub fn link_see_why(body: &str, health_url: Option<&str>) -> String {
 const ENTERPRISE_HEALTH_PAGES: [(&str, &[&str]); 3] = [
     (
         "/admin/health/postgres",
-        &["postgres-blocked-queries", "telemetry-lost-scrub-rules-unreadable"],
+        &[
+            "postgres-blocked-queries",
+            "telemetry-lost-scrub-rules-unreadable",
+        ],
     ),
     ("/admin/health/redis", &[]),
     (
@@ -787,7 +797,11 @@ const ENTERPRISE_HEALTH_PAGES: [(&str, &[&str]); 3] = [
 /// The page a finding's alert opens (`getFindingAlertPath`): the page it
 /// is fixed on, unless the Community Edition does not draw it there; else
 /// OneUptime Health's first page.
-pub fn finding_path(finding_id: &str, admin_path: Option<&str>, is_enterprise_edition: bool) -> String {
+pub fn finding_path(
+    finding_id: &str,
+    admin_path: Option<&str>,
+    is_enterprise_edition: bool,
+) -> String {
     let Some(admin_path) = admin_path.filter(|path| !path.is_empty()) else {
         return HEALTH_OVERVIEW_PATH.to_string();
     };
@@ -856,7 +870,9 @@ fn escape_html(text: &str) -> String {
 /// A body of lines as the simple email's message: escaped, a line break
 /// for each line.
 pub fn email_message(body: &str) -> String {
-    escape_html(body).replace("\r\n", "\n").replace('\n', "<br>\n")
+    escape_html(body)
+        .replace("\r\n", "\n")
+        .replace('\n', "<br>\n")
 }
 
 /// The server's own channels, as the Outage Notifications card's Send Test
@@ -965,7 +981,12 @@ impl ServerAlertSenders for ServerSenders {
             };
             if self
                 .dispatcher
-                .send_push(target, Some(&device.device_type), Some(&device.name), &about)
+                .send_push(
+                    target,
+                    Some(&device.device_type),
+                    Some(&device.name),
+                    &about,
+                )
                 .await
                 .sent
             {
@@ -1163,7 +1184,13 @@ pub async fn tell_findings(
     now: DateTime<Utc>,
 ) -> FindingsTold {
     let stored = read_state(stored_state);
-    let periods = match health_history::read_periods(pool, now - FINDING_ALERT_FORGET_AFTER, MAX_PERIODS).await {
+    let periods = match health_history::read_periods(
+        pool,
+        now - FINDING_ALERT_FORGET_AFTER,
+        MAX_PERIODS,
+    )
+    .await
+    {
         Ok(periods) => periods,
         Err(err) => {
             tracing::warn!(error = %err, "Could not read what OneUptime Health finds; master admins are told nothing of it this time.");
@@ -1187,7 +1214,11 @@ pub async fn tell_findings(
             let took = match channel {
                 ServerAlertChannel::Push => {
                     out.senders
-                        .push(&title, &body, &findings_path(message, out.is_enterprise_edition))
+                        .push(
+                            &title,
+                            &body,
+                            &findings_path(message, out.is_enterprise_edition),
+                        )
                         .await
                 }
                 ServerAlertChannel::Sms => match settings.sms_number.as_deref() {
@@ -1205,9 +1236,14 @@ pub async fn tell_findings(
                     }
                     // An email of the Workers' own said it to them already:
                     // told. Not a reminder, which no such email says.
-                    let kinds: Vec<&str> = message.items.iter().map(|item| item.kind.as_str()).collect();
+                    let kinds: Vec<&str> = message
+                        .items
+                        .iter()
+                        .map(|item| item.kind.as_str())
+                        .collect();
                     if message.change != FindingAlertChange::StillOpen
-                        && are_findings_told_by_email(pool, &kinds, message.change.condition(), now).await
+                        && are_findings_told_by_email(pool, &kinds, message.change.condition(), now)
+                            .await
                     {
                         true
                     } else {
@@ -1379,9 +1415,11 @@ pub async fn tell_master_admins(
     Ok(told.messages_told)
 }
 
-/// `ServerAlerts:TellMasterAdmins` and `ServerAlerts:Standby`: tells master
-/// admins what OneUptime Health finds, then records the run where Node's
+/// `ServerAlerts:TellMasterAdmins` and `ServerAlerts:Standby`: one look,
+/// under the instance-health lease so two servers never tell twice
+/// (`runTellMasterAdminsWithLock`), recorded once it is done where Node's
 /// `OwnCheckRuns` keeps it, so OneUptime Health and the standby see it ran.
+/// The messages a channel took.
 pub async fn tell_master_admins_server_alerts(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1389,19 +1427,26 @@ pub async fn tell_master_admins_server_alerts(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let now = Utc::now();
-    let told = tell_master_admins(deps, &ServerSenders::new(deps), now).await?;
-    let _ = deps
-        .cache
-        .set(OWN_CHECK_SERVER_ALERTS_KEY, now.to_rfc3339(), OWN_CHECK_RUN_TTL)
-        .await;
-    Ok(told)
+    let told = run_with_instance_health_lease(deps, SERVER_ALERTS_LEASE, || async {
+        let now = Utc::now();
+        let told = tell_master_admins(deps, &ServerSenders::new(deps), now).await?;
+        let _ = deps
+            .cache
+            .set(
+                OWN_CHECK_SERVER_ALERTS_KEY,
+                now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                OWN_CHECK_RUN_TTL,
+            )
+            .await;
+        Ok(told)
+    })
+    .await?;
+    Ok(told.unwrap_or(0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1455,7 +1500,12 @@ mod tests {
         // On a server that bills, nothing until its operator chooses.
         let cloud = ServerAlertSettings::of(None, None, Some("ops@example.com".into()), true);
         assert!(cloud.channels().is_empty());
-        let cloud = ServerAlertSettings::of(Some("+15550000000".into()), None, Some("ops@example.com".into()), true);
+        let cloud = ServerAlertSettings::of(
+            Some("+15550000000".into()),
+            None,
+            Some("ops@example.com".into()),
+            true,
+        );
         assert_eq!(
             cloud.channels(),
             vec![
@@ -1475,7 +1525,13 @@ mod tests {
             // Seen once: it may come and go within a check.
             period("valkey", opened, now, None, 1),
             // Not seen lately: the record stopped.
-            period("migrations-pending", opened, at("2026-12-16T09:30:00Z")?, None, 5),
+            period(
+                "migrations-pending",
+                opened,
+                at("2026-12-16T09:30:00Z")?,
+                None,
+                5,
+            ),
             // Told elsewhere in Node.
             period("no-queue-workers", opened, now, None, 5),
         ];
@@ -1595,10 +1651,16 @@ mod tests {
     fn several_findings_are_told_by_name() -> TestResult {
         let opened = at("2026-12-16T09:00:00Z")?;
         let now = at("2026-12-16T10:00:00Z")?;
-        let periods: Vec<HistoryPeriod> = ["clickhouse", "valkey", "postgres", "migrations-pending", "background-jobs-failing"]
-            .iter()
-            .map(|key| period(key, opened, now, None, 3))
-            .collect();
+        let periods: Vec<HistoryPeriod> = [
+            "clickhouse",
+            "valkey",
+            "postgres",
+            "migrations-pending",
+            "background-jobs-failing",
+        ]
+        .iter()
+        .map(|key| period(key, opened, now, None, 3))
+        .collect();
         let plan = plan_after(&periods, &FindingAlertState::new(), now);
         let (title, body) = text(&plan.messages[0], "OneUptime", now);
         assert_eq!(title, "5 things to fix on OneUptime");
@@ -1689,17 +1751,41 @@ mod tests {
     #[test]
     fn an_email_speaks_for_a_finding_while_its_notification_is_on() -> TestResult {
         let now = at("2026-12-16T10:00:00Z")?;
-        let active = ("NotificationActive".to_string(), None, at("2026-12-16T08:00:00Z")?);
-        assert!(is_finding_told_by(Some(&active), ServerAlertCondition::Failing, now));
-        assert!(!is_finding_told_by(Some(&active), ServerAlertCondition::Working, now));
+        let active = (
+            "NotificationActive".to_string(),
+            None,
+            at("2026-12-16T08:00:00Z")?,
+        );
+        assert!(is_finding_told_by(
+            Some(&active),
+            ServerAlertCondition::Failing,
+            now
+        ));
+        assert!(!is_finding_told_by(
+            Some(&active),
+            ServerAlertCondition::Working,
+            now
+        ));
         let resolved = (
             "Resolved".to_string(),
             Some(json!({"resolvedEmailDelivered": true})),
             at("2026-12-16T09:30:00Z")?,
         );
-        assert!(is_finding_told_by(Some(&resolved), ServerAlertCondition::Working, now));
-        assert!(!is_finding_told_by(Some(&resolved), ServerAlertCondition::Working, at("2026-12-16T10:31:00Z")?));
-        assert!(!is_finding_told_by(None, ServerAlertCondition::Failing, now));
+        assert!(is_finding_told_by(
+            Some(&resolved),
+            ServerAlertCondition::Working,
+            now
+        ));
+        assert!(!is_finding_told_by(
+            Some(&resolved),
+            ServerAlertCondition::Working,
+            at("2026-12-16T10:31:00Z")?
+        ));
+        assert!(!is_finding_told_by(
+            None,
+            ServerAlertCondition::Failing,
+            now
+        ));
         Ok(())
     }
 }

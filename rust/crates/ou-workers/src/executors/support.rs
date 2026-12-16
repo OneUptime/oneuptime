@@ -10,7 +10,8 @@
 
 use crate::cron::HandlerError;
 use async_trait::async_trait;
-use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
+use ou_admin::health_findings::PgInstallationHealthFindings;
+use ou_admin::health_history::HealthCheck;
 use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
@@ -55,13 +56,13 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
 #[async_trait]
 pub trait InstallationHealthSource: Send + Sync + fmt::Debug {
     /// Makes every check of OneUptime Health this release makes.
-    async fn evaluate(&self) -> InstallationHealthReport;
+    async fn evaluate(&self) -> HealthCheck;
 }
 
 #[async_trait]
 impl InstallationHealthSource for PgInstallationHealthFindings {
-    async fn evaluate(&self) -> InstallationHealthReport {
-        self.evaluate_detailed().await
+    async fn evaluate(&self) -> HealthCheck {
+        HealthCheck::of_report(&self.evaluate_detailed().await)
     }
 }
 
@@ -108,6 +109,10 @@ pub struct ExecutorDeps {
     /// OneUptime Health's checks, which `InstanceHealth:RecordFindings`
     /// records; `None` where the server set none, and nothing is recorded.
     pub installation_health: Option<Arc<dyn InstallationHealthSource>>,
+    /// Whether the Enterprise Edition runs (Node's `IsEnterpriseEdition`):
+    /// the Admin Dashboard pages its plugins draw are opened from what master
+    /// admins are told.
+    pub is_enterprise_edition: bool,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -126,6 +131,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("installation_health", &self.installation_health)
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
+            .field("is_enterprise_edition", &self.is_enterprise_edition)
             .finish_non_exhaustive()
     }
 }
@@ -148,6 +154,7 @@ impl ExecutorDeps {
             mail_service: None,
             on_call_policy_starter: None,
             installation_health: None,
+            is_enterprise_edition: false,
         }
     }
 
@@ -214,6 +221,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_installation_health(mut self, source: Arc<dyn InstallationHealthSource>) -> Self {
         self.installation_health = Some(source);
+        self
+    }
+
+    /// The same stores, on the Enterprise Edition or not.
+    #[must_use]
+    pub fn with_enterprise_edition(mut self, is_enterprise_edition: bool) -> Self {
+        self.is_enterprise_edition = is_enterprise_edition;
         self
     }
 

@@ -1760,7 +1760,10 @@ mod tests {
                 catalogue.findings.contains_key(*kind),
                 "{kind} is a finding of OneUptime Health"
             );
-            assert!(CHECKS_MADE.contains(check), "{check} is made by this release");
+            assert!(
+                CHECKS_MADE.contains(check),
+                "{check} is made by this release"
+            );
             assert_eq!(check_of_finding(kind), Some(*check));
         }
         // What Node's checks alone found is found by none of this release's.

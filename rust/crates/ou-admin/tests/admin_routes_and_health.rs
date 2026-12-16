@@ -1185,8 +1185,34 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
 
     sqlx::query(
         r#"
+        INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "checkCount", "worstFinding", "lastFinding")
+        VALUES ($1, NOW(), NOW(), 1, 'clickhouse-disk', 'clickhouse-disk', 'warn', 'warn', NOW() - INTERVAL '10 minutes', NOW(), 3, $2, $2)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(serde_json::json!({
+        "id": "clickhouse-disk",
+        "level": "warn",
+        "title": "ClickHouse disk",
+        "words": "ClickHouse's disk is 85% full.",
+        "sentence": "ClickHouse's disk is 85% full.",
+    }))
+    .execute(&pool)
+    .await?;
+    // A row the record cannot read - no finding with an id - is left out.
+    sqlx::query(
+        r#"
         INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "worstFinding", "lastFinding")
         VALUES ($1, NOW(), NOW(), 1, 'disk-warn', 'disk-warn', 'warn', 'warn', NOW(), NOW(), '{}'::jsonb, '{}'::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO "InstanceHealthCheckRun" ("_id", "createdAt", "updatedAt", "version", "checkedAt", "fixCount", "warnCount", "isComplete")
+        VALUES ($1, NOW(), NOW(), 1, NOW(), 0, 1, FALSE)
         "#,
     )
     .bind(Uuid::new_v4())
@@ -1360,9 +1386,40 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         None,
     )
     .await?;
+    // Node's answer (`InstallationHealthHistoryAnswer`).
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(hist["openCount"], 1);
-    assert_eq!(hist["periods"][0]["findingKey"], "disk-warn");
+    assert_eq!(hist["timezone"], "UTC");
+    assert_eq!(hist["isRecording"], true);
+    assert!(hist["firstCheckAt"].is_string());
+    assert!(hist["lastCheckAt"].is_string());
+    assert_eq!(hist["periods"].as_array().map(Vec::len), Some(1));
+    assert_eq!(hist["periods"][0]["findingKey"], "clickhouse-disk");
+    assert_eq!(hist["periods"][0]["kind"], "clickhouse-disk");
+    assert_eq!(hist["periods"][0]["level"], "warn");
+    assert_eq!(hist["periods"][0]["checkCount"], 3);
+    assert_eq!(hist["periods"][0]["closedAt"], Value::Null);
+    assert_eq!(hist["periods"][0]["finding"]["title"], "ClickHouse disk");
+    let days = hist["days"].as_array().ok_or("days")?;
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[6]["checkCount"], 1);
+    assert_eq!(days[6]["scorePercent"], 100);
+    assert_eq!(days[0]["scorePercent"], Value::Null);
+    assert!(hist["gaps"].is_array());
+    assert!(hist["changes"].is_array());
+    assert!(hist.get("openCount").is_none());
+
+    // Days counted in the reader's zone, named as asked.
+    let (st, _, zoned) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/findings-history?days=2&timezone=europe/berlin",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(zoned["timezone"], "europe/berlin");
+    assert_eq!(zoned["days"].as_array().map(Vec::len), Some(2));
 
     let (st, _, jf) = send(
         &router,

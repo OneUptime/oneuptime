@@ -60,7 +60,8 @@ pub const FINDING_KEY_MAX_LENGTH: usize = 500;
 
 /// Findings that say a datastore every check reads is out of reach: a check
 /// with one of them sees nothing gone.
-const UNREACHABLE_DATASTORE_FINDINGS: [&str; 4] = ["postgres", "clickhouse", "valkey", "queue-valkey"];
+const UNREACHABLE_DATASTORE_FINDINGS: [&str; 4] =
+    ["postgres", "clickhouse", "valkey", "queue-valkey"];
 
 /// Hours before the window its changes are read from: a change shortly
 /// before a finding began is shown with it.
@@ -219,6 +220,37 @@ pub struct PeriodChanges {
     pub not_seen: Vec<PeriodNotSeen>,
 }
 
+/// One check of OneUptime Health, as the record reads it (the part of
+/// Node's `InstallationHealthAnswer` it keeps): when it ended, what it
+/// found, the checks that ran and those that could not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthCheck {
+    /// When the checks finished.
+    pub checked_at: DateTime<Utc>,
+    /// What it found, in the catalogue's words.
+    pub findings: Vec<HealthFinding>,
+    /// The checks that ran (`InstallationHealthCheck`).
+    pub checked: Vec<String>,
+    /// The checks that could not run.
+    pub unchecked: Vec<String>,
+}
+
+impl HealthCheck {
+    /// What the evaluator's checks found.
+    pub fn of_report(report: &InstallationHealthReport) -> Self {
+        Self {
+            checked_at: report.checked_at,
+            findings: report.findings.clone(),
+            checked: report.checked.clone(),
+            unchecked: report
+                .unchecked
+                .iter()
+                .map(|entry| entry.check.clone())
+                .collect(),
+        }
+    }
+}
+
 /// What one check could see (`isInstallationHealthCheckComplete`, check by check).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckCoverage {
@@ -257,14 +289,9 @@ impl CheckCoverage {
         }
     }
 
-    /// What one of the evaluator's checks could see.
-    pub fn of_report(report: &InstallationHealthReport) -> Self {
-        let unchecked: Vec<String> = report
-            .unchecked
-            .iter()
-            .map(|entry| entry.check.clone())
-            .collect();
-        Self::of(&report.findings, &report.checked, &unchecked)
+    /// What one check of OneUptime Health could see.
+    pub fn of_check(check: &HealthCheck) -> Self {
+        Self::of(&check.findings, &check.checked, &check.unchecked)
     }
 
     /// Whether this check would have found a finding of `kind` that is
@@ -408,10 +435,10 @@ pub struct RecordedCheck {
 /// opened first is theirs.
 pub async fn record_check(
     pool: &PgPool,
-    report: &InstallationHealthReport,
+    check: &HealthCheck,
 ) -> Result<RecordedCheck, sqlx::Error> {
-    let checked_at = to_millis(report.checked_at);
-    let findings: Vec<HealthFinding> = report
+    let checked_at = to_millis(check.checked_at);
+    let findings: Vec<HealthFinding> = check
         .findings
         .iter()
         .map(|finding| {
@@ -420,7 +447,7 @@ pub async fn record_check(
             stored
         })
         .collect();
-    let coverage = CheckCoverage::of_report(report);
+    let coverage = CheckCoverage::of_check(check);
     let open_periods = read_open_periods(pool).await?;
     let changes = plan_period_changes(&open_periods, &findings, &coverage, checked_at);
 
@@ -1007,9 +1034,7 @@ pub async fn read_changes(
     events
         .into_iter()
         .filter_map(|event| {
-            let actor_name = event
-                .actor_user_id
-                .and_then(|id| names.get(&id).cloned());
+            let actor_name = event.actor_user_id.and_then(|id| names.get(&id).cloned());
             change_answer(
                 event.id,
                 &event.kind,
@@ -1065,7 +1090,13 @@ async fn read_actor_names(pool: &PgPool, ids: &[Uuid]) -> HashMap<Uuid, String> 
 /// (`getInstallationHealthHistoryTimezone`). Answers its name as given.
 pub fn history_timezone(value: Option<&str>) -> (String, Tz) {
     if let Some(name) = value.filter(|name| !name.is_empty()) {
-        if let Ok(zone) = Tz::from_str(name).or_else(|_| Tz::from_str_insensitive(name)) {
+        let zone = Tz::from_str(name).ok().or_else(|| {
+            chrono_tz::TZ_VARIANTS
+                .iter()
+                .copied()
+                .find(|zone| zone.name().eq_ignore_ascii_case(name))
+        });
+        if let Some(zone) = zone {
             return (name.to_string(), zone);
         }
     }
@@ -1117,11 +1148,7 @@ fn start_of_day(zone: Tz, date: NaiveDate) -> DateTime<Utc> {
 
 /// The window of `days` days: from the start of the first, in `zone`, to
 /// `now` (`getInstallationHealthHistoryWindow`).
-pub fn history_window(
-    now: DateTime<Utc>,
-    days: i64,
-    zone: Tz,
-) -> (DateTime<Utc>, DateTime<Utc>) {
+pub fn history_window(now: DateTime<Utc>, days: i64, zone: Tz) -> (DateTime<Utc>, DateTime<Utc>) {
     let today = now.with_timezone(&zone).date_naive();
     let first = today
         .checked_sub_signed(Duration::days(days.max(1) - 1))
@@ -1251,7 +1278,10 @@ pub fn check_gaps(
     let mut previous = from.max(first_check_at);
     for time in times {
         if time - previous > gap {
-            gaps.push(Gap { from: previous, to: time });
+            gaps.push(Gap {
+                from: previous,
+                to: time,
+            });
         }
         previous = previous.max(time);
     }
@@ -1369,7 +1399,7 @@ mod tests {
         let now = at("2026-12-16T10:00:00Z")?;
         let warn = open("queue-backlog", InstallationHealthLevel::Warn, 1);
         let changes = plan_period_changes(
-            &[warn.clone()],
+            std::slice::from_ref(&warn),
             &[
                 found("queue-backlog", InstallationHealthLevel::Fix),
                 found("valkey", InstallationHealthLevel::Fix),
@@ -1407,7 +1437,10 @@ mod tests {
             at("2026-12-16T10:00:00Z")?,
         );
         assert_eq!(changes.to_open.len(), 1);
-        assert_eq!(changes.to_open[0].finding.level, InstallationHealthLevel::Fix);
+        assert_eq!(
+            changes.to_open[0].finding.level,
+            InstallationHealthLevel::Fix
+        );
         assert_eq!(changes.to_open[0].kind, "global-probe-disconnected");
         Ok(())
     }
@@ -1417,7 +1450,12 @@ mod tests {
         let first = at("2026-12-16T10:00:00Z")?;
         let second = at("2026-12-16T10:05:00Z")?;
         let period = open("queue-backlog", InstallationHealthLevel::Warn, 0);
-        let changes = plan_period_changes(&[period.clone()], &[], &every_check_made(), first);
+        let changes = plan_period_changes(
+            std::slice::from_ref(&period),
+            &[],
+            &every_check_made(),
+            first,
+        );
         assert_eq!(
             changes.not_seen,
             vec![PeriodNotSeen {
@@ -1478,7 +1516,10 @@ mod tests {
     #[test]
     fn a_datastore_out_of_reach_closes_nothing() -> TestResult {
         let unreachable = [found("valkey", InstallationHealthLevel::Fix)];
-        let checked: Vec<String> = ["postgres", "queues"].iter().map(ToString::to_string).collect();
+        let checked: Vec<String> = ["postgres", "queues"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         let coverage = CheckCoverage::of(&unreachable, &checked, &[]);
         assert!(coverage.datastore_unreachable);
         assert!(!coverage.would_find("queue-backlog"));
@@ -1505,7 +1546,14 @@ mod tests {
         // Then even what no check of this release finds is said gone.
         assert!(complete.would_find("postgres-wraparound"));
         assert!(!every_check_made().is_complete);
-        assert!(!CheckCoverage::of(&[found("postgres", InstallationHealthLevel::Fix)], &all, &[]).is_complete);
+        assert!(
+            !CheckCoverage::of(
+                &[found("postgres", InstallationHealthLevel::Fix)],
+                &all,
+                &[]
+            )
+            .is_complete
+        );
     }
 
     #[test]
@@ -1533,7 +1581,10 @@ mod tests {
     #[test]
     fn a_zone_is_the_readers_when_it_is_one() {
         assert_eq!(history_timezone(Some("Europe/Berlin")).0, "Europe/Berlin");
-        assert_eq!(history_timezone(Some("europe/berlin")).1, Tz::Europe__Berlin);
+        assert_eq!(
+            history_timezone(Some("europe/berlin")).1,
+            Tz::Europe__Berlin
+        );
         assert_eq!(history_timezone(Some("Mars/Olympus")).0, "UTC");
         assert_eq!(history_timezone(Some("")).0, "UTC");
         assert_eq!(history_timezone(None), ("UTC".to_string(), Tz::UTC));
@@ -1546,7 +1597,10 @@ mod tests {
             history_window(now, 1, Tz::UTC),
             (at("2026-12-16T00:00:00Z")?, now)
         );
-        assert_eq!(history_window(now, 7, Tz::UTC).0, at("2026-12-10T00:00:00Z")?);
+        assert_eq!(
+            history_window(now, 7, Tz::UTC).0,
+            at("2026-12-10T00:00:00Z")?
+        );
         // Berlin is an hour ahead in December.
         assert_eq!(
             history_window(now, 2, Tz::Europe__Berlin).0,
@@ -1569,7 +1623,11 @@ mod tests {
         Ok(())
     }
 
-    fn sample(text: &str, fix_count: i64, warn_count: i64) -> Result<CheckSample, chrono::ParseError> {
+    fn sample(
+        text: &str,
+        fix_count: i64,
+        warn_count: i64,
+    ) -> Result<CheckSample, chrono::ParseError> {
         Ok(CheckSample {
             checked_at: at(text)?,
             fix_count,
@@ -1620,8 +1678,14 @@ mod tests {
         assert_eq!(
             gaps,
             vec![
-                Gap { from: at("2026-12-16T00:10:00Z")?, to: at("2026-12-16T01:00:00Z")? },
-                Gap { from: at("2026-12-16T01:00:00Z")?, to: at("2026-12-16T01:55:00Z")? },
+                Gap {
+                    from: at("2026-12-16T00:10:00Z")?,
+                    to: at("2026-12-16T01:00:00Z")?
+                },
+                Gap {
+                    from: at("2026-12-16T01:00:00Z")?,
+                    to: at("2026-12-16T01:55:00Z")?
+                },
             ]
         );
         // Before the first check there is nothing to miss.
@@ -1677,7 +1741,17 @@ mod tests {
         assert_eq!(change["credential"], Value::Null);
         assert_eq!(change["actorName"], Value::Null);
         assert_eq!(change["summary"], "Updated");
-        assert!(change_answer(id, "something-else", Utc::now(), None, None, None, None, &metadata).is_none());
+        assert!(change_answer(
+            id,
+            "something-else",
+            Utc::now(),
+            None,
+            None,
+            None,
+            None,
+            &metadata
+        )
+        .is_none());
         Ok(())
     }
 }
