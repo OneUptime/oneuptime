@@ -4439,6 +4439,12 @@ pub struct PlatformDomainState {
     pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
     /// Whether [`Self::oauth_state_cache`] is Valkey, which every replica shares.
     oauth_states_in_valkey: bool,
+    /// What Node keeps in its `GlobalCache` for the workspace routes, under
+    /// Node's keys: how the last ask of a project's members to connect
+    /// their Slack or Microsoft Teams accounts went
+    /// (`workspace-ask-to-connect-run-*`), and whether a server is asking
+    /// (`workspace-ask-to-connect-lock-*`). Valkey on a server.
+    pub workspace_cache: Arc<dyn CacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
     /// hooks, as Node's services do - writes with. `None` where no server
@@ -4513,6 +4519,7 @@ impl PlatformDomainState {
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             oauth_states_in_valkey: false,
+            workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
             hooked_service: None,
             receiving_coverage,
         }
@@ -4613,6 +4620,13 @@ impl PlatformDomainState {
             ("has_workflow_emitter", self.workflow_emitter.is_some()),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
         ]
+    }
+
+    /// Keeps what the workspace routes keep in Node's `GlobalCache` in
+    /// `cache` (Valkey on a server, so every replica reads the same).
+    pub fn with_workspace_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.workspace_cache = cache;
+        self
     }
 
     /// Saves records through `service`, the server's database service with

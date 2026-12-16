@@ -3262,12 +3262,27 @@ pub trait SettingsStore: Send + Sync {
         self.get_custom_field_record(project_id, record_kind, record_id)
             .await
     }
-    /// Fetches a custom field definition entry for `option-usage`.
+    /// Fetches a custom field definition entry for `option-usage`, its
+    /// options counted on the project's records.
     async fn get_custom_field_definition(
         &self,
         table_path: &str,
         field_id: &str,
     ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError>;
+    /// The project of the custom field `field_id` of `table_path`'s
+    /// definitions, as `option-usage` finds the field before it counts
+    /// anything (Node's `findOneById`): none for a field that is deleted or
+    /// has no name. A store that counts as it reads overrides it.
+    async fn get_custom_field_definition_project(
+        &self,
+        table_path: &str,
+        field_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        Ok(self
+            .get_custom_field_definition(table_path, field_id)
+            .await?
+            .map(|definition| definition.project_id))
+    }
     /// Fetches a custom domain by kind and ID.
     async fn get_custom_domain(
         &self,

@@ -6,8 +6,9 @@
 //! The forms', calendar feeds' and public dashboards' rate limits are counted,
 //! and the connect flows' single-use OAuth states kept, in Valkey in HA mode
 //! (under Node's Redis keys) or in-process via [`ou_cache::LocalCacheBackend`]
-//! in single-node mode. A subscriber's write tells what the app's other writes
-//! tell ([`crate::database::AppDatabase::emitters`]). Only its routes under
+//! in single-node mode, and what the workspace routes keep in Node's
+//! `GlobalCache` is kept there too. A subscriber's write tells what the app's
+//! other writes tell ([`crate::database::AppDatabase::emitters`]). Only its routes under
 //! `/api` are mounted ([`build_api_router`]): the server answers its status
 //! checks itself, and the frontends answer the status pages' and public
 //! dashboards' feeds (`/rss`, `/maintenance.ics`, `/llms.txt` and theirs under
@@ -57,6 +58,7 @@ where
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
+    let workspace_cache: Arc<dyn CacheBackend> = cache.clone();
     // Records a route saves as its caller go through the tables' own checks
     // and hooks, as the CRUD routes' do.
     let state = PlatformDomainState::for_server(
@@ -67,6 +69,7 @@ where
         context.database.emitters(),
         env,
     )
+    .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service());
     let wiring = state.wiring();
     (
