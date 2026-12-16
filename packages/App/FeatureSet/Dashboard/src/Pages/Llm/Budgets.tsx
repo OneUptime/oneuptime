@@ -119,12 +119,12 @@ const LlmBudgetsPage: FunctionComponent<PageComponentProps> = (
             /*
              * No connector reads a provider account on this server yet
              * (#14466), so a budget on them is not evaluated: it says so
-             * where it is set, and the way to count spend.
+             * where it is set, in the words its Today's Spend shows.
              */
             {
               title: "Provider accounts",
               description:
-                "What your connected accounts were billed. This server does not read provider accounts yet, so their spend is not counted. Pick Your AI calls to count spend.",
+                "What your connected accounts were billed. Not counted on this server yet.",
               value: LlmBudgetSpendSource.Providers,
             },
           ],
