@@ -559,7 +559,7 @@ pub fn retry_after_seconds_of(value: &str, now: DateTime<Utc>) -> Option<u64> {
     } else {
         crate::messaging_push::parse_http_date(text, now)? - now.timestamp_millis()
     };
-    let held = wait_ms.max(MIN_MS).min(MAX_MS);
+    let held = wait_ms.clamp(MIN_MS, MAX_MS);
     u64::try_from(held).ok().map(|ms| ms.div_ceil(1_000))
 }
 

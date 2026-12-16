@@ -665,14 +665,7 @@ impl World {
     }
 
     async fn row(&self, group: Uuid) -> TestResult<GroupRow> {
-        let row: (
-            Option<Value>,
-            Option<DateTime<Utc>>,
-            Option<DateTime<Utc>>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = sqlx::query_as(
+        let row: GroupColumns = sqlx::query_as(
             r#"SELECT "syncState", "syncedAt", "nextSyncAt", "name", "handle", "workspaceGroupId"
                FROM "WorkspaceUserGroup" WHERE "_id" = $1"#,
         )
@@ -702,6 +695,16 @@ impl World {
         id
     }
 }
+
+/// A group's row as `World::row` reads it.
+type GroupColumns = (
+    Option<Value>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 #[derive(Debug)]
 struct GroupRow {
@@ -762,51 +765,52 @@ async fn a_slack_group_holds_whoever_is_on_call_asked_of_slack_as_node_asks() ->
 
     let state = world.engine.sync_now(group).await.ok_or("no state")?;
 
-    let slack = world.slack.lock();
-    assert_eq!(
-        slack.methods(),
-        [
-            "usergroups.list",
-            "users.info",
-            "usergroups.users.list",
-            "usergroups.users.update"
-        ]
-    );
-    assert_eq!(
-        slack.forms("usergroups.list"),
-        [form_of(&[
-            ("include_disabled", "true"),
-            ("include_count", "true"),
-            ("team_id", SLACK_TEAM)
-        ])]
-    );
-    assert_eq!(slack.forms("users.info"), [form_of(&[("user", "U0ANA")])]);
-    assert_eq!(
-        slack.forms("usergroups.users.list"),
-        [form_of(&[
-            ("usergroup", &slack_group),
-            ("include_disabled", "true"),
-            ("team_id", SLACK_TEAM)
-        ])]
-    );
-    assert_eq!(
-        slack.forms("usergroups.users.update"),
-        [form_of(&[
-            ("usergroup", &slack_group),
-            ("users", "U0ANA"),
-            ("include_count", "true"),
-            ("team_id", SLACK_TEAM)
-        ])]
-    );
-    for call in &slack.calls {
-        assert_eq!(call.authorization, format!("Bearer {SLACK_TOKEN}"));
-        assert_eq!(call.content_type, "application/x-www-form-urlencoded");
+    {
+        let slack = world.slack.lock();
+        assert_eq!(
+            slack.methods(),
+            [
+                "usergroups.list",
+                "users.info",
+                "usergroups.users.list",
+                "usergroups.users.update"
+            ]
+        );
+        assert_eq!(
+            slack.forms("usergroups.list"),
+            [form_of(&[
+                ("include_disabled", "true"),
+                ("include_count", "true"),
+                ("team_id", SLACK_TEAM)
+            ])]
+        );
+        assert_eq!(slack.forms("users.info"), [form_of(&[("user", "U0ANA")])]);
+        assert_eq!(
+            slack.forms("usergroups.users.list"),
+            [form_of(&[
+                ("usergroup", &slack_group),
+                ("include_disabled", "true"),
+                ("team_id", SLACK_TEAM)
+            ])]
+        );
+        assert_eq!(
+            slack.forms("usergroups.users.update"),
+            [form_of(&[
+                ("usergroup", &slack_group),
+                ("users", "U0ANA"),
+                ("include_count", "true"),
+                ("team_id", SLACK_TEAM)
+            ])]
+        );
+        for call in &slack.calls {
+            assert_eq!(call.authorization, format!("Bearer {SLACK_TOKEN}"));
+            assert_eq!(call.content_type, "application/x-www-form-urlencoded");
+        }
+        assert_eq!(
+            slack.group(&slack_group).map(|g| g.users.clone()),
+            Some(vec!["U0ANA".to_string()])
+        );
     }
-    assert_eq!(
-        slack.group(&slack_group).map(|g| g.users.clone()),
-        Some(vec!["U0ANA".to_string()])
-    );
-    drop(slack);
 
     let row = world.row(group).await?;
     assert_eq!(
@@ -864,30 +868,31 @@ async fn the_job_round_shares_the_workspaces_groups_and_finds_people_by_email_bu
     let looked = world.engine.sync_due_groups(100, &|| false).await?;
 
     assert_eq!(looked, 2);
-    let slack = world.slack.lock();
-    assert_eq!(
-        slack.forms("usergroups.list").len(),
-        1,
-        "one round reads the workspace's groups once"
-    );
-    assert_eq!(
-        slack.forms("users.lookupByEmail"),
-        [form_of(&[("email", "bob@acme.test")])]
-    );
-    assert!(
-        !format!("{:?}", slack.calls).contains("ivy@acme.test"),
-        "the invited are never asked for"
-    );
-    assert_eq!(
-        slack.group(&payments).map(|g| g.users.clone()),
-        Some(vec!["U0ANA".to_string()])
-    );
-    assert_eq!(
-        slack.group(&database).map(|g| g.users.clone()),
-        Some(vec!["U0BOB".to_string()])
-    );
-    assert_eq!(slack.group(&later).map(|g| g.users.len()), Some(0));
-    drop(slack);
+    {
+        let slack = world.slack.lock();
+        assert_eq!(
+            slack.forms("usergroups.list").len(),
+            1,
+            "one round reads the workspace's groups once"
+        );
+        assert_eq!(
+            slack.forms("users.lookupByEmail"),
+            [form_of(&[("email", "bob@acme.test")])]
+        );
+        assert!(
+            !format!("{:?}", slack.calls).contains("ivy@acme.test"),
+            "the invited are never asked for"
+        );
+        assert_eq!(
+            slack.group(&payments).map(|g| g.users.clone()),
+            Some(vec!["U0ANA".to_string()])
+        );
+        assert_eq!(
+            slack.group(&database).map(|g| g.users.clone()),
+            Some(vec!["U0BOB".to_string()])
+        );
+        assert_eq!(slack.group(&later).map(|g| g.users.len()), Some(0));
+    }
     assert_eq!(world.row(second).await?.state["leftOut"], json!([]));
     assert_eq!(
         world.row(first).await?.state["members"][0]["workspaceUserId"],
@@ -941,21 +946,22 @@ async fn nobody_on_call_turns_the_group_off_and_somebody_on_call_turns_it_back_o
     world.hand_off(primary, Some(bob)).await?;
     world.slack.lock().calls.clear();
     world.engine.sync_now(group).await;
-    let slack = world.slack.lock();
-    assert_eq!(
-        slack.methods(),
-        [
-            "usergroups.list",
-            "users.lookupByEmail",
-            "usergroups.enable",
-            "usergroups.users.list",
-            "usergroups.users.update"
-        ]
-    );
-    assert!(slack
-        .group(&slack_group)
-        .is_some_and(|g| g.date_delete == 0 && g.users == ["U0BOB"]));
-    drop(slack);
+    {
+        let slack = world.slack.lock();
+        assert_eq!(
+            slack.methods(),
+            [
+                "usergroups.list",
+                "users.lookupByEmail",
+                "usergroups.enable",
+                "usergroups.users.list",
+                "usergroups.users.update"
+            ]
+        );
+        assert!(slack
+            .group(&slack_group)
+            .is_some_and(|g| g.date_delete == 0 && g.users == ["U0BOB"]));
+    }
     assert_eq!(world.row(group).await?.state["isTurnedOff"], false);
     Ok(())
 }
@@ -1140,27 +1146,28 @@ async fn syncs_of_one_group_never_overlap_and_a_request_while_one_runs_runs_once
     first.await?;
     let (second, third) = (second.await?, third.await?);
 
-    let slack = world.slack.lock();
-    let updates: Vec<String> = slack
-        .forms("usergroups.users.update")
-        .iter()
-        .filter_map(|form| {
-            form.iter()
-                .find(|(key, _)| key == "users")
-                .map(|(_, users)| users.clone())
-        })
-        .collect();
-    assert_eq!(
-        updates,
-        ["U0ANA", "U0BOB"],
-        "the first run, then one more for both requests"
-    );
-    assert_eq!(
-        slack.forms("usergroups.list").len(),
-        1,
-        "the chain shares what it read"
-    );
-    drop(slack);
+    {
+        let slack = world.slack.lock();
+        let updates: Vec<String> = slack
+            .forms("usergroups.users.update")
+            .iter()
+            .filter_map(|form| {
+                form.iter()
+                    .find(|(key, _)| key == "users")
+                    .map(|(_, users)| users.clone())
+            })
+            .collect();
+        assert_eq!(
+            updates,
+            ["U0ANA", "U0BOB"],
+            "the first run, then one more for both requests"
+        );
+        assert_eq!(
+            slack.forms("usergroups.list").len(),
+            1,
+            "the chain shares what it read"
+        );
+    }
     for state in [second, third] {
         assert_eq!(
             state
@@ -1213,65 +1220,66 @@ async fn a_teams_tag_holds_whoever_is_on_call_asked_of_graph_as_node_asks() -> T
 
     world.engine.sync_now(group).await;
 
-    let ms = world.ms.lock();
-    assert_eq!(
-        ms.graph(),
-        [
-            format!("GET /v1.0/teams/{TEAM}/tags"),
-            format!("GET /v1.0/teams/{TEAM}/tags/TAG-1/members"),
-            format!("POST /v1.0/teams/{TEAM}/tags/TAG-1/members"),
-            format!("POST /v1.0/teams/{TEAM}/tags/TAG-1/members"),
-            format!("DELETE /v1.0/teams/{TEAM}/tags/TAG-1/members/M-CAROL"),
-        ]
-    );
-    let adds: Vec<Value> = ms
-        .calls
-        .iter()
-        .filter(|call| call.method == "POST" && call.path.ends_with("/members"))
-        .map(|call| call.body.clone())
-        .collect();
-    assert_eq!(
-        adds,
-        [
-            json!({ "userId": "AAD-ANA" }),
-            json!({ "userId": "AAD-BOB" })
-        ]
-    );
-    for call in ms
-        .calls
-        .iter()
-        .filter(|call| call.path.starts_with("/v1.0/"))
     {
-        assert_eq!(call.authorization, "Bearer graph.token.fresh");
+        let ms = world.ms.lock();
+        assert_eq!(
+            ms.graph(),
+            [
+                format!("GET /v1.0/teams/{TEAM}/tags"),
+                format!("GET /v1.0/teams/{TEAM}/tags/TAG-1/members"),
+                format!("POST /v1.0/teams/{TEAM}/tags/TAG-1/members"),
+                format!("POST /v1.0/teams/{TEAM}/tags/TAG-1/members"),
+                format!("DELETE /v1.0/teams/{TEAM}/tags/TAG-1/members/M-CAROL"),
+            ]
+        );
+        let adds: Vec<Value> = ms
+            .calls
+            .iter()
+            .filter(|call| call.method == "POST" && call.path.ends_with("/members"))
+            .map(|call| call.body.clone())
+            .collect();
+        assert_eq!(
+            adds,
+            [
+                json!({ "userId": "AAD-ANA" }),
+                json!({ "userId": "AAD-BOB" })
+            ]
+        );
+        for call in ms
+            .calls
+            .iter()
+            .filter(|call| call.path.starts_with("/v1.0/"))
+        {
+            assert_eq!(call.authorization, "Bearer graph.token.fresh");
+        }
+        let graph_token_asks: Vec<&MsCall> = ms
+            .calls
+            .iter()
+            .filter(|call| {
+                call.path == format!("/{TENANT}/oauth2/v2.0/token")
+                    && call.form.contains(&("scope".into(), GRAPH_SCOPE.into()))
+            })
+            .collect();
+        assert_eq!(graph_token_asks.len(), 1);
+        assert!(graph_token_asks[0]
+            .form
+            .contains(&("grant_type".into(), "client_credentials".into())));
+        let roster_reads: Vec<&MsCall> = ms
+            .calls
+            .iter()
+            .filter(|call| call.path.starts_with("/v3/conversations/"))
+            .collect();
+        assert_eq!(roster_reads.len(), 1);
+        assert_eq!(
+            roster_reads[0].path,
+            "/v3/conversations/19%3Apayments%40thread.tacv2/pagedmembers"
+        );
+        assert_eq!(roster_reads[0].query, "pageSize=500");
+        assert_eq!(roster_reads[0].authorization, "Bearer bot.token.fresh");
+        let mut members = ms.tag_members("TAG-1");
+        members.sort();
+        assert_eq!(members, ["AAD-ANA", "AAD-BOB"]);
     }
-    let graph_token_asks: Vec<&MsCall> = ms
-        .calls
-        .iter()
-        .filter(|call| {
-            call.path == format!("/{TENANT}/oauth2/v2.0/token")
-                && call.form.contains(&("scope".into(), GRAPH_SCOPE.into()))
-        })
-        .collect();
-    assert_eq!(graph_token_asks.len(), 1);
-    assert!(graph_token_asks[0]
-        .form
-        .contains(&("grant_type".into(), "client_credentials".into())));
-    let roster_reads: Vec<&MsCall> = ms
-        .calls
-        .iter()
-        .filter(|call| call.path.starts_with("/v3/conversations/"))
-        .collect();
-    assert_eq!(roster_reads.len(), 1);
-    assert_eq!(
-        roster_reads[0].path,
-        "/v3/conversations/19%3Apayments%40thread.tacv2/pagedmembers"
-    );
-    assert_eq!(roster_reads[0].query, "pageSize=500");
-    assert_eq!(roster_reads[0].authorization, "Bearer bot.token.fresh");
-    let mut members = ms.tag_members("TAG-1");
-    members.sort();
-    assert_eq!(members, ["AAD-ANA", "AAD-BOB"]);
-    drop(ms);
 
     let row = world.row(group).await?;
     assert_eq!(
@@ -1359,22 +1367,23 @@ async fn nobody_on_call_empties_a_tag_and_a_tag_teams_deleted_is_made_again() ->
     world.ms.lock().tags.clear();
     world.hand_off(primary, Some(ana)).await?;
     world.engine.sync_now(group).await;
-    let ms = world.ms.lock();
-    let made = ms
-        .calls
-        .iter()
-        .find(|call| call.method == "POST" && call.path == format!("/v1.0/teams/{TEAM}/tags"))
-        .map(|call| call.body.clone())
-        .ok_or("no tag made")?;
-    assert_eq!(
-        made,
-        json!({
-            "displayName": "Payments on-call",
-            "description": "Whoever is on call right now. OneUptime keeps this tag up to date.",
-            "members": [{ "userId": "AAD-ANA" }],
-        })
-    );
-    drop(ms);
+    {
+        let ms = world.ms.lock();
+        let made = ms
+            .calls
+            .iter()
+            .find(|call| call.method == "POST" && call.path == format!("/v1.0/teams/{TEAM}/tags"))
+            .map(|call| call.body.clone())
+            .ok_or("no tag made")?;
+        assert_eq!(
+            made,
+            json!({
+                "displayName": "Payments on-call",
+                "description": "Whoever is on call right now. OneUptime keeps this tag up to date.",
+                "members": [{ "userId": "AAD-ANA" }],
+            })
+        );
+    }
     let remade = world.row(group).await?;
     assert_ne!(
         remade.workspace_group_id.as_deref(),
