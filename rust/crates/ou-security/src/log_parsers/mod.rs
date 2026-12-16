@@ -1,0 +1,259 @@
+//! The security log parsers (`packages/Common/Utils/SecurityEvent/LogParsers`).
+//!
+//! [`parse_security_log_line`] reads one log line for the security records OneUptime
+//! recognizes ([`SecurityLogFormat`]) and returns the events it holds: none for almost every
+//! line, one for a sign-in or an audit record. The parsers are tried in Node's order, from
+//! the most specific shape to the least, and the first that reads a line wins - a line is one
+//! kind of record. A database server's own line is none of these
+//! ([`database_server::is_database_server_log_line`]).
+//!
+//! [`security_log_prefilter`] holds the words that decide which lines the log scan asks the
+//! database for: every line a ported parser turns into an event holds them (a test holds
+//! them to that), so only the parsers ported here contribute words.
+//!
+//! Pure: no database, no network. Every parser reads a line with `find` and slices, never a
+//! regular expression with a repeat, so the time it takes grows in line with the line.
+
+pub mod cef;
+pub mod client_address_trust;
+pub mod cloud_audit_resources;
+pub mod cloudtrail;
+pub mod database_server;
+pub mod format;
+pub mod helpers;
+pub mod js;
+pub mod json;
+pub mod kubernetes_audit;
+pub mod leef;
+pub mod log_line;
+pub mod ocsf;
+pub mod scrubbed;
+pub mod security_device;
+pub mod ssh;
+pub mod sudo;
+
+pub use client_address_trust::{
+    to_trusted_proxies, NetworkAddressBlock, TrustedProxies, NO_TRUSTED_PROXIES,
+};
+pub use format::{
+    SecurityLogFormat, SECURITY_LOG_FORMATS, SECURITY_LOG_FORMAT_ATTRIBUTE,
+    SECURITY_LOG_ID_ATTRIBUTE, SECURITY_LOG_SOURCE_ATTRIBUTE, SECURITY_LOG_SOURCE_VALUE,
+};
+pub use log_line::SecurityLogLine;
+
+use crate::normalized_event::NormalizedEvent;
+
+type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
+
+/// The ported parsers, in Node's order (`PARSERS` in `SecurityLogParser.ts`). Node's order is
+/// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
+/// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
+/// it, never moved.
+const PARSERS: [LogLineParser; 5] = [
+    kubernetes_audit::parse,
+    cloudtrail::parse,
+    security_device::parse,
+    ssh::parse,
+    sudo::parse,
+];
+
+/// The formats [`parse_security_log_line`] reads. Lines of every other format make no event
+/// yet: the scan names them in its not-ported register.
+pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
+    &[
+        SecurityLogFormat::SshSignIn,
+        SecurityLogFormat::Sudo,
+        SecurityLogFormat::KubernetesAudit,
+        SecurityLogFormat::AwsCloudTrail,
+        SecurityLogFormat::Cef,
+        SecurityLogFormat::Leef,
+    ]
+}
+
+/// `SecurityLogParser.parse`: the security events one log line holds.
+pub fn parse_security_log_line(line: &SecurityLogLine) -> Vec<NormalizedEvent> {
+    if line.body.is_empty() {
+        return Vec::new();
+    }
+
+    // A database server's own line holds the queries it ran, never a security record.
+    if database_server::is_database_server_log_line(&line.body) {
+        return Vec::new();
+    }
+
+    for parser in PARSERS {
+        let events = parser(line);
+
+        if !events.is_empty() {
+            return events;
+        }
+    }
+
+    Vec::new()
+}
+
+/// A shape of line that is only worth reading when it holds more (`SecurityLogPrefilterGroup`).
+/// An empty list is one Node leaves out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SecurityLogPrefilterGroup {
+    /// The line holds this...
+    pub requires: String,
+    /// ...and, when given, one of these...
+    pub requires_any_of: Vec<String>,
+    /// ...and one of these...
+    pub any_of: Vec<String>,
+    /// ...and none of these - unless it holds one of `unless_any_of` too.
+    pub none_of: Vec<String>,
+    /// See `none_of`.
+    pub unless_any_of: Vec<String>,
+}
+
+/// The words that decide which log lines the scan asks the database for, matched without case
+/// (`SECURITY_LOG_PREFILTER`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SecurityLogPrefilter {
+    /// A line that holds any of these is read.
+    pub any_of: Vec<String>,
+    /// So is one that matches a group.
+    pub groups: Vec<SecurityLogPrefilterGroup>,
+}
+
+/// `SECURITY_LOG_PREFILTER`, holding only the words of the parsers ported here.
+pub fn security_log_prefilter() -> SecurityLogPrefilter {
+    let mut any_of: Vec<String> = Vec::new();
+
+    // SSH: "Failed <method> for", "Accepted <method> for", "Invalid user".
+    any_of.extend(
+        ssh::SSH_AUTHENTICATION_METHODS
+            .iter()
+            .map(|method| format!("failed {method}")),
+    );
+    any_of.extend(
+        ssh::SSH_AUTHENTICATION_METHODS
+            .iter()
+            .map(|method| format!("accepted {method}")),
+    );
+    any_of.push("invalid user ".to_owned());
+    // sudo
+    any_of.push("; command=".to_owned());
+
+    let mut groups: Vec<SecurityLogPrefilterGroup> = Vec::new();
+
+    // Kubernetes audit: refusals and shells into pods, from anyone.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "audit.k8s.io/".to_owned(),
+        any_of: words(&[
+            "\"code\":401",
+            "\"code\":403",
+            "\"subresource\":\"exec\"",
+            "\"subresource\":\"attach\"",
+            "\"subresource\":\"portforward\"",
+        ]),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // Kubernetes audit: what changes who may do what, by anyone but the control plane.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "audit.k8s.io/".to_owned(),
+        any_of: words(&[
+            "\"resource\":\"secrets\"",
+            "\"resource\":\"pods\"",
+            "\"resource\":\"roles\"",
+            "\"resource\":\"rolebindings\"",
+            "\"resource\":\"clusterroles\"",
+            "\"resource\":\"clusterrolebindings\"",
+            "\"resource\":\"serviceaccounts\"",
+            "\"resource\":\"mutatingwebhookconfigurations\"",
+            "\"resource\":\"validatingwebhookconfigurations\"",
+            "\"resource\":\"customresourcedefinitions\"",
+            "\"resource\":\"networkpolicies\"",
+            "\"resource\":\"namespaces\"",
+            "\"resource\":\"nodes\"",
+        ]),
+        none_of: words(&[
+            "\"username\":\"system:node:",
+            "\"username\":\"system:kube-",
+            "\"username\":\"system:apiserver\"",
+            "\"username\":\"system:serviceaccount:kube-system:",
+        ]),
+        unless_any_of: words(&[
+            "\"privileged\":true",
+            "\"hostpid\":true",
+            "\"hostnetwork\":true",
+            "\"hostipc\":true",
+        ]),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // CloudTrail: errors, console sign-ins, the root user and changes.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "\"eventsource\"".to_owned(),
+        any_of: words(&[
+            "\"errorcode\"",
+            "\"consolelogin\"",
+            "\"type\":\"root\"",
+            "\"type\": \"root\"",
+            "\"readonly\":false",
+            "\"readonly\": false",
+            "\"readonly\":\"false\"",
+            "\"readonly\": \"false\"",
+        ]),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // A security product's CEF or LEEF record: a threat, something blocked or detected, a
+    // sign-in, or a High severity - never an allowed connection.
+    for requires in ["cef:", "leef:"] {
+        groups.push(SecurityLogPrefilterGroup {
+            requires: requires.to_owned(),
+            any_of: security_device::security_device_prefilter_words(),
+            ..SecurityLogPrefilterGroup::default()
+        });
+    }
+
+    SecurityLogPrefilter { any_of, groups }
+}
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|word| (*word).to_owned()).collect()
+}
+
+fn holds_any(lower_text: &str, words: &[String]) -> bool {
+    words.iter().any(|word| lower_text.contains(word.as_str()))
+}
+
+impl SecurityLogPrefilter {
+    /// `matchesSecurityLogPrefilter`: the prefilter, read the way the database reads it.
+    pub fn matches(&self, body: &str) -> bool {
+        let lower = js::js_lower(body);
+
+        if holds_any(&lower, &self.any_of) {
+            return true;
+        }
+
+        self.groups.iter().any(|group| {
+            if !lower.contains(group.requires.as_str()) {
+                return false;
+            }
+
+            if !group.requires_any_of.is_empty() && !holds_any(&lower, &group.requires_any_of) {
+                return false;
+            }
+
+            if !holds_any(&lower, &group.any_of) {
+                return false;
+            }
+
+            if !group.none_of.is_empty() && holds_any(&lower, &group.none_of) {
+                return !group.unless_any_of.is_empty() && holds_any(&lower, &group.unless_any_of);
+            }
+
+            true
+        })
+    }
+}
+
+/// `matchesSecurityLogPrefilter`: whether the scan would ask the database for this line.
+pub fn matches_security_log_prefilter(body: &str) -> bool {
+    security_log_prefilter().matches(body)
+}

@@ -135,6 +135,12 @@ where
         env,
     );
     let cache_backend: Arc<dyn CacheBackend> = cache;
+    core.savings_mail = Some(Arc::new(crate::mail::mail_service(
+        app,
+        env,
+        database,
+        Some(Arc::clone(&cache_backend)),
+    )));
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =

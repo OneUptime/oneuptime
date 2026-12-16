@@ -4,6 +4,7 @@
 //! was answered, what was written - the change's row, its transitions, the timelines'
 //! lines - what the cloud was asked, and who is refused.
 
+use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{Method, Request, StatusCode, Uri};
@@ -16,9 +17,12 @@ use ou_config::EnvSource;
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason,
 };
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
 use ou_domain_core::cloud_savings::actions::{
-    CHANGE_NOT_SERVED_MESSAGE, DISMISS_REASON_REQUIRED, PULL_REQUEST_NOT_SERVED_MESSAGE,
+    DISMISS_REASON_REQUIRED, PULL_REQUEST_NOT_SERVED_MESSAGE,
 };
 use ou_domain_core::cloud_savings::api::ROUTE_REFUSED_MESSAGE;
 use ou_domain_core::cloud_savings::aws::{external_id_for_project, AwsKeys};
@@ -30,12 +34,20 @@ use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, CoreStore, AUTHENTICATION_REQUIRED_MESSAGE,
 };
 use ou_notifications::aws_sts::{AwsCredentials, AwsStsClient};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_security::ManualClock;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -46,6 +58,7 @@ const SECRET: &str = "cloud-savings-routes-test-secret";
 const JWT_SECRET: &str = "cloud-savings-routes-jwt-secret";
 const AWS_ACCOUNT: &str = "123456789012";
 const INSTANCE: &str = "i-0aaaaaaaaaaaaaaa1";
+const SNAPSHOT: &str = "snap-0bbbbbbbbbbbbbbb1";
 /// A Wednesday, in the schedule's working hours.
 const NOW: &str = "2026-12-16T12:00:00Z";
 const ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
@@ -74,6 +87,10 @@ struct FakeCloud {
     /// The external id the customer's role trusts.
     trusted_external_id: Mutex<Option<String>>,
     ec2: Mutex<HashMap<String, String>>,
+    /// An instance's type; "t3.micro" when not set.
+    ec2_types: Mutex<HashMap<String, String>>,
+    /// A snapshot's state: "completed", ...
+    snapshots: Mutex<HashMap<String, String>>,
 }
 
 impl FakeCloud {
@@ -86,6 +103,14 @@ impl FakeCloud {
                 let service = s.path.strip_prefix("/aws/")?.split('/').next()?.to_string();
                 Some(format!("{service}:{}", s.fields.get("Action")?))
             })
+            .collect()
+    }
+
+    /// The EC2 and RDS actions asked, in order: what changes or reads the resources.
+    fn resource_actions(&self) -> Vec<String> {
+        self.aws_actions()
+            .into_iter()
+            .filter(|action| !action.starts_with("sts:"))
             .collect()
     }
 
@@ -151,6 +176,36 @@ async fn handle(State(fake): State<Arc<FakeCloud>>, uri: Uri, body: Bytes) -> Re
             "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIASESSION</AccessKeyId><SecretAccessKey>session-secret</SecretAccessKey><SessionToken>session-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
         );
     }
+    if path.starts_with("/aws/ec2/") && action.contains("Snapshot") {
+        let id = fields
+            .get("SnapshotId.1")
+            .or_else(|| fields.get("SnapshotId"))
+            .cloned()
+            .unwrap_or_default();
+        let mut snapshots = fake.snapshots.lock();
+        let Some(state) = snapshots.get(&id).cloned() else {
+            return aws_error(
+                StatusCode::BAD_REQUEST,
+                "InvalidSnapshot.NotFound",
+                "The snapshot does not exist.",
+            );
+        };
+        return match action.as_str() {
+            "DescribeSnapshots" => xml(
+                StatusCode::OK,
+                format!("<DescribeSnapshotsResponse><snapshotSet><item><snapshotId>{id}</snapshotId><status>{state}</status></item></snapshotSet></DescribeSnapshotsResponse>"),
+            ),
+            "DeleteSnapshot" => {
+                snapshots.remove(&id);
+                xml(
+                    StatusCode::OK,
+                    "<DeleteSnapshotResponse><return>true</return></DeleteSnapshotResponse>"
+                        .to_string(),
+                )
+            }
+            _ => aws_error(StatusCode::BAD_REQUEST, "InvalidAction", "unknown"),
+        };
+    }
     if path.starts_with("/aws/ec2/") {
         let id = fields.get("InstanceId.1").cloned().unwrap_or_default();
         let mut ec2 = fake.ec2.lock();
@@ -161,10 +216,16 @@ async fn handle(State(fake): State<Arc<FakeCloud>>, uri: Uri, body: Bytes) -> Re
                 "The instance ID does not exist",
             );
         };
+        let instance_type = fake
+            .ec2_types
+            .lock()
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| "t3.micro".to_string());
         return match action.as_str() {
             "DescribeInstances" => xml(
                 StatusCode::OK,
-                format!("<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>{id}</instanceId><instanceState><code>16</code><name>{state}</name></instanceState><instanceType>t3.micro</instanceType></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"),
+                format!("<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>{id}</instanceId><instanceState><code>16</code><name>{state}</name></instanceState><instanceType>{instance_type}</instanceType></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"),
             ),
             "StopInstances" => {
                 ec2.insert(id, "stopped".to_string());
@@ -197,6 +258,79 @@ fn server_keys() -> AwsKeys {
         secret_access_key: "server-secret".to_string(),
         session_token: None,
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Mail that is kept, not sent
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+struct Outbox(Mutex<Vec<EmailMessage>>);
+
+#[derive(Debug)]
+struct Keeping(Arc<Outbox>);
+
+#[async_trait]
+impl MailTransport for Keeping {
+    fn provider_name(&self) -> &'static str {
+        "Keeping"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0 .0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Keeping {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Keeping(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Keeping(Arc::clone(&self.0)))
+    }
+}
+
+/// The server's mail, set up to send through SMTP, kept in `outbox` instead.
+async fn keeping_mail(pool: &PgPool, outbox: &Arc<Outbox>) -> Result<Arc<MailService>, AnyError> {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
+                   'alerts@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET
+               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    let store = PgEmailStore::new(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    )));
+    Ok(Arc::new(MailService::new(
+        Arc::new(store),
+        Arc::new(Keeping(Arc::clone(outbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    )))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -979,14 +1113,11 @@ async fn a_dismissal_says_why_on_the_timeline() -> TestResult {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------
-// What this server does not do: said, never pretended
-// ---------------------------------------------------------------------------------------
-
-/// A clean-up or a resize is offered as Node offered it, and asking for it, or approving
-/// one Node left waiting, is refused before anything is written or asked of the cloud.
+/// A change that cannot be undone, in a project that asks two approvals of such: the first
+/// owner's approval is kept and the change waits, the same owner cannot be the second, and
+/// a second owner's approval makes it in the cloud.
 #[tokio::test]
-async fn a_change_this_server_does_not_make_is_offered_and_refused_honestly() -> TestResult {
+async fn a_change_that_cannot_be_undone_is_made_on_a_second_approval() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(pool).await?;
     sqlx::query(
@@ -999,20 +1130,18 @@ async fn a_change_this_server_does_not_make_is_offered_and_refused_honestly() ->
         .resource(
             "old-backup",
             "AWS::EC2::Snapshot",
-            "snap-0bbbbbbbbbbbbbbb1",
+            SNAPSHOT,
             json!({"env": "dev"}),
         )
         .await?;
+    w.owned_by(snapshot, &w.owner).await?;
+    w.owned_by(snapshot, &w.member).await?;
+    w.fake
+        .snapshots
+        .lock()
+        .insert(SNAPSHOT.to_string(), "completed".to_string());
     let saving = w
-        .saving(
-            Some(snapshot),
-            "snap-0bbbbbbbbbbbbbbb1",
-            "idle",
-            "Delete",
-            None,
-            None,
-            3.0,
-        )
+        .saving(Some(snapshot), SNAPSHOT, "idle", "Delete", None, None, 3.0)
         .await?;
     let body = json!({ "cloudCostRecommendationId": saving.to_string() });
     let (_, offer) = w
@@ -1022,19 +1151,102 @@ async fn a_change_this_server_does_not_make_is_offered_and_refused_honestly() ->
     assert_eq!(offer["undo"], "Never");
     assert_eq!(offer["needsTwoApprovals"], true);
     assert_eq!(offer["connectionState"], "Ready");
+    assert_eq!(offer["canApprove"], true);
 
-    let (status, refused) = w.post(&w.owner, "/api/cloud-savings/apply", body).await?;
+    // The first approval is kept, and the change waits for a second.
+    let (status, first) = w
+        .post(&w.owner, "/api/cloud-savings/apply", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let change = id_of(&first, "actionId")?;
+    assert_eq!(
+        first,
+        json!({
+            "actionId": change.to_string(),
+            "status": "Proposed",
+            "waitsForSecondApproval": true,
+        })
+    );
+    let row = w.row(change).await?;
+    assert_eq!(row["status"], "Proposed");
+    assert_eq!(row["undo"], "Never");
+    assert_eq!(row["requestedByUserId"], w.owner.id.to_string());
+    assert_eq!(row["firstApprovedByUserId"], w.owner.id.to_string());
+    assert_eq!(row["approvedByUserId"], Value::Null);
+    assert!(w.fake.resource_actions().is_empty());
+    assert_eq!(
+        w.fake.snapshots.lock().get(SNAPSHOT).map(String::as_str),
+        Some("completed")
+    );
+
+    // The same owner cannot be the second.
+    let approve = format!("/api/cloud-savings/action/{change}/approve");
+    let (status, refused) = w.post(&w.owner, &approve, json!({})).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         message_of(&refused),
-        format!("{CHANGE_NOT_SERVED_MESSAGE} Make the Delete Snapshot change in your cloud's console; {ISSUE} tracks it.")
+        "You approved this change already. It cannot be undone, so a second person must approve it too."
     );
-    assert_eq!(w.changes().await?, 0);
+    assert_eq!(w.row(change).await?["status"], "Proposed");
+    assert!(w.fake.resource_actions().is_empty());
 
-    // A resize: offered with what it changes, but the connection does not grant resizing.
+    // A second owner's approval makes it.
+    let (status, made) = w.post(&w.member, &approve, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(
+        made,
+        json!({
+            "actionId": change.to_string(),
+            "status": "Applied",
+            "summary": "Deleted snapshot snap-0bbbbbbbbbbbbbbb1.",
+        })
+    );
+    let row = w.row(change).await?;
+    assert_eq!(row["status"], "Applied");
+    assert_eq!(row["firstApprovedByUserId"], w.owner.id.to_string());
+    assert_eq!(row["approvedByUserId"], w.member.id.to_string());
+    assert_eq!(
+        w.fake.resource_actions(),
+        vec!["ec2:DescribeSnapshots", "ec2:DeleteSnapshot"]
+    );
+    assert!(w.fake.snapshots.lock().is_empty());
+    let feed = w.feed(snapshot).await?;
+    assert_eq!(
+        feed.last().map(|(kind, _, who)| (kind.as_str(), *who)),
+        Some(("SavingsActionApplied", Some(w.member.id)))
+    );
+
+    // It cannot be undone.
+    let (status, refused) = w
+        .post(
+            &w.owner,
+            &format!("/api/cloud-savings/action/{change}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        "This change cannot be undone: what it deleted or released is gone."
+    );
+    assert_eq!(w.row(change).await?["status"], "Applied");
+    Ok(())
+}
+
+/// A resize is offered with what it changes, and refused while the connection does not
+/// grant resizing, before anything is written. Granted, the resize Node left waiting for an
+/// approval is approved and begins: the instance is stopped to be resized.
+#[tokio::test]
+async fn a_resize_is_made_once_the_connection_grants_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
     let instance = w
         .instance("big-api", INSTANCE, json!({"env": "dev"}))
         .await?;
+    w.fake
+        .ec2_types
+        .lock()
+        .insert(INSTANCE.to_string(), "m5.2xlarge".to_string());
     let resize = w
         .saving(
             Some(instance),
@@ -1046,20 +1258,32 @@ async fn a_change_this_server_does_not_make_is_offered_and_refused_honestly() ->
             80.0,
         )
         .await?;
+    let body = json!({ "cloudCostRecommendationId": resize.to_string() });
     let (_, offer) = w
-        .post(
-            &w.owner,
-            "/api/cloud-savings/offer",
-            json!({ "cloudCostRecommendationId": resize.to_string() }),
-        )
+        .post(&w.owner, "/api/cloud-savings/offer", body.clone())
         .await?;
     assert_eq!(offer["kind"], "ResizeInstance");
     assert_eq!(offer["from"], "m5.2xlarge");
     assert_eq!(offer["to"], "m5.xlarge");
     assert_eq!(offer["restarts"], true);
     assert_eq!(offer["connectionState"], "ResizeNotGranted");
+    let (status, refused) = w.post(&w.owner, "/api/cloud-savings/apply", body).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        "Set the account's cloud connection's Savings actions to \"Stop, start, clean up and resize\" and run its updated setup command: resizing restarts the resource, so it is granted on its own."
+    );
+    assert_eq!(w.changes().await?, 0);
+    assert!(w.fake.aws_actions().is_empty());
 
-    // A resize Node left waiting for an approval: the approval is refused, the change waits.
+    // Granted: the resize Node left waiting for an approval is approved, and begins.
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "config" = "config" || '{"savingsActions":"resize"}'::jsonb WHERE "_id" = $1"#,
+    )
+    .bind(w.connection)
+    .execute(&w.pool)
+    .await?;
     let waiting = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "CloudSavingsAction" ("_id", "createdAt", "updatedAt", "version",
@@ -1078,28 +1302,153 @@ async fn a_change_this_server_does_not_make_is_offered_and_refused_honestly() ->
     .bind(w.connection)
     .bind(instance)
     .bind(INSTANCE)
-    .bind(json!({"provider": "aws", "type": "instance", "id": INSTANCE, "location": "us-east-1", "account": AWS_ACCOUNT}))
+    .bind(json!({"provider": "aws", "type": "Instance", "id": INSTANCE, "location": "us-east-1", "account": AWS_ACCOUNT}))
     .bind(w.member.id)
     .execute(&w.pool)
     .await?;
-    let (status, refused) = w
+    let (status, begun) = w
         .post(
             &w.owner,
             &format!("/api/cloud-savings/action/{waiting}/approve"),
             json!({}),
         )
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::OK, "{begun}");
     assert_eq!(
-        message_of(&refused),
-        format!("{CHANGE_NOT_SERVED_MESSAGE} Make the Resize Instance change in your cloud's console; {ISSUE} tracks it.")
+        begun,
+        json!({
+            "actionId": waiting.to_string(),
+            "status": "Applying",
+            "summary": "Stopping instance i-0aaaaaaaaaaaaaaa1 to resize it to m5.xlarge.",
+        })
     );
     let row = w.row(waiting).await?;
-    assert_eq!(row["status"], "Proposed");
-    assert_eq!(row["approvedByUserId"], Value::Null);
-    assert!(w.fake.aws_actions().is_empty());
+    assert_eq!(row["status"], "Applying");
+    assert_eq!(row["approvedByUserId"], w.owner.id.to_string());
+    assert_eq!(
+        w.fake.resource_actions(),
+        vec!["ec2:DescribeInstances", "ec2:StopInstances"]
+    );
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("stopped"));
     Ok(())
 }
+
+/// A person presses Undo on a stop a schedule made, and the instance cannot be started
+/// again: the stop stands, saying why, and the resource's owners are emailed, as when the
+/// schedule's own start fails.
+#[tokio::test]
+async fn a_persons_failed_start_of_a_schedules_stop_is_emailed_to_the_owners() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let outbox = Arc::new(Outbox::default());
+    let mail = keeping_mail(&pool, &outbox).await?;
+    let w = world_with(pool, move |state| state.savings_mail = Some(mail)).await?;
+    // The instance was terminated while it was stopped.
+    let resource = w
+        .resource(
+            "dev-worker",
+            "AWS::EC2::Instance",
+            INSTANCE,
+            json!({"Schedule": "office-hours", "env": "dev"}),
+        )
+        .await?;
+    w.owned_by(resource, &w.member).await?;
+    let schedule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudOffHoursSchedule" ("_id", "createdAt", "updatedAt", "version",
+               "projectId", "name", "isEnabled", "tagKey", "tagValue", "timezone",
+               "workingDays", "startTime", "stopTime")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Office hours', TRUE, 'Schedule', 'office-hours',
+                   'UTC', '[1,2,3,4,5]'::jsonb, '08:00', '19:00')"#,
+    )
+    .bind(schedule)
+    .bind(w.project_id)
+    .execute(&w.pool)
+    .await?;
+    let stop = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudSavingsAction" ("_id", "createdAt", "updatedAt", "version",
+               "projectId", "cloudAccountId", "cloudConnectionId", "cloudResourceId",
+               "cloudOffHoursScheduleId", "provider", "kind", "status", "origin",
+               "environment", "resourceId", "resourceName", "undo", "monthlySavings",
+               "currency", "target", "progress", "undoProgress", "appliedAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, 'aws', 'StopInstance', 'Applied',
+                   'Schedule', 'NonProduction', $7, 'dev-worker', 'Undoable', 0, 'USD', $8,
+                   '{"step":"done"}'::jsonb, '{}'::jsonb, $9)"#,
+    )
+    .bind(stop)
+    .bind(w.project_id)
+    .bind(w.account)
+    .bind(w.connection)
+    .bind(resource)
+    .bind(schedule)
+    .bind(INSTANCE)
+    .bind(json!({"provider": "aws", "type": "Instance", "id": INSTANCE, "location": "us-east-1", "account": AWS_ACCOUNT}))
+    .bind(at("2026-12-15T19:00:00Z"))
+    .execute(&w.pool)
+    .await?;
+
+    let (status, answer) = w
+        .post(
+            &w.member,
+            &format!("/api/cloud-savings/action/{stop}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({ "actionId": stop.to_string(), "status": "Applied" })
+    );
+    let row = w.row(stop).await?;
+    assert_eq!(row["status"], "Applied");
+    assert_eq!(row["undoneByUserId"], Value::Null);
+    let failure: Option<String> =
+        sqlx::query_scalar(r#"SELECT "failureMessage" FROM "CloudSavingsAction" WHERE "_id" = $1"#)
+            .bind(stop)
+            .fetch_one(&w.pool)
+            .await?;
+    assert_eq!(
+        failure.as_deref(),
+        Some(
+            "Undo failed: Instance i-0aaaaaaaaaaaaaaa1 was not found: it may have been terminated."
+        )
+    );
+    let sent = outbox.0.lock().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].to, format!("{}@example.com", w.member.id.simple()));
+    assert_eq!(sent[0].subject, "dev-worker was not started again");
+    assert!(sent[0]
+        .html
+        .contains("Instance i-0aaaaaaaaaaaaaaa1 was not found: it may have been terminated."));
+    assert!(sent[0].html.contains("Office hours"));
+    assert!(sent[0]
+        .html
+        .contains("OneUptime tries again when the schedule's working hours next begin."));
+    let deliveries: Vec<(String, Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "status", "userId", "isProjectOwner" FROM "OwnerNotificationDelivery"
+           WHERE "kind" = 'CloudSavingsStartFailed' AND "eventId" = $1"#,
+    )
+    .bind(stop)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(deliveries, vec![("Sent".to_string(), w.member.id, false)]);
+
+    // Pressed again the same day: it fails again, and the owners are not told twice.
+    let (status, _) = w
+        .post(
+            &w.member,
+            &format!("/api/cloud-savings/action/{stop}/undo"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(outbox.0.lock().len(), 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// What this server does not do: said, never pretended
+// ---------------------------------------------------------------------------------------
 
 /// A pull request for a resource declared in code is refused honestly: OneUptime AI's Code
 /// tasks are not ported. Node's own refusals come first.

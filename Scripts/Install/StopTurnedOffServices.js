@@ -33,6 +33,21 @@ const { ok, warn, listed } = require("./StartOutput");
  * the service starts again once config.env turns it back on. A one-off
  * container (docker compose run) is left alone.
  *
+ * The bundled Valkey is one of them too: the Rust server keeps its cache in
+ * its own process, so Compose starts the valkey service only with the ha
+ * profile or a scale profile on, and npm run update empties VALKEY_HOST
+ * (ChangedDefaults.js). The valkey container a release before left running
+ * goes then, as nothing uses it any more (#14400). Not while a service
+ * Compose starts still reaches it - its VALKEY_HOST, or REDIS_HOST when
+ * that is empty, as OneUptime reads them, naming the valkey service or its
+ * network alias (docker-compose.base.yml): the app would be left with no
+ * Valkey at all. That is so after the update from a Node.js release, which
+ * runs the release before's npm run update, whose ChangedDefaults.js does
+ * not empty VALKEY_HOST yet; with VALKEY_HOST kept with
+ * ONEUPTIME_KEEP_OLD_DEFAULTS; and with docker-compose.scale.yml and none of
+ * its profiles, which points the app at Valkey. That container is left
+ * running, and npm start says how to keep Valkey or let it go.
+ *
  * It never stops npm start: when Docker does not say what to remove,
  * nothing is removed, in silence, as Compose says what is wrong as it
  * starts; what it cannot remove, it says. It always exits 0.
@@ -53,6 +68,11 @@ const DOCKER_TIMEOUT_MS = 60 * 1000;
 const STOP_TIMEOUT_MS = 5 * 60 * 1000;
 
 const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
+
+// The bundled Valkey's service, and the names the app reaches it by: the
+// service's, and its network alias for a config.env from before the rename.
+const VALKEY_SERVICE = "valkey";
+const BUNDLED_VALKEY_HOSTS = ["valkey", "redis"];
 
 const succeeded = (result) => {
   return Boolean(result) && !result.error && result.status === 0;
@@ -136,6 +156,70 @@ const turnedOffContainersOf = (listedLines, config) => {
     });
 };
 
+/*
+ * Pure: the services `config` (docker compose config --format json) starts
+ * that reach the bundled Valkey: their VALKEY_HOST, or REDIS_HOST when that
+ * is empty, as OneUptime reads them, is the valkey service's name or its
+ * network alias. [{ service, setting, host }], in order of name.
+ */
+const bundledValkeyUsersOf = (config) => {
+  const services = (config && config.services) || {};
+
+  return Object.keys(services)
+    .sort()
+    .map((service) => {
+      const given = (services[service] || {}).environment;
+      const environment =
+        given && typeof given === "object" && !Array.isArray(given)
+          ? given
+          : {};
+      const setting = String(environment.VALKEY_HOST || "").trim()
+        ? "VALKEY_HOST"
+        : "REDIS_HOST";
+
+      return {
+        service: service,
+        setting: setting,
+        host: String(environment[setting] || "").trim(),
+      };
+    })
+    .filter((user) => {
+      return BUNDLED_VALKEY_HOSTS.indexOf(user.host.toLowerCase()) !== -1;
+    });
+};
+
+/*
+ * Pure: the setting of config.env, as Compose is run with it (`composeEnv`),
+ * that points the services at a Valkey: VALKEY_HOST, or REDIS_HOST when that
+ * is empty. Null when neither is set, as a Compose file's own default then
+ * does.
+ */
+const valkeySettingOf = (composeEnv) => {
+  const given = composeEnv || {};
+
+  for (const setting of ["VALKEY_HOST", "REDIS_HOST"]) {
+    if (String(given[setting] || "").trim()) {
+      return setting;
+    }
+  }
+
+  return null;
+};
+
+/*
+ * Pure: the containers of `turnedOff` npm start leaves running, as a service
+ * `config` starts still uses them: the bundled Valkey's, while one reaches it.
+ */
+const keptRunningOf = (turnedOff, config) => {
+  if (bundledValkeyUsersOf(config).length === 0) {
+    return [];
+  }
+
+  return turnedOff.filter((container) => {
+    return container.service === VALKEY_SERVICE;
+  });
+};
+
 // The services of `containers`, each once, in order of name.
 const servicesOf = (containers) => {
   const names = [];
@@ -175,11 +259,39 @@ const describeNotRemoved = (containers, reason) => {
 };
 
 /*
+ * The line npm start says for the bundled Valkey's containers it leaves
+ * running, as `users` (bundledValkeyUsersOf) still reach them; `setting`
+ * is config.env's setting that points them there (valkeySettingOf), if any.
+ */
+const describeKeptRunning = (containers, users, setting) => {
+  const it = containers.length === 1 ? "it" : "them";
+  const services = servicesOf(users);
+  const reached = [];
+
+  for (const user of users) {
+    const pair = `${user.setting}=${user.host}`;
+
+    if (reached.indexOf(pair) === -1) {
+      reached.push(pair);
+    }
+  }
+
+  const runWithout = setting
+    ? ` To run without Valkey, as OneUptime then keeps its cache in its own process, empty ${setting} in config.env: npm start removes ${it} once no service reaches ${it}.`
+    : "";
+
+  return warn(
+    `Left ${containersNamed(containers)} running: Compose no longer starts ${it} with config.env's settings, but the ${listed(services)} ${services.length === 1 ? "service still reaches" : "services still reach"} Valkey there (${listed(reached)}), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env.${runWithout}`,
+  );
+};
+
+/*
  * Stops and removes the containers of this install's services that
  * config.env turns off (see WHY). `options` replaces the folder, the
  * environment, the file system, the output and the commands, for the
- * tests. Never throws. Returns { removed, failed }: the containers
- * ({ id, service }) it removed and could not remove.
+ * tests. Never throws. Returns { removed, failed, kept }: the containers
+ * ({ id, service }) it removed, could not remove, and left running as
+ * OneUptime still uses them.
  */
 const stopTurnedOffServices = (options) => {
   const given = options || {};
@@ -188,7 +300,7 @@ const stopTurnedOffServices = (options) => {
   const env = given.env !== undefined ? given.env : process.env;
   const log = given.log || console.log;
   const runCommand = given.runCommand || defaultRunCommand;
-  const result = { removed: [], failed: [] };
+  const result = { removed: [], failed: [], kept: [] };
   // Compose run as WithConfig.sh runs it: config.env's settings, and its files.
   const composeEnv = composeEnvOf(
     env,
@@ -229,27 +341,40 @@ const stopTurnedOffServices = (options) => {
   }
 
   const turnedOff = turnedOffContainersOf(linesOf(containers.stdout), config);
+  const kept = keptRunningOf(turnedOff, config);
+  const goes = turnedOff.filter((container) => {
+    return kept.indexOf(container) === -1;
+  });
 
-  if (turnedOff.length === 0) {
-    return result;
+  if (goes.length > 0) {
+    const ids = goes.map((container) => {
+      return container.id;
+    });
+    const stopped = run("docker", ["stop"].concat(ids), {
+      timeout: STOP_TIMEOUT_MS,
+    });
+    const removed = succeeded(stopped)
+      ? run("docker", ["rm"].concat(ids))
+      : stopped;
+
+    if (succeeded(removed)) {
+      result.removed = goes;
+      log(describeRemoved(goes));
+    } else {
+      result.failed = goes;
+      log(describeNotRemoved(goes, reasonOf(removed)));
+    }
   }
 
-  const ids = turnedOff.map((container) => {
-    return container.id;
-  });
-  const stopped = run("docker", ["stop"].concat(ids), {
-    timeout: STOP_TIMEOUT_MS,
-  });
-  const removed = succeeded(stopped)
-    ? run("docker", ["rm"].concat(ids))
-    : stopped;
-
-  if (succeeded(removed)) {
-    result.removed = turnedOff;
-    log(describeRemoved(turnedOff));
-  } else {
-    result.failed = turnedOff;
-    log(describeNotRemoved(turnedOff, reasonOf(removed)));
+  if (kept.length > 0) {
+    result.kept = kept;
+    log(
+      describeKeptRunning(
+        kept,
+        bundledValkeyUsersOf(config),
+        valkeySettingOf(composeEnv),
+      ),
+    );
   }
 
   return result;
@@ -279,8 +404,14 @@ module.exports = {
   PROJECT_LABEL,
   SERVICE_LABEL,
   ONE_OFF_LABEL,
+  VALKEY_SERVICE,
+  BUNDLED_VALKEY_HOSTS,
   turnedOffContainersOf,
+  bundledValkeyUsersOf,
+  valkeySettingOf,
+  keptRunningOf,
   describeRemoved,
   describeNotRemoved,
+  describeKeptRunning,
   stopTurnedOffServices,
 };

@@ -2617,6 +2617,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-ai",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-config",
@@ -2698,6 +2699,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
  "yaml-rust2",
@@ -3385,6 +3387,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "flate2",
  "fred",
  "hex",
@@ -3429,6 +3432,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
