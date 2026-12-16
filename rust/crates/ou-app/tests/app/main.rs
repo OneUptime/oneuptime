@@ -19,6 +19,7 @@ mod http;
 mod identity;
 mod keys;
 mod licensing;
+mod mcp_docs;
 mod not_ported;
 mod not_served;
 mod probes;
