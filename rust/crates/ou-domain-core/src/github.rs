@@ -2632,8 +2632,11 @@ async fn process_verified_code_host_event(
                         _ => None,
                     };
                     if let (Some(iid), Some(pr_state)) = (mr_iid, state_str) {
-                        let _ = update_tracked_pr_state(pool, repo.id, iid, pr_state).await;
-                        return (true, format!("merge-request-{action}"));
+                        return tracked_pr_state_written(
+                            update_tracked_pr_state(pool, repo.id, iid, pr_state).await,
+                            repo,
+                            format!("merge-request-{action}"),
+                        );
                     }
                     (false, "merge-request-ignored".to_string())
                 }
@@ -2662,7 +2665,7 @@ async fn process_verified_code_host_event(
                     if let Some(cmd) =
                         parse_github_command(note_body, DEFAULT_GITHUB_TRIGGER_LABEL, surface)
                     {
-                        return (true, format!("command-{:?}", cmd.command_type));
+                        return command_not_acted_on(provider, repo, &cmd);
                     }
                     (false, "note-no-command".to_string())
                 }
@@ -2672,7 +2675,10 @@ async fn process_verified_code_host_event(
                         .and_then(|a| a.get("status"))
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
-                    (true, format!("pipeline-{status}"))
+                    // Node records the pipeline's result on the fix's pull request
+                    // (`CodeHostWebhookHandler`); this server does not yet (#14464), and
+                    // says so rather than that it handled it.
+                    (false, format!("pipeline-{status}-not-recorded"))
                 }
                 _ => (false, format!("event-{kind}-ignored")),
             }
@@ -2696,8 +2702,11 @@ async fn process_verified_code_host_event(
                     _ => None,
                 };
                 if let (Some(num), Some(st)) = (pr_num, pr_state) {
-                    let _ = update_tracked_pr_state(pool, repo.id, num, st).await;
-                    return (true, format!("pull-request-{action}"));
+                    return tracked_pr_state_written(
+                        update_tracked_pr_state(pool, repo.id, num, st).await,
+                        repo,
+                        format!("pull-request-{action}"),
+                    );
                 }
                 (false, "pull-request-ignored".to_string())
             }
@@ -2734,12 +2743,49 @@ async fn process_verified_code_host_event(
                 if let Some(cmd) =
                     parse_github_command(comment_body, DEFAULT_GITHUB_TRIGGER_LABEL, surface)
                 {
-                    return (true, format!("command-{:?}", cmd.command_type));
+                    return command_not_acted_on(provider, repo, &cmd);
                 }
                 (false, "comment-no-command".to_string())
             }
             other => (false, format!("event-{other}-ignored")),
         },
+    }
+}
+
+/// A command asked of OneUptime in a GitLab, Forgejo or Gitea comment: Node starts the work
+/// and answers in the conversation (`CodeHostWebhookHandler`); this server does not act on
+/// one yet (#14464), so it never says it handled it - it says so, and logs it for whoever
+/// runs it.
+fn command_not_acted_on(
+    provider: CodeHostWebhookProvider,
+    repo: &CandidateCodeRepositoryRow,
+    command: &ParsedGitHubCommand,
+) -> (bool, String) {
+    tracing::warn!(
+        code_repository_id = %repo.id,
+        "A {} comment asked OneUptime to {:?}; this server does not act on commands in {} comments yet (#14464), so nothing was started.",
+        provider.label(),
+        command.command_type,
+        provider.label(),
+    );
+    (false, "command-not-acted-on".to_string())
+}
+
+/// A pull (or merge) request's new state, handled only once it is written.
+fn tracked_pr_state_written(
+    written: Result<u64, sqlx::Error>,
+    repo: &CandidateCodeRepositoryRow,
+    outcome: String,
+) -> (bool, String) {
+    match written {
+        Ok(_) => (true, outcome),
+        Err(error) => {
+            tracing::error!(
+                code_repository_id = %repo.id,
+                "Could not record a pull request's state from its webhook: {error}"
+            );
+            (false, "error".to_string())
+        }
     }
 }
 

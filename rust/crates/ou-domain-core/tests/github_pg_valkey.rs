@@ -799,7 +799,9 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     assert_eq!(resp_gl.status(), StatusCode::OK);
     let gl_json: Value = serde_json::from_slice(&resp_gl.into_body().collect().await?.to_bytes())?;
     assert_eq!(gl_json["success"], json!(true));
-    assert_eq!(gl_json["handled"], json!(true));
+    // The command is read, and not acted on: never said to be handled (#14464).
+    assert_eq!(gl_json["handled"], json!(false));
+    assert_eq!(gl_json["outcome"], json!("command-not-acted-on"));
 
     // Duplicate delivery deduplicated.
     let resp_gl_dup = app
@@ -867,7 +869,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_fj.status(), StatusCode::OK);
     let fj_json: Value = serde_json::from_slice(&resp_fj.into_body().collect().await?.to_bytes())?;
-    assert_eq!(fj_json["handled"], json!(true));
+    assert_eq!(fj_json["handled"], json!(false));
+    assert_eq!(fj_json["outcome"], json!("command-not-acted-on"));
 
     let resp_gt = app
         .clone()
@@ -885,7 +888,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     assert_eq!(resp_gt.status(), StatusCode::OK);
     let gt_json: Value = serde_json::from_slice(&resp_gt.into_body().collect().await?.to_bytes())?;
     assert_eq!(gt_json["provider"], json!("Gitea"));
-    assert_eq!(gt_json["handled"], json!(true));
+    assert_eq!(gt_json["handled"], json!(false));
+    assert_eq!(gt_json["outcome"], json!("command-not-acted-on"));
 
     // Clean up dedupe keys.
     for key in [
