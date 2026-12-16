@@ -22,6 +22,7 @@ mod licensing;
 mod mcp_docs;
 mod not_ported;
 mod not_served;
+mod owner_channels;
 mod probes;
 mod public_pages;
 mod realtime;

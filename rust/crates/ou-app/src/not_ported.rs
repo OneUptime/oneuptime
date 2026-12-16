@@ -665,13 +665,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Marked a report caught first when an alert was already open on the table or on a table directly upstream.",
     },
     NotPortedHook {
-        table: "DataPipeline",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Assigned a new pipeline's owners from the project's data pipeline owner rules.",
-    },
-    NotPortedHook {
         table: "DataProduct",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::NotRun,
@@ -749,13 +742,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked Android log requests (device, duration, level, note), refused a second active one, set an expiry and settled stale requests.",
     },
     NotPortedHook {
-        table: "IncidentEpisodeRoleMember",
-        when: &[When::Create, When::Update, When::Delete, When::Read],
-        gap: Gap::Partial,
-        issue: 14522,
-        missing: "Copied role assignments onto the episode's incidents, refused duplicates on reassign, and invited members to the episode's chat channels.",
-    },
-    NotPortedHook {
         table: "IncomingCallLogItem",
         when: &[When::Create],
         gap: Gap::Partial,
@@ -810,20 +796,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14525,
         missing: "Made the project's first saved metrics view its default, and unset the old default when another view was made default.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries when a team was added to or removed from its owners, and invited the team to the monitor's chat channels.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries, posted to Slack and Teams, when owners were added or removed, and invited a new owner into the monitor's workspace channels.",
     },
     NotPortedHook {
         table: "NetworkAddressName",

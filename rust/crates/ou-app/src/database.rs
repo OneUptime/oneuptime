@@ -1218,7 +1218,8 @@ fn register_model_hooks_inner(
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
-        .with_encryption_secret(encryption_secret);
+        .with_encryption_secret(encryption_secret)
+        .with_workspace_messaging(deps.workspace_messaging.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1355,7 +1356,11 @@ impl AppDatabase {
         datastores: &Datastores,
         module: Option<&Arc<dyn EnterpriseModule>>,
     ) -> Result<Self, HookRegistryError> {
-        let deps = model_hook_deps(env, datastores);
+        // The hooks post to the workspaces through the relay the engine fills once the service
+        // it reads is built, below.
+        let workspace_messaging = WorkspaceMessagingRelay::new();
+        let deps =
+            model_hook_deps(env, datastores).with_workspace_messaging(workspace_messaging.clone());
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -1472,7 +1477,6 @@ impl AppDatabase {
             PgService::new(executor, config.clone())
                 .with_access_changes(deps.access_changes.clone()),
         );
-        let workspace_messaging = WorkspaceMessagingRelay::new();
         let http_protocol = env
             .get_non_empty("HTTP_PROTOCOL")
             .unwrap_or_else(|| "http".to_string());
