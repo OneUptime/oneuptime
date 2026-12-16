@@ -379,6 +379,12 @@ async fn sts_refusals_say_what_to_change_and_never_the_token() -> TestResult {
         (400, json!({ "Error": "not an object" }).to_string(), "setup", "(HTTP 400)."),
         (200, json!({ "AssumeRoleWithWebIdentityResponse": {} }).to_string(), "retry", "answered without credentials"),
         (200, "<Credentials><AccessKeyId>ASIA</AccessKeyId></Credentials>".to_string(), "retry", "answered without credentials"),
+        (
+            200,
+            json!({ "AssumeRoleWithWebIdentityResponse": { "AssumeRoleWithWebIdentityResult": { "Credentials": "none" } } }).to_string(),
+            "retry",
+            "answered without credentials",
+        ),
     ] {
         aws.sts.answer(status, body);
         let outcome = aws.transport.report(&report(hour, 1)).await;
@@ -847,6 +853,39 @@ async fn google_is_checked_then_reported_with_the_reporting_keys_token() -> Test
             .filter(|s| s.uri == "/token")
             .count(),
         1
+    );
+    // One that has less is asked for again, before the next call.
+    let short = google_fake("oneuptime.endpoints.acme-prod.cloud.goog").await?;
+    short
+        .endpoints
+        .answer_json(200, json!({ "access_token": "short", "expires_in": 60 }));
+    short.endpoints.answer_json(200, json!({}));
+    short
+        .endpoints
+        .answer_json(200, json!({ "access_token": "fresh" }));
+    short.endpoints.answer_json(200, json!({}));
+    assert_eq!(
+        short.transport.report(&report(hour, 9)).await.kind(),
+        "accepted"
+    );
+    let asked: Vec<String> = short
+        .endpoints
+        .seen()
+        .iter()
+        .map(|s| s.uri.clone())
+        .collect();
+    assert_eq!(
+        asked,
+        vec![
+            "/token".to_string(),
+            "/v1/services/oneuptime.endpoints.acme-prod.cloud.goog:check".to_string(),
+            "/token".to_string(),
+            "/v1/services/oneuptime.endpoints.acme-prod.cloud.goog:report".to_string(),
+        ]
+    );
+    assert_eq!(
+        short.endpoints.last().map(|s| s.header("authorization")),
+        Some("Bearer fresh".to_string())
     );
     assert_eq!(google.transport.max_report_age(), ChronoDuration::hours(23));
     assert!(google.transport.accepts_zero_quantity());

@@ -366,13 +366,14 @@ impl GoogleServiceAccountKey {
         );
         let key = rsa_key_pair(&self.private_key)?;
         let mut signature = vec![0u8; key.public_modulus_len()];
-        key.sign(
+        // Fails only for a signature buffer of the wrong size or a broken RNG.
+        let signed = key.sign(
             &RSA_PKCS1_SHA256,
             &SystemRandom::new(),
             signing_input.as_bytes(),
             &mut signature,
-        )
-        .map_err(|_| "the service account's private key could not sign".to_string())?;
+        );
+        signed.map_err(|_| "the service account's private key could not sign".to_string())?;
         Ok(format!(
             "{signing_input}.{}",
             URL_SAFE_NO_PAD.encode(signature)
@@ -522,7 +523,7 @@ impl GoogleCloudMarketplaceApi {
             self.service_name_in_path()?
         );
         let body = json!({ "operation": service_control_operation(operation, false) });
-        let answer = self.call(Method::POST, &url, Some(&body), now).await?;
+        let answer = self.call(Method::POST, &url, &body, now).await?;
         Ok(read_service_control_errors(answer.get("checkErrors")))
     }
 
@@ -538,7 +539,7 @@ impl GoogleCloudMarketplaceApi {
             self.service_name_in_path()?
         );
         let body = json!({ "operations": [service_control_operation(operation, true)] });
-        let answer = self.call(Method::POST, &url, Some(&body), now).await?;
+        let answer = self.call(Method::POST, &url, &body, now).await?;
         Ok(read_service_control_errors(answer.get("reportErrors")))
     }
 
@@ -560,19 +561,16 @@ impl GoogleCloudMarketplaceApi {
         &self,
         method: Method,
         url: &str,
-        body: Option<&Value>,
+        body: &Value,
         now: DateTime<Utc>,
     ) -> Result<Map<String, Value>, MarketplaceApiError> {
         let access_token = self.access_token(now).await?;
-        let mut request = self
+        let request = self
             .http
             .request(method.clone(), url)
-            .header("Authorization", format!("Bearer {access_token}"));
-        if let Some(body) = body {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(body.to_string());
-        }
+            .header("Authorization", format!("Bearer {access_token}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
         let described = url.split('?').next().unwrap_or(url);
         let response = send_marketplace_request(request).await.map_err(|reason| {
             MarketplaceApiError::new(
@@ -834,6 +832,12 @@ mod tests {
         assert!(rsa_key_pair("no pem").is_err());
         assert!(rsa_key_pair(concat!(
             "-----BEGIN ",
+            "PRIVATE KEY-----\n!!!!\n-----END ",
+            "PRIVATE KEY-----"
+        ))
+        .is_err());
+        assert!(rsa_key_pair(concat!(
+            "-----BEGIN ",
             "RSA PRIVATE KEY-----\nAAAA\n-----END RSA"
         ))
         .is_err());
@@ -848,9 +852,9 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+            listener, app,
+        )));
         let client = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
         let answer = send_marketplace_request(client.get(format!("http://{addr}/"))).await;
         assert!(
@@ -868,7 +872,7 @@ mod tests {
             format!("{key:?}"),
             "AwsSigningKey { access_key_id: \"AKIA\", .. }"
         );
-        for url in ["not a url", "data:text/plain,hi"] {
+        for url in ["not a url", "data:text/plain,hi", "https://127.0.0.1/"] {
             let sent = send_aws_json_request(
                 &client,
                 url,

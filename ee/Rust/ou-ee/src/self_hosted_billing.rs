@@ -343,9 +343,9 @@ impl SelfHostedUsageState {
         else {
             return;
         };
+        let mut report = self.pending_reports.remove(index);
         match outcome {
             SelfHostedUsageOutcome::Accepted { report_id } => {
-                let report = self.pending_reports.remove(index);
                 self.last_accepted_report = Some(AcceptedUsageReport {
                     hour_start: report.hour_start,
                     quantity: report.quantity,
@@ -357,26 +357,23 @@ impl SelfHostedUsageState {
                 self.last_problem_at = None;
             }
             SelfHostedUsageOutcome::NotEntitled { detail } => {
-                let report = self.pending_reports.remove(index);
                 self.unbilled_user_hours = self.unbilled_user_hours.saturating_add(report.quantity);
                 self.refused_at = Some(now);
                 self.refusal = Some(clip(detail));
                 self.note_problem(detail, now);
             }
             SelfHostedUsageOutcome::TooOld { detail } => {
-                let report = self.pending_reports.remove(index);
                 self.carry_into(report.quantity);
                 self.note_problem(detail, now);
             }
             SelfHostedUsageOutcome::Conflict { detail } => {
-                let report = self.pending_reports.remove(index);
                 self.unbilled_user_hours = self.unbilled_user_hours.saturating_add(report.quantity);
                 self.note_problem(detail, now);
             }
+            // Sent again on the next run: it keeps its place, with what was said.
             SelfHostedUsageOutcome::Setup { detail } | SelfHostedUsageOutcome::Retry { detail } => {
-                if let Some(report) = self.pending_reports.get_mut(index) {
-                    report.last_error = Some(clip(detail));
-                }
+                report.last_error = Some(clip(detail));
+                self.pending_reports.insert(index, report);
                 self.note_problem(detail, now);
             }
         }
@@ -878,7 +875,7 @@ async fn run_locked(
             .iter()
             .find(|candidate| candidate.idempotency_key == planned.idempotency_key)
             .cloned()
-            .unwrap_or_else(|| planned.clone());
+            .unwrap_or(planned.clone());
         state.claim(&current.idempotency_key, now);
         store
             .save(&state)
@@ -1374,6 +1371,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_sends_what_is_due_oldest_first_and_stops_at_a_refusal() -> Result<(), String> {
+        ou_testkit::trace_everything();
         let now = Utc::now();
         let hour = hour_start_of(now);
         let mut state = SelfHostedUsageState::empty(CloudMarketplaceKind::Azure);
@@ -1539,6 +1537,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_is_skipped_where_nothing_is_billed_through_a_marketplace() {
+        ou_testkit::trace_everything();
         let store = MemoryStore::default();
         let transport: Arc<dyn SelfHostedUsageTransport> =
             Arc::new(Scripted(Mutex::new(Vec::new())));

@@ -1264,8 +1264,11 @@ impl HttpSelfHostedUsageTransport {
     ) -> Result<String, MarketplaceApiError> {
         validate_meter_usage(product_code, report)?;
         let credentials = self.aws_credentials(region, token_file).await?;
-        let origin = self.api_origin.clone();
-        let url = origin.unwrap_or_else(|| format!("https://{}", aws_metering_host(region))) + "/";
+        let metering_origin = format!("https://{}", aws_metering_host(region));
+        let url = format!(
+            "{}/",
+            self.api_origin.as_deref().unwrap_or(&metering_origin)
+        );
         let payload = serde_json::json!({
             "ProductCode": product_code,
             "Timestamp": report.hour_start.timestamp(),
@@ -1398,11 +1401,8 @@ impl HttpSelfHostedUsageTransport {
             .append_pair("RoleSessionName", &session_name)
             .append_pair("WebIdentityToken", &token)
             .finish();
-        let url = self
-            .token_origin
-            .clone()
-            .unwrap_or_else(|| format!("https://{host}"))
-            + "/";
+        let sts_origin = format!("https://{host}");
+        let url = format!("{}/", self.token_origin.as_deref().unwrap_or(&sts_origin));
         let request = self
             .client
             .post(url)

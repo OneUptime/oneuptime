@@ -138,17 +138,18 @@ impl EnterpriseJobContext {
             return Arc::clone(transport);
         }
         let mut cached = self.self_hosted_reporter.lock();
-        if let Some((settings, reporter)) = cached.as_ref() {
-            if settings == config {
-                return Arc::clone(reporter) as Arc<dyn SelfHostedUsageTransport>;
-            }
-        }
-        let reporter = Arc::new(HttpSelfHostedUsageTransport::from_env(
-            config.clone(),
-            &self.env,
-        ));
-        *cached = Some((config.clone(), Arc::clone(&reporter)));
-        reporter
+        let kept = cached
+            .as_ref()
+            .filter(|(settings, _)| settings == config)
+            .map(|(_, reporter)| Arc::clone(reporter));
+        kept.unwrap_or_else(|| {
+            let reporter = Arc::new(HttpSelfHostedUsageTransport::from_env(
+                config.clone(),
+                &self.env,
+            ));
+            *cached = Some((config.clone(), Arc::clone(&reporter)));
+            reporter
+        })
     }
 
     /// Attaches a shared cache backend (Valkey or local).

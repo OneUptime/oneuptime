@@ -137,6 +137,8 @@ fn executor(
 }
 
 async fn run(executor: &EnterpriseJobExecutor) -> Result<JobExecutionResult, HandlerError> {
+    // Every log line on, so what each one says is worked out as in production.
+    ou_testkit::trace_everything();
     let spec = enterprise_job_catalog()
         .iter()
         .find(|spec| spec.name == "EnterpriseMarketplace:ReportUsage")
