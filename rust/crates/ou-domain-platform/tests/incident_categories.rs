@@ -48,6 +48,16 @@ async fn categories_filter_standalone_advisories_and_keep_subscriber_choices_on_
         assert_eq!(filtered.json()?["incidents"].as_array().map(Vec::len), Some(1));
         assert_eq!(filtered.json()?["incidents"][0]["_id"], advisory);
         assert_eq!(filtered.json()?["incidents"][0]["labels"][0]["description"], "Public security updates.");
+        let etag = filtered.headers.get("etag").ok_or("public ETag")?.to_str()?.to_string();
+        sqlx::query(r#"UPDATE "StatusPageIncidentCategory" SET "publicName" = 'Security notices' WHERE "_id" = $1::uuid"#)
+            .bind(&category).execute(pool).await?;
+        let refreshed = send(&router, Method::GET, &format!("/api/status-page/incidents/{page_id}?category={category}"), &[("if-none-match", &etag)], None).await?;
+        assert_eq!(refreshed.status, StatusCode::OK);
+        assert_eq!(refreshed.json()?["incidents"][0]["labels"][0]["name"], "Security notices");
+        let overview = send(&router, Method::GET, &format!("/api/status-page/overview/{page_id}"), &[], None).await?;
+        assert_eq!(overview.status, StatusCode::OK);
+        assert_eq!(overview.json()?["activeIncidents"].as_array().map(Vec::len), Some(2));
+        assert!(!String::from_utf8_lossy(&overview.body).contains("Private label wording"));
         let other = send(&router, Method::GET, &format!("/api/status-page/incidents/{other_page}?category={category}"), &[], None).await?;
         assert_eq!(other.status, StatusCode::BAD_REQUEST);
         let uncategorized_answer = send(&router, Method::GET, &format!("/api/status-page/incidents/{page_id}?category=uncategorized"), &[], None).await?;
