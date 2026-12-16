@@ -494,6 +494,8 @@ De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projek
 
 Sonderna registrerar dessa, utom mätvärdena `probe.scheduling.*`, `probe.dispatch.lag` och `probe.monitor_test.wait`, som registreras av de `app`-servrar som delar ut sondernas arbete.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Räknare | `1` | `monitor.type`, `outcome` | Körda monitorkontroller, efter `monitor.type` och `outcome` |
@@ -504,6 +506,9 @@ Sonderna registrerar dessa, utom mätvärdena `probe.scheduling.*`, `probe.dispa
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Pollningar av nätverksenheter som pågår just nu |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | Det högsta antal som får köras samtidigt (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Pollningar som just nu väntar på en ledig plats |
+| `probe.certificate_revocation.cache.lookup.count` | Räknare | `1` | `cache`, `result` | Uppslag i cacherna för certifikatåterkallelse, efter `cache` (`ocsp` eller `crl`) och `result` |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Listor över återkallade certifikat som hålls just nu |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | Minnet de tar, begränsat till `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Räknare | `1` | `outcome` | Batcher med kontrollresultat som skickats till OneUptime, efter `outcome` |
 | `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hur lång tid varje batch tog att skicka |
 | `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Kontrollresultat i varje batch |

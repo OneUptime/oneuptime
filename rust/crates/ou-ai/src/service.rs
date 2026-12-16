@@ -41,7 +41,7 @@ use crate::telemetry::{
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::usage::{
     project_daily_limit_message, record_ai_token_limit_run_error, AiUsage, AlreadyRead,
-    RecordAiTokenLimitKind, BOTH_SUBJECTS_MESSAGE,
+    ProjectAiDailyLimitStatus, RecordAiTokenLimitKind, BOTH_SUBJECTS_MESSAGE,
 };
 
 /// A call for a project there is no row of (`assertProjectAIEnabledOnRow`).
@@ -215,6 +215,22 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
     /// lane budget is reached; else sent to the provider, logged, and billed when the provider
     /// is OneUptime's. A failure is logged in words that never quote the prompt.
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError>;
+
+    /// Why queued automatic AI work about `incident_id` or `alert_id` (or neither) must wait
+    /// before it starts, if it must: the budget half of Node's
+    /// `InvestigationQueue.passesClaimGates`. The lane's daily autonomous token budget is used
+    /// up, or the project's own daily AI limit is reached. A budget that cannot be read is an
+    /// error, so the work waits; a daily limit that cannot be read never holds work back,
+    /// because the model call still refuses past it (`getReachedProjectDailyLimit`). Without a
+    /// budget to count, nothing waits.
+    async fn queued_work_must_wait(
+        &self,
+        _project_id: Uuid,
+        _incident_id: Option<Uuid>,
+        _alert_id: Option<Uuid>,
+    ) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
 }
 
 /// The model a call runs on (`getModelNameForCall`): the provider's Fast Model Name for a call
@@ -603,6 +619,58 @@ impl AiService {
                 balance
             }
         }
+    }
+
+    /// The project's own daily AI limit that stops new AI work now, or `None`
+    /// (`getReachedProjectDailyLimit`): for the places that decide whether to start AI work, so
+    /// it is skipped instead of failing on its first model call. Fails open, since the model
+    /// call itself still enforces the limit. A limit found reached tells the project's owners,
+    /// the first time that day.
+    pub async fn reached_project_daily_limit(
+        &self,
+        project_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Option<ProjectAiDailyLimitStatus> {
+        let read = async {
+            let project = self.projects.project_ai_row(project_id).await?;
+            let already = AlreadyRead {
+                project: Some(project.as_ref()),
+                ..AlreadyRead::default()
+            };
+            let status = self
+                .usage
+                .project_daily_limit_status(project_id, already, now)
+                .await?;
+            Ok::<_, DbError>((project, status))
+        };
+        let (project, status) = match read.await {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI: could not check the daily AI limits of a project; not stopping on them"
+                );
+                return None;
+            }
+        };
+        let reached_limit = status.reached_limit?;
+        let last_reached_at = project.as_ref().and_then(|project| match reached_limit {
+            ProjectAiDailyLimit::Tokens => project.ai_daily_token_limit_reached_at,
+            ProjectAiDailyLimit::Spend => project.ai_daily_spend_limit_reached_at,
+        });
+        self.daily_limit_tracker
+            .notify_if_first_today(
+                self.projects.as_ref(),
+                self.notifier.as_ref(),
+                self.dashboard_url.as_deref(),
+                project_id,
+                &status,
+                last_reached_at,
+                now,
+            )
+            .await;
+        Some(status)
     }
 
     /// Why the call may not be sent, if it may not: the AI credits are used up, the project's
@@ -1002,6 +1070,31 @@ impl ProjectLlm for AiService {
     async fn assert_project_ai_enabled(&self, project_id: Uuid) -> Result<(), DbError> {
         Self::assert_project_ai_enabled_on_row(self.projects.project_ai_row(project_id).await?)
             .map(|_| ())
+    }
+
+    async fn queued_work_must_wait(
+        &self,
+        project_id: Uuid,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    ) -> Result<Option<String>, DbError> {
+        let now = Utc::now();
+        let budget = self
+            .usage
+            .autonomous_daily_budget_status(project_id, incident_id, alert_id, now)
+            .await?;
+        if budget.exhausted {
+            let kind = if incident_id.is_some() {
+                RecordAiTokenLimitKind::Incident
+            } else {
+                RecordAiTokenLimitKind::Alert
+            };
+            return Ok(Some(record_ai_token_limit_run_error(kind, &budget)));
+        }
+        Ok(self
+            .reached_project_daily_limit(project_id, now)
+            .await
+            .map(|status| project_daily_limit_message(&status)))
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
