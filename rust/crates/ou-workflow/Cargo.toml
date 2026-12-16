@@ -44,11 +44,18 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+[features]
+# The stand-ins a test builds an engine with (`WorkflowEngine::in_memory`,
+# `NoopOAuth2Refresher`, `WorkflowState::in_memory`): a server is built with the
+# real parts (`WorkflowEngine::new`).
+testing = []
+
 [dev-dependencies]
 flate2.workspace = true
 http-body-util.workspace = true
 ou-config.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-workflow = { path = ".", features = ["testing"] }
 tower.workspace = true
 tracing-subscriber.workspace = true

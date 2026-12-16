@@ -738,11 +738,13 @@ impl WorkflowStore for InMemoryWorkflowStore {
     }
 }
 
-/// Default no-op OAuth 2.0 refresher returning an error when refresh is attempted without
-/// a configured OAuth client.
+/// A stand-in OAuth 2.0 refresher for tests, failing every request: a production engine is
+/// built with [`crate::oauth2_token::PgOAuth2TokenRefresher`] ([`WorkflowEngine::new`]).
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopOAuth2Refresher;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl OAuth2TokenRefresher for NoopOAuth2Refresher {
     async fn refresh_token(
@@ -839,8 +841,48 @@ pub struct WorkflowEngine {
     pub oauth_refresher: Arc<dyn OAuth2TokenRefresher>,
 }
 
+/// What a production [`WorkflowEngine`] is built from ([`WorkflowEngine::new`]): every part
+/// that talks to the world, none with a default.
+#[derive(Debug)]
+pub struct WorkflowEngineParts {
+    /// Engine limits and SSRF config.
+    pub config: WorkflowEngineConfig,
+    /// Workflow & log persistence store.
+    pub store: Arc<dyn WorkflowStore>,
+    /// Durable workflow job queue.
+    pub queue: Arc<dyn WorkflowQueue>,
+    /// BaseModel record store.
+    pub model_store: Arc<dyn BaseModelStore>,
+    /// Human-in-the-loop approval store.
+    pub approval_store: Arc<ApprovalStore>,
+    /// External/domain integration backend.
+    pub integration_backend: Arc<dyn IntegrationBackend>,
+    /// The OAuth 2.0 variables' token refresher.
+    pub oauth_refresher: Arc<dyn OAuth2TokenRefresher>,
+}
+
 impl WorkflowEngine {
-    /// Creates an engine wired with in-memory defaults (ideal for tests and local dev).
+    /// The engine a server runs, on `parts`, with the built-in components, the JS sandbox
+    /// and the system's DNS.
+    pub fn new(parts: WorkflowEngineParts) -> Self {
+        Self {
+            config: parts.config,
+            registry: Arc::new(ComponentRegistry::new()),
+            store: parts.store,
+            queue: parts.queue,
+            model_store: parts.model_store,
+            approval_store: parts.approval_store,
+            integration_backend: parts.integration_backend,
+            sandbox_runner: SandboxRunner::new(),
+            sandbox_http_bridge: None,
+            dns_lookup: default_dns_lookup(),
+            oauth_refresher: parts.oauth_refresher,
+        }
+    }
+
+    /// Creates an engine wired with in-memory defaults, for tests: its OAuth 2.0 refresher
+    /// fails every request, and its integrations are recorded rather than made.
+    #[cfg(any(test, feature = "testing"))]
     pub fn in_memory(store: Arc<dyn WorkflowStore>, queue: Arc<dyn WorkflowQueue>) -> Self {
         Self {
             config: WorkflowEngineConfig::default(),

@@ -3520,6 +3520,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-testkit",
  "ou-workers",
+ "ou-workflow",
  "parking_lot",
  "percent-encoding",
  "regex-automata",

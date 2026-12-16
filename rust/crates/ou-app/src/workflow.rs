@@ -21,6 +21,7 @@ use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
 use ou_ai::LlmCompletionBackend;
 use ou_base_api::AuthResolver;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
@@ -32,6 +33,9 @@ use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatc
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
+use ou_workflow::oauth2_token::{
+    outbound_user_agent, PgOAuth2TokenRefresher, PinnedTokenTransport,
+};
 use ou_workflow::{
     AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, ApprovalStorage, ApprovalStore,
     BaseModelStore, CohortMetrics, LiveIntegrationBackend, MonitorObservation, OnCallPageAbout,
@@ -39,7 +43,8 @@ use ou_workflow::{
     PagedPerson, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
     ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot, RunbookStartBackend,
     RunbookStartRequest, RunbookStartResult, SloObservation, ValkeyApprovalStorage, WorkflowEngine,
-    WorkflowEngineConfig, WorkflowError, WorkflowQueue, WorkflowState, WorkflowStore,
+    WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue, WorkflowState,
+    WorkflowStore,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -160,11 +165,26 @@ fn build_parts(
         .with_ai_backend(ai_backend)
         .with_production_health_reader(health_reader);
 
-    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
-    engine.config = WorkflowEngineConfig::from_lookup(|key| env.get(key).map(ToString::to_string));
-    engine.model_store = Arc::clone(&model_store);
-    engine.approval_store = Arc::new(ApprovalStore::new(approval_storage));
-    engine.integration_backend = Arc::new(integration_backend);
+    // An OAuth 2.0 variable's token, asked of its identity provider through the egress
+    // checks the SMTP OAuth token endpoint goes through, under a lock every replica shares.
+    let oauth_refresher = PgOAuth2TokenRefresher::new(
+        database.service(),
+        Arc::new(PinnedTokenTransport::new(
+            build_smtp_ssrf_policy(env),
+            outbound_user_agent(&env.app_version()),
+        )),
+        Semaphore::from_backend(datastores.cache.as_deref()),
+    );
+
+    let engine = WorkflowEngine::new(WorkflowEngineParts {
+        config: WorkflowEngineConfig::from_lookup(|key| env.get(key).map(ToString::to_string)),
+        store: Arc::clone(&store),
+        queue: Arc::clone(&queue),
+        model_store: Arc::clone(&model_store),
+        approval_store: Arc::new(ApprovalStore::new(approval_storage)),
+        integration_backend: Arc::new(integration_backend),
+        oauth_refresher: Arc::new(oauth_refresher),
+    });
     WorkflowParts {
         engine: Arc::new(engine),
         store,
@@ -195,8 +215,10 @@ pub fn engine(datastores: &Datastores, database: &AppDatabase) -> Arc<WorkflowEn
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed
-/// by PostgreSQL, `AppCache`, [`LiveIntegrationBackend`], and the shared [`AuthResolver`].
-pub fn router(context: &Context<'_>) -> Router {
+/// by PostgreSQL, `AppCache`, [`LiveIntegrationBackend`], and the shared [`AuthResolver`],
+/// with what the server's start-up report says of its parts: whether its OAuth 2.0
+/// variables' tokens are asked of their identity providers.
+pub fn router(context: &Context<'_>) -> (Router, Vec<(&'static str, bool)>) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let parts = build_parts(
         context.datastores,
@@ -213,6 +235,10 @@ pub fn router(context: &Context<'_>) -> Router {
         ClientIpResolver::from_env(context.env),
     )
     .installation_cluster_key();
+    let wiring = vec![(
+        "refreshes_oauth_tokens",
+        parts.engine.oauth_refresher.asks_identity_providers(),
+    )];
     let state = WorkflowState {
         cluster_key,
         workflows_product_enabled: true,
@@ -225,7 +251,7 @@ pub fn router(context: &Context<'_>) -> Router {
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: Some(resolver),
     };
-    ou_workflow::api::build_router(Arc::new(state))
+    (ou_workflow::api::build_router(Arc::new(state)), wiring)
 }
 
 // ============================================================================

@@ -24,6 +24,7 @@ mod json_steps;
 pub mod json_tolerant;
 pub mod live_integration;
 pub mod model_store;
+pub mod oauth2_token;
 mod openstack_fix;
 pub mod principal;
 pub mod private_records;
@@ -68,11 +69,13 @@ pub use domain_steps::{
     OnCallPageBackend, OnCallPageRequest, OnCallPageResult, PageTargetKind, PagedPerson,
     RunbookStartBackend, RunbookStartRequest, RunbookStartResult,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use engine::NoopOAuth2Refresher;
 pub use engine::{
     enqueue_workflow_run, running_workflow_stale_threshold_ms, EnqueuedWorkflowRun,
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, NoopOAuth2Refresher, PgWorkflowQueue,
-    QueuedWorkflowJob, TimeoutJobsSweeper, TimeoutSweepReport, WorkflowEngine,
-    WorkflowEngineConfig, WorkflowQueue, WorkflowStore, MIN_RUNNING_STALE_TIMEOUT_MS,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, PgWorkflowQueue, QueuedWorkflowJob,
+    TimeoutJobsSweeper, TimeoutSweepReport, WorkflowEngine, WorkflowEngineConfig,
+    WorkflowEngineParts, WorkflowQueue, WorkflowStore, MIN_RUNNING_STALE_TIMEOUT_MS,
     SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE, WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
 pub use irc::{IrcAsyncStream, IrcTlsConnector};

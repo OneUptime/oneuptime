@@ -1265,10 +1265,10 @@ impl fmt::Debug for OAuth2TokenUpdate {
 }
 
 /// Gets an OAuth 2.0 variable's access token
-/// (`WorkflowVariableOAuthToken.getAccessToken`). The client that asks the
-/// identity provider (`OAuth2TokenClient`, which also keeps a rotated
-/// refresh token) is not ported; the engine's default,
-/// `NoopOAuth2Refresher`, fails every request.
+/// (`WorkflowVariableOAuthToken.getAccessToken`): in production
+/// [`crate::oauth2_token::PgOAuth2TokenRefresher`], which asks the identity
+/// provider (`OAuth2TokenClient`) and keeps the token, and a rotated refresh
+/// token, on the variable.
 #[async_trait]
 pub trait OAuth2TokenRefresher: Send + Sync + Debug {
     /// An access token for `variable` within `timeout`: the one the
@@ -1281,6 +1281,13 @@ pub trait OAuth2TokenRefresher: Send + Sync + Debug {
         accept_token_refreshed_at_or_after: DateTime<Utc>,
         timeout: Duration,
     ) -> Result<OAuth2TokenUpdate, WorkflowError>;
+
+    /// Whether it asks identity providers for tokens, as the server's start-up
+    /// report says: a stand-in that fails or answers every request itself
+    /// does not.
+    fn asks_identity_providers(&self) -> bool {
+        false
+    }
 }
 
 /// What [`refresh_referenced_oauth_variables`] did, for the run to note.

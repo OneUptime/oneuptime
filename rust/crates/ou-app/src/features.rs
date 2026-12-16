@@ -2146,15 +2146,13 @@ const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, F
 const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore and ou-blob";
 
 /// The workflow router's name in the report.
-const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /api/huntress/webhook) on PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore, ApprovalStorage, LiveIntegrationBackend and PgAuthResolver";
+const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /api/huntress/webhook) on PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore, ApprovalStorage, LiveIntegrationBackend, PgOAuth2TokenRefresher and PgAuthResolver";
 
 fn workflow(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Workflow);
-    builder.mount(
-        feature_set,
-        WORKFLOW_ROUTER,
-        crate::workflow::router(context),
-    );
+    let (router, wiring) = crate::workflow::router(context);
+    builder.mount(feature_set, WORKFLOW_ROUTER, router);
+    builder.wired(WORKFLOW_ROUTER, wiring);
 }
 
 /// The runbook router's name in the report.
