@@ -137,12 +137,18 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
 /// Every `run_on_startup` core job completes cleanly and rapidly (<500ms) on
 /// an empty baseline PostgreSQL database with ZERO outbound internet calls,
 /// and all 351 core jobs execute against the live baseline schema without
-/// SQL errors or `NoRustExecutor` fallbacks.
+/// SQL errors or `NoRustExecutor` fallbacks. The update check, which asks
+/// GitHub on startup as Node's did, is switched off here
+/// (`DISABLE_UPDATE_CHECK`); `update_check.rs` runs it against a stand-in.
 #[tokio::test]
 async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, Vec::new());
+    let deps = deps.with_env(ou_config::EnvSource::from_pairs([(
+        "DISABLE_UPDATE_CHECK",
+        "true",
+    )]));
     let registry = DomainExecutorRegistry::all_ported(&deps);
 
     let mut startup_count = 0usize;

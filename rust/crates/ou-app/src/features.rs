@@ -1096,7 +1096,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             host: context.config.host.clone(),
             encryption: EncryptionSecrets::new(
                 keys::encryption_secret(env),
-                env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                env.previous_encryption_secret(),
             ),
         },
         AdminServices {
@@ -1584,7 +1584,7 @@ fn ai(
         )
         .with_encryption_keys(
             keys::encryption_secret(context.env),
-            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            context.env.previous_encryption_secret(),
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
@@ -1631,6 +1631,15 @@ fn ai(
     ) {
         state_builder = state_builder.with_github_app(Arc::new(github_app));
     }
+    // Global Runners stay out of repositories reached with their connection's own token on
+    // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
+    state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
+        crate::billing_enabled(context.env)
+            || context
+                .env
+                .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
+    );
     let pipeline_state = Arc::new(state_builder);
     builder.mount(
         feature_set,
@@ -1725,7 +1734,8 @@ fn analytics(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
             .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env)),
+            .with_encryption_secret(keys::encryption_secret(context.env))
+            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
     );
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
@@ -1840,7 +1850,7 @@ async fn load_email_event_secrets(
     env: &EnvSource,
 ) -> Result<EmailEventSecrets, String> {
     let secret = keys::encryption_secret(env);
-    let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous = env.previous_encryption_secret();
     let row: Option<EmailEventSecretsRow> = sqlx::query_as(
         r#"SELECT "sendgridEventWebhookVerificationKey",
                   "mailgunWebhookSigningKey",
@@ -2544,7 +2554,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
             .with_encryption_secrets(
                 crate::keys::encryption_secret(context.env),
-                context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                context.env.previous_encryption_secret(),
             ),
     );
     let ai_core = build_ai_core(context);

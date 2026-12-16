@@ -390,6 +390,15 @@ impl TwinStore {
         self.seed(Seed::Project(Box::new(project)));
     }
 
+    /// The PostgreSQL database the twin writes to, with what was seeded
+    /// written to it; `None` in memory.
+    pub async fn postgres_pool(&self) -> Result<Option<PgPool>, DomainError> {
+        Ok(self
+            .pg()
+            .await?
+            .and_then(|pg| ou_domain_core::NetworkInventoryStore::pg_pool(pg).cloned()))
+    }
+
     /// Sets what the project `project_id`'s plan holds it to, in Node's
     /// columns on PostgreSQL.
     pub async fn set_project_plan_limits(
@@ -1537,6 +1546,15 @@ impl GlobalConfigStore for TwinStore {
                     .list_server_email_logs(failed_only, skip, limit)
                     .await
             }
+        }
+    }
+
+    async fn get_stored_update_check(
+        &self,
+    ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_stored_update_check().await,
+            None => self.memory.get_stored_update_check().await,
         }
     }
 }

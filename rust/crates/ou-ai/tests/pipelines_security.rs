@@ -876,7 +876,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
             id: Uuid::new_v4().to_string(),
             project_id: f.project_b.clone(),
             task_type: "FixException".to_string(),
-            status: "Scheduled".to_string(),
+            status: "Queued".to_string(),
             source_id: Some("ex-b-1".to_string()),
             pull_request_url: None,
         })

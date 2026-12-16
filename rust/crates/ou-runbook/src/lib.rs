@@ -4,15 +4,13 @@
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
 pub mod code_agent;
+pub mod code_agent_tools;
 pub mod code_fix_git;
 pub mod code_fix_log;
 pub mod code_fix_task;
 pub mod engine;
 pub mod governance;
-mod js_json;
-pub mod kubectl_policy;
 pub mod kubectl_step;
-pub mod kubectl_write_scope;
 mod kubernetes_action;
 mod mcp_http;
 mod mcp_proxy;
@@ -24,6 +22,13 @@ pub mod ssh_step;
 mod step_dirs;
 pub mod variables;
 pub mod worker_executor;
+
+// Node's kubectl policy and write scope, and the JavaScript-compatible JSON
+// reader they and the MCP modules share, live in `ou-kubectl-policy`: the
+// host agent enforces the same policy without building the Runner. They keep
+// their paths here (`ou_runbook::kubectl_policy`, `crate::js_json`).
+use ou_kubectl_policy::js_json;
+pub use ou_kubectl_policy::{kubectl_policy, kubectl_write_scope};
 
 pub use code_agent::{
     build_repair_prompt, code_fix_command_environment, compact_messages, fingerprint_text,
@@ -43,6 +48,13 @@ pub use code_agent::{
     MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB, NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY,
     NO_COMMANDS_VERIFICATION_SUMMARY, RUNNER_CODE_FIX_CAPABILITIES, RUNNER_SANDBOX_HOST_INFO_KEY,
     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, VERIFICATION_COMMAND_TIMEOUT, WORKSPACE_TOOL_NAMES,
+};
+pub use code_agent_tools::{
+    build_system_prompt, code_agent_tool_definitions, command_max_seconds,
+    describe_command_timed_out, repository_instructions, requested_command_timeout_seconds,
+    run_command_tool_definition, workspace_tool_definitions, CodeAgentRunLimits, PlanStep,
+    PlanStepStatus, RepositoryInstructionsFile, RunStop, RunStopReason, SystemPromptOptions,
+    CODE_AGENT_BEGIN,
 };
 pub use code_fix_git::{
     checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,

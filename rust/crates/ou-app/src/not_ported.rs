@@ -131,13 +131,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking for updates is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/global-config/update-status",
-        ],
-        issue: 14399,
-    },
-    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -332,6 +325,22 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Making a change of this kind from OneUptime is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-savings/action/:actionId/approve",
+            "POST /api/cloud-savings/action/:actionId/undo",
+            "POST /api/cloud-savings/apply",
+        ],
+        issue: 14468,
+    },
+    NotPortedRoute {
+        answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-savings/fix-in-code",
+        ],
+        issue: 14468,
     },
     NotPortedRoute {
         answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",

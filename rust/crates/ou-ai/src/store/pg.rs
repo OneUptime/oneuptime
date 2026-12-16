@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::{
     provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
     LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
-    TokensUsedQuery,
+    ProjectRunLimitSettings, RunCompletionUsage, TokensUsedQuery,
 };
 use crate::daily_limits::{day_start, to_iso_string, ProjectAiDailyLimit};
 use crate::tokens::AiTokenUsageSum;
@@ -50,6 +50,9 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
 }
 
 const PROJECT_AI_ROW: &str = r#"SELECT "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// What a project set for each of its AI runs (`AIRunLimitsReader.read`).
+const PROJECT_RUN_LIMIT_SETTINGS: &str = r#"SELECT "aiRunMaxModelCalls", "aiRunMaxToolCalls", "aiRunMaxTokens", "aiRunTimeLimitInMinutes", "aiRunCommandTimeLimitInMinutes" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
@@ -144,6 +147,34 @@ impl ProjectAiStore for PgAiStore {
                     "incidentAiDailyAutonomousTokenLimit",
                 )?,
                 alert_ai_daily_autonomous_token_limit: whole("alertAiDailyAutonomousTokenLimit")?,
+            })
+        };
+        read().map(Some).map_err(failed("Project"))
+    }
+
+    async fn project_run_limit_settings(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<ProjectRunLimitSettings>, DbError> {
+        let row = sqlx::query(PROJECT_RUN_LIMIT_SETTINGS)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("Project"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let whole = |column: &str| {
+            row.try_get::<Option<i32>, _>(column)
+                .map(|value| value.map(i64::from))
+        };
+        let read = || -> Result<ProjectRunLimitSettings, sqlx::Error> {
+            Ok(ProjectRunLimitSettings {
+                max_model_calls: whole("aiRunMaxModelCalls")?,
+                max_tool_calls: whole("aiRunMaxToolCalls")?,
+                max_tokens: whole("aiRunMaxTokens")?,
+                time_limit_in_minutes: whole("aiRunTimeLimitInMinutes")?,
+                command_time_limit_in_minutes: whole("aiRunCommandTimeLimitInMinutes")?,
             })
         };
         read().map(Some).map_err(failed("Project"))
@@ -601,5 +632,30 @@ impl AiLogStore for PgAiStore {
             .map(|row| usage_sum(row, "total"))
             .collect::<Result<_, _>>()
             .map_err(failed("LlmLog"))
+    }
+
+    async fn run_completion_usage(&self, ai_run_id: Uuid) -> Result<RunCompletionUsage, DbError> {
+        let sql = format!(
+            r#"SELECT "log"."modelName" AS "modelName", COUNT(*) AS "calls", COALESCE(SUM("log"."completionTokens"), 0) AS "outputTokens", COALESCE(SUM("log"."totalTokens"), 0) AS "total", {CACHE_TOKEN_SUMS} FROM "LlmLog" AS "log" WHERE "log"."aiRunId" = $1 AND "log"."deletedAt" IS NULL GROUP BY "log"."modelName""#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(ai_run_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed("LlmLog"))?;
+        let mut usage = RunCompletionUsage::default();
+        for row in &rows {
+            let count = |column: &str| {
+                row.try_get::<i64, _>(column)
+                    .map(|value| u64::try_from(value).unwrap_or(0))
+                    .map_err(failed("LlmLog"))
+            };
+            usage.completion_calls = usage.completion_calls.saturating_add(count("calls")?);
+            usage.output_tokens = usage.output_tokens.saturating_add(count("outputTokens")?);
+            usage
+                .by_model
+                .push(usage_sum(row, "total").map_err(failed("LlmLog"))?);
+        }
+        Ok(usage)
     }
 }
