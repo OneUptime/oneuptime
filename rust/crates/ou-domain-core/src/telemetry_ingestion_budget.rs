@@ -76,13 +76,15 @@ const QUEUE_REFUSAL_LOOKBACK_MS: i64 = 24 * 60 * 60 * 1000;
 const REFUSAL_STRETCH_GAP_MS: i64 = 15 * 60 * 1000;
 
 /// The fields of a day hash, in the order they are read (`DAY_FIELDS`).
-const DAY_FIELDS: [&str; 6] = [
+const DAY_FIELDS: [&str; 8] = [
     "used",
     "dropped",
     "droppedRequests",
     "throttledRequests",
     "warnedAt",
     "exhaustedAt",
+    "warningNoticeAt",
+    "exhaustedNoticeAt",
 ];
 
 /// One day hash's fields, as `HMGET` reads them (the server's commands on
@@ -158,6 +160,22 @@ impl BudgetSignal {
             Self::Metrics => "Metrics",
             Self::Profiles => "Profiles",
             Self::SecurityEvents => "Security Events",
+        }
+    }
+
+    /// The signal its slug spells, if any (`getTelemetryIngestionBudgetSignalFromSlug`).
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|signal| signal.slug() == slug)
+    }
+
+    /// How it reads inside a sentence (`getTelemetryIngestionBudgetSignalWords`).
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Logs => "logs",
+            Self::Traces => "traces",
+            Self::Metrics => "metrics",
+            Self::Profiles => "profiles",
+            Self::SecurityEvents => "security events",
         }
     }
 
@@ -250,6 +268,13 @@ impl BudgetScope {
             Self::Team => "team",
             Self::Label => "label",
         }
+    }
+
+    /// The scope a counter's key spells, if any.
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Project, Self::IngestionKey, Self::Team, Self::Label]
+            .into_iter()
+            .find(|scope| scope.as_str() == text)
     }
 }
 
@@ -668,6 +693,10 @@ pub struct DayCounters {
     pub warning_crossed_at: Option<i64>,
     /// When it was used up, ms.
     pub exhausted_at: Option<i64>,
+    /// When the owners were told of the warning, ms.
+    pub warning_notice_sent_at: Option<i64>,
+    /// When the owners were told it was used up, ms.
+    pub exhausted_notice_sent_at: Option<i64>,
 }
 
 /// A counter's value: 0 for anything that is not a number (`toCount`).
@@ -701,7 +730,7 @@ fn to_instant(value: Option<&str>) -> Option<i64> {
 /// as all zero; none when Valkey cannot be read, or any read fails - a
 /// counter that could not be read is never shown as 0
 /// (`TelemetryIngestionBudgetCounter.readDayCounters`).
-async fn read_day_counters(
+pub(crate) async fn read_day_counters(
     valkey: Option<&ValkeyCacheBackend>,
     keys: &[String],
 ) -> Option<Vec<DayCounters>> {
@@ -767,6 +796,8 @@ async fn read_day_counters(
                 throttled_requests: to_count(field(3)),
                 warning_crossed_at: to_instant(field(4)),
                 exhausted_at: to_instant(field(5)),
+                warning_notice_sent_at: to_instant(field(6)),
+                exhausted_notice_sent_at: to_instant(field(7)),
             });
         }
     }
@@ -916,7 +947,11 @@ fn read_failed(what: &str, error: sqlx::Error) -> DomainError {
 }
 
 /// The selects of a level's budget columns, as text.
-fn budget_columns_sql(alias: &str, signals: &[BudgetSignal], with_rates: bool) -> String {
+pub(crate) fn budget_columns_sql(
+    alias: &str,
+    signals: &[BudgetSignal],
+    with_rates: bool,
+) -> String {
     let mut columns = Vec::new();
     for signal in signals {
         columns.push(format!(
@@ -935,7 +970,7 @@ fn budget_columns_sql(alias: &str, signals: &[BudgetSignal], with_rates: bool) -
 
 /// A row's budget columns (`readTelemetryIngestionBudgetStoredSettings`):
 /// a column the row was not read with is not set.
-fn read_stored_settings(row: &sqlx::postgres::PgRow) -> StoredSettings {
+pub(crate) fn read_stored_settings(row: &sqlx::postgres::PgRow) -> StoredSettings {
     let mut settings = StoredSettings::default();
     for signal in BudgetSignal::ALL {
         let text = |column: &str| -> Option<String> {
@@ -966,7 +1001,7 @@ fn read_total(row: &sqlx::postgres::PgRow) -> StoredLimits {
 
 /// The instance's settings, read fresh; the defaults when they cannot be
 /// read (`readInstanceSettings`).
-async fn read_instance_settings(pool: &sqlx::PgPool) -> InstanceSettings {
+pub(crate) async fn read_instance_settings(pool: &sqlx::PgPool) -> InstanceSettings {
     let sql = format!(
         r#"SELECT {budgets}, "totalDailyIngestionBudgetInGB"::text AS "totalDailyIngestionBudgetInGB", "totalIngestionRateLimitInMBPerSecond"::text AS "totalIngestionRateLimitInMBPerSecond", "telemetryIngestionBudgetWarningPercent"::text AS "warningPercent", "telemetryIngestionBudgetResetTime"::text AS "resetTime", "telemetryIngestionBudgetResetTimezone"::text AS "timezone" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         budgets = budget_columns_sql("", &BudgetSignal::ALL, true)
@@ -1000,7 +1035,10 @@ async fn read_instance_settings(pool: &sqlx::PgPool) -> InstanceSettings {
 /// The project's overrides, or none when it sets nothing
 /// (`readTelemetryIngestionBudgetProjectOverrides`) - or when they cannot be
 /// read, as Node's settings cache answers then (`loadProjectOverrides`).
-async fn read_project_overrides(pool: &sqlx::PgPool, project_id: Uuid) -> Option<ProjectOverrides> {
+pub(crate) async fn read_project_overrides(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+) -> Option<ProjectOverrides> {
     let shares = BudgetSignal::ALL
         .iter()
         .map(|signal| {

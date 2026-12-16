@@ -19,6 +19,7 @@ ou-config.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-telemetry.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 serde_json.workspace = true
 sha2.workspace = true
