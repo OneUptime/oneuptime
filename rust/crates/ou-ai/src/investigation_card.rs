@@ -2057,7 +2057,7 @@ async fn thread_view(
         .map_err(read_failed("AIRunEvent"))?;
         let events = rows
             .iter()
-            .map(|row| event_of_row(row, false).map(|event| event.to_client_json()))
+            .map(|row| event_of_row(row, false).map(|event| event.to_json()))
             .collect::<Result<Vec<_>, _>>()?;
         active_run = json!({
             "aiRunId": run_id.to_string(),

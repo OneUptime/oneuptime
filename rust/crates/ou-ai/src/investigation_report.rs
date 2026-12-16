@@ -117,27 +117,28 @@ pub struct InvestigationEvent {
 }
 
 impl InvestigationEvent {
-    /// The event as the card is sent it (`toClientEventJson`): no tool arguments, no
-    /// citation, and none of the citation's label or target.
-    pub fn to_client_json(&self) -> Value {
-        let result_summary = match &self.result_summary {
-            Some(Value::Object(summary)) => {
-                let mut summary = summary.clone();
-                summary.remove("citationLabel");
-                summary.remove("citationTarget");
-                Value::Object(summary)
-            }
-            Some(other) => other.clone(),
-            None => Value::Null,
-        };
+    /// The event as `BaseModel.toJSON` writes the columns read, without its tool arguments or
+    /// citation (the activity of a thread's answer, `InvestigationThreadService.getView`).
+    pub fn to_json(&self) -> Value {
         json!({
             "_id": self.id.to_string(),
             "sequence": self.sequence,
             "eventType": self.event_type,
             "toolName": self.tool_name,
-            "resultSummary": result_summary,
+            "resultSummary": self.result_summary.clone().unwrap_or(Value::Null),
             "createdAt": json_date(self.created_at),
         })
+    }
+
+    /// The event as the card is sent it (`toClientEventJson`): no tool arguments, no
+    /// citation, and none of the citation's label or target.
+    pub fn to_client_json(&self) -> Value {
+        let mut event = self.to_json();
+        if let Some(Value::Object(summary)) = event.get_mut("resultSummary") {
+            summary.remove("citationLabel");
+            summary.remove("citationTarget");
+        }
+        event
     }
 }
 
