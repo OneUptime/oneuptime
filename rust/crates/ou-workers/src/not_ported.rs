@@ -228,7 +228,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Backup:RunBackups",
         14512,
-        "Runs backups and uploads them, but inline under the one-hour limit and without the license check; restores skip Node's side database.",
+        "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
     ),
     not_run(
         "Certificates:NotifyCustomDomainOwners",
