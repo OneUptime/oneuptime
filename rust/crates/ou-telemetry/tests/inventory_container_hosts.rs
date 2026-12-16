@@ -29,6 +29,17 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// A swarm row as the test reads it back: kind, external id, name, readiness,
+/// replicas and state.
+type SwarmRow = (
+    String,
+    String,
+    Option<String>,
+    Option<bool>,
+    Option<i32>,
+    Option<String>,
+);
+
 /// `CAPTURE_TIME_UNIX_NANO`: 2026-09-25T01:10:20.523Z, one scrape for all five.
 const CAPTURE_TIME_UNIX_NANO: &str = "1790298620523629320";
 const CAPTURE_OBSERVED_AT: &str = "2026-09-25T01:10:20.523+00:00";
@@ -731,7 +742,7 @@ async fn a_swarm_snapshot_lists_the_cluster_and_counts_it() -> TestResult {
     )
     .await?;
     let cluster_id = h.host_id("DockerSwarmCluster").await?;
-    let rows: Vec<(String, String, Option<String>, Option<bool>, Option<i32>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<SwarmRow> = sqlx::query_as(
         r#"SELECT "kind", "externalId", "state", "isReady", "runningReplicas", "stackName"
            FROM "DockerSwarmResource" WHERE "dockerSwarmClusterId" = $1::uuid ORDER BY "kind", "externalId""#,
     )

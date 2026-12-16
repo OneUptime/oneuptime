@@ -759,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_containers_images_networks_and_volumes_as_node_did() {
+    fn reads_containers_images_networks_and_volumes_as_node_did() -> Result<(), String> {
         let container = extract_host_resource(
             "container",
             &json!({ "data": { "Names": " /web , /alias", "Id": "abcdef1234567890", "Image": "nginx:1.25",
@@ -768,9 +768,7 @@ mod tests {
             .to_string(),
             at(),
         );
-        let Some(container) = container else {
-            panic!("a container is read");
-        };
+        let container = container.ok_or("a container is read")?;
         assert_eq!(container.kind, "Container");
         assert_eq!(container.name, "web");
         assert_eq!(container.container_id.as_deref(), Some("abcdef123456"));
@@ -826,10 +824,11 @@ mod tests {
         assert!(
             extract_host_resource("service", &json!({ "Name": "x" }).to_string(), at()).is_none()
         );
+        Ok(())
     }
 
     #[test]
-    fn folds_readings_as_node_did() {
+    fn folds_readings_as_node_did() -> Result<(), String> {
         let mut readings = BTreeMap::new();
         let reading = |cpu: Option<f64>, at_ms: i64, id: Option<&str>, started_ms: Option<i64>| {
             ContainerReading {
@@ -852,9 +851,7 @@ mod tests {
             &mut readings,
             reading(None, 3_000, Some("second"), Some(200)),
         );
-        let Some(web) = readings.get("web") else {
-            panic!("the readings fold into one");
-        };
+        let web = readings.get("web").ok_or("the readings fold into one")?;
         assert_eq!(
             web.cpu_percent,
             Some(1.0),
@@ -870,5 +867,6 @@ mod tests {
             Some(1_790_298_619_023)
         );
         assert_eq!(started_at_from_uptime(-1.0, None, at()), None);
+        Ok(())
     }
 }

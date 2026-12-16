@@ -1064,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_nodes_as_node_did() {
+    fn reads_nodes_as_node_did() -> Result<(), String> {
         let leader = extract(
             "Node",
             envelope(
@@ -1074,9 +1074,7 @@ mod tests {
                         "NanoCPUs": "4000000000", "MemoryBytes": "8589934592" }),
             ),
         );
-        let Some(leader) = leader else {
-            panic!("a leader node is read");
-        };
+        let leader = leader.ok_or("a leader node is read")?;
         assert_eq!(leader.external_id, "node/abc123");
         assert_eq!(leader.name.as_deref(), Some("mgr-1"));
         assert_eq!(leader.is_ready, Some(true));
@@ -1094,9 +1092,7 @@ mod tests {
                 json!({ "Id": "w1", "Status": "Down", "ManagerStatus": "", "NanoCPUs": "0" }),
             ),
         );
-        let Some(worker) = worker else {
-            panic!("a worker node is read");
-        };
+        let worker = worker.ok_or("a worker node is read")?;
         assert_eq!(worker.external_id, "node/w1");
         assert_eq!(worker.role.as_deref(), Some("worker"));
         assert_eq!(worker.is_ready, Some(false));
@@ -1104,6 +1100,7 @@ mod tests {
         assert_eq!(attributes["isLeader"], json!(false));
         assert_eq!(attributes["managerStatus"], Value::Null);
         assert_eq!(attributes["cpus"], Value::Null);
+        Ok(())
     }
 
     #[test]
@@ -1159,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_tasks_networks_secrets_and_volumes_as_node_did() {
+    fn reads_tasks_networks_secrets_and_volumes_as_node_did() -> Result<(), String> {
         let task = extract(
             "Task",
             envelope(
@@ -1167,9 +1164,7 @@ mod tests {
                 json!({ "ID": "t1", "Name": "shop_api.1", "CurrentState": "Running 2 hours ago", "Node": "node-a", "ExitCode": 0 }),
             ),
         );
-        let Some(task) = task else {
-            panic!("a task is read");
-        };
+        let task = task.ok_or("a task is read")?;
         assert_eq!(task.state.as_deref(), Some("running"));
         assert_eq!(task.is_ready, Some(true));
         assert_eq!(task.service_name.as_deref(), Some("shop_api"));
@@ -1209,10 +1204,11 @@ mod tests {
         let attributes = Value::Object(volume.and_then(|v| v.attributes).unwrap_or_default());
         assert_eq!(attributes["sizeBytes"].to_string(), "2048");
         assert_eq!(attributes["diskTotalBytes"], Value::Null);
+        Ok(())
     }
 
     #[test]
-    fn reads_an_otlp_map_body_as_the_swarm_agent_sends_it() {
+    fn reads_an_otlp_map_body_as_the_swarm_agent_sends_it() -> Result<(), String> {
         let body = json!({ "kvlistValue": { "values": [
             { "key": "ID", "value": { "stringValue": "n1" } },
             { "key": "Hostname", "value": { "stringValue": "worker-1" } },
@@ -1222,14 +1218,13 @@ mod tests {
             { "key": "__proto__", "value": { "stringValue": "x" } },
         ] } });
         let node = extract_swarm_resource("Node", &body.to_string(), at());
-        let Some(node) = node else {
-            panic!("an OTLP map body is read");
-        };
+        let node = node.ok_or("an OTLP map body is read")?;
         assert_eq!(node.external_id, "node/n1");
         assert_eq!(node.is_ready, Some(true));
         let attributes = Value::Object(node.attributes.unwrap_or_default());
         assert_eq!(attributes["cpus"].to_string(), "2");
         assert_eq!(attributes["memoryBytes"].to_string(), "1024");
+        Ok(())
     }
 
     #[test]
