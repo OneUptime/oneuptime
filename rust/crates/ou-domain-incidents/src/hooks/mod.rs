@@ -11,6 +11,7 @@ mod calendar_feeds;
 mod feeds;
 mod incident_templates;
 mod incidents;
+mod lifecycle;
 mod oncall;
 mod postmortem_hooks;
 mod public_notes;
@@ -19,9 +20,10 @@ mod shift_reminder_logs;
 mod state_lists;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
-pub(crate) use feeds::enqueue_episode_members_added_post;
+pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
 pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
+pub use lifecycle::STATE_CHANGED_BY_EPISODE;
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
     LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
@@ -139,6 +141,7 @@ pub fn register_model_hooks(
     shift_reminder_logs::register(registry)?;
     state_lists::register(registry, deps.postgres.as_ref())?;
     feeds::register(registry, deps)?;
+    lifecycle::register(registry, deps)?;
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
     Ok(())

@@ -81,7 +81,7 @@ pub(super) fn register(
             postgres: deps.postgres.clone(),
         }),
     )?;
-    registry.register(
+    registry.register_additional(
         "Holiday",
         Arc::new(HolidayHooks {
             postgres: deps.postgres.clone(),
@@ -165,7 +165,7 @@ pub(super) fn register(
             },
         ),
     ] {
-        registry.register(
+        registry.register_additional(
             tbl,
             Arc::new(NotificationMethodHooks {
                 rule_column: rule_col,
@@ -1389,7 +1389,7 @@ impl ModelHooks for ScheduleHooks {
                 .get(1)
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .or(Some(first_uid));
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicySchedule"
                    SET "currentUserIdOnRoster" = $2,
                        "nextUserIdOnRoster" = $3,
@@ -1402,7 +1402,14 @@ impl ModelHooks for ScheduleHooks {
             .bind(first_uid)
             .bind(next_uid)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    schedule_id = %sched_uuid,
+                    error = %err,
+                    "Failed updating initial schedule roster snapshot on layer create"
+                );
+            }
         }
         Ok(created)
     }
@@ -1535,21 +1542,35 @@ impl ModelHooks for ScheduleHooks {
                     patch.insert("restrictionTimes".to_string(), moved_rt);
                 }
                 if !patch.is_empty() {
-                    let _ = ctx
+                    if let Err(err) = ctx
                         .service
                         .update_one_by_id(layer_table, layer_id, patch, None, &root)
-                        .await;
+                        .await
+                    {
+                        tracing::error!(
+                            layer_id = %layer_id,
+                            error = %err,
+                            "Failed adjusting schedule layer timezone after schedule timezone change"
+                        );
+                    }
                 }
             }
             if let Some(ref pool) = self.postgres {
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicySchedule"
                        SET "rosterRefreshDueAt" = NOW(), "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                 )
                 .bind(sched_uuid)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        schedule_id = %sched_uuid,
+                        error = %err,
+                        "Failed marking schedule rosterRefreshDueAt after timezone update"
+                    );
+                }
             }
         }
         Ok(())
@@ -1802,21 +1823,35 @@ impl ModelHooks for HolidayCalendarHooks {
         if let Some(ref pool) = self.postgres {
             for cal_id in carried.calendar_ids {
                 // Only clear calendar-link-imported holidays; NEVER touch hand-typed ones!
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"DELETE FROM "Holiday"
                        WHERE "holidayCalendarId" = $1 AND "isFromCalendarLink" = TRUE"#,
                 )
                 .bind(cal_id)
                 .execute(pool)
-                .await;
-                let _ = sqlx::query(
+                .await
+                {
+                    tracing::error!(
+                        calendar_id = %cal_id,
+                        error = %err,
+                        "Failed deleting calendar-link-imported holidays on calendar link change"
+                    );
+                }
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicySchedule"
                        SET "rosterRefreshDueAt" = NOW(), "updatedAt" = NOW()
                        WHERE "holidayCalendarId" = $1 AND "deletedAt" IS NULL"#,
                 )
                 .bind(cal_id)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        calendar_id = %cal_id,
+                        error = %err,
+                        "Failed marking schedule rosterRefreshDueAt on holiday calendar change"
+                    );
+                }
             }
         }
         Ok(())
@@ -1854,14 +1889,20 @@ impl HolidayHooks {
         if calendar_ids.is_empty() {
             return;
         }
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule"
                SET "rosterRefreshDueAt" = NOW(), "updatedAt" = NOW()
                WHERE "holidayCalendarId" = ANY($1) AND "deletedAt" IS NULL"#,
         )
         .bind(calendar_ids)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::error!(
+                error = %err,
+                "Failed marking schedules rosterRefreshDueAt on holiday change"
+            );
+        }
     }
 }
 
@@ -2439,7 +2480,7 @@ async fn open_policy_time_log_if_needed(
     if exists {
         return;
     }
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyTimeLog" (
                "_id", "version", "projectId", "onCallDutyPolicyId",
                "onCallDutyPolicyEscalationRuleId", "teamId", "onCallDutyPolicyScheduleId",
@@ -2454,7 +2495,15 @@ async fn open_policy_time_log_if_needed(
     .bind(schedule_id)
     .bind(user_id)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(
+            project_id = %project_id,
+            user_id = %user_id,
+            error = %err,
+            "Failed inserting OnCallDutyPolicyTimeLog entry"
+        );
+    }
 }
 
 // ============================================================================
@@ -2973,7 +3022,7 @@ impl ModelHooks for NotificationMethodHooks {
             .collect();
         if !ids.is_empty() {
             if let Some(ref pool) = self.postgres {
-                let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"UPDATE "UserNotificationRule"
                        SET "deletedAt" = NOW(), "updatedAt" = NOW()
                        WHERE "{col}" = ANY($1) AND "deletedAt" IS NULL"#,
@@ -2981,7 +3030,14 @@ impl ModelHooks for NotificationMethodHooks {
                 )))
                 .bind(&ids)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        rule_column = self.rule_column,
+                        error = %err,
+                        "Failed soft-deleting UserNotificationRule rows for deleted channel"
+                    );
+                }
             } else if let Ok(rule_table) = table("UserNotificationRule") {
                 let id_strs: Vec<String> = ids.iter().map(Uuid::to_string).collect();
                 let _ = ctx

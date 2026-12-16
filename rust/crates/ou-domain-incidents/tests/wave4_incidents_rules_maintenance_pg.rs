@@ -1,0 +1,2141 @@
+//! Comprehensive live PostgreSQL regression tests for Epic #14394 Wave 4 Worker 4B:
+//! - `#14418`: State change follow-ups (timelines, `miscDataProps` notes/rootCause, Incident
+//!   Commander auto-assign, linked alerts sync & auto-resolve, monitor pause/release & status
+//!   restoration, episode state cascading, episode AutoResolve & ResolveInactiveEpisodes with
+//!   order-based custom states, cross-replica PG advisory lock concurrency).
+//! - `#14419`: Label rules, owner rules (with resource inheritance), runbook rules, alert-to-incident
+//!   rules (immediate, delayed wait, grouping), SLA rules (start, respond, resolve, recalculate,
+//!   breach check, note reminders via `PgService`), reminder rules (schedule, order-based stop
+//!   state, `reminderTarget`/`reminderMessage`), Node-parity grouping (criteria, DB waiting buffer
+//!   via `groupingWaitKey`, disabled time window, `suppressAlertNotifications`, episode metadata),
+//!   and `IncidentEpisodeMember`/`AlertEpisodeMember` hooks.
+//! - `#14420`: Recurring `ScheduledMaintenanceTemplate` hooks & `ScheduleRecurringEvents` job,
+//!   subscriber before-event reminders, and Ongoing/Ended monitor pause/resume.
+//! - `#14407`: Canonical `AutoRemediationSuggestion.executionMode` (`'Suggest'`) and
+//!   `RunnerJob.stepType` (`'Bash'`).
+
+use chrono::{Duration, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_incidents::hooks::{
+    register_model_hooks, IncidentsHookDeps, STATE_CHANGED_BY_EPISODE,
+};
+use ou_domain_incidents::pg::PgIncidentsStore;
+use ou_domain_incidents::register_executors;
+use ou_domain_incidents::state::{AiActivityLogEntry, IncidentsStore};
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
+    find_table(name).ok_or_else(|| format!("missing table {name}").into())
+}
+
+fn obj(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+fn id_of(row: &PgRow) -> TestResult<Uuid> {
+    let raw = row
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing _id on created row")?;
+    Ok(Uuid::parse_str(raw)?)
+}
+
+fn build_service(pool: &PgPool) -> TestResult<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    let base_deps = ModelHookDeps::default().with_postgres(pool.clone());
+    register_base_model_hooks(&mut hooks, &base_deps)?;
+    let inc_deps = IncidentsHookDeps::new(false)
+        .with_postgres(pool.clone())
+        .with_encryption_secret("wave4-test-secret");
+    register_model_hooks(&mut hooks, &inc_deps)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: "wave4-test-secret".to_string(),
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+fn build_executor_deps(pool: &PgPool, service: PgService) -> ExecutorDeps {
+    ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(LocalCacheBackend::new(10_000)),
+    )
+}
+
+async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestResult<u64> {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut registry, deps);
+    register_executors(&mut registry, deps);
+    let spec = find_job_spec(job_name, false)
+        .ok_or_else(|| format!("job {job_name} missing in catalog"))?;
+    let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
+    let res = registry.resolve(spec).execute(spec, &ctx).await?;
+    Ok(res.records_processed)
+}
+
+async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
+               "id" BIGSERIAL PRIMARY KEY NOT NULL,
+               "queue" VARCHAR(100) NOT NULL,
+               "payload" JSONB NOT NULL,
+               "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
+               "priority" INT4 NOT NULL DEFAULT 0,
+               "attempts" INT4 NOT NULL DEFAULT 0,
+               "max_attempts" INT4 NOT NULL DEFAULT 5,
+               "idempotency_key" VARCHAR(200) NULL,
+               "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+               "locked_by" VARCHAR(128) NULL,
+               "lease_expires_at" TIMESTAMPTZ NULL,
+               "last_error" TEXT NULL,
+               "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+               "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+           )"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+struct SeededProject {
+    project_id: Uuid,
+    user_a: Uuid,
+    user_b: Uuid,
+    team_id: Uuid,
+    inc_created: Uuid,
+    inc_ack: Uuid,
+    inc_investigating: Uuid,
+    inc_resolved: Uuid,
+    inc_closed: Uuid,
+    alert_created: Uuid,
+    alert_ack: Uuid,
+    alert_resolved: Uuid,
+    alert_closed: Uuid,
+    maint_scheduled: Uuid,
+    maint_ongoing: Uuid,
+    maint_ended: Uuid,
+    sev_high: Uuid,
+    sev_low: Uuid,
+    alert_sev_high: Uuid,
+    alert_sev_low: Uuid,
+    mon_status_op: Uuid,
+    mon_status_down: Uuid,
+    mon_status_maint: Uuid,
+}
+
+async fn seed_project(pool: &PgPool) -> TestResult<SeededProject> {
+    let project_id = Uuid::new_v4();
+    let user_a = Uuid::new_v4();
+    let user_b = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Wave4Proj', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("w4-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+
+    for (uid, email, name) in [
+        (user_a, "alice@wave4.test", "Alice"),
+        (user_b, "bob@wave4.test", "Bob"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(uid)
+        .bind(email)
+        .bind(name)
+        .bind(format!("u-{}", uid.simple()))
+        .execute(pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'SRE', $3, NOW(), NOW())"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("t-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+
+    for uid in [user_a, user_b] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember"
+               ("_id", "version", "projectId", "teamId", "userId",
+                "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, TRUE, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(uid)
+        .execute(pool)
+        .await?;
+    }
+
+    let inc_created = Uuid::new_v4();
+    let inc_ack = Uuid::new_v4();
+    let inc_investigating = Uuid::new_v4();
+    let inc_resolved = Uuid::new_v4();
+    let inc_closed = Uuid::new_v4();
+    for (id, name, ord, c, a, r) in [
+        (inc_created, "Created", 1i16, true, false, false),
+        (inc_ack, "Acknowledged", 2, false, true, false),
+        (inc_investigating, "Investigating", 3, false, false, false),
+        (inc_resolved, "Resolved", 4, false, false, true),
+        (inc_closed, "Closed", 5, false, false, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentState"
+               ("_id", "version", "projectId", "name", "slug", "color", "order",
+                "isCreatedState", "isAcknowledgedState", "isResolvedState",
+                "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#ef4444', $5, $6, $7, $8, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("is-{}", id.simple()))
+        .bind(ord)
+        .bind(c)
+        .bind(a)
+        .bind(r)
+        .execute(pool)
+        .await?;
+    }
+
+    let alert_created = Uuid::new_v4();
+    let alert_ack = Uuid::new_v4();
+    let alert_resolved = Uuid::new_v4();
+    let alert_closed = Uuid::new_v4();
+    for (id, name, ord, c, a, r) in [
+        (alert_created, "Triggered", 1i16, true, false, false),
+        (alert_ack, "Acknowledged", 2, false, true, false),
+        (alert_resolved, "Resolved", 3, false, false, true),
+        (alert_closed, "Closed", 4, false, false, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState"
+               ("_id", "version", "projectId", "name", "color", "order",
+                "isCreatedState", "isAcknowledgedState", "isResolvedState",
+                "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, '#ef4444', $4, $5, $6, $7, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(ord)
+        .bind(c)
+        .bind(a)
+        .bind(r)
+        .execute(pool)
+        .await?;
+    }
+
+    let maint_scheduled = Uuid::new_v4();
+    let maint_ongoing = Uuid::new_v4();
+    let maint_ended = Uuid::new_v4();
+    for (id, name, ord, s, o, e) in [
+        (maint_scheduled, "Scheduled", 1i16, true, false, false),
+        (maint_ongoing, "Ongoing", 2, false, true, false),
+        (maint_ended, "Ended", 3, false, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+               ("_id", "version", "projectId", "name", "slug", "color", "order",
+                "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState",
+                "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#3b82f6', $5, $6, $7, $8, FALSE, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("ms-{}", id.simple()))
+        .bind(ord)
+        .bind(s)
+        .bind(o)
+        .bind(e)
+        .execute(pool)
+        .await?;
+    }
+
+    let sev_high = Uuid::new_v4();
+    let sev_low = Uuid::new_v4();
+    for (id, name, ord) in [(sev_high, "Sev 1", 1i16), (sev_low, "Sev 3", 3i16)] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity"
+               ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#f97316', $5, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("isev-{}", id.simple()))
+        .bind(ord)
+        .execute(pool)
+        .await?;
+    }
+
+    let alert_sev_high = Uuid::new_v4();
+    let alert_sev_low = Uuid::new_v4();
+    for (id, name, ord) in [
+        (alert_sev_high, "Critical", 1i16),
+        (alert_sev_low, "Warning", 3i16),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity"
+               ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#f97316', $5, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("asev-{}", id.simple()))
+        .bind(ord)
+        .execute(pool)
+        .await?;
+    }
+
+    let mon_status_op = Uuid::new_v4();
+    let mon_status_down = Uuid::new_v4();
+    let mon_status_maint = Uuid::new_v4();
+    for (id, name, prio, is_op) in [
+        (mon_status_op, "Operational", 1i16, true),
+        (mon_status_maint, "Maintenance", 2i16, false),
+        (mon_status_down, "Down", 3i16, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus"
+               ("_id", "version", "projectId", "name", "slug", "color", "priority",
+                "isOperationalState", "isOfflineState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#22c55e', $5, $6, FALSE, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("mst-{}", id.simple()))
+        .bind(prio)
+        .bind(is_op)
+        .execute(pool)
+        .await?;
+    }
+
+    Ok(SeededProject {
+        project_id,
+        user_a,
+        user_b,
+        team_id,
+        inc_created,
+        inc_ack,
+        inc_investigating,
+        inc_resolved,
+        inc_closed,
+        alert_created,
+        alert_ack,
+        alert_resolved,
+        alert_closed,
+        maint_scheduled,
+        maint_ongoing,
+        maint_ended,
+        sev_high,
+        sev_low,
+        alert_sev_high,
+        alert_sev_low,
+        mon_status_op,
+        mon_status_down,
+        mon_status_maint,
+    })
+}
+
+fn owner_props(user_id: Uuid, project_id: Uuid) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+async fn insert_monitor(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    status_id: Uuid,
+) -> TestResult<Uuid> {
+    let mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor"
+           ("_id", "version", "projectId", "name", "slug", "monitorType",
+            "currentMonitorStatusId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'Website', $5, NOW(), NOW())"#,
+    )
+    .bind(mon_id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("m-{}", mon_id.simple()))
+    .bind(status_id)
+    .execute(pool)
+    .await?;
+    Ok(mon_id)
+}
+
+async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+    let lbl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, '#6366f1', NOW(), NOW())"#,
+    )
+    .bind(lbl_id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("l-{}", lbl_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(lbl_id)
+}
+
+// ============================================================================
+// #14418: Incident state change side effects, commander, SLA, monitors, alerts
+// ============================================================================
+
+#[tokio::test]
+async fn incident_state_change_side_effects_commander_sla_monitors_and_linked_alerts_pg(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    // Enable linked-alert sync flags on the project.
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "acknowledgeLinkedAlertsWhenIncidentAcknowledged" = TRUE,
+               "resolveLinkedAlertsWhenIncidentResolved" = TRUE,
+               "resolveIncidentWhenAllLinkedAlertsResolved" = TRUE
+           WHERE "_id" = $1"#,
+    )
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+
+    // Seed primary IncidentRole (Incident Commander), Monitor, and IncidentSlaRule.
+    let ic_role_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentRole"
+           ("_id", "version", "projectId", "name", "slug", "color", "isPrimaryRole",
+            "isDeleteable", "canAssignMultipleUsers", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Incident Commander', $3, '#8b5cf6', TRUE, FALSE, FALSE, NOW(), NOW())"#,
+    )
+    .bind(ic_role_id)
+    .bind(p.project_id)
+    .bind(format!("ic-{}", ic_role_id.simple()))
+    .execute(pool)
+    .await?;
+
+    let sla_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSlaRule"
+           ("_id", "version", "projectId", "name", "order", "isEnabled",
+            "responseTimeInMinutes", "resolutionTimeInMinutes", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Default SLA', 1, TRUE, 30, 120, NOW(), NOW())"#,
+    )
+    .bind(sla_rule_id)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+
+    let mon_id = insert_monitor(pool, p.project_id, "Checkout API", p.mon_status_op).await?;
+
+    // Create an alert first.
+    let alert_row = service
+        .create(
+            table("Alert")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "title": "Checkout 5xx spike",
+                "alertSeverityId": p.alert_sev_high,
+                "monitorId": mon_id,
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let alert_id = id_of(&alert_row)?;
+
+    // Declare manual Incident holding Monitor and linking Alert.
+    let mut create_inc = CreateBy::new(
+        obj(json!({
+            "projectId": p.project_id,
+            "title": "Checkout outage",
+            "incidentSeverityId": p.sev_high,
+            "monitors": [{ "_id": mon_id }],
+            "changeMonitorStatusToId": p.mon_status_down,
+            "pauseMonitoring": true,
+            "isCreatedAutomatically": false,
+        })),
+        InteractionProps::root(),
+    );
+    create_inc
+        .misc_data_props
+        .insert("alertIdsToLink".to_string(), json!([alert_id]));
+    let inc_row = service
+        .create_with(table("Incident")?, create_inc)
+        .await?
+        .record;
+    let inc_id = id_of(&inc_row)?;
+
+    // Verify monitor paused + status moved to Down + timeline recorded.
+    let (paused, cur_mon_status): (bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT COALESCE("disableActiveMonitoringBecauseOfManualIncident", FALSE),
+                  "currentMonitorStatusId"
+           FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(mon_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(paused, "manual incident must pause active monitoring");
+    assert_eq!(cur_mon_status, Some(p.mon_status_down));
+
+    // Verify SLA started automatically and linkedAlertCount = 1.
+    let sla_status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(sla_status, "On Track");
+
+    let linked_count: i32 = sqlx::query_scalar(
+        r#"SELECT COALESCE("linkedAlertCount", 0)::int FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(linked_count, 1);
+
+    // Move Incident to Acknowledged as user_a with miscDataProps side effects.
+    let user_props = owner_props(p.user_a, p.project_id);
+    let mut ack_tl = CreateBy::new(
+        obj(json!({
+            "projectId": p.project_id,
+            "incidentId": inc_id,
+            "incidentStateId": p.inc_ack,
+        })),
+        user_props.clone(),
+    );
+    ack_tl.misc_data_props.insert(
+        "privateNote".to_string(),
+        json!("Investigating payment gateway logs"),
+    );
+    ack_tl.misc_data_props.insert(
+        "publicNote".to_string(),
+        json!("We have identified elevated error rates on Checkout."),
+    );
+    ack_tl.misc_data_props.insert(
+        "writtenRootCause".to_string(),
+        json!("Upstream payment timeout"),
+    );
+    service
+        .create_with(table("IncidentStateTimeline")?, ack_tl)
+        .await?;
+
+    // Verify side effects applied: rootCause, internal note, public note.
+    let root_cause: Option<String> =
+        sqlx::query_scalar(r#"SELECT "rootCause" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(root_cause.as_deref(), Some("Upstream payment timeout"));
+
+    let priv_notes: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(priv_notes, 1);
+
+    let pub_notes: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(pub_notes, 1);
+
+    // Verify Incident Commander auto-assigned to user_a.
+    let ic_user: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "userId" FROM "IncidentMember"
+           WHERE "incidentId" = $1 AND "incidentRoleId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .bind(ic_role_id)
+    .fetch_optional(pool)
+    .await?;
+    assert_eq!(ic_user, Some(p.user_a));
+
+    // Verify linked Alert cascaded to Acknowledged & SLA marked responded.
+    let alert_state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alert_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(alert_state, Some(p.alert_ack));
+
+    let responded_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "respondedAt" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(responded_at.is_some());
+
+    // Resolve Incident -> releases monitor back to Operational, resolves linked alert, marks SLA Met.
+    service
+        .create(
+            table("IncidentStateTimeline")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "incidentId": inc_id,
+                "incidentStateId": p.inc_resolved,
+            })),
+            &user_props,
+            Vec::new(),
+        )
+        .await?;
+
+    let (paused_after, status_after): (bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT COALESCE("disableActiveMonitoringBecauseOfManualIncident", FALSE),
+                  "currentMonitorStatusId"
+           FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(mon_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(!paused_after, "resolving incident must unpause monitor");
+    assert_eq!(status_after, Some(p.mon_status_op));
+
+    let holds: bool = sqlx::query_scalar(
+        r#"SELECT COALESCE("holdsMonitors", FALSE) FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(!holds);
+
+    let alert_state_after: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alert_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(alert_state_after, Some(p.alert_resolved));
+
+    let sla_final: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(sla_final, "Met");
+
+    Ok(())
+}
+
+// ============================================================================
+// #14418: Alert resolve auto-resolves linked Incident
+// ============================================================================
+
+#[tokio::test]
+async fn alert_resolve_auto_resolves_linked_incident_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    sqlx::query(
+        r#"UPDATE "Project" SET "resolveIncidentWhenAllLinkedAlertsResolved" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+
+    let inc = service
+        .create(
+            table("Incident")?,
+            obj(json!({ "projectId": p.project_id, "title": "DB slow", "incidentSeverityId": p.sev_low })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let inc_id = id_of(&inc)?;
+
+    let mut alert_ids = Vec::new();
+    for title in ["Replica lag 1", "Replica lag 2"] {
+        let a = service
+            .create(
+                table("Alert")?,
+                obj(json!({ "projectId": p.project_id, "title": title, "alertSeverityId": p.alert_sev_low })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record;
+        let aid = id_of(&a)?;
+        service
+            .create(
+                table("IncidentAlert")?,
+                obj(json!({ "projectId": p.project_id, "incidentId": inc_id, "alertId": aid })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        alert_ids.push(aid);
+    }
+
+    let linked: i32 = sqlx::query_scalar(
+        r#"SELECT COALESCE("linkedAlertCount", 0)::int FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(linked, 2);
+
+    // Resolve first alert -> incident still open.
+    service
+        .create(
+            table("AlertStateTimeline")?,
+            obj(json!({ "projectId": p.project_id, "alertId": alert_ids[0], "alertStateId": p.alert_resolved })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let inc_state_mid: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(inc_state_mid, Some(p.inc_created));
+
+    // Resolve second alert -> incident auto-resolves!
+    service
+        .create(
+            table("AlertStateTimeline")?,
+            obj(json!({ "projectId": p.project_id, "alertId": alert_ids[1], "alertStateId": p.alert_resolved })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let inc_state_end: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(inc_state_end, Some(p.inc_resolved));
+
+    Ok(())
+}
+
+// ============================================================================
+// #14418: Episode cascade, custom-state AutoResolve & ResolveInactiveEpisodes
+// ============================================================================
+
+#[tokio::test]
+async fn episode_cascade_auto_resolve_custom_states_and_inactivity_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    // 1. Episode state cascade: never moves a higher-order member backwards.
+    let ep_row = service
+        .create(
+            table("IncidentEpisode")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "title": "Regional outage",
+                "isVisibleOnStatusPage": true,
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let ep_id = id_of(&ep_row)?;
+
+    let inc1_id = id_of(
+        &service
+            .create(
+                table("Incident")?,
+                obj(json!({ "projectId": p.project_id, "title": "Service A", "incidentSeverityId": p.sev_high })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+    let inc2_id = id_of(
+        &service
+            .create(
+                table("Incident")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "Service B",
+                    "incidentSeverityId": p.sev_low,
+                    "currentIncidentStateId": p.inc_investigating,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    for iid in [inc1_id, inc2_id] {
+        service
+            .create(
+                table("IncidentEpisodeMember")?,
+                obj(json!({ "projectId": p.project_id, "incidentEpisodeId": ep_id, "incidentId": iid })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+    }
+
+    // Move episode to Acknowledged -> inc1 moves to Acknowledged, inc2 stays Investigating!
+    service
+        .create(
+            table("IncidentEpisodeStateTimeline")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "incidentEpisodeId": ep_id,
+                "incidentStateId": p.inc_ack,
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+
+    let inc1_state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc1_id)
+            .fetch_one(pool)
+            .await?;
+    let inc2_state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc2_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(inc1_state, Some(p.inc_ack));
+    assert_eq!(inc2_state, Some(p.inc_investigating));
+
+    let inc1_rc: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rootCause" FROM "IncidentStateTimeline"
+           WHERE "incidentId" = $1 AND "incidentStateId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc1_id)
+    .bind(p.inc_ack)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(inc1_rc.as_deref(), Some(STATE_CHANGED_BY_EPISODE));
+
+    // 2. AlertEpisode:AutoResolve recognizes custom "Closed" state (order > Resolved).
+    let aep_id = id_of(
+        &service
+            .create(
+                table("AlertEpisode")?,
+                obj(json!({ "projectId": p.project_id, "title": "CPU burst" })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+    let a1_id = id_of(
+        &service
+            .create(
+                table("Alert")?,
+                obj(json!({ "projectId": p.project_id, "title": "CPU high", "alertSeverityId": p.alert_sev_low })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+    service
+        .create(
+            table("AlertEpisodeMember")?,
+            obj(json!({ "projectId": p.project_id, "alertEpisodeId": aep_id, "alertId": a1_id })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    service
+        .create(
+            table("AlertStateTimeline")?,
+            obj(json!({ "projectId": p.project_id, "alertId": a1_id, "alertStateId": p.alert_closed })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let resolved_count = run_domain_job(&deps, "AlertEpisode:AutoResolve").await?;
+    assert_eq!(resolved_count, 1);
+
+    let (aep_state, aep_resolved_at): (Option<Uuid>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "currentAlertStateId", "resolvedAt" FROM "AlertEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(aep_id)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(aep_state, Some(p.alert_resolved));
+    assert!(aep_resolved_at.is_some());
+
+    // 3. IncidentEpisode:ResolveInactiveEpisodes resolves via hooks & notifies status page.
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRule"
+           ("_id", "version", "projectId", "name", "priority", "isEnabled",
+            "enableInactivityTimeout", "inactivityTimeoutMinutes", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Inactivity Rule', 1, TRUE, TRUE, 10, NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"UPDATE "IncidentEpisode"
+           SET "incidentGroupingRuleId" = $2,
+               "lastIncidentAddedAt" = NOW() - INTERVAL '30 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(ep_id)
+    .bind(rule_id)
+    .execute(pool)
+    .await?;
+
+    let inactive_resolved =
+        run_domain_job(&deps, "IncidentEpisode:ResolveInactiveEpisodes").await?;
+    assert_eq!(inactive_resolved, 1);
+
+    // Episode resolved, subscriber notification marked Pending, AND members cascaded to Resolved!
+    let (ep_state_after, notify_sp, sub_status): (Option<Uuid>, bool, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT ep."currentIncidentStateId",
+                      COALESCE(tl."shouldStatusPageSubscribersBeNotified", FALSE),
+                      tl."subscriberNotificationStatus"
+               FROM "IncidentEpisode" ep
+               JOIN "IncidentEpisodeStateTimeline" tl
+                 ON tl."incidentEpisodeId" = ep."_id"
+                AND tl."incidentStateId" = $2
+                AND tl."deletedAt" IS NULL
+               WHERE ep."_id" = $1"#,
+        )
+        .bind(ep_id)
+        .bind(p.inc_resolved)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(ep_state_after, Some(p.inc_resolved));
+    assert!(notify_sp);
+    assert_eq!(sub_status.as_deref(), Some("Pending"));
+
+    let inc2_after: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc2_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(inc2_after, Some(p.inc_resolved));
+
+    Ok(())
+}
+
+// ============================================================================
+// #14418: Cross-replica PG advisory lock concurrency test
+// ============================================================================
+
+#[tokio::test]
+async fn concurrent_state_transitions_across_two_pools_leave_one_open_row_pg() -> TestResult {
+    let Some((db, pool_a)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Open a second independent connection pool to simulate a second replica.
+    let pool_b = db.connect().await?;
+
+    ensure_ou_jobs_table(&pool_a).await?;
+    let p = seed_project(&pool_a).await?;
+    let svc_a = build_service(&pool_a)?;
+    let svc_b = build_service(&pool_b)?;
+
+    let inc_id = id_of(
+        &svc_a
+            .create(
+                table("Incident")?,
+                obj(json!({ "projectId": p.project_id, "title": "Race test", "incidentSeverityId": p.sev_high })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    let tl_table = table("IncidentStateTimeline")?;
+    let t1 = Utc::now() + Duration::milliseconds(100);
+    let t2 = Utc::now() + Duration::milliseconds(200);
+    let root_a = InteractionProps::root();
+    let root_b = InteractionProps::root();
+    let f1 = svc_a.create(
+        tl_table,
+        obj(json!({
+            "projectId": p.project_id,
+            "incidentId": inc_id,
+            "incidentStateId": p.inc_ack,
+            "startsAt": t1.to_rfc3339(),
+        })),
+        &root_a,
+        Vec::new(),
+    );
+    let f2 = svc_b.create(
+        tl_table,
+        obj(json!({
+            "projectId": p.project_id,
+            "incidentId": inc_id,
+            "incidentStateId": p.inc_resolved,
+            "startsAt": t2.to_rfc3339(),
+        })),
+        &root_b,
+        Vec::new(),
+    );
+    let (r1, r2) = tokio::join!(f1, f2);
+    r1?;
+    r2?;
+
+    // Strictly ONE timeline row may remain open (`endsAt IS NULL`), matching `currentIncidentStateId`.
+    let open_rows: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentStateId"
+           FROM "IncidentStateTimeline"
+           WHERE "incidentId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_all(&pool_a)
+    .await?;
+    assert_eq!(
+        open_rows.len(),
+        1,
+        "expected strictly one open timeline row"
+    );
+
+    let cur_state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .fetch_one(&pool_a)
+            .await?;
+    assert_eq!(cur_state, Some(open_rows[0]));
+
+    pool_b.close().await;
+    Ok(())
+}
+
+// ============================================================================
+// #14419: Label, Owner, Runbook rules + resource inheritance
+// ============================================================================
+
+#[tokio::test]
+async fn label_owner_and_runbook_rules_execute_with_inheritance_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    let mon_id = insert_monitor(pool, p.project_id, "Payments DB", p.mon_status_op).await?;
+    let mon_lbl = insert_label(pool, p.project_id, "tier-0").await?;
+    let rule_lbl = insert_label(pool, p.project_id, "auto-triaged").await?;
+
+    // Attach label and owner to Monitor.
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+        .bind(mon_id)
+        .bind(mon_lbl)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorOwnerUser"
+           ("_id", "version", "projectId", "monitorId", "userId", "isOwnerNotified",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, TRUE, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(p.project_id)
+    .bind(mon_id)
+    .bind(p.user_b)
+    .execute(pool)
+    .await?;
+
+    // IncidentLabelRule: inherit from monitors + add `rule_lbl`.
+    let lbl_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentLabelRule"
+           ("_id", "version", "projectId", "name", "isEnabled",
+            "incidentTitlePattern", "inheritLabelsFromMonitors", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Payments Labels', TRUE, 'Payments.*', TRUE, NOW(), NOW())"#,
+    )
+    .bind(lbl_rule_id)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentLabelRuleLabelToAdd" ("incidentLabelRuleId", "labelId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(lbl_rule_id)
+    .bind(rule_lbl)
+    .execute(pool)
+    .await?;
+
+    // IncidentOwnerRule: inherit from monitors + add SRE team.
+    let own_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerRule"
+           ("_id", "version", "projectId", "name", "isEnabled",
+            "incidentTitlePattern", "inheritOwnersFromMonitors", "notifyOwners",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Payments Owners', TRUE, 'Payments.*', TRUE, TRUE, NOW(), NOW())"#,
+    )
+    .bind(own_rule_id)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerRuleOwnerTeam" ("incidentOwnerRuleId", "teamId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(own_rule_id)
+    .bind(p.team_id)
+    .execute(pool)
+    .await?;
+
+    // Runbook + RunbookRule matching Incident.
+    let runbook_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runbook"
+           ("_id", "version", "projectId", "name", "slug", "isEnabled", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Restart Payments', $3, TRUE, NOW(), NOW())"#,
+    )
+    .bind(runbook_id)
+    .bind(p.project_id)
+    .bind(format!("rb-{}", runbook_id.simple()))
+    .execute(pool)
+    .await?;
+
+    let rb_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RunbookRule"
+           ("_id", "version", "projectId", "name", "isEnabled", "triggerEntityType",
+            "titlePattern", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Auto Restart', TRUE, 'Incident', 'Payments.*', NOW(), NOW())"#,
+    )
+    .bind(rb_rule_id)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RunbookRuleRunbook" ("runbookRuleId", "runbookId") VALUES ($1, $2)"#,
+    )
+    .bind(rb_rule_id)
+    .bind(runbook_id)
+    .execute(pool)
+    .await?;
+
+    let inc_id = id_of(
+        &service
+            .create(
+                table("Incident")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "Payments latency degraded",
+                    "incidentSeverityId": p.sev_high,
+                    "monitors": [{ "_id": mon_id }],
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    // Check labels: BOTH `mon_lbl` (inherited) and `rule_lbl` (explicit) attached.
+    let inc_labels: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "labelId" FROM "IncidentLabel" WHERE "incidentId" = $1"#)
+            .bind(inc_id)
+            .fetch_all(pool)
+            .await?;
+    assert!(
+        inc_labels.contains(&mon_lbl),
+        "missing inherited monitor label"
+    );
+    assert!(
+        inc_labels.contains(&rule_lbl),
+        "missing explicit rule label"
+    );
+
+    // Check owners: `user_b` (inherited from monitor) + `team_id` (explicit from owner rule).
+    let inc_users: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "userId" FROM "IncidentOwnerUser" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_all(pool)
+    .await?;
+    assert!(inc_users.contains(&p.user_b));
+
+    let inc_teams: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "teamId" FROM "IncidentOwnerTeam" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_all(pool)
+    .await?;
+    assert!(inc_teams.contains(&p.team_id));
+
+    // Check RunbookExecution + ou_jobs queue row.
+    let rb_exec_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RunbookExecution"
+           WHERE "incidentId" = $1 AND "runbookId" = $2
+             AND "status" = 'Scheduled' AND "triggerType" = 'Rule'"#,
+    )
+    .bind(inc_id)
+    .bind(runbook_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(rb_exec_count, 1);
+
+    let queued_rb_jobs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "queue" = 'Runbook'
+             AND "status" = 'queued'
+             AND "payload"->>'jobName' = 'Runbook:Execute'"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(queued_rb_jobs, 1);
+
+    Ok(())
+}
+
+// ============================================================================
+// #14419: AlertIncidentRule immediate, grouping, and delayed wait
+// ============================================================================
+
+#[tokio::test]
+async fn alert_to_incident_rules_immediate_grouping_and_wait_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+    let mon_a = insert_monitor(pool, p.project_id, "Ingress", p.mon_status_op).await?;
+    let mon_b = insert_monitor(pool, p.project_id, "Worker", p.mon_status_op).await?;
+
+    // Rule 1: immediate declare + group by monitor for "Ingress" alerts.
+    let rule_imm = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertIncidentRule"
+           ("_id", "version", "projectId", "name", "order", "isEnabled",
+            "alertTitlePattern", "incidentSeverityId", "declareAfterInMinutes",
+            "groupAlertsIntoExistingIncident", "groupByMonitor", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Ingress Escalate', 1, TRUE, 'Ingress.*', $3, 0, TRUE, TRUE, NOW(), NOW())"#,
+    )
+    .bind(rule_imm)
+    .bind(p.project_id)
+    .bind(p.sev_high)
+    .execute(pool)
+    .await?;
+
+    // Rule 2: 5-minute wait for "Worker" alerts.
+    let rule_wait = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertIncidentRule"
+           ("_id", "version", "projectId", "name", "order", "isEnabled",
+            "alertTitlePattern", "incidentSeverityId", "declareAfterInMinutes",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Worker Delayed', 2, TRUE, 'Worker.*', $3, 5, NOW(), NOW())"#,
+    )
+    .bind(rule_wait)
+    .bind(p.project_id)
+    .bind(p.sev_low)
+    .execute(pool)
+    .await?;
+
+    // Alert 1 & Alert 2 on Ingress -> declare ONE incident and group both alerts into it!
+    for title in ["Ingress 502 spike #1", "Ingress 502 spike #2"] {
+        service
+            .create(
+                table("Alert")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": title,
+                    "monitorId": mon_a,
+                    "alertSeverityId": p.alert_sev_high,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+    }
+
+    let ingress_incidents: Vec<(Uuid, i32)> = sqlx::query_as(
+        r#"SELECT "_id", COALESCE("linkedAlertCount", 0)::int
+           FROM "Incident"
+           WHERE "projectId" = $1 AND "alertIncidentRuleId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(p.project_id)
+    .bind(rule_imm)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(ingress_incidents.len(), 1);
+    assert_eq!(ingress_incidents[0].1, 2);
+
+    // Alert 3 on Worker -> waits (nextIncidentRuleCheckAt set, no incident yet).
+    let a3_id = id_of(
+        &service
+            .create(
+                table("Alert")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "Worker queue backed up",
+                    "monitorId": mon_b,
+                    "alertSeverityId": p.alert_sev_low,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    let check_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "nextIncidentRuleCheckAt" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(a3_id)
+            .fetch_one(pool)
+            .await?;
+    assert!(
+        check_at.is_some(),
+        "delayed rule must set nextIncidentRuleCheckAt"
+    );
+
+    // Backdate createdAt & nextIncidentRuleCheckAt and run worker job.
+    sqlx::query(
+        r#"UPDATE "Alert"
+           SET "createdAt" = NOW() - INTERVAL '10 minutes',
+               "nextIncidentRuleCheckAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(a3_id)
+    .execute(pool)
+    .await?;
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let declared = run_domain_job(&deps, "AlertIncidentRule:DeclareIncidentsWhenWaitIsUp").await?;
+    assert_eq!(declared, 1);
+
+    let worker_incidents: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Incident"
+           WHERE "projectId" = $1 AND "alertIncidentRuleId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(p.project_id)
+    .bind(rule_wait)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(worker_incidents, 1);
+
+    Ok(())
+}
+
+// ============================================================================
+// #14419: SLA recalculation, breach detection, and note reminders via PgService
+// ============================================================================
+
+#[tokio::test]
+async fn incident_sla_recalculation_breach_and_note_reminders_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    let rule_high = Uuid::new_v4();
+    let rule_low = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSlaRule"
+           ("_id", "version", "projectId", "name", "order", "isEnabled",
+            "responseTimeInMinutes", "resolutionTimeInMinutes",
+            "internalNoteReminderIntervalInMinutes", "publicNoteReminderIntervalInMinutes",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Sev1 SLA', 1, TRUE, 10, 30, 5, 10, NOW(), NOW())"#,
+    )
+    .bind(rule_high)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSlaRuleIncidentSeverity" ("incidentSlaRuleId", "incidentSeverityId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(rule_high)
+    .bind(p.sev_high)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentSlaRule"
+           ("_id", "version", "projectId", "name", "order", "isEnabled",
+            "responseTimeInMinutes", "resolutionTimeInMinutes", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Sev3 SLA', 2, TRUE, 60, 240, NOW(), NOW())"#,
+    )
+    .bind(rule_low)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSlaRuleIncidentSeverity" ("incidentSlaRuleId", "incidentSeverityId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(rule_low)
+    .bind(p.sev_low)
+    .execute(pool)
+    .await?;
+
+    // Start incident in Sev 3 -> matches Sev3 SLA.
+    let inc_id = id_of(
+        &service
+            .create(
+                table("Incident")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "API slow",
+                    "incidentSeverityId": p.sev_low,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    let initial_rule: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentSlaRuleId" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(initial_rule, Some(rule_low));
+
+    // Upgrade incident to Sev 1 -> SLA recalculates to Sev1 SLA!
+    service
+        .update_by(
+            table("Incident")?,
+            UpdateBy::new(
+                obj(json!({ "_id": inc_id })),
+                obj(json!({ "incidentSeverityId": p.sev_high })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+
+    let updated_rule: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentSlaRuleId" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(updated_rule, Some(rule_high));
+
+    // Backdate deadlines & slaStartedAt, then run breach & note reminder jobs.
+    sqlx::query(
+        r#"UPDATE "IncidentSla"
+           SET "slaStartedAt" = NOW() - INTERVAL '60 minutes',
+               "responseDeadline" = NOW() - INTERVAL '50 minutes',
+               "resolutionDeadline" = NOW() - INTERVAL '30 minutes'
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .execute(pool)
+    .await?;
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let breached = run_domain_job(&deps, "IncidentSla:CheckSlaBreaches").await?;
+    assert_eq!(breached, 1);
+
+    let sla_status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(sla_status, "Resolution Breached");
+
+    let reminders_sent = run_domain_job(&deps, "IncidentSla:SendNoteReminders").await?;
+    assert_eq!(
+        reminders_sent, 2,
+        "expected 1 internal + 1 public note reminder"
+    );
+
+    let internal_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    let public_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(internal_count, 1);
+    assert_eq!(public_count, 1);
+
+    Ok(())
+}
+
+// ============================================================================
+// #14419: Reminder rules (schedule, order-based stop state, target & message)
+// ============================================================================
+
+#[tokio::test]
+async fn reminder_rules_schedule_order_stop_state_target_and_message_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    service
+        .create(
+            table("IncidentReminderRule")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "name": "Unack Reminder",
+                "order": 1,
+                "isEnabled": true,
+                "reminderIntervalInMinutes": 15,
+                "stopRemindersOnState": "Acknowledged",
+                "reminderTarget": "WorkspaceChannels",
+                "reminderMessage": "Please triage this incident ASAP!",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+
+    let inc_id = id_of(
+        &service
+            .create(
+                table("Incident")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "Cache miss storm",
+                    "incidentSeverityId": p.sev_high,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    let next_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "nextReminderNotificationAt" FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(next_at.is_some(), "new incident must schedule reminder");
+
+    // Make reminder due now & execute worker job.
+    sqlx::query(
+        r#"UPDATE "Incident"
+           SET "nextReminderNotificationAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .execute(pool)
+    .await?;
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let sent = run_domain_job(&deps, "IncidentOwner:SendUnresolvedReminderNotification").await?;
+    assert_eq!(sent, 1);
+
+    let (sent_count, next_after): (i32, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT COALESCE("reminderNotificationSentCount", 0)::int, "nextReminderNotificationAt"
+           FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(sent_count, 1);
+    assert!(next_after.is_some());
+
+    let feed_hit: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed"
+           WHERE "incidentId" = $1
+             AND "feedInfoInMarkdown" LIKE '%Please triage this incident ASAP!%'"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(feed_hit, 1, "custom reminderMessage must be used");
+
+    // Transition to custom "Investigating" state (order > Acknowledged) -> stops reminders!
+    service
+        .create(
+            table("IncidentStateTimeline")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "incidentId": inc_id,
+                "incidentStateId": p.inc_investigating,
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+
+    let cleared: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "nextReminderNotificationAt" FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        cleared.is_none(),
+        "custom state past Acknowledged must stop reminders"
+    );
+
+    Ok(())
+}
+
+// ============================================================================
+// #14419: Node-parity grouping (waiting buffer, criteria, suppress) & member hooks
+// ============================================================================
+
+#[tokio::test]
+async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    let ep_lbl = insert_label(pool, p.project_id, "grouped").await?;
+    let mon_id = insert_monitor(pool, p.project_id, "Edge Proxy", p.mon_status_op).await?;
+
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertGroupingRule"
+           ("_id", "version", "projectId", "name", "priority", "isEnabled",
+            "alertTitlePattern", "groupByMonitor", "enableTimeWindow",
+            "enableMinimumAlertCount", "minimumAlertCount",
+            "suppressAlertNotifications", "defaultAssignToUserId",
+            "episodeTitleTemplate", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Edge Burst', 1, TRUE, 'Edge.*', TRUE, FALSE,
+                   TRUE, 2, TRUE, $3, 'Burst: {{alertTitle}} ({{alertCount}})', NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(p.project_id)
+    .bind(p.user_a)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertGroupingRuleEpisodeLabel" ("alertGroupingRuleId", "labelId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(rule_id)
+    .bind(ep_lbl)
+    .execute(pool)
+    .await?;
+
+    // Alert 1 -> buffered in DB via groupingWaitKey, notifications suppressed.
+    let a1_id = id_of(
+        &service
+            .create(
+                table("Alert")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "Edge 503 error",
+                    "monitorId": mon_id,
+                    "alertSeverityId": p.alert_sev_low,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    let (wait_key_1, ep_1, notified_1, held_1): (
+        Option<String>,
+        Option<Uuid>,
+        bool,
+        Option<chrono::DateTime<Utc>>,
+    ) = sqlx::query_as(
+        r#"SELECT "groupingWaitKey", "alertEpisodeId",
+                  COALESCE("isOwnerNotifiedOfAlertCreation", FALSE),
+                  "createdNotificationHeldAt"
+           FROM "Alert" WHERE "_id" = $1"#,
+    )
+    .bind(a1_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(wait_key_1.is_some(), "alert 1 must be buffered in DB");
+    assert!(ep_1.is_none());
+    assert!(
+        notified_1 && held_1.is_none(),
+        "suppressAlertNotifications must hold off alert created notification"
+    );
+
+    // Alert 2 -> reaches minimumAlertCount=2, flushes BOTH alerts into new episode!
+    let a2_id = id_of(
+        &service
+            .create(
+                table("Alert")?,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "title": "Edge 504 error",
+                    "monitorId": mon_id,
+                    "alertSeverityId": p.alert_sev_high,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+
+    let (a1_ep, a1_wait_after): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        r#"SELECT "alertEpisodeId", "groupingWaitKey" FROM "Alert" WHERE "_id" = $1"#,
+    )
+    .bind(a1_id)
+    .fetch_one(pool)
+    .await?;
+    let a2_ep: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "alertEpisodeId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(a2_id)
+            .fetch_one(pool)
+            .await?;
+    assert!(a1_ep.is_some());
+    assert_eq!(a1_ep, a2_ep);
+    assert!(a1_wait_after.is_none());
+
+    let ep_id = a1_ep.ok_or("missing episode id")?;
+    let (ep_title, ep_count, ep_sev, ep_assignee): (String, i32, Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as(
+            r#"SELECT "title", "alertCount"::int, "alertSeverityId", "assignedToUserId"
+               FROM "AlertEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(ep_id)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(ep_count, 2);
+    assert_eq!(
+        ep_sev,
+        Some(p.alert_sev_high),
+        "episode must take highest member severity"
+    );
+    assert_eq!(ep_assignee, Some(p.user_a));
+    assert!(
+        ep_title.contains("(2)"),
+        "unexpected rendered title: {ep_title}"
+    );
+
+    let ep_labels: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "labelId" FROM "AlertEpisodeLabel" WHERE "alertEpisodeId" = $1"#,
+    )
+    .bind(ep_id)
+    .fetch_all(pool)
+    .await?;
+    assert!(ep_labels.contains(&ep_lbl));
+
+    // Verify AlertEpisodeMember hooks: single-episode enforcement + member delete cleanup.
+    sqlx::query(r#"UPDATE "Project" SET "limitAlertsToOneEpisode" = TRUE WHERE "_id" = $1"#)
+        .bind(p.project_id)
+        .execute(pool)
+        .await?;
+    let other_ep = id_of(
+        &service
+            .create(
+                table("AlertEpisode")?,
+                obj(json!({ "projectId": p.project_id, "title": "Other ep" })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?
+            .record,
+    )?;
+    let dup_res = service
+        .create(
+            table("AlertEpisodeMember")?,
+            obj(json!({
+                "projectId": p.project_id,
+                "alertEpisodeId": other_ep,
+                "alertId": a1_id,
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        dup_res.is_err(),
+        "limitAlertsToOneEpisode must reject second episode"
+    );
+
+    // Delete membership of a1 -> clears a1.alertEpisodeId and decrements ep.alertCount to 1!
+    service
+        .delete_by(
+            table("AlertEpisodeMember")?,
+            DeleteBy::new(
+                obj(json!({ "alertEpisodeId": ep_id, "alertId": a1_id })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+
+    let a1_ep_after: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "alertEpisodeId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(a1_id)
+            .fetch_one(pool)
+            .await?;
+    let ep_count_after: i32 =
+        sqlx::query_scalar(r#"SELECT "alertCount"::int FROM "AlertEpisode" WHERE "_id" = $1"#)
+            .bind(ep_id)
+            .fetch_one(pool)
+            .await?;
+    assert!(a1_ep_after.is_none());
+    assert_eq!(ep_count_after, 1);
+
+    Ok(())
+}
+
+// ============================================================================
+// #14420: Recurring ScheduledMaintenanceTemplate, reminders, auto-start/end
+// ============================================================================
+
+#[tokio::test]
+async fn recurring_scheduled_maintenance_reminders_and_monitor_pause_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+
+    let mon_id = insert_monitor(pool, p.project_id, "Core DB", p.mon_status_op).await?;
+    let lbl_id = insert_label(pool, p.project_id, "weekly-patch").await?;
+    let sp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Public Status', $3, NOW(), NOW())"#,
+    )
+    .bind(sp_id)
+    .bind(p.project_id)
+    .bind(format!("sp-{}", sp_id.simple()))
+    .execute(pool)
+    .await?;
+
+    let now = Utc::now();
+    let first_sched = now - Duration::minutes(1);
+    let first_start = now + Duration::hours(2);
+    let first_end = now + Duration::hours(3);
+
+    let mut create_tpl = CreateBy::new(
+        obj(json!({
+            "projectId": p.project_id,
+            "templateName": "Weekly DB Patch",
+            "title": "Database Patch Window",
+            "description": "Routine patching",
+            "isRecurringEvent": true,
+            "firstEventScheduledAt": first_sched.to_rfc3339(),
+            "firstEventStartsAt": first_start.to_rfc3339(),
+            "firstEventEndsAt": first_end.to_rfc3339(),
+            "recurringInterval": { "_type": "Recurring", "value": { "intervalType": "Weeks", "intervalCount": 1 } },
+            "timezone": "America/New_York",
+            "changeMonitorStatusToId": p.mon_status_maint,
+            "monitors": [{ "_id": mon_id }],
+            "statusPages": [{ "_id": sp_id }],
+            "labels": [{ "_id": lbl_id }],
+            "sendSubscriberNotificationsOnBeforeTheEvent": [{ "intervalType": "Hour", "intervalCount": 1 }],
+        })),
+        InteractionProps::root(),
+    );
+    create_tpl
+        .misc_data_props
+        .insert("ownerUsers".to_string(), json!([p.user_a]));
+
+    let tpl_row = service
+        .create_with(table("ScheduledMaintenanceTemplate")?, create_tpl)
+        .await?
+        .record;
+    let tpl_id = id_of(&tpl_row)?;
+
+    // Template hook should compute scheduleNextEventAt and attach owner user.
+    let sched_next: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "scheduleNextEventAt" FROM "ScheduledMaintenanceTemplate" WHERE "_id" = $1"#,
+    )
+    .bind(tpl_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(sched_next.is_some());
+
+    // Force due right now (`first_sched`) and run recurring job!
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenanceTemplate" SET "scheduleNextEventAt" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(tpl_id)
+    .bind(first_sched)
+    .execute(pool)
+    .await?;
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let created = run_domain_job(&deps, "ScheduledMaintenance:ScheduleRecurringEvents").await?;
+    assert_eq!(created, 1);
+
+    // Template scheduleNextEventAt must advance ~7 days forward.
+    let advanced_next: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "scheduleNextEventAt" FROM "ScheduledMaintenanceTemplate" WHERE "_id" = $1"#,
+    )
+    .bind(tpl_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        advanced_next.is_some_and(|dt| dt > now + Duration::days(6)),
+        "expected weekly calendar advance, got {advanced_next:?}"
+    );
+
+    // Created event must have relations, owner, AND nextSubscriberNotificationBeforeTheEventAt!
+    let (ev_id, before_rem): (Uuid, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "_id", "nextSubscriberNotificationBeforeTheEventAt"
+           FROM "ScheduledMaintenance"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(p.project_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        before_rem.is_some(),
+        "before-event reminder timestamp must be set"
+    );
+
+    let copied_mon: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ScheduledMaintenanceMonitor"
+           WHERE "scheduledMaintenanceId" = $1 AND "monitorId" = $2"#,
+    )
+    .bind(ev_id)
+    .bind(mon_id)
+    .fetch_one(pool)
+    .await?;
+    let copied_owner: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ScheduledMaintenanceOwnerUser"
+           WHERE "scheduledMaintenanceId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(ev_id)
+    .bind(p.user_a)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(copied_mon, 1);
+    assert_eq!(copied_owner, 1);
+
+    // Make event due to start and run `ScheduledMaintenance:ChangeStateToOngoing`!
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance"
+           SET "startsAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(ev_id)
+    .execute(pool)
+    .await?;
+
+    let started = run_domain_job(&deps, "ScheduledMaintenance:ChangeStateToOngoing").await?;
+    assert_eq!(started, 1);
+
+    // Ongoing: before-event reminder cleared, monitor paused & status = Maintenance, timeline stitched.
+    let (ev_state_on, before_rem_after): (Option<Uuid>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "currentScheduledMaintenanceStateId", "nextSubscriberNotificationBeforeTheEventAt"
+               FROM "ScheduledMaintenance" WHERE "_id" = $1"#,
+        )
+        .bind(ev_id)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(ev_state_on, Some(p.maint_ongoing));
+    assert!(before_rem_after.is_none());
+
+    let (mon_paused, mon_status_on): (bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT COALESCE("disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE),
+                  "currentMonitorStatusId"
+           FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(mon_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(mon_paused);
+    assert_eq!(mon_status_on, Some(p.mon_status_maint));
+
+    // Make event due to end and run `ScheduledMaintenance:ChangeStateToEnded`!
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance"
+           SET "endsAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(ev_id)
+    .execute(pool)
+    .await?;
+
+    let ended = run_domain_job(&deps, "ScheduledMaintenance:ChangeStateToEnded").await?;
+    assert_eq!(ended, 1);
+
+    let (mon_paused_end, mon_status_end): (bool, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT COALESCE("disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE),
+                  "currentMonitorStatusId"
+           FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(mon_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(!mon_paused_end);
+    assert_eq!(mon_status_end, Some(p.mon_status_op));
+
+    Ok(())
+}
+
+// ============================================================================
+// #14407: Canonical AutoRemediationSuggestion.executionMode & RunnerJob.stepType
+// ============================================================================
+
+#[tokio::test]
+async fn auto_remediation_and_runner_job_write_canonical_enum_literals_pg() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    let p = seed_project(pool).await?;
+    let store = PgIncidentsStore::new(pool.clone());
+    let service = build_service(pool)?;
+    let inc = service
+        .create_with(
+            table("Incident")?,
+            CreateBy::new(
+                obj(json!({
+                    "projectId": p.project_id.to_string(),
+                    "title": "AI activity subject incident",
+                    "currentIncidentStateId": p.inc_created.to_string(),
+                    "incidentSeverityId": p.sev_low.to_string(),
+                })),
+                owner_props(p.user_a, p.project_id),
+            ),
+        )
+        .await?
+        .record;
+    let inc_id = id_of(&inc)?;
+
+    let fix_id = Uuid::new_v4();
+    store
+        .add_ai_activity_log(AiActivityLogEntry {
+            id: fix_id.to_string(),
+            project_id: p.project_id.to_string(),
+            subject_kind: "incident".to_string(),
+            subject_id: inc_id.to_string(),
+            kind: "fix".to_string(),
+            model: "gemini-2.5-pro".to_string(),
+            outcome: "Suggested".to_string(),
+            summary: "Restart stale connection pool".to_string(),
+            created_at: Utc::now(),
+            ..AiActivityLogEntry::default()
+        })
+        .await?;
+
+    let exec_mode: String = sqlx::query_scalar(
+        r#"SELECT "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    )
+    .bind(fix_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(exec_mode, "Suggest");
+    assert_ne!(exec_mode, "ManualApproval");
+
+    let cmd_id = Uuid::new_v4();
+    store
+        .add_ai_activity_log(AiActivityLogEntry {
+            id: cmd_id.to_string(),
+            project_id: p.project_id.to_string(),
+            subject_kind: "incident".to_string(),
+            subject_id: inc_id.to_string(),
+            kind: "command".to_string(),
+            model: "gemini-2.5-pro".to_string(),
+            outcome: "Succeeded".to_string(),
+            summary: "systemctl reload nginx".to_string(),
+            created_at: Utc::now(),
+            ..AiActivityLogEntry::default()
+        })
+        .await?;
+
+    let step_type: String =
+        sqlx::query_scalar(r#"SELECT "stepType" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(cmd_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(step_type, "Bash");
+    assert_ne!(step_type, "CustomScript");
+
+    Ok(())
+}

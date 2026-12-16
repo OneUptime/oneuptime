@@ -585,7 +585,7 @@ pub async fn refresh_on_call_policy_run_message_now(
 
         match update_res {
             Ok(()) => {
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "WorkspaceLiveMessage"
                        SET "contentHash" = $2, "updatedAt" = now(), "version" = "version" + 1
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -593,7 +593,14 @@ pub async fn refresh_on_call_policy_run_message_now(
                 .bind(live_id)
                 .bind(&new_hash)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        live_message_id = %live_id,
+                        error = %err,
+                        "Failed persisting WorkspaceLiveMessage contentHash"
+                    );
+                }
                 report.updated += 1;
             }
             Err(err) => {

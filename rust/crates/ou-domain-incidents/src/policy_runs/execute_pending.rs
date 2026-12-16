@@ -610,7 +610,7 @@ async fn process_pending_run(
         let outcome_res = if run.status == "Waiting" {
             let res = engine.wake_waiting_execution(&run_id_str).await;
             if is_ai_held && matches!(&res, Ok(outcome) if outcome.claimed) {
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyExecutionLog"
                        SET "aiHoldOutcome" = $2,
                            "updatedAt" = now()
@@ -622,7 +622,14 @@ async fn process_pending_run(
                 .bind(AI_HOLD_TIME_RAN_OUT)
                 .bind(AI_HOLD_HOLDING)
                 .execute(deps.pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        run_id = %run.id,
+                        error = %err,
+                        "Failed marking aiHoldOutcome='TimeRanOut' when waking held execution"
+                    );
+                }
             }
             res
         } else {
@@ -785,7 +792,7 @@ async fn record_advance_outcome(
                         .chars()
                         .take(500)
                         .collect();
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyExecutionLog"
                        SET "status" = 'Error',
                            "statusMessage" = $2,
@@ -799,7 +806,14 @@ async fn record_advance_outcome(
                 .bind(run_id)
                 .bind(&final_msg)
                 .execute(deps.pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        run_id = %run_id,
+                        error = %err,
+                        "Failed marking exhausted OnCallDutyPolicyExecutionLog as Error"
+                    );
+                }
                 forget_level_in_flight(deps.cache, &run_id_str).await;
                 let _ = deps.cache.delete(&fk).await;
             } else {

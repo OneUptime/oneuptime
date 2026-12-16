@@ -12,22 +12,29 @@ use super::feeds::{self, FeedRecordKind};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
 };
+use super::lifecycle::{self, TimelineStateLock};
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
-    now_text, object, read, refuse, table, IncidentsHookDeps,
+    now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
 };
 use crate::escalation::TriggeredRecordKind;
-use crate::grouping::group_record_in_postgres;
-use crate::record_locks::{RecordLockGuard, RecordLocks};
+use crate::grouping::group_record_in_postgres_with_options;
+use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change,
     schedule_on_call_policies_for_record,
+};
+use crate::rules::{
+    apply_label_rules, apply_owner_rules, apply_runbook_rules, evaluate_alert_incident_rules,
+    on_incident_state_changed_sla, recalculate_sla_for_incident, refresh_reminder_schedule,
+    start_sla_for_incident, AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
 };
 use crate::state_timeline::{
     only_state_delete_message, NumberPrefixUtil, StateMoveState, StateMoveUtil,
+    StateTransitionSideEffects,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -47,7 +54,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::fmt::Display;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Registers the hooks of incidents', alerts', and episodes' records and of their state timelines.
@@ -86,7 +93,9 @@ pub(super) fn register(
     }
     registry.register(
         "ScheduledMaintenanceStateTimeline",
-        Arc::new(ScheduledMaintenanceStateTimelineHooks),
+        Arc::new(ScheduledMaintenanceStateTimelineHooks {
+            postgres: deps.postgres.clone(),
+        }),
     )?;
     Ok(())
 }
@@ -737,7 +746,9 @@ impl ModelHooks for RecordHooks {
             || update_by.data.contains_key("alertSeverityId")
             || update_by.data.contains_key("title")
             || update_by.data.contains_key("description")
-            || update_by.data.contains_key("labels");
+            || update_by.data.contains_key("labels")
+            || update_by.data.contains_key("monitors")
+            || update_by.data.contains_key("enableReminders");
         if needs_rows {
             let select = columns(&["_id", "projectId"]);
             let rows = ctx
@@ -811,17 +822,29 @@ impl ModelHooks for RecordHooks {
             }
         }
 
-        let affects_rules = data.contains_key("incidentSeverityId")
+        let affects_on_call_or_owner_rules = data.contains_key("incidentSeverityId")
             || data.contains_key("alertSeverityId")
             || data.contains_key("title")
             || data.contains_key("description")
-            || data.contains_key("labels");
-        if affects_rules {
+            || data.contains_key("labels")
+            || data.contains_key("monitors");
+        let affects_reminders =
+            affects_on_call_or_owner_rules || data.contains_key("enableReminders");
+        if affects_on_call_or_owner_rules || affects_reminders {
             if let Some(ref pool) = self.postgres {
                 let kind = match self.record {
                     Record::Incident => TriggeredRecordKind::Incident,
                     Record::Alert => TriggeredRecordKind::Alert,
                 };
+                let rule_kind = match self.record {
+                    Record::Incident => RuleRecordKind::Incident,
+                    Record::Alert => RuleRecordKind::Alert,
+                };
+                let reminder_kind = match self.record {
+                    Record::Incident => ReminderRecordKind::Incident,
+                    Record::Alert => ReminderRecordKind::Alert,
+                };
+                let now = Utc::now();
                 for &rec_id in updated_ids {
                     let rec_id_str = rec_id.to_string();
                     let proj_str = carried_rows
@@ -830,16 +853,65 @@ impl ModelHooks for RecordHooks {
                         .map(|(_, p)| p.as_str())
                         .or(on_update.update_by.props.tenant_id.as_deref());
                     if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
-                        if let Err(err) =
-                            reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
+                        if affects_on_call_or_owner_rules {
+                            if let Err(err) = reevaluate_waiting_runs_on_record_change(
+                                pool, kind, proj_uuid, rec_id,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    record_id = %rec_id,
+                                    project_id = %proj_uuid,
+                                    error = %err,
+                                    "Failed to re-evaluate waiting on-call runs on record update"
+                                );
+                            }
+                            if let Err(err) =
+                                apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id)
+                                    .await
+                            {
+                                tracing::error!(
+                                    record_id = %rec_id,
+                                    project_id = %proj_uuid,
+                                    error = %err,
+                                    "Failed to re-evaluate owner rules on record update"
+                                );
+                            }
+                            if self.record == Record::Incident {
+                                if let Err(err) = recalculate_sla_for_incident(
+                                    pool,
+                                    ctx.service,
+                                    proj_uuid,
+                                    rec_id,
+                                )
                                 .await
-                        {
-                            tracing::error!(
-                                record_id = %rec_id,
-                                project_id = %proj_uuid,
-                                error = %err,
-                                "Failed to re-evaluate waiting on-call runs on record update"
-                            );
+                                {
+                                    tracing::error!(
+                                        record_id = %rec_id,
+                                        project_id = %proj_uuid,
+                                        error = %err,
+                                        "Failed to recalculate incident SLA on record update"
+                                    );
+                                }
+                            }
+                        }
+                        if affects_reminders {
+                            if let Err(err) = refresh_reminder_schedule(
+                                pool,
+                                reminder_kind,
+                                proj_uuid,
+                                rec_id,
+                                now,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    record_id = %rec_id,
+                                    project_id = %proj_uuid,
+                                    error = %err,
+                                    "Failed to refresh reminder schedule on record update"
+                                );
+                            }
                         }
                     }
                 }
@@ -910,6 +982,66 @@ impl ModelHooks for RecordHooks {
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
 
+        let parsed_uuids = self.postgres.as_ref().and_then(|pool| {
+            let proj = Uuid::parse_str(&project_id).ok()?;
+            let rec = Uuid::parse_str(&record_id).ok()?;
+            Some((pool, proj, rec))
+        });
+
+        // Label rules -> owner rules -> monitor pause & SLA (incidents) -> reminder schedule.
+        if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
+            let rule_kind = match self.record {
+                Record::Incident => RuleRecordKind::Incident,
+                Record::Alert => RuleRecordKind::Alert,
+            };
+            let reminder_kind = match self.record {
+                Record::Incident => ReminderRecordKind::Incident,
+                Record::Alert => ReminderRecordKind::Alert,
+            };
+            or_logged(
+                apply_label_rules(pool, rule_kind, proj_uuid, rec_uuid).await,
+                0,
+                &format!("Label rules failed in {}.onCreateSuccess", names.service),
+            );
+            or_logged(
+                apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+                0,
+                &format!("Owner rules failed in {}.onCreateSuccess", names.service),
+            );
+            let now = Utc::now();
+            if self.record == Record::Incident {
+                let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
+                or_logged(
+                    apply_monitors_on_incident_create(pool, proj_uuid, rec_uuid, starts_at).await,
+                    (),
+                    "Applying monitor pause/status failed in IncidentService.onCreateSuccess",
+                );
+                or_logged(
+                    start_sla_for_incident(pool, ctx.service, proj_uuid, rec_uuid).await,
+                    None,
+                    "Starting SLA failed in IncidentService.onCreateSuccess",
+                );
+                if let Ok(state_uuid) = Uuid::parse_str(&id_of(&created, names.state_keys[0])) {
+                    or_logged(
+                        on_incident_state_changed_sla(
+                            pool, proj_uuid, rec_uuid, state_uuid, starts_at,
+                        )
+                        .await,
+                        (),
+                        "Syncing starting SLA state failed in IncidentService.onCreateSuccess",
+                    );
+                }
+            }
+            or_logged(
+                refresh_reminder_schedule(pool, reminder_kind, proj_uuid, rec_uuid, now).await,
+                None,
+                &format!(
+                    "Refreshing reminder schedule failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+        }
+
         // Activity feed entry + deferred RecordCreatedFollowUp job (`#14421` Finding 3).
         let (feed_kind, created_event, number_label) = match self.record {
             Record::Incident => (
@@ -964,43 +1096,120 @@ impl ModelHooks for RecordHooks {
         feeds::enqueue_record_created_follow_up(self.postgres.as_ref(), names.table, &record_id)
             .await;
 
-        release_created_notification(self.postgres.as_ref(), names, &created).await;
-        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
-            self.postgres.as_ref(),
-            Uuid::parse_str(&project_id),
-            Uuid::parse_str(&record_id),
-        ) {
-            let triggered_kind = match self.record {
-                Record::Incident => TriggeredRecordKind::Incident,
-                Record::Alert => TriggeredRecordKind::Alert,
-            };
-            let scheduled =
-                schedule_on_call_policies_for_record(pool, triggered_kind, proj_uuid, rec_uuid)
-                    .await;
-            or_logged(
-                scheduled.map(|_| ()),
-                (),
-                &format!(
-                    "On-call policy scheduling failed in {}.onCreateSuccess",
-                    names.service
-                ),
-            );
+        let effective_secret = if self.encryption_secret.is_empty() {
+            ctx.service.encryption_secret()
+        } else {
+            self.encryption_secret.as_str()
+        };
 
-            let kind = match self.record {
-                Record::Incident => EpisodeKind::Incident,
-                Record::Alert => EpisodeKind::Alert,
-            };
-            let grouped =
-                group_record_in_postgres(pool, &self.encryption_secret, kind, proj_uuid, rec_uuid)
+        if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
+            match self.record {
+                Record::Incident => {
+                    release_created_notification(self.postgres.as_ref(), names, &created).await;
+                    let scheduled = schedule_on_call_policies_for_record(
+                        pool,
+                        TriggeredRecordKind::Incident,
+                        proj_uuid,
+                        rec_uuid,
+                    )
                     .await;
-            or_logged(
-                grouped.map(|_| ()),
-                (),
-                &format!(
-                    "Episode grouping failed in {}.onCreateSuccess",
-                    names.service
-                ),
-            );
+                    or_logged(
+                        scheduled.map(|_| ()),
+                        (),
+                        "On-call policy scheduling failed in IncidentService.onCreateSuccess",
+                    );
+                    let grouped = group_record_in_postgres_with_options(
+                        pool,
+                        effective_secret,
+                        EpisodeKind::Incident,
+                        proj_uuid,
+                        rec_uuid,
+                    )
+                    .await;
+                    or_logged(
+                        grouped.map(|_| ()),
+                        (),
+                        "Episode grouping failed in IncidentService.onCreateSuccess",
+                    );
+                    or_logged(
+                        apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
+                            .await,
+                        0,
+                        "Runbook rules failed in IncidentService.onCreateSuccess",
+                    );
+                }
+                Record::Alert => {
+                    let grouped = group_record_in_postgres_with_options(
+                        pool,
+                        effective_secret,
+                        EpisodeKind::Alert,
+                        proj_uuid,
+                        rec_uuid,
+                    )
+                    .await;
+                    let suppress_notifications = match grouped {
+                        Ok((_, suppress)) => suppress,
+                        Err(err) => {
+                            tracing::error!(
+                                "Episode grouping failed in AlertService.onCreateSuccess: {err}"
+                            );
+                            false
+                        }
+                    };
+                    if suppress_notifications {
+                        // Clear hold timestamp while keeping `isOwnerNotifiedOfAlertCreation = TRUE`
+                        // so the owner notification worker never releases it after 5 minutes.
+                        if let Err(err) = sqlx::query(
+                            r#"UPDATE "Alert"
+                               SET "createdNotificationHeldAt" = NULL,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1"#,
+                        )
+                        .bind(rec_uuid)
+                        .execute(pool)
+                        .await
+                        {
+                            tracing::error!(
+                                alert_id = %rec_uuid,
+                                error = %err,
+                                "Failed finalizing suppressed alert created notification hold"
+                            );
+                        }
+                    } else {
+                        release_created_notification(self.postgres.as_ref(), names, &created).await;
+                        let scheduled = schedule_on_call_policies_for_record(
+                            pool,
+                            TriggeredRecordKind::Alert,
+                            proj_uuid,
+                            rec_uuid,
+                        )
+                        .await;
+                        or_logged(
+                            scheduled.map(|_| ()),
+                            (),
+                            "On-call policy scheduling failed in AlertService.onCreateSuccess",
+                        );
+                    }
+                    or_logged(
+                        evaluate_alert_incident_rules(
+                            pool,
+                            ctx.service,
+                            effective_secret,
+                            proj_uuid,
+                            rec_uuid,
+                            Utc::now(),
+                        )
+                        .await,
+                        AlertIncidentRuleResult::NoRuleMatched,
+                        "Alert-to-incident rules failed in AlertService.onCreateSuccess",
+                    );
+                    or_logged(
+                        apply_runbook_rules(pool, RuleRecordKind::Alert, proj_uuid, rec_uuid).await,
+                        0,
+                        "Runbook rules failed in AlertService.onCreateSuccess",
+                    );
+                }
+            }
 
             // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
             let ai_subject_kind = match self.record {
@@ -1033,6 +1242,8 @@ impl ModelHooks for RecordHooks {
                     names.service
                 ),
             );
+        } else {
+            release_created_notification(self.postgres.as_ref(), names, &created).await;
         }
         Ok(created)
     }
@@ -2637,18 +2848,16 @@ struct TimelineHooks {
 }
 
 /// What a timeline row's create carries from before its write to after: the rows either side
-/// of where it goes, and its record's state-change lock, held until the record is in its
-/// state.
+/// of where it goes, its cross-replica state-change lock (held until the record is in its
+/// state), any validated `miscDataProps` side effects, and whether this is a grouping reopen.
 #[derive(Debug)]
 struct TimelineCreate {
     before: Option<PgRow>,
     after: Option<PgRow>,
-    _held: RecordLockGuard<'static, String>,
+    lock: TimelineStateLock,
+    side_effects: StateTransitionSideEffects,
+    is_grouping_reopen: bool,
 }
-
-/// The records whose state changes, one at a time (Node's `StateChangeLock`, held across
-/// servers in Valkey; here, across this server's writes).
-static STATE_CHANGES: LazyLock<RecordLocks<String>> = LazyLock::new(RecordLocks::new);
 
 /// A state a timeline row moves between: `id`, with the name and place `state` gives it.
 fn move_state(id: &str, state: Option<&PgRow>) -> StateMoveState {
@@ -2698,13 +2907,16 @@ impl ModelHooks for TimelineHooks {
         let Some(record_id) = data.get(names.record_column).and_then(read_id) else {
             return refuse(format!("{} is null", names.record_column));
         };
-        let held = STATE_CHANGES
-            .lock(format!(
-                "{}.create {}",
-                names.timeline_table,
-                record_id.to_lowercase()
-            ))
-            .await;
+        let project_id = project_of(data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
+        let side_effects = lifecycle::extract_and_check_state_change_side_effects(
+            names.kind,
+            &project_id,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )?;
+        let lock =
+            TimelineStateLock::acquire(self.postgres.as_ref(), names.timeline_table, &record_id)
+                .await?;
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
         let Some(state_id) = read_consistent(data, &names.timeline_state_keys, names.state_title)?
@@ -2780,7 +2992,9 @@ impl ModelHooks for TimelineHooks {
         let carried = TimelineCreate {
             before,
             after,
-            _held: held,
+            lock,
+            side_effects,
+            is_grouping_reopen: false,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -2790,7 +3004,9 @@ impl ModelHooks for TimelineHooks {
 
     /// Node's `onCreateSuccess`: the rows either side end where it starts and start where it
     /// ends, and a row that does not end moves its record to its state - for whoever changed
-    /// it (`StateChangeFollowOn.getEventWriteProps`) - before the record's lock is let go.
+    /// it (`StateChangeFollowOn.getEventWriteProps`) - before the record's lock is let go,
+    /// followed by notes/root-cause side effects, on-call updates, linked-alert sync, SLA,
+    /// monitor release, reminders, and activity feeds.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -2831,19 +3047,45 @@ impl ModelHooks for TimelineHooks {
         let rec_id_str = id_of(&created, names.record_column);
         let state_id_str = id_of(&created, state_column);
         let proj_id_str = id_of(&created, "projectId");
-        if !is_set(&created, "endsAt") {
+        let is_current = !is_set(&created, "endsAt");
+        if is_current {
             let record = object([("_id", json!(&rec_id_str))]);
             let state = object([(names.state_keys[0], json!(&state_id_str))]);
             let props = follow_on_props(&on_create.create_by.props);
             ctx.service
                 .update_one_by(table(names.table)?, record, state, &props)
                 .await?;
+        }
+
+        // Release cross-replica advisory lock BEFORE running cascading follow-ups so
+        // nested writes (linked alerts, notes, SLAs, monitors) never contend on the lock
+        // or exhaust small connection pools.
+        let side_effects = if let Some(carried) = held {
+            carried.lock.release().await;
+            carried.side_effects
+        } else {
+            StateTransitionSideEffects::default()
+        };
+
+        lifecycle::apply_state_change_side_effects(
+            ctx,
+            names.kind,
+            &proj_id_str,
+            &rec_id_str,
+            created.get("startsAt"),
+            &on_create.create_by.props,
+            &side_effects,
+        )
+        .await;
+
+        if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
                 &self.postgres,
                 Uuid::parse_str(&proj_id_str),
                 Uuid::parse_str(&rec_id_str),
                 Uuid::parse_str(&state_id_str),
             ) {
+                let starts_at = lifecycle::created_starts_at(&created);
                 let kind = match self.record {
                     Record::Incident => TriggeredRecordKind::Incident,
                     Record::Alert => TriggeredRecordKind::Alert,
@@ -2855,7 +3097,7 @@ impl ModelHooks for TimelineHooks {
                     rec_uuid,
                     names.state_table,
                     state_uuid,
-                    Utc::now(),
+                    starts_at,
                 )
                 .await
                 {
@@ -2865,6 +3107,28 @@ impl ModelHooks for TimelineHooks {
                         error = %err,
                         "Failed to update on-call runs on state change"
                     );
+                }
+
+                match self.record {
+                    Record::Incident => {
+                        lifecycle::run_incident_state_change_follow_ups(
+                            ctx,
+                            pool,
+                            proj_uuid,
+                            rec_uuid,
+                            state_uuid,
+                            starts_at,
+                            had_before,
+                            on_create.create_by.props.user_id.as_deref(),
+                        )
+                        .await;
+                    }
+                    Record::Alert => {
+                        lifecycle::run_alert_state_change_follow_ups(
+                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at,
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -2921,7 +3185,6 @@ impl ModelHooks for TimelineHooks {
                 .await;
             }
         }
-        drop(held);
         Ok(created)
     }
 
@@ -3216,6 +3479,39 @@ impl ModelHooks for EpisodeHooks {
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
 
+        if self.episode == EpisodeRecord::Incident {
+            lifecycle::add_incident_episode_roles_on_create(
+                ctx,
+                self.postgres.as_ref(),
+                &project_id,
+                &record_id,
+                misc,
+                &create_by.props,
+            )
+            .await;
+        }
+
+        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&record_id),
+        ) {
+            let rule_kind = match self.episode {
+                EpisodeRecord::Incident => RuleRecordKind::IncidentEpisode,
+                EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
+            };
+            or_logged(
+                apply_label_rules(pool, rule_kind, proj_uuid, rec_uuid).await,
+                0,
+                &format!("Label rules failed in {}.onCreateSuccess", names.service),
+            );
+            or_logged(
+                apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+                0,
+                &format!("Owner rules failed in {}.onCreateSuccess", names.service),
+            );
+        }
+
         // Activity feed entry + deferred RecordCreatedFollowUp job (`#14421` Finding 3).
         let ep_feed_kind = match self.episode {
             EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
@@ -3289,7 +3585,9 @@ impl ModelHooks for EpisodeHooks {
             || update_by.data.contains_key("alertSeverityId")
             || update_by.data.contains_key("title")
             || update_by.data.contains_key("description")
-            || update_by.data.contains_key("labels");
+            || update_by.data.contains_key("labels")
+            || update_by.data.contains_key("monitors")
+            || update_by.data.contains_key("enableReminders");
         if needs_rows {
             let select = columns(&["_id", "projectId"]);
             let rows = ctx
@@ -3380,6 +3678,10 @@ impl ModelHooks for EpisodeHooks {
                         .map(|(_, p)| p.as_str())
                         .or(on_update.update_by.props.tenant_id.as_deref());
                     if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
+                        let rule_kind = match self.episode {
+                            EpisodeRecord::Incident => RuleRecordKind::IncidentEpisode,
+                            EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
+                        };
                         if let Err(err) =
                             reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
                                 .await
@@ -3389,6 +3691,16 @@ impl ModelHooks for EpisodeHooks {
                                 project_id = %proj_uuid,
                                 error = %err,
                                 "Failed to re-evaluate waiting on-call runs on episode update"
+                            );
+                        }
+                        if let Err(err) =
+                            apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id).await
+                        {
+                            tracing::error!(
+                                episode_id = %rec_id,
+                                project_id = %proj_uuid,
+                                error = %err,
+                                "Failed to re-evaluate owner rules on episode update"
                             );
                         }
                     }
@@ -3522,13 +3834,16 @@ impl ModelHooks for EpisodeTimelineHooks {
             return refuse(format!("{state_column} is null"));
         };
 
-        let held = STATE_CHANGES
-            .lock(format!(
-                "{}.create {}",
-                names.timeline_table,
-                record_id.to_lowercase()
-            ))
-            .await;
+        let project_id = project_of(data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
+        let side_effects = lifecycle::extract_and_check_state_change_side_effects(
+            names.kind,
+            &project_id,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )?;
+        let lock =
+            TimelineStateLock::acquire(self.postgres.as_ref(), names.timeline_table, &record_id)
+                .await?;
 
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
@@ -3608,7 +3923,9 @@ impl ModelHooks for EpisodeTimelineHooks {
         let carried = TimelineCreate {
             before,
             after,
-            _held: held,
+            lock,
+            side_effects,
+            is_grouping_reopen,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -3658,7 +3975,8 @@ impl ModelHooks for EpisodeTimelineHooks {
         let episode_id = id_of(&created, names.record_column);
         let project_id = id_of(&created, "projectId");
         let state_id = id_of(&created, state_column);
-        if !is_set(&created, "endsAt") {
+        let is_current = !is_set(&created, "endsAt");
+        if is_current {
             let mut update = object([(names.state_keys[0], json!(&state_id))]);
             if !project_id.is_empty() && !state_id.is_empty() {
                 let states = project_states_for_table(ctx, names.state_table, &project_id).await?;
@@ -3682,12 +4000,34 @@ impl ModelHooks for EpisodeTimelineHooks {
                     &props,
                 )
                 .await?;
+        }
+
+        let (side_effects, is_grouping_reopen) = if let Some(carried) = held {
+            carried.lock.release().await;
+            (carried.side_effects, carried.is_grouping_reopen)
+        } else {
+            (StateTransitionSideEffects::default(), false)
+        };
+
+        lifecycle::apply_state_change_side_effects(
+            ctx,
+            names.kind,
+            &project_id,
+            &episode_id,
+            created.get("startsAt"),
+            &on_create.create_by.props,
+            &side_effects,
+        )
+        .await;
+
+        if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(ep_uuid), Ok(state_uuid)) = (
                 &self.postgres,
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&episode_id),
                 Uuid::parse_str(&state_id),
             ) {
+                let starts_at = lifecycle::created_starts_at(&created);
                 let kind = match self.episode {
                     EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
                     EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
@@ -3699,7 +4039,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                     ep_uuid,
                     names.state_table,
                     state_uuid,
-                    Utc::now(),
+                    starts_at,
                 )
                 .await
                 {
@@ -3709,6 +4049,18 @@ impl ModelHooks for EpisodeTimelineHooks {
                         error = %err,
                         "Failed to update on-call runs on episode state change"
                     );
+                }
+                if had_before && !is_grouping_reopen {
+                    lifecycle::cascade_episode_state_to_members(
+                        ctx,
+                        pool,
+                        self.episode == EpisodeRecord::Incident,
+                        proj_uuid,
+                        ep_uuid,
+                        state_uuid,
+                        starts_at,
+                    )
+                    .await;
                 }
             }
         }
@@ -3759,7 +4111,6 @@ impl ModelHooks for EpisodeTimelineHooks {
             }
         }
 
-        drop(held);
         Ok(created)
     }
 
@@ -4026,9 +4377,12 @@ const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineDeleteSpec = TimelineDeleteSpec
 /// A row of a scheduled maintenance event's state timeline
 /// (`ScheduledMaintenanceStateTimelineService`): enforces forward-only state transitions,
 /// stitches neighbor `endsAt`/`startsAt`, keeps `ScheduledMaintenance.currentScheduledMaintenanceStateId`
-/// synchronized on create and delete, and refuses deleting the sole remaining state row.
-#[derive(Debug, Clone, Copy, Default)]
-struct ScheduledMaintenanceStateTimelineHooks;
+/// synchronized on create and delete, pauses/resumes monitors, clears before-event reminders,
+/// refreshes unresolved reminders, and refuses deleting the sole remaining state row.
+#[derive(Debug, Default)]
+struct ScheduledMaintenanceStateTimelineHooks {
+    postgres: Option<PgPool>,
+}
 
 #[async_trait]
 impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
@@ -4051,12 +4405,19 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             return refuse("scheduledMaintenanceStateId is null");
         };
 
-        let held = STATE_CHANGES
-            .lock(format!(
-                "ScheduledMaintenanceStateTimeline.create {}",
-                scheduled_maintenance_id.to_lowercase()
-            ))
-            .await;
+        let project_id = project_of(data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
+        let side_effects = lifecycle::extract_and_check_state_change_side_effects(
+            StateTimelineRecordKind::ScheduledMaintenance,
+            &project_id,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )?;
+        let lock = TimelineStateLock::acquire(
+            self.postgres.as_ref(),
+            "ScheduledMaintenanceStateTimeline",
+            &scheduled_maintenance_id,
+        )
+        .await?;
 
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
@@ -4139,7 +4500,9 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         let carried = TimelineCreate {
             before,
             after,
-            _held: held,
+            lock,
+            side_effects,
+            is_grouping_reopen: false,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -4187,13 +4550,50 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         let maint_id = id_of(&created, "scheduledMaintenanceId");
         let state_id = id_of(&created, "scheduledMaintenanceStateId");
         let project_id = id_of(&created, "projectId");
-        if !is_set(&created, "endsAt") {
+        let is_current = !is_set(&created, "endsAt");
+        if is_current {
             let record = object([("_id", json!(&maint_id))]);
             let state = object([("currentScheduledMaintenanceStateId", json!(&state_id))]);
             let props = follow_on_props(&on_create.create_by.props);
             ctx.service
                 .update_one_by(table("ScheduledMaintenance")?, record, state, &props)
                 .await?;
+        }
+
+        let side_effects = if let Some(carried) = held {
+            carried.lock.release().await;
+            carried.side_effects
+        } else {
+            StateTransitionSideEffects::default()
+        };
+
+        lifecycle::apply_state_change_side_effects(
+            ctx,
+            StateTimelineRecordKind::ScheduledMaintenance,
+            &project_id,
+            &maint_id,
+            created.get("startsAt"),
+            &on_create.create_by.props,
+            &side_effects,
+        )
+        .await;
+
+        if is_current {
+            if let (Some(ref pool), Ok(proj_uuid), Ok(maint_uuid), Ok(state_uuid)) = (
+                &self.postgres,
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&maint_id),
+                Uuid::parse_str(&state_id),
+            ) {
+                lifecycle::run_maintenance_state_change_follow_ups(
+                    pool,
+                    proj_uuid,
+                    maint_uuid,
+                    state_uuid,
+                    lifecycle::created_starts_at(&created),
+                )
+                .await;
+            }
         }
         if had_before && !project_id.is_empty() && !maint_id.is_empty() {
             let (state_name, state_color) =
@@ -4212,7 +4612,6 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             .await;
         }
 
-        drop(held);
         Ok(created)
     }
 

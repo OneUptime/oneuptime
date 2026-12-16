@@ -465,6 +465,7 @@ async fn change_scheduled_maintenance_state(
         return Ok(());
     }
 
+    let now = Utc::now();
     let mut timeline = Map::new();
     timeline.insert("scheduledMaintenanceId".into(), json!(event_id.to_string()));
     timeline.insert(
@@ -472,6 +473,7 @@ async fn change_scheduled_maintenance_state(
         json!(state_id.to_string()),
     );
     timeline.insert("projectId".into(), json!(project_id.to_string()));
+    timeline.insert("startsAt".into(), json!(now.to_rfc3339()));
     timeline.insert("isOwnerNotified".into(), json!(false));
     timeline.insert("subscriberNotificationStatus".into(), json!("Pending"));
     timeline.insert(
@@ -479,21 +481,61 @@ async fn change_scheduled_maintenance_state(
         json!(notify_subscribers),
     );
     let timeline_table = table("ScheduledMaintenanceStateTimeline")?;
-    deps.service
+    let created = deps
+        .service
         .create(timeline_table, timeline, &root(), Vec::new())
         .await
         .map_err(describe)?;
 
-    let mut current = Map::new();
-    current.insert(
-        "currentScheduledMaintenanceStateId".into(),
-        json!(state_id.to_string()),
-    );
-    let event_table = table("ScheduledMaintenance")?;
-    deps.service
-        .update_one_by_id(event_table, event_id, current, None, &root())
+    // When `ScheduledMaintenanceStateTimelineHooks` is not registered (e.g., standalone
+    // `ou-workers` runs/tests), close any earlier still-open timeline row and sync
+    // `currentScheduledMaintenanceStateId`. When hooks ARE registered, they already
+    // stitched `endsAt` and updated `currentScheduledMaintenanceStateId`, so both become no-ops.
+    if let Some(created_id) = created
+        .record
+        .get("_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+    {
+        sqlx::query(
+            r#"UPDATE "ScheduledMaintenanceStateTimeline"
+               SET "endsAt" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "scheduledMaintenanceId" = $1
+                 AND "_id" <> $3
+                 AND "endsAt" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(event_id)
+        .bind(now)
+        .bind(created_id)
+        .execute(&deps.pool)
         .await
         .map_err(describe)?;
+    }
+
+    let current_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "currentScheduledMaintenanceStateId"
+           FROM "ScheduledMaintenance"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(event_id)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(describe)?
+    .flatten();
+
+    if current_state != Some(state_id) {
+        let mut current = Map::new();
+        current.insert(
+            "currentScheduledMaintenanceStateId".into(),
+            json!(state_id.to_string()),
+        );
+        let event_table = table("ScheduledMaintenance")?;
+        deps.service
+            .update_one_by_id(event_table, event_id, current, None, &root())
+            .await
+            .map_err(describe)?;
+    }
     Ok(())
 }
 

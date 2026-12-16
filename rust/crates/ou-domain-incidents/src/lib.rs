@@ -4,6 +4,7 @@
 
 pub mod ai_activity;
 pub mod call_keypad;
+pub mod domain_jobs;
 pub mod escalation;
 pub mod fire_drill;
 pub mod grouping;
@@ -13,6 +14,8 @@ pub mod link_pages;
 pub mod live_ai;
 pub mod live_notifications;
 pub mod live_transcripts;
+pub mod maintenance_schedule;
+pub mod monitor_pause;
 pub mod oncall_api;
 pub mod page_links;
 pub mod pg;
@@ -20,6 +23,7 @@ pub mod policy_runs;
 pub mod postmortem;
 pub mod record_locks;
 pub mod record_on_call;
+pub mod rules;
 pub mod schedule_layers_save;
 pub mod schedule_math;
 pub mod sla;
@@ -48,7 +52,9 @@ pub fn build_router(state: Arc<IncidentsDomainState>) -> Router {
 }
 
 /// Puts every job this crate runs on the worker's executors, reading and writing through
-/// `deps`: the on-call policy runs' ([`policy_runs`]).
+/// `deps`: the on-call policy runs' ([`policy_runs`]) and domain lifecycle overrides
+/// ([`domain_jobs`]).
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     policy_runs::register_executors(registry, deps);
+    domain_jobs::register_executors(registry, deps);
 }
