@@ -560,18 +560,6 @@ Cliquez sur **Confirmer l'abonnement** dans la carte **Résumé du moniteur** de
 La requête annonce `Content-Type: application/json` mais son corps n'est pas un objet ou un tableau JSON. Envoyez un JSON valide, ou un autre type de contenu.
 :::
 
-## Notes pour l'auto-hébergement
-
-Un moniteur qui regroupe par un champ de la charge utile garde chaque requête dans Valkey jusqu'à son tour. Sur une installation auto-hébergée, trois paramètres le limitent. Avec Docker Compose, définissez-les dans `config.env` ; avec Helm, sous `incomingRequests` dans les valeurs du chart, qui donnent les mêmes aux pods de l'application et des workers :
-
-| Paramètre | Valeur Helm | Par défaut | Plage | Ce qu'il limite |
-| --- | --- | --- | --- | --- |
-| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | `incomingRequests.maxPendingRequestsPerMonitor` | `1000` | `10` à `100000` | Les requêtes qu'un moniteur garde en attente. Au-delà, les plus anciennes en attente sont sautées. |
-| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` à `512` | Les mégaoctets de requêtes qu'un moniteur garde en attente. Au-delà, les plus anciennes en attente sont sautées. |
-| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` à `1000` | Les requêtes qu'une tâche évalue avant que la tâche du moniteur soit remise en file, derrière chaque tâche déjà en attente. |
-
-Augmentez les deux premiers pour des expéditeurs qui envoient par rafales plus fortes, comme un commutateur de cœur de réseau qui tombe et déclenche des milliers d'alertes d'un coup, et baissez le deuxième pour un petit Valkey. Quand des requêtes sont sautées, la carte **Résumé du moniteur** indique la limite atteinte. Une valeur qui n'est pas un nombre entier dans sa plage n'est pas utilisée : la valeur par défaut l'est, et l'application journalise un avertissement qui nomme le paramètre.
-
 ## Prochaines étapes
 
 :::cards

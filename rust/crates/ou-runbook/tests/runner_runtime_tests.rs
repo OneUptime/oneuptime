@@ -20,6 +20,7 @@ use ou_runbook::{
     RunnerLocalCapabilityOverrides, RunnerMetricsState, RunnerRuntime, RunnerStepExecutor,
     SandboxRuntimeMode, StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
 };
+use ou_runtime::log_level::{LogLevelSwitch, RaisedLogLevel};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
@@ -30,6 +31,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tower::ServiceExt as _;
+use tracing::level_filters::LevelFilter;
 use uuid::Uuid;
 
 /// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
@@ -1079,5 +1081,88 @@ async fn a_runner_stopped_during_a_heartbeat_claims_nothing_after_the_stop(
     }
     server.abort();
     assert_eq!(disconnects.load(Ordering::SeqCst), RUNS);
+    Ok(())
+}
+
+/// A global Runner whose heartbeat is answered with a raise logs at it until the
+/// raise's time is up, then at `LOG_LEVEL` again by itself, without another
+/// heartbeat (Node's Heartbeat job and `applyRaisedLogLevel`, #12835).
+#[tokio::test]
+async fn a_runner_logs_at_the_level_its_heartbeat_is_answered_with_until_it_ends(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let now = Utc::now();
+    let raise = RaisedLogLevel {
+        service: "runner".to_string(),
+        level: "DEBUG".to_string(),
+        raised_at: (now - ChronoDuration::seconds(1)).to_rfc3339(),
+        until: (now + ChronoDuration::milliseconds(1_500)).to_rfc3339(),
+        raised_by_user_id: None,
+    };
+    let answer = json!({
+        "status": "ok",
+        "isGlobalRunner": true,
+        "globalStepTypes": ["JavaScript"],
+        "capabilities": { "canRunRunbooks": true, "canRunCodeFixTasks": false, "canRunAiCommands": false },
+        "raisedLogLevel": raise.answer(),
+    });
+    let app = Router::new()
+        .route(
+            "/runner-ingest/heartbeat",
+            post(move || {
+                let answer = answer.clone();
+                async move { Json(answer) }
+            }),
+        )
+        .route(
+            "/runner-ingest/claim-next-job",
+            post(|| async { Json(json!({ "job": null })) }),
+        )
+        .route(
+            "/runner-ingest/disconnect",
+            post(|| async { Json(json!({})) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", format!("http://{addr}"));
+    env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
+    env.set("ONEUPTIME_RUNNER_KEY", "raised-runner-key");
+    env.set("PORT", free_port()?);
+    let (logs, _filter) = LogLevelSwitch::new("info");
+    let runtime =
+        RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?.with_raised_logs(logs.clone());
+    let (stop, stopped) = watch::channel(false);
+    let run = tokio::spawn(runtime.run_until(stopped));
+
+    let raised = tokio::time::timeout(Duration::from_secs(10), async {
+        while logs.current_level() != LevelFilter::DEBUG {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        raised.is_ok(),
+        "the Runner never logged at the raised level"
+    );
+    assert_eq!(
+        logs.applied().map(|held| held.service),
+        Some("runner".to_string())
+    );
+    // The next heartbeat comes a minute later: the raise ends by itself before.
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while logs.current_level() != LevelFilter::INFO {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the raise never ended");
+
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(10), run).await???;
+    server.abort();
     Ok(())
 }

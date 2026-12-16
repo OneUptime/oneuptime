@@ -13,6 +13,7 @@ pub mod instance_change_events;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
+pub mod migration_progress;
 pub mod monitor_metric_retention;
 pub mod owned_scope;
 pub mod permission_refresh;
@@ -111,11 +112,12 @@ pub use service::{
     can_emit_workflow_for_record, compute_move_in_list, parse_list_changes, AuditEmitter,
     AuditEvent, CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest,
     CountResult, CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor,
-    InsertExecRequest, ListChange, ListChanges, M2mWrite, MoveInListExecRequest, MoveInListResult,
-    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
-    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
-    ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
-    RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
+    InsertExecRequest, ListChange, ListChanges, M2mWrite, ModelEventEmitters,
+    MoveInListExecRequest, MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite,
+    PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
+    PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
+    RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
+    RecordingRealtimeEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
     WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{

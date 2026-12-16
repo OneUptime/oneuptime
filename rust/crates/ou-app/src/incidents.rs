@@ -10,7 +10,11 @@
 //!   SSRF-guarded holiday calendar feeds,
 //! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL,
 //! - [`PgTranscriptProvider`] on `"IncidentVideoCall"` + `"VideoCallConnection"`,
-//! - [`ServerProducts`] enforcing Admin Dashboard > Settings > Products switches.
+//! - [`ServerProducts`] enforcing Admin Dashboard > Settings > Products switches,
+//! - the datastores' shared cache (Valkey in HA mode) for the calendar feeds'
+//!   cached bodies, the setup reminders' claims and the Twilio callbacks'
+//!   health, and the database layer's audit log (Enterprise Edition) for the
+//!   schedule layers and notification rules these routes write.
 
 use std::sync::Arc;
 
@@ -21,11 +25,13 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
-use ou_domain_incidents::state::{DomainError, IncidentsDomainState, SystemClock};
+use ou_domain_incidents::state::{
+    DomainError, IncidentsDomainState, IncidentsSharedParts, SystemClock,
+};
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_notifications::messaging_push::ExpoPushClient;
 
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
 use crate::keys;
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
@@ -35,12 +41,13 @@ const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipt
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`
 /// and signing their links with the installation's key: Twilio's requests
 /// are checked against the projects' Twilio accounts and the server's own
-/// (`GLOBAL_TWILIO_`), at the address the server is reached at.
+/// (`GLOBAL_TWILIO_`), at the address the server is reached at. Says too what
+/// the state was built with ([`IncidentsDomainState::wiring`]).
 pub fn router(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     ai_service: Arc<AiService>,
-) -> Result<Router, DomainError> {
+) -> Result<(Router, WiredParts), DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.previous_encryption_secret();
@@ -94,6 +101,11 @@ pub fn router(
         Arc::new(dispatcher),
         secret,
         Arc::new(SystemClock),
+        IncidentsSharedParts {
+            cache: context.datastores.cache_backend(),
+            atomic_cache: context.datastores.atomic_cache(),
+            audit_log: context.database.emitters().audit,
+        },
     );
     state.set_token_signing_key(context.signing_key.active_key())?;
     state.set_twilio_accounts(twilio_accounts);
@@ -105,5 +117,9 @@ pub fn router(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     state.set_server_products(server_products);
-    Ok(Router::new().nest("/api", ou_domain_incidents::build_router(state)))
+    let wiring = state.wiring();
+    Ok((
+        Router::new().nest("/api", ou_domain_incidents::build_router(state)),
+        wiring,
+    ))
 }
