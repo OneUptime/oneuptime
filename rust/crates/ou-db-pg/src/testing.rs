@@ -53,9 +53,14 @@ pub async fn fresh_database_on(
     }
 }
 
-/// `fresh_database`, with a pool of connections to it.
+/// The frozen Node schema, before any Rust migrations, for upgrade tests.
+pub async fn baseline_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
+    with_pool(fresh_database().await?).await
+}
+
+/// A pool with the current product schema, for application tests.
 pub async fn fresh_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
-    let result = with_pool(fresh_database().await?).await?;
+    let result = baseline_pool().await?;
     if let Some((_, pool)) = &result {
         crate::run_schema_migrations(pool, &crate::schema_migrations::product_schema_migrations())
             .await?;
