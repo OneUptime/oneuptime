@@ -648,8 +648,9 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
 /// port and the case of the scheme and host as a browser reads them; one
 /// that is not a web address with a readable host is the mask alone; and
 /// nothing is nothing. PagerDuty and Opsgenie show the events address they
-/// are sent to, a project on this server its id
-/// (`ServerAlertDestinationsUtil.getTarget`).
+/// are sent to, a project on this server its name, or its id where it cannot
+/// be read (`ServerAlertDestinationsUtil.getTarget`,
+/// `ServerAlertDestinationStore.toRows`).
 #[tokio::test]
 async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() -> TestResult {
     let fx = Fixture::new()?;
@@ -735,7 +736,8 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
             "https://events.pagerduty.com/•••",
         ),
         ("opsgenie", "0p5-k3y", "https://api.opsgenie.com/•••"),
-        ("projectOnThisServer", PROJECT, PROJECT),
+        ("projectOnThisServer", PROJECT, "Acme Prod"),
+        ("projectOnThisServer", UNKNOWN_PROJECT, UNKNOWN_PROJECT),
     ];
     let seeded: Vec<ServerAlertDestination> = cases
         .iter()

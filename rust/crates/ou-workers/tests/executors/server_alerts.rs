@@ -1204,6 +1204,12 @@ async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> 
     global_config(&pool).await?;
     let ada = create_master_admin(&pool, "ada@example.com").await?;
     create_master_admin(&pool, "grace@example.com").await?;
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Devices', $1) RETURNING _id"#,
+    )
+    .bind(format!("devices-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
     for (token, is_verified) in [
         ("token-a", true),
         ("token-b", true),
@@ -1211,11 +1217,12 @@ async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> 
         ("token-c", false),
     ] {
         sqlx::query(
-            r#"INSERT INTO "UserPush" ("_id", "userId", "deviceToken", "deviceType", "deviceName",
-                   "isVerified", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, 'web', 'Laptop', $4, 1, now(), now())"#,
+            r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken", "deviceType",
+                   "deviceName", "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'web', 'Laptop', $5, 1, now(), now())"#,
         )
         .bind(Uuid::new_v4())
+        .bind(project)
         .bind(ada)
         .bind(token)
         .bind(is_verified)
