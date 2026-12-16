@@ -35,7 +35,7 @@ use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise;
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
 use crate::keys;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
@@ -162,7 +162,7 @@ pub fn router_with_providers<C>(
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
-) -> (Router, Vec<(&'static str, bool)>)
+) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {

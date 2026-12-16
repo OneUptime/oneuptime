@@ -775,8 +775,12 @@ pub struct Wired {
     /// The router, as [`Mounted::router`] names it.
     pub router: &'static str,
     /// Each part, and whether the state holds the server's own.
-    pub parts: Vec<(&'static str, bool)>,
+    pub parts: WiredParts,
 }
+
+/// The parts a router's state was built with, and whether each is the server's own (see
+/// [`Wired`]).
+pub type WiredParts = Vec<(&'static str, bool)>;
 
 impl Wired {
     /// Whether the state holds the server's own `part`; `None` when it
@@ -972,7 +976,7 @@ impl Builder {
     }
 
     /// Notes what the state of `router` was built with ([`Wired`]).
-    pub fn wired(&mut self, router: &'static str, parts: Vec<(&'static str, bool)>) {
+    pub fn wired(&mut self, router: &'static str, parts: WiredParts) {
         self.report.wiring.push(Wired { router, parts });
     }
 

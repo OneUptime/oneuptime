@@ -24,7 +24,7 @@ use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_security::CacheRateLimitStore;
 
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
 use crate::keys;
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
@@ -36,7 +36,7 @@ pub fn router<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
-) -> (Router, Vec<(&'static str, bool)>)
+) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + 'static,
 {

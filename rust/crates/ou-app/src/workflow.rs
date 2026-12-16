@@ -54,7 +54,7 @@ use uuid::Uuid;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
 
 /// Production workflow engine and backing PostgreSQL stores.
 #[derive(Debug)]
@@ -218,7 +218,7 @@ pub fn engine(datastores: &Datastores, database: &AppDatabase) -> Arc<WorkflowEn
 /// by PostgreSQL, `AppCache`, [`LiveIntegrationBackend`], and the shared [`AuthResolver`],
 /// with what the server's start-up report says of its parts: whether its OAuth 2.0
 /// variables' tokens are asked of their identity providers.
-pub fn router(context: &Context<'_>) -> (Router, Vec<(&'static str, bool)>) {
+pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let parts = build_parts(
         context.datastores,

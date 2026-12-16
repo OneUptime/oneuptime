@@ -31,7 +31,7 @@ use ou_domain_incidents::state::{
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_notifications::messaging_push::ExpoPushClient;
 
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
 use crate::keys;
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
@@ -47,7 +47,7 @@ pub fn router(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     ai_service: Arc<AiService>,
-) -> Result<(Router, Vec<(&'static str, bool)>), DomainError> {
+) -> Result<(Router, WiredParts), DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
