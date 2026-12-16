@@ -30,6 +30,7 @@ pub mod rules;
 pub mod schedule_layers_save;
 pub mod schedule_math;
 pub mod sla;
+pub mod sla_breach_notice;
 pub mod state;
 pub mod state_timeline;
 #[cfg(feature = "testing")]

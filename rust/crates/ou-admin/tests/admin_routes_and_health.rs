@@ -1427,7 +1427,6 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         "/api/admin/health/capacity/plan",
         "/api/admin/health/versions",
         "/api/admin/health/running-processes",
-        "/api/admin/health/processes",
         "/api/admin/health/delivery",
         "/api/admin/health/receiving",
         "/api/admin/health/clickhouse-mutations",
@@ -1444,6 +1443,42 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
             "master session GET {path} failed: {body}"
         );
     }
+
+    // Health > Processes is refused, never read as no run having ended (#14399).
+    let (st, _, processes) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/processes",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(processes["error"].as_str().is_some_and(|message| message
+        .starts_with("This OneUptime release does not keep its processes' runs yet")));
+
+    // Running processes, in the Node release's shape: without a Valkey to
+    // read, this process alone, saying why.
+    let (st, _, running) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/running-processes",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(running["source"], "this-process");
+    assert_eq!(running["unavailableReason"], "Valkey is not connected.");
+    assert_eq!(running["reportEverySeconds"], 60);
+    assert_eq!(running["staleAfterSeconds"], 180);
+    assert_eq!(running["valkey"], Value::Null);
+    for process in running["processes"].as_array().ok_or("processes")? {
+        assert_eq!(process["role"], "app");
+        assert!(process["lastSeenAt"].is_string());
+    }
+    assert_eq!(running["stoppedReporting"], json!([]));
+    assert!(running.get("allSameVersion").is_none());
 
     // POST /api/admin/health/network populates cache for GET /api/admin/health/network.
     let (st, _, net_post) = send(
@@ -1731,5 +1766,319 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sm_ok["heartbeat"]["lastAnswered"], true);
 
+    Ok(())
+}
+
+/// OneUptime Health > Migrations answers as the Node release does (#14399):
+/// a database this release migrated is up to date, not unreachable, and
+/// what a newer release's upgrade left in it is read back.
+#[tokio::test]
+async fn the_migrations_page_reads_a_migrated_database_and_what_an_upgrade_left() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let master_id = Uuid::new_v4();
+    let master_api_key = Uuid::new_v4();
+    let auth = Arc::new(InMemoryAuthResolver::new("migrations-jwt-secret"));
+    auth.set_master_api_key(master_api_key, Some(master_id.to_string()));
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_app_version("18.8.0")
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>),
+    );
+    let api_key = master_api_key.to_string();
+    let headers = [("apikey", api_key.as_str())];
+    let (defined, data_defined) = ou_admin::migration_status::shipped_migrations();
+
+    // A database this release migrated: everything applied, nothing failed.
+    let (status, text, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/migrations",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    for runner in ["postgres", "dataMigrations"] {
+        assert_eq!(answer[runner]["connected"], true, "{runner}: {text}");
+        assert_eq!(answer[runner]["isUpToDate"], true, "{runner}");
+        assert_eq!(answer[runner]["totalPending"], 0, "{runner}");
+        assert_eq!(answer[runner]["pendingMigrations"], json!([]), "{runner}");
+        assert_eq!(answer[runner]["recentFailures"], json!([]), "{runner}");
+        assert!(answer[runner].get("error").is_none(), "{runner}");
+    }
+    assert_eq!(answer["postgres"]["totalDefined"], defined.len());
+    assert_eq!(answer["postgres"]["totalApplied"], defined.len());
+    assert_eq!(
+        answer["postgres"]["latestAppliedMigration"]["name"],
+        answer["postgres"]["latestDefinedMigration"]["name"]
+    );
+    assert_eq!(answer["postgres"]["migrationsAhead"], json!([]));
+    assert_eq!(answer["dataMigrations"]["totalDefined"], data_defined.len());
+    assert_eq!(answer["dataMigrations"]["totalApplied"], data_defined.len());
+    assert_eq!(answer["dataMigrations"]["migratedBy"], Value::Null);
+    for block in ["upgrade", "run", "clickhouseSchema"] {
+        assert_eq!(answer[block], Value::Null, "{block}");
+    }
+    assert_eq!(answer["startupMigrations"], json!({ "recentFailures": [] }));
+
+    // A newer release's upgrade: a schema migration of its own applied, the
+    // last of this release's undone, its data migration failed, its run
+    // failed, and its ClickHouse schema sync could not change a column.
+    let last = defined.last().cloned().ok_or("a schema migration")?;
+    sqlx::query(r#"DELETE FROM "migrations" WHERE "name" = $1"#)
+        .bind(&last)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "migrations" ("timestamp", "name")
+           VALUES (9999999999990, 'AddSomethingNewer9999999999990')"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataMigrations" ("_id", "name", "executed", "executedAt", "createdAt", "updatedAt", "version")
+           VALUES (gen_random_uuid(), 'MigratedBy:9999999999990: 19.0.0', true, '2026-12-16T09:05:00Z', NOW(), NOW(), 1)"#,
+    )
+    .execute(&pool)
+    .await?;
+    for (kind, name, version) in [
+        ("PostgresSchema", last.as_str(), "18.8.0"),
+        ("DataMigration", "BackfillSomethingNewer", "19.0.0"),
+        ("StartupMigration", "WarmTheCache", "19.0.0"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MigrationFailure" ("_id", "createdAt", "updatedAt", "version", "migrationName", "migrationType",
+                   "errorMessage", "errorStack", "attemptedAt", "hostName", "appVersion")
+               VALUES (gen_random_uuid(), NOW(), NOW(), 1, $1, $2, 'relation "Thing" does not exist', NULL,
+                   NOW() - INTERVAL '10 minutes', 'oneuptime-migrate-7c9d', $3)"#,
+        )
+        .bind(name)
+        .bind(kind)
+        .bind(version)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "MigrationRun" ("_id", "createdAt", "updatedAt", "version", "appVersion", "runner", "hostName",
+               "status", "phase", "migrationName", "migrationIndex", "migrationTotal", "errorMessage",
+               "startedAt", "heartbeatAt", "migrationStartedAt", "finishedAt")
+           VALUES (gen_random_uuid(), NOW(), NOW(), 1, '19.0.0', 'MigrateJob', 'oneuptime-migrate-7c9d',
+               'Failed', 'DataMigration', 'BackfillSomethingNewer', 3, 7, 'relation "Thing" does not exist',
+               NOW() - INTERVAL '20 minutes', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '12 minutes',
+               NOW() - INTERVAL '10 minutes')"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ClickhouseSchemaSync" ("_id", "createdAt", "updatedAt", "version", "appVersion", "hostName",
+               "status", "errorMessage", "issues", "syncedAt")
+           VALUES (gen_random_uuid(), NOW(), NOW(), 1, '19.0.0', 'oneuptime-migrate-7c9d', 'Done', NULL,
+               '[{"kind":"ColumnType","table":"LogItemV2","column":"body","expectedType":"String","actualType":"LowCardinality(String)"}]'::jsonb,
+               NOW() - INTERVAL '15 minutes')"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let (status, text, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/migrations",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let postgres = &answer["postgres"];
+    assert_eq!(postgres["connected"], true);
+    assert_eq!(postgres["isUpToDate"], false);
+    assert_eq!(postgres["totalPending"], 1);
+    assert_eq!(postgres["pendingMigrations"], json!([last]));
+    assert_eq!(
+        postgres["migrationsAhead"],
+        json!(["AddSomethingNewer9999999999990"])
+    );
+    assert_eq!(
+        postgres["latestAppliedMigration"],
+        json!({ "name": "AddSomethingNewer9999999999990", "timestamp": 9_999_999_999_990_i64 })
+    );
+    assert_eq!(postgres["recentFailures"][0]["migrationName"], last);
+    assert_eq!(postgres["recentFailures"][0]["isApplied"], false);
+    assert_eq!(postgres["recentFailures"][0]["errorStack"], Value::Null);
+    assert_eq!(
+        postgres["recentFailures"][0]["hostName"],
+        "oneuptime-migrate-7c9d"
+    );
+    assert_eq!(
+        postgres["lastFailedAt"],
+        postgres["recentFailures"][0]["attemptedAt"]
+    );
+
+    let data = &answer["dataMigrations"];
+    assert_eq!(data["isUpToDate"], true);
+    assert_eq!(
+        data["recentFailures"][0]["migrationName"],
+        "BackfillSomethingNewer"
+    );
+    assert_eq!(data["recentFailures"][0]["isApplied"], false);
+    assert_eq!(
+        data["migratedBy"],
+        json!({ "version": "19.0.0", "at": "2026-12-16T09:05:00.000Z" })
+    );
+
+    // Its latest run failed ten minutes ago: the upgrade to 19.0.0 stopped there.
+    assert_eq!(answer["run"]["appVersion"], "19.0.0");
+    assert_eq!(answer["run"]["status"], "Failed");
+    assert_eq!(answer["run"]["migrationIndex"], 3);
+    assert!(answer["run"]["readAt"].is_string());
+    assert_eq!(answer["upgrade"]["state"], "failed");
+    assert_eq!(answer["upgrade"]["targetVersion"], "19.0.0");
+    assert_eq!(answer["upgrade"]["migrationName"], "BackfillSomethingNewer");
+    assert_eq!(
+        answer["upgrade"]["reason"],
+        "relation \"Thing\" does not exist"
+    );
+    assert_eq!(answer["clickhouseSchema"]["status"], "Done");
+    assert_eq!(
+        answer["clickhouseSchema"]["issues"][0]["kind"],
+        "ColumnType"
+    );
+    assert_eq!(
+        answer["startupMigrations"]["recentFailures"][0]["migrationName"],
+        "WarmTheCache"
+    );
+    assert!(answer["startupMigrations"]["recentFailures"][0]
+        .get("isApplied")
+        .is_none());
+
+    // Before the tables the failures and runs are kept in exist, none.
+    sqlx::query(r#"DROP TABLE "MigrationFailure", "MigrationRun", "ClickhouseSchemaSync""#)
+        .execute(&pool)
+        .await?;
+    let (status, text, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/migrations",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(answer["postgres"]["connected"], true);
+    assert_eq!(answer["postgres"]["recentFailures"], json!([]));
+    assert_eq!(answer["dataMigrations"]["recentFailures"], json!([]));
+    assert_eq!(answer["run"], Value::Null);
+    assert_eq!(answer["clickhouseSchema"], Value::Null);
+    assert_eq!(answer["upgrade"], Value::Null);
+    Ok(())
+}
+
+/// Running processes reads what the processes said in Valkey, as the global
+/// probes' check-ins write it, the release of Valkey, and the global Runners
+/// as their check-ins left them (#14399). The hash is a scratch key of this
+/// test's own, removed after.
+#[tokio::test]
+async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners() -> TestResult {
+    use ou_admin::fleet_processes::{
+        process_seen_now, read_global_runners, read_valkey, running_processes_answer, FleetReading,
+    };
+
+    let now = Utc::now();
+    if let Some(valkey) = connect_valkey().await? {
+        let key = format!("ou-admin-test:{}:fleet-processes", Uuid::new_v4());
+        let probe = json!({
+            "role": "probe",
+            "hostname": "probe-7c9d",
+            "version": "18.8.0",
+            "startedAt": (now - ChronoDuration::hours(1)).to_rfc3339(),
+            "lastSeenAt": now.to_rfc3339(),
+        });
+        valkey
+            .hash_set_with_expiry(
+                &key,
+                r#"["probe","probe-7c9d"]"#,
+                &probe.to_string(),
+                Duration::from_secs(60),
+            )
+            .await?;
+        let (entries, release) = read_valkey(Some(valkey.as_ref()), &key).await;
+        let removed = valkey
+            .hash_delete(&key, &[r#"["probe","probe-7c9d"]"#.to_string()])
+            .await?;
+        assert_eq!(removed, 1);
+        let entries = entries?;
+        assert_eq!(entries.len(), 1);
+        let release = release.ok_or("Valkey's release")?;
+        assert!(release["version"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(["valkey", "redis"].contains(&release["engine"].as_str().unwrap_or_default()));
+
+        let answer = running_processes_answer(
+            FleetReading {
+                entries: Ok(entries),
+                own: process_seen_now("app", "app-7c9d", Some("18.8.0"), None, None, now),
+                runners: Vec::new(),
+                valkey: Some(release),
+            },
+            now,
+        );
+        assert_eq!(answer["source"], "fleet");
+        assert_eq!(answer["processes"][0]["hostname"], "app-7c9d");
+        assert_eq!(answer["processes"][1]["hostname"], "probe-7c9d");
+        assert_eq!(answer["isMixedVersions"], false);
+        assert!(valkey.hash_entries(&key).await?.is_empty());
+    }
+
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    for (name, is_global, host_info, last_alive) in [
+        (
+            "Global-Runner-1",
+            true,
+            json!({ "hostname": "runner-7c9d", "os": "linux" }),
+            Some(now),
+        ),
+        // A project's own Runner, one that names no host, and one gone a week.
+        (
+            "Project-Runner",
+            false,
+            json!({ "hostname": "runner-project" }),
+            Some(now),
+        ),
+        (
+            "Global-Runner-2",
+            true,
+            json!({ "hostname": 42 }),
+            Some(now),
+        ),
+        (
+            "Global-Runner-3",
+            true,
+            json!({ "hostname": "runner-gone" }),
+            Some(now - ChronoDuration::days(7)),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug",
+                   "agentVersion", "lastAlive", "isGlobalRunner", "connectionStatus", "hostInfo")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, '18.8.0', $5, $6, 'connected', $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(format!("key-{name}"))
+        .bind(name)
+        .bind(name.to_lowercase())
+        .bind(last_alive)
+        .bind(is_global)
+        .bind(host_info)
+        .execute(&pool)
+        .await?;
+    }
+    let runners = read_global_runners(&pool).await;
+    assert_eq!(runners.len(), 1, "{runners:?}");
+    assert_eq!(runners[0].role, "runner");
+    assert_eq!(runners[0].hostname, "runner-7c9d");
+    assert_eq!(runners[0].version.as_deref(), Some("18.8.0"));
+    assert_eq!(runners[0].started_at, None);
     Ok(())
 }

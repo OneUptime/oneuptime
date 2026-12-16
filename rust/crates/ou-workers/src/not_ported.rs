@@ -117,11 +117,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14507,
         "Demotes failing full-auto rules only; Node also emailed owners, posted a timeline note and kept promotion recommendations and detector tuning.",
     ),
-    partial(
-        "AIAgent:FailOrphanedQueuedCodeFixRuns",
-        14464,
-        "Errors every code-fix run queued over 30 minutes, even when a runner could take it; Node did so only when none could, and said why.",
-    ),
     not_run(
         "AIAgent:FindPullRequestsToReviewInProduction",
         14464,
@@ -693,11 +688,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
-        "IncidentSla:CheckSlaBreaches",
-        14513,
-        "Moves SLAs to at risk and breached and sends SMS, calls and push, but its breach email names a template that does not exist, so no email goes out.",
-    ),
-    partial(
         "IncidentSla:SendNoteReminders",
         14513,
         "Posts reminder notes on schedule with their placeholders unfilled, tells owners about them, and always tells subscribers about public ones.",
@@ -736,11 +726,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "InstanceHealth:WeeklyHealthDigest",
         14399,
         "Sent master admins a weekly digest of findings and forecasts when there were any; with no findings recorded here it would email zeros.",
-    ),
-    not_run(
-        "InstanceUpdate:CheckForNewVersion",
-        14399,
-        "Fetched GitHub releases and security advisories, stored them for the update notice and emailed owners about advisories; the job here only stamped a time.",
     ),
     partial(
         "IoTFleetOwner:SendOwnerAddedNotification",
