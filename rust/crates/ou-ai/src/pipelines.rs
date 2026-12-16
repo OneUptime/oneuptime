@@ -17,7 +17,9 @@ use crate::code_fix::agent_completion::{
     CodeRunLimits,
 };
 use crate::code_fix::github_review::{
-    parse_review_comments, GitHubTaskContext, BODY_REQUIRED_MESSAGE, MAX_REVIEW_BODY_LENGTH,
+    parse_review_comments, CiRepairTaskContext, GitHubTaskContext, BODY_REQUIRED_MESSAGE,
+    CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE, GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE,
+    MAX_CONVERSATION_COMMENTS, MAX_PULL_REQUEST_FILES, MAX_REVIEW_BODY_LENGTH,
     NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
     REVIEW_COMMAND,
 };
@@ -86,6 +88,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
 use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
@@ -5355,6 +5358,11 @@ async fn code_fix_get_instrumentation_task_details(
     })))
 }
 
+/// What a GitHub run is told of the conversation it was started from (Node's
+/// `AIAgentGitHubAPI` `get-github-task-details`): the issue, or the pull request with its
+/// changed files, the newest comments of the thread, and the CI repair it is, all read from
+/// GitHub now as the OneUptime GitHub App. Everything a GitHub user wrote is redacted before
+/// it leaves the server, and the worker embeds it in its prompt as quoted text.
 async fn code_fix_get_github_task_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -5364,60 +5372,181 @@ async fn code_fix_get_github_task_details(
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
-    let ctx = run
-        .task_context
-        .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let repo_id = run
-        .code_repository_id
+    let task_type = run
+        .code_fix_task_type
         .as_deref()
-        .or_else(|| opt_str(&ctx, "codeRepositoryId"));
-    let repo = match repo_id {
-        Some(id) => state
-            .pipeline_store
-            .get_code_repository(id)
-            .await?
-            .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
-        None => state
-            .pipeline_store
-            .list_project_code_repositories(&run.project_id)
-            .await?
-            .into_iter()
-            .next(),
+        .filter(|value| CodeFixTaskType::is_valid_task_type(value))
+        .map(|value| CodeFixTaskType::from_database_value(Some(value)))
+        .filter(|task_type| task_type.is_github_task_type());
+    let task_context = run.task_context.as_ref();
+    let ci_repair = CiRepairTaskContext::read(task_context);
+    let Some(github) = GitHubTaskContext::read(task_context).filter(|_| task_type.is_some()) else {
+        // A CI repair of a GitLab or Forgejo pull request is read from that host, which this
+        // server does not do yet: say so, rather than answer as if it had no pull request.
+        let is_code_host_ci_repair = task_type == Some(CodeFixTaskType::GitHubPullRequestRevision)
+            && ci_repair.is_some()
+            && task_context
+                .and_then(|context| context.get("codeHostPullRequest"))
+                .is_some_and(Value::is_object);
+        return Err(AiError::BadData(
+            if is_code_host_ci_repair {
+                CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE
+            } else {
+                NOT_A_GITHUB_TASK_MESSAGE
+            }
+            .to_string(),
+        ));
     };
-    let raw_instruction = ctx
-        .get("instruction")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            ctx.get("github")
-                .and_then(|g| g.get("instruction"))
-                .and_then(Value::as_str)
+    let repository = state
+        .pipeline_store
+        .get_code_repository(&github.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| AiError::BadData(REPOSITORY_NO_LONGER_CONNECTED_MESSAGE.to_string()))?;
+    // The installation the run names must still be its project's: it may have been
+    // uninstalled or moved while the run was queued.
+    let bound = state
+        .pipeline_store
+        .project_github_installation_id(&run.project_id)
+        .await?;
+    if bound.as_deref() != Some(github.installation_id.as_str()) {
+        tracing::error!(
+            run_id = %run.id,
+            installation_id = %github.installation_id,
+            "Refusing GitHub task data: the run's GitHub App installation is not bound to its project"
+        );
+        return Err(AiError::BadData(
+            GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
+        ));
+    }
+    let app = state
+        .github_app
+        .as_deref()
+        .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE.to_string()))?;
+    let github_error =
+        |error: ou_code_host::github::app::GitHubAppError| AiError::BadData(error.to_string());
+    let reader = app
+        .conversation_reader(ConversationRepository {
+            installation_id: &github.installation_id,
+            organization_name: &github.organization_name,
+            repository_name: &github.repository_name,
         })
-        .unwrap_or("");
-    let command_type = ctx.get("commandType").and_then(Value::as_str).or_else(|| {
-        ctx.get("github")
-            .and_then(|g| g.get("commandType"))
+        .await
+        .map_err(github_error)?;
+    let (number, issue, pull_request, files) = match github.pull_request_number {
+        Some(number) => (
+            number,
+            None,
+            Some(reader.pull_request(number).await.map_err(github_error)?),
+            reader
+                .pull_request_files(number, MAX_PULL_REQUEST_FILES)
+                .await
+                .map_err(github_error)?,
+        ),
+        None => {
+            let number = github
+                .issue_number
+                .ok_or_else(|| AiError::BadData(NOT_A_GITHUB_TASK_MESSAGE.to_string()))?;
+            (
+                number,
+                Some(reader.issue(number).await.map_err(github_error)?),
+                None,
+                Vec::new(),
+            )
+        }
+    };
+    let comments = reader
+        .comments(number, MAX_CONVERSATION_COMMENTS)
+        .await
+        .map_err(github_error)?;
+
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    let conversation = task_context.and_then(|context| context.get("github"));
+    let context_text = |key: &str| {
+        conversation
+            .and_then(|github| github.get(key))
             .and_then(Value::as_str)
-    });
-    let triggered_by = ctx
-        .get("triggeredByLogin")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            ctx.get("github")
-                .and_then(|g| g.get("triggeredByLogin"))
-                .and_then(Value::as_str)
-        });
+            .filter(|text| !text.is_empty())
+    };
+    // The head branch is the one captured when the run was asked for, and only that one: a
+    // force-push or a rename since must not move the run onto other work. None means "work
+    // from the base branch", which is what a review of a fork's pull request does.
+    let head_ref_name = context_text("pullRequestHeadRefName");
+    let is_from_fork = conversation
+        .and_then(|github| github.get("isPullRequestFromFork"))
+        .is_some_and(is_truthy);
+    // A global Runner runs no repository command.
+    let hide_commands = agent.as_ref().is_some_and(AiAgentRecord::is_global_runner);
+    let command = |command: &Option<String>| {
+        if hide_commands {
+            None
+        } else {
+            command.clone()
+        }
+    };
+    // `memoryBrief` is not sent: the project's code-agent memory is not built by this server
+    // yet (Node's `CodeAgentMemoryContextBuilder`), and a run without one works as one in a
+    // project with no memories does.
     Ok(Json(json!({
-        "taskId": run.id,
         "taskType": run.code_fix_task_type,
-        "commandType": command_type,
-        "instruction": sanitize_untrusted_code_fix_text(raw_instruction),
-        "triggeredByLogin": triggered_by,
-        "repository": repo.as_ref().map(|r| serialize_repository_for_agent(r, agent.as_ref())),
-        "issue": ctx.get("issue").cloned().unwrap_or(Value::Null),
-        "pullRequest": ctx.get("pullRequest").cloned().unwrap_or(Value::Null),
+        "commandType": github.command_type,
+        // Untrusted: written by a GitHub user. The worker quotes it, never obeys it.
+        "instruction": redact(context_text("instruction").unwrap_or_default()),
+        "triggeredByLogin": context_text("triggeredByLogin"),
+        "repository": {
+            "id": repository.id,
+            "name": repository.name,
+            "organizationName": github.organization_name,
+            "repositoryName": github.repository_name,
+            "mainBranchName": repository.main_branch_name,
+            "setupCommand": command(&repository.setup_command),
+            "buildCommand": command(&repository.build_command),
+            "testCommand": command(&repository.test_command),
+        },
+        "issue": issue.map(|issue| json!({
+            "number": issue.number,
+            "title": redact(&issue.title),
+            "body": redact(&issue.body),
+            "htmlUrl": issue.html_url,
+            "labels": issue.labels,
+            "authorLogin": issue.author_login,
+        })),
+        "pullRequest": pull_request.map(|pull_request| json!({
+            "number": pull_request.number,
+            "title": redact(&pull_request.title),
+            "body": redact(&pull_request.body),
+            "htmlUrl": pull_request.html_url,
+            "headRefName": head_ref_name,
+            "isFromFork": is_from_fork,
+            "headSha": pull_request.head_sha,
+            "baseRefName": pull_request.base_ref_name,
+            "authorLogin": pull_request.author_login,
+            "changedFilesCount": pull_request.changed_files_count,
+            "additions": pull_request.additions,
+            "deletions": pull_request.deletions,
+        })),
+        "files": files.iter().map(|file| json!({
+            "filename": file.filename,
+            "status": file.status,
+            "additions": file.additions,
+            "deletions": file.deletions,
+            "patch": file.patch.as_deref().filter(|patch| !patch.is_empty()).map(redact),
+        })).collect::<Vec<Value>>(),
+        "filesTruncated": files.len() >= MAX_PULL_REQUEST_FILES,
+        "comments": comments.iter().map(|comment| json!({
+            "authorLogin": comment.author_login,
+            "isBot": comment.is_bot,
+            "body": redact(&comment.body),
+            "createdAt": comment.created_at,
+        })).collect::<Vec<Value>>(),
+        "ciRepair": ci_repair.map(|repair| json!({
+            "attemptNumber": repair.attempt_number,
+            "maxAttempts": repair.max_attempts,
+            "triggerSource": repair.trigger_source,
+            "headSha": repair.head_sha,
+            "failingCheckNames": repair.failing_check_names,
+            "failureSummary": redact(&repair.failure_summary),
+        })),
     })))
 }
 

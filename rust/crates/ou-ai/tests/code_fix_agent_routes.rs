@@ -194,6 +194,55 @@ mod mock_github {
                         "html_url": format!("https://github.com/{owner}/{name}/pull/{number}#pullrequestreview-77"),
                     }),
                 ),
+                // Pull request #7: two changed files, and a thread of two comments.
+                ("GET", ["repos", owner, name, "pulls", "7"]) => answer(
+                    200,
+                    json!({
+                        "number": 7,
+                        "title": "Fix the cart total",
+                        "body": "The total skips the discount.",
+                        "state": "open",
+                        "html_url": format!("https://github.com/{owner}/{name}/pull/7"),
+                        "user": { "login": "alice", "type": "User" },
+                        "head": { "ref": "fix/cart-total", "sha": "abc1234", "repo": { "full_name": format!("{owner}/{name}") } },
+                        "base": { "ref": "main" },
+                        "draft": false,
+                        "merged_at": null,
+                        "changed_files": 2,
+                        "additions": 3,
+                        "deletions": 1,
+                        "labels": [{ "name": "bug" }],
+                    }),
+                ),
+                ("GET", ["repos", _, _, "pulls", "7", "files"]) => answer(
+                    200,
+                    json!([
+                        { "filename": "src/cart.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1 +1,2 @@\n-total\n+total - discount\n+// checked" },
+                        { "filename": "assets/cart.png", "status": "added", "additions": 1, "deletions": 0 },
+                    ]),
+                ),
+                // Newest first, as GitHub answers `direction=desc`.
+                ("GET", ["repos", _, _, "issues", "7", "comments"]) => answer(
+                    200,
+                    json!([
+                        { "id": 2, "body": "On it.", "user": { "login": "oneuptime-app[bot]", "type": "Bot" }, "created_at": "2026-12-16T10:05:00Z" },
+                        { "id": 1, "body": "CI fails on the cart.", "user": { "login": "alice", "type": "User" }, "created_at": "2026-12-16T10:00:00Z" },
+                    ]),
+                ),
+                // Issue #9, with no comments.
+                ("GET", ["repos", owner, name, "issues", "9"]) => answer(
+                    200,
+                    json!({
+                        "number": 9,
+                        "title": "Checkout fails on Safari",
+                        "body": null,
+                        "state": "open",
+                        "html_url": format!("https://github.com/{owner}/{name}/issues/9"),
+                        "user": { "login": "bob", "type": "User" },
+                        "labels": [{ "name": "bug" }],
+                    }),
+                ),
+                ("GET", ["repos", _, _, "issues", _, "comments"]) => answer(200, json!([])),
                 _ => answer(404, json!({ "message": "Not Found" })),
             }
         }
@@ -529,8 +578,9 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["taskId"], json!(task_id));
+    // An exception fix was started from no GitHub conversation, so it is told of none.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!("This task is not a GitHub task."));
 
     let (st, body) = post_json(
         &app,
@@ -1629,6 +1679,240 @@ async fn an_ai_review_is_posted_on_the_runs_own_pull_request_or_refused() -> Tes
 
 /// What the coding agent sends for one model call of `run_id`: the conversation so far, and
 /// the tools it may call.
+#[tokio::test]
+async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repair() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let mut repo = repository(&project_id, "GitHub", Some("4242"));
+    repo.setup_command = Some("npm ci".to_string());
+    store.seed_code_repository(repo.clone());
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let token = format!("ghp_{}", "a".repeat(36));
+    let ci_repair = |number: i64| {
+        json!({
+            "pullRequestRecordId": Uuid::new_v4().to_string(),
+            "codeRepositoryId": repo.id,
+            "pullRequestNumber": number,
+            "headRefName": "fix/cart-total",
+            "headSha": "abc1234",
+            "attemptNumber": 1,
+            "maxAttempts": 2,
+            "triggerSource": "github_check_run",
+            "failingCheckNames": ["build", " "],
+            "failureSummary": "error TS2322: Type 'string' is not assignable to type 'number'.",
+        })
+    };
+    let details = |run_id: &str| json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": run_id });
+
+    // A CI repair of pull request #7: the pull request, its files and its thread are read
+    // from GitHub now, with the failing CI the run was started for.
+    let repair = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestRevision",
+        Some(json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": "4242",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": "Revise",
+                "instruction": format!("fix the build, the token is {token}"),
+                "triggeredByLogin": "alice",
+                "pullRequestNumber": 7,
+                "pullRequestHeadRefName": "fix/cart-total",
+                "isPullRequestFromFork": false,
+            },
+            "ciFailureAutoRepair": ci_repair(7),
+        })),
+    )
+    .await?;
+    let (st, mut reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-github-task-details",
+        details(&repair),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    // What a GitHub user wrote is redacted before it leaves the server.
+    let instruction = reply["instruction"].take();
+    let instruction = instruction.as_str().unwrap_or_default();
+    assert!(
+        instruction.starts_with("fix the build, the token is ") && !instruction.contains(&token),
+        "{instruction}"
+    );
+    assert_eq!(
+        reply,
+        json!({
+            "taskType": "GitHubPullRequestRevision",
+            "commandType": "Revise",
+            "instruction": null,
+            "triggeredByLogin": "alice",
+            "repository": {
+                "id": repo.id,
+                "name": "web",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "mainBranchName": "main",
+                "setupCommand": "npm ci",
+                "buildCommand": null,
+                "testCommand": null,
+            },
+            "issue": null,
+            "pullRequest": {
+                "number": 7,
+                "title": "Fix the cart total",
+                "body": "The total skips the discount.",
+                "htmlUrl": "https://github.com/acme/web/pull/7",
+                "headRefName": "fix/cart-total",
+                "isFromFork": false,
+                "headSha": "abc1234",
+                "baseRefName": "main",
+                "authorLogin": "alice",
+                "changedFilesCount": 2,
+                "additions": 3,
+                "deletions": 1,
+            },
+            "files": [
+                { "filename": "src/cart.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1 +1,2 @@\n-total\n+total - discount\n+// checked" },
+                { "filename": "assets/cart.png", "status": "added", "additions": 1, "deletions": 0, "patch": null },
+            ],
+            "filesTruncated": false,
+            "comments": [
+                { "authorLogin": "alice", "isBot": false, "body": "CI fails on the cart.", "createdAt": "2026-12-16T10:00:00Z" },
+                { "authorLogin": "oneuptime-app[bot]", "isBot": true, "body": "On it.", "createdAt": "2026-12-16T10:05:00Z" },
+            ],
+            "ciRepair": {
+                "attemptNumber": 1,
+                "maxAttempts": 2,
+                "triggerSource": "github_check_run",
+                "headSha": "abc1234",
+                "failingCheckNames": ["build"],
+                "failureSummary": "error TS2322: Type 'string' is not assignable to type 'number'.",
+            },
+        })
+    );
+    // Read as the App, with a token of the run's own installation; nothing is written.
+    let reads: Vec<_> = github
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.method == "GET")
+        .collect();
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .all(|seen| seen.authorization == "Bearer installation-token-4242"),
+        "{reads:?}"
+    );
+    assert!(github.writes().is_empty());
+
+    // An issue's fix is told the issue, with no files and no CI repair.
+    let issue_fix = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubIssueFix",
+        Some(json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": "4242",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": "Fix",
+                "instruction": "please fix",
+                "issueNumber": 9,
+            }
+        })),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-github-task-details",
+        details(&issue_fix),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["issue"],
+        json!({
+            "number": 9,
+            "title": "Checkout fails on Safari",
+            "body": "",
+            "htmlUrl": "https://github.com/acme/web/issues/9",
+            "labels": ["bug"],
+            "authorLogin": "bob",
+        })
+    );
+    assert_eq!(reply["pullRequest"], Value::Null);
+    assert_eq!(reply["files"], json!([]));
+    assert_eq!(reply["filesTruncated"], json!(false));
+    assert_eq!(reply["comments"], json!([]));
+    assert_eq!(reply["ciRepair"], Value::Null);
+    assert_eq!(reply["triggeredByLogin"], Value::Null);
+
+    // A CI repair of a GitLab merge request is refused, not answered as no pull request.
+    let gitlab_repair = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestRevision",
+        Some(json!({
+            "codeHostPullRequest": { "provider": "GitLab", "codeRepositoryId": repo.id, "pullRequestNumber": 3 },
+            "ciFailureAutoRepair": ci_repair(3),
+        })),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-github-task-details",
+        details(&gitlab_repair),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.")
+    );
+
+    // A server with no GitHub App says so.
+    let (no_app, other_runner, other_key) = runner_app(&store, &project_id, None);
+    let issue_fix = running_run(
+        &store,
+        &project_id,
+        &other_runner,
+        "GitHubIssueFix",
+        Some(json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": "4242",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": "Fix",
+                "issueNumber": 9,
+            }
+        })),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &no_app,
+        "/api/ai-agent-data/get-github-task-details",
+        json!({ "aiAgentId": other_runner, "aiAgentKey": other_key, "taskId": issue_fix }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot read this task's issue or pull request from GitHub.")
+    );
+    Ok(())
+}
+
 fn completion_request(runner_id: Uuid, runner_key: &str, run_id: Uuid) -> Value {
     json!({
         "aiAgentId": runner_id,
