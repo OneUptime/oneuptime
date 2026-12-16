@@ -123,11 +123,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled GitLab, Forgejo and Gitea for pull requests and queued production reviews; nothing here asks a code host.",
     ),
     not_run(
-        "AIAgent:ReportGitHubRunOutcomes",
-        14464,
-        "Posted finished GitHub-task run outcomes back to GitHub; nothing here sends them.",
-    ),
-    not_run(
         "AIAgent:ReviewPullRequestsInProduction",
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
@@ -225,7 +220,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the alert's channels; the email names only the alert's monitor among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "AlertOwner:SendsNotePostedEmail",
@@ -650,7 +645,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons, the email and the card name only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "IncidentOwner:SendsNotePostedEmail",
@@ -833,11 +828,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
     ),
     not_run(
-        "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
-        14512,
-        "Added six default notification rules per member for a new custom channel; the job here wrote one rule of a type nothing reads.",
-    ),
-    not_run(
         "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
         14513,
         "Gave responders rules for severities created in the last hour; the job here copied rules onto every severity a person had none for, re-adding rules people removed.",
@@ -995,7 +985,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the event's channels; the email names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "ScheduledMaintenanceOwner:SendsNotePostedEmail",
@@ -1150,12 +1140,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:Standby",
         14399,
-        "Runs Tell master admins in place when it has not run for seven minutes, which tells only of OneUptime Health's findings here.",
+        "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
     ),
     partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Tells master admins and each alert destination what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",
@@ -1250,7 +1240,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
         14517,
-        "Meters yesterday only, with fixed row sizes and no exceptions, even with billing on; Node metered each day of the past week not yet metered, under a lock.",
+        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",

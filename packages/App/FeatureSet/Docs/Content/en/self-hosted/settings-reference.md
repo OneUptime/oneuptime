@@ -298,7 +298,6 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `VALKEY_PORT` |  | a whole number |  | `externalValkey.port` | npm start / helm upgrade |
 | `VALKEY_DB` |  | a whole number, 0 or more | `0` | `externalValkey.database` | npm start / helm upgrade |
 | `VALKEY_USERNAME` |  | a secret |  | `externalValkey.username` | npm start / helm upgrade |
-| `VALKEY_IP_FAMILY` |  | 4, 6 or 0 | `4` | `externalValkey.ipFamily` | npm start / helm upgrade |
 | `VALKEY_TLS_CA` |  | a secret |  | `externalValkey.tls.ca` | npm start / helm upgrade |
 | `VALKEY_TLS_SENTINEL_MODE` |  | true or false | `false` | `externalValkey.tls.sentinelMode` | npm start / helm upgrade |
 | `VALKEY_TLS_ENABLED` |  | true or false | `false` | `externalValkey.tls.enabled` | npm start / helm upgrade |
@@ -360,7 +359,6 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `REDIS_CONNECT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_DB` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_HOST` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_IP_FAMILY` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
@@ -1105,14 +1103,14 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `AIRTABLE_BASE_ID` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
 | `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | OneUptime keeps no recordings of AI investigations, so there is nothing to sample. |  | 18.7.0 |
 | `AUDIT_LOG_WRITE_IN_QUEUE` | OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch. |  | 18.7.0 |
-| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` | OneUptime does not meter exception usage yet (#14517). | `billing.telemetry.averageExceptionRowSizeInBytes` | 18.7.0 |
-| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` | OneUptime meters log usage from the length of each log's body, not from an average row size (#14517). | `billing.telemetry.averageLogRowSizeInBytes` | 18.7.0 |
-| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` | OneUptime meters metric usage as a fixed 256 bytes a data point, and does not read an average row size yet (#14517). | `billing.telemetry.averageMetricRowSizeInBytes` | 18.7.0 |
-| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from each profile's samples alone, 512 bytes a sample, with no size for the profile row itself (#14517). | `billing.telemetry.averageProfileRowSizeInBytes` | 18.7.0 |
-| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage as a fixed 512 bytes a sample, at least one a profile, and does not read an average sample size yet (#14517). | `billing.telemetry.averageProfileSampleRowSizeInBytes` | 18.7.0 |
-| `AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES` | OneUptime meters security event usage from each event's message length plus a fixed 512 bytes, not from an average row size (#14517). |  | 18.7.0 |
+| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` | OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set. | `billing.telemetry.averageExceptionRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` | OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set. | `billing.telemetry.averageLogRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` | OneUptime meters metric usage from ClickHouse's own size of each data point, so there is no average to set. | `billing.telemetry.averageMetricRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set. | `billing.telemetry.averageProfileRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set. | `billing.telemetry.averageProfileSampleRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES` | OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set. |  | 18.7.0 |
 | `AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES` | OneUptime meters session replay usage from each recording's size, so there is no average to set. |  | 18.7.0 |
-| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | OneUptime meters span usage as a fixed 1024 bytes a span, and does not read an average row size yet (#14517). | `billing.telemetry.averageSpanRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set. | `billing.telemetry.averageSpanRowSizeInBytes` | 18.7.0 |
 | `BILLING_METERED_REPORT_CONCURRENCY` | OneUptime reports each project's usage to Stripe one at a time, and does not report several at once yet (#14693). |  | 18.7.0 |
 | `BILLING_STRIPE_MIN_INTERVAL_MS` | OneUptime does not pace its calls to Stripe yet (#14693). |  | 18.7.0 |
 | `CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS` | OneUptime does not hear cache-generation announcements yet, so it reads the generations again each second (#14065). |  | 18.7.0 |
@@ -1164,6 +1162,7 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
 | `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch. |  | 18.7.0 |
+| `REDIS_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. |  | 18.7.0 |
 | `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | OneUptime stores each session replay chunk while it answers the request, so no replay body is staged. | `sessionReplay.inlineStagingMaxBytes` | 18.7.0 |
 | `SESSION_REPLAY_WORKER_CONCURRENCY` | OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size. | `sessionReplay.workerConcurrency` | 18.7.0 |
 | `SLO_EVALUATION_CONCURRENCY` | OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693). |  | 18.7.0 |
@@ -1188,8 +1187,9 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `TELEMETRY_PROFILE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
 | `TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
 | `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
-| `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime meters each day's usage from fixed formulas over ClickHouse, with no byteSize(\*) scan to skip, and does not count usage as telemetry arrives yet (#14517). |  | 18.7.0 |
+| `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead. |  | 18.7.0 |
 | `TELEMETRY_USAGE_TRACKER_FLUSH_MS` | OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517). |  | 18.7.0 |
+| `VALKEY_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. | `externalValkey.ipFamily`, `valkey.ipFamily` | 18.7.0 |
 | `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
 | `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
 | `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |

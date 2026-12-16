@@ -951,20 +951,23 @@ pub struct Builder {
 const APP_ROUTER_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The app's own routes, called in process (Node's MCP server called the API over HTTP,
-/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page -
-/// read it through the app's router, with the route's own checks (#14465). The router is set by
-/// `mount` once every router is mounted; a call before that is refused.
+/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page,
+/// telemetry, a project's Setup Health - read it through the app's router, with the route's own
+/// checks (#14465). The router is set by `mount` once every router is mounted; a call before
+/// that is refused.
 #[derive(Debug, Clone, Default)]
 pub struct AppRouterApiClient {
     router: Arc<std::sync::OnceLock<Router>>,
 }
 
-#[async_trait::async_trait]
-impl McpApiClient for AppRouterApiClient {
-    async fn post_json(
+impl AppRouterApiClient {
+    /// Sends `method` to `path` through the app's router, with `body` as JSON when there is one,
+    /// and answers with what the route answered.
+    async fn send(
         &self,
+        method: axum::http::Method,
         path: &str,
-        body: serde_json::Value,
+        body: Option<serde_json::Value>,
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String> {
         let router = self
@@ -973,15 +976,19 @@ impl McpApiClient for AppRouterApiClient {
             .cloned()
             .ok_or_else(|| "the server is still starting".to_owned())?;
         let mut request = axum::http::Request::builder()
-            .method(axum::http::Method::POST)
+            .method(method)
             .uri(path)
-            .header(axum::http::header::CONTENT_TYPE, "application/json")
             .header(axum::http::header::ACCEPT, "application/json");
+        if body.is_some() {
+            request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
+        }
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
         let request = request
-            .body(axum::body::Body::from(body.to_string()))
+            .body(body.map_or_else(axum::body::Body::empty, |body| {
+                axum::body::Body::from(body.to_string())
+            }))
             .map_err(|error| error.to_string())?;
         let response = match router.oneshot(request).await {
             Ok(response) => response,
@@ -999,6 +1006,28 @@ impl McpApiClient for AppRouterApiClient {
             })
         };
         Ok(McpApiResponse { status, body })
+    }
+}
+
+#[async_trait::async_trait]
+impl McpApiClient for AppRouterApiClient {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.send(axum::http::Method::POST, path, Some(body), headers)
+            .await
+    }
+
+    async fn get_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.send(axum::http::Method::GET, path, None, headers)
+            .await
     }
 }
 

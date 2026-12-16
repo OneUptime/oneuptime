@@ -490,7 +490,7 @@ De logs, metrics, traces en de rest die OneUptime voor zijn projecten binnenkrij
 
 De sondes leggen deze vast, behalve de metrics `probe.scheduling.*`, `probe.dispatch.lag` en `probe.monitor_test.wait`, die de `app`-servers vastleggen die de sondes hun werk geven.
 
-This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
