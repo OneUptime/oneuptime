@@ -69,7 +69,11 @@ OneUptime에 있는 페이지 주소 `/status-page/:id`에서는 **라이트** �
 
 **헤더 링크** 표에는 웹사이트, 문서, 지원 포털처럼 상태 페이지 헤더에 있는 링크가 들어 있습니다. 각 링크에는 **제목**과 **링크**(URL, 자리 표시자 `https://link.com`)가 있으며, 끌어서 순서를 바꿉니다. 링크가 없으면 표에 링크의 용도가 표시되고 그 아래에 **헤더 링크 추가**가 있습니다.
 
-To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published. The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab. Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
 
 ### 소개 문구
 

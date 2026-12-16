@@ -69,7 +69,11 @@
 
 **页眉链接** 表包含状态页页眉中的链接，例如您的网站、文档或支持门户。每个链接都有 **标题** 和 **链接**（一个 URL，占位符 `https://link.com`），您可以拖动它们来调整顺序。没有链接时，表格会说明这些链接的用途，下方是 **添加页眉链接**。
 
-To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published. The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab. Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
 
 ### 简介文字
 

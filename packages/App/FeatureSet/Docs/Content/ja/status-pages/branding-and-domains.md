@@ -69,7 +69,11 @@ OneUptime 上のページのアドレス `/status-page/:id` では、**ライト
 
 **ヘッダーリンク** の表には、自社の Web サイト、ドキュメント、サポートポータルなど、ステータスページのヘッダーにあるリンクが入ります。各リンクには **タイトル** と **リンク**（URL。プレースホルダーは `https://link.com`）があり、ドラッグで並べ替えます。リンクがないときは、表に何のためのリンクかが表示され、その下に **ヘッダーリンクを追加** があります。
 
-To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published. The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab. Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+To add a tab in the page itself, enter a **Title**, leave **Link** empty, and open **More fields** to enter a **Navigation Path**: `/incidents`, `/announcements`, or `/scheduled-events`. An incident path can select a category, such as `/incidents?category=security` (or `category=uncategorized`). A tab appears only while its destination is published.
+
+The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
+
+Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
 
 ### 紹介文
 
