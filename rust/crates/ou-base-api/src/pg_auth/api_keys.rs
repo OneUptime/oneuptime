@@ -28,7 +28,8 @@ const KEY_STORED_AS_WRITTEN_SQL_PATTERN: &str =
     "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 /// `PERMISSIONS_TTL_MS`: how long a key's permission rows are kept.
 const PERMISSIONS_TTL_MS: i64 = 60_000;
-/// `CacheGenerations.SHARED_READ_TTL_MS`: how long a generation read from Valkey is kept.
+/// `CacheGenerations.SHARED_READ_TTL_MS`: how long the outage marker is kept, and a
+/// generation read from Valkey when `CACHE_GENERATIONS_SHARED_READ_TTL_MS` does not say.
 const SHARED_READ_TTL_MS: i64 = 1_000;
 /// `GENERATION_TTL_SECONDS`, in ms: how long the last generation seen is remembered.
 const GENERATION_TTL_MS: i64 = 24 * 60 * 60_000;
@@ -391,8 +392,9 @@ impl PgAuthResolver {
     }
 
     /// `CacheGenerations.get` of the project's key permissions, as a server that never changes
-    /// them reads it: Valkey's, read at most once a second; `"unreachable"` (with the last one
-    /// seen) while Valkey does not answer.
+    /// them reads it: Valkey's, read at most once a second (or as often as
+    /// `CACHE_GENERATIONS_SHARED_READ_TTL_MS` says); `"unreachable"` (with the last one seen)
+    /// while Valkey does not answer, asked again after a second.
     async fn permissions_generation(&self, project_key: &str) -> String {
         let Some(cache) = &self.shared_cache else {
             return "0".to_string();
@@ -402,7 +404,7 @@ impl PgAuthResolver {
         if let Some(shared) = remembered {
             return shared;
         }
-        let shared = match cache
+        let (shared, kept_for_ms) = match cache
             .get(&format!("{GENERATION_NAMESPACE}-{project_key}"))
             .await
         {
@@ -416,20 +418,21 @@ impl PgAuthResolver {
                     GENERATION_TTL_MS,
                     now_ms,
                 );
-                shared
+                (shared, self.shared_read_ttl_ms)
             }
             Err(error) => {
                 tracing::debug!(%error, "Generations of API key permissions: Valkey did not answer.");
                 let last_seen = self.last_seen_generations.lock().get(project_key, now_ms);
-                last_seen.map_or_else(
+                let marker = last_seen.map_or_else(
                     || "unreachable".to_string(),
                     |seen| format!("unreachable:{seen}"),
-                )
+                );
+                (marker, SHARED_READ_TTL_MS)
             }
         };
         self.generations
             .lock()
-            .set(project_key, shared.clone(), SHARED_READ_TTL_MS, now_ms);
+            .set(project_key, shared.clone(), kept_for_ms, now_ms);
         shared
     }
 
@@ -594,6 +597,41 @@ mod tests {
         assert_eq!(resolver.permissions_generation("p").await, "unreachable:3");
         assert_eq!(resolver.permissions_generation("r").await, "unreachable");
         assert!(valkey.has(&format!("{GENERATION_NAMESPACE}-p")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generations_are_gone_by_as_long_as_cache_generations_shared_read_ttl_ms_says(
+    ) -> TestResult {
+        let clock = TestClock::at(NOW_MS);
+        let key = format!("{GENERATION_NAMESPACE}-p");
+        let valkey = ScriptedCache::holding(&key, "3");
+        // What the server sets as it starts, from CACHE_GENERATIONS_SHARED_READ_TTL_MS=5000.
+        assert_eq!(
+            ou_cache::generations::shared_read_ttl(),
+            ou_cache::generations::DEFAULT_SHARED_READ_TTL
+        );
+        let ttl = std::time::Duration::from_secs(5);
+        let resolver = unreachable(PgAuthSettings::default())
+            .await?
+            .with_clock(clock.clone())
+            .with_shared_cache(valkey.clone())
+            .with_shared_read_ttl(ttl);
+        assert_eq!(resolver.permissions_generation("p").await, "3");
+        let minute = std::time::Duration::from_secs(60);
+        valkey.set(&key, "4".to_string(), minute).await?;
+        // A second on, still the generation read: five seconds are not up.
+        clock.set(NOW_MS + SHARED_READ_TTL_MS + 1);
+        assert_eq!(resolver.permissions_generation("p").await, "3");
+        clock.set(NOW_MS + 5_001);
+        assert_eq!(resolver.permissions_generation("p").await, "4");
+        // While Valkey does not answer, it is asked again a second on, whatever is set.
+        valkey.fails_reads.store(true, Ordering::SeqCst);
+        clock.set(NOW_MS + 10_002);
+        assert_eq!(resolver.permissions_generation("p").await, "unreachable:4");
+        valkey.fails_reads.store(false, Ordering::SeqCst);
+        clock.set(NOW_MS + 10_002 + SHARED_READ_TTL_MS + 1);
+        assert_eq!(resolver.permissions_generation("p").await, "4");
         Ok(())
     }
 }

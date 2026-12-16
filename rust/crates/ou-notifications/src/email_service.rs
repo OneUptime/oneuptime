@@ -353,9 +353,13 @@ impl ProviderMailTransports {
         )
     }
 
-    /// The HTTP client the API providers use, waiting `timeout` when one is given.
+    /// The HTTP client the API providers use, waiting `timeout` when one is
+    /// given: either way on this transport's per-config gates.
     fn api_for(&self, timeout: Option<Duration>) -> HttpMailApi {
-        timeout.map_or_else(|| self.api.clone(), HttpMailApi::new)
+        timeout.map_or_else(
+            || self.api.clone(),
+            |timeout| self.api.with_timeout(timeout),
+        )
     }
 
     /// The addresses a project's SMTP server may be reached at, or `None` for the

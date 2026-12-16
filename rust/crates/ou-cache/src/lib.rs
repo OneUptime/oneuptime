@@ -25,6 +25,7 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+pub mod generations;
 pub mod redis_semaphore;
 pub mod renewable_lock;
 

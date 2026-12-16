@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -559,6 +560,31 @@ fn cut_to_utf16_units(text: String, max_units: usize) -> String {
     text
 }
 
+/// Requests of one mail config in flight at once in this process when
+/// `MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG` does not say (Node's
+/// `DEFAULT_MAX_IN_FLIGHT_PER_CONFIG`).
+pub const DEFAULT_MAX_IN_FLIGHT_PER_CONFIG: usize = 10;
+
+/// What the server set `MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG` to, as it
+/// started ([`set_max_in_flight_per_config`]); 0 until then.
+static CONFIGURED_MAX_IN_FLIGHT_PER_CONFIG: AtomicUsize = AtomicUsize::new(0);
+
+/// Holds every HTTP mail API of this process, made from now on, to `max`
+/// requests of one mail config in flight at once
+/// (`MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG`, read once as the server starts,
+/// as Node reads it once).
+pub fn set_max_in_flight_per_config(max: usize) {
+    CONFIGURED_MAX_IN_FLIGHT_PER_CONFIG.store(max.max(1), AtomicOrdering::Relaxed);
+}
+
+/// Requests of one mail config an HTTP mail API made now lets in flight at once.
+pub fn max_in_flight_per_config() -> usize {
+    match CONFIGURED_MAX_IN_FLIGHT_PER_CONFIG.load(AtomicOrdering::Relaxed) {
+        0 => DEFAULT_MAX_IN_FLIGHT_PER_CONFIG,
+        max => max,
+    }
+}
+
 impl HttpMailApi {
     /// Builds a non-redirecting HTTP client for mail provider APIs.
     pub fn new(timeout: Duration) -> Self {
@@ -569,7 +595,19 @@ impl HttpMailApi {
             base_delay: Duration::from_secs(1),
             max_retry_wait: Duration::from_secs(HTTP_MAIL_MAX_RETRY_WAIT_SECS),
             slots: Arc::new(Mutex::new(HashMap::new())),
-            max_in_flight_per_config: 10,
+            max_in_flight_per_config: max_in_flight_per_config(),
+        }
+    }
+
+    /// The same engine, waiting `timeout` for each answer: it shares this
+    /// one's per-config gates, so a send with a deadline of its own still
+    /// counts against its config's requests in flight.
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        Self {
+            client: no_redirect_client(timeout),
+            timeout,
+            slots: Arc::clone(&self.slots),
+            ..self.clone()
         }
     }
 
