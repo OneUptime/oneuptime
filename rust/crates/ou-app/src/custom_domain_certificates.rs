@@ -24,6 +24,7 @@ use ou_frontend_host::acme::{
     PgAcmeStorage,
 };
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_frontend_host::tls::TlsError;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
@@ -98,10 +99,12 @@ pub fn order_error(error: &AcmeOrderError) -> CertificateOrderError {
             AcmeCause::EabError => CertificateOrderFailureCause::Other,
             AcmeCause::Other => classify_detail(&classified.detail, None),
         },
-        None if never_reached_the_ca(&message) => {
-            CertificateOrderFailureCause::LetsEncryptUnreachable
-        }
-        None => classify_detail(&message, None),
+        None => match error {
+            AcmeOrderError::Tls(TlsError::Acme(what)) if never_reached_the_ca(what) => {
+                CertificateOrderFailureCause::LetsEncryptUnreachable
+            }
+            _ => classify_detail(&message, None),
+        },
     };
     CertificateOrderError { message, cause }
 }
@@ -210,7 +213,6 @@ pub fn register_executors(
 mod tests {
     use super::*;
     use ou_frontend_host::acme::ClassifiedCertificateError;
-    use ou_frontend_host::tls::TlsError;
 
     #[test]
     fn a_failed_order_keeps_the_cause_node_stores() {
