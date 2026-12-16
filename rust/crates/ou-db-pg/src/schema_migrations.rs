@@ -42,7 +42,7 @@ pub fn product_schema_migrations() -> Vec<SqlMigration> {
         name: "AddStatusPageIncidentCategories".to_string(),
         sql: include_str!("../migrations/1809353779201-AddStatusPageIncidentCategories.sql")
             .to_string(),
-        non_transactional: false,
+        non_transactional: true,
     }]
 }
 
