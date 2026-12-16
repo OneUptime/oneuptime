@@ -2108,6 +2108,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "ou-ai",
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
