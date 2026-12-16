@@ -1190,6 +1190,11 @@ jobs:
       # The KinD cluster pulls every image the chart installs, home's included.
       - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
+      # This runner's daemon pulls one image, kind's node, by its digest, and
+      # Docker Hub refused it without an account (429, run 49839875285). The
+      # cluster pulls the rest itself: OneUptime's from ghcr.io and the
+      # datastores' from mirror.gcr.io (ci-values.yaml).
+      - uses: ./.github/actions/docker-hub-mirror
       - uses: actions/setup-node@v4
         with:
           node-version: 26
