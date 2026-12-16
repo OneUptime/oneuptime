@@ -1019,7 +1019,6 @@ describe("what the export carries", () => {
         POSTGRES_SHM_SIZE: "256m",
         WORKER_CONCURRENCY: "lots",
         DISABLE_SIGNUP: "yes please",
-        WATCHED_TABLE_PRICE_IN_USD: "1.5",
       }),
       TEMPLATE,
     );
@@ -1037,9 +1036,6 @@ describe("what the export carries", () => {
     expect(
       valueAt(result.values, "postgresql.primary.shmVolume.sizeLimit"),
     ).toBe("256Mi");
-    expect(
-      valueAt(result.values, "billing.watchedTables.pricePerTableInUSD"),
-    ).toBe(1.5);
     expect(reasonFor(result, "WORKER_CONCURRENCY")).toBe(
       '"lots" is not a whole number',
     );
@@ -1301,7 +1297,6 @@ const OWN_VALUES = {
   ANALYTICS_HOST: "https://analytics.example.com",
   E2E_TEST_STATUS_PAGE_URL: "https://status-e2e.example.com",
   E2E_TESTS_FAILED_WEBHOOK_URL: "https://hooks.example.com/e2e",
-  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: "https://hooks.example.com/deploy",
   MARKETING_WEBHOOK_URL: "https://hooks.example.com/marketing",
 };
 

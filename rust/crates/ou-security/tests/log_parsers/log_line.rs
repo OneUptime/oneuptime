@@ -4,12 +4,13 @@
 //! was sent under.
 
 use ou_security::log_parsers::log_line::{
-    read_log_cloud_resource, read_log_container_host, read_log_function, read_log_network_device,
-    MAX_LOG_FUNCTION_NAME_LENGTH, NETWORK_DEVICE_ID_ATTRIBUTE, NETWORK_DEVICE_NAME_ATTRIBUTE,
-    SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE, SECURITY_LOG_DOCKER_HOST_ATTRIBUTE,
-    SECURITY_LOG_FUNCTION_ATTRIBUTE, SECURITY_LOG_PODMAN_HOST_ATTRIBUTE,
-    SECURITY_LOG_RESOURCE_ID_ATTRIBUTE, SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
-    SECURITY_LOG_ROW_CLOUD_RESOURCE_KEY, SECURITY_LOG_ROW_FUNCTION_KEY,
+    cut_text, read_log_cloud_resource, read_log_container_host, read_log_function,
+    read_log_network_device, MAX_LOG_FUNCTION_NAME_LENGTH, NETWORK_DEVICE_ID_ATTRIBUTE,
+    NETWORK_DEVICE_NAME_ATTRIBUTE, SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+    SECURITY_LOG_DOCKER_HOST_ATTRIBUTE, SECURITY_LOG_FUNCTION_ATTRIBUTE,
+    SECURITY_LOG_PODMAN_HOST_ATTRIBUTE, SECURITY_LOG_RESOURCE_ID_ATTRIBUTE,
+    SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE, SECURITY_LOG_ROW_CLOUD_RESOURCE_KEY,
+    SECURITY_LOG_ROW_FUNCTION_KEY,
 };
 use ou_security::log_parsers::{
     parse_security_log_line, SecurityLogLine, SECURITY_LOG_FORMAT_ATTRIBUTE,
@@ -422,4 +423,15 @@ fn an_ssh_sign_in_on_the_device_carries_the_device_in_its_attributes_not_its_obs
             .iter()
             .any(|o| o == DEVICE_NAME || o == DEVICE_ID));
     }
+}
+
+#[test]
+fn a_text_is_cut_to_javascripts_length_half_an_astral_character_as_utf8_writes_it() {
+    assert_eq!(cut_text("abcdef", 6), "abcdef");
+    assert_eq!(cut_text("abcdef", 4), "abc…");
+    assert_eq!(cut_text("ééééé", 3), "éé…");
+    // JavaScript keeps the first half of the emoji the cut falls inside; UTF-8 holds it as
+    // U+FFFD, and the text stays four of JavaScript's characters.
+    assert_eq!(cut_text("ab😀cd", 4), "ab\u{fffd}…");
+    assert_eq!(cut_text("a😀cd", 4), "a😀…");
 }

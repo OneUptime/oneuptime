@@ -626,7 +626,6 @@ Selbst gehostete Installationen können diese Werte mit Umgebungsvariablen an de
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Tage ohne Metrik, bevor eine Ressource archiviert wird (mindestens 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Aktive Ressourcen, die ein Projekt halten darf, bevor die Erkennung keine weiteren anlegt (`0` schaltet die Erkennung ab) |
 
 ## Auf eine Ressource alarmieren
 

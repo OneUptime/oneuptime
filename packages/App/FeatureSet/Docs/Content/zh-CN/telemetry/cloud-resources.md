@@ -626,7 +626,6 @@ stateDiagram-v2
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | 资源被归档前没有指标的天数（至少 1） |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | 在发现过程停止创建更多资源之前，一个项目可以拥有的在线资源数（`0` 表示关闭发现） |
 
 ## 针对资源设置警报
 

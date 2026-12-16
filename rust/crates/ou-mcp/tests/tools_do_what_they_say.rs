@@ -139,6 +139,7 @@ const RUN_HERE: &[&str] = &[
     "add_incident_note",
     "add_alert_note",
     "oneuptime_move_in_list",
+    "get_setup_health",
     "get_public_status_page_overview",
     "get_public_status_page_incidents",
     "get_public_status_page_scheduled_maintenance",
