@@ -33,9 +33,12 @@ fn title_of(name: &str) -> Result<&'static str, String> {
     Ok(column.title.unwrap_or(column.name))
 }
 
+/// A change log entry as read: its sentence, release, who, and metadata.
+type ChangeRow = (String, Option<String>, Option<Uuid>, Option<Value>);
+
 /// The change log's settings entries, oldest first.
 async fn settings_changes(pool: &PgPool) -> Result<Vec<Value>, sqlx::Error> {
-    let rows: Vec<(String, Option<String>, Option<Uuid>, Option<Value>)> = sqlx::query_as(
+    let rows: Vec<ChangeRow> = sqlx::query_as(
         r#"SELECT "summary", "appVersion", "actorUserId", "metadata" FROM "InstanceChangeEvent"
            WHERE "kind" = 'settings-changed' AND "deletedAt" IS NULL
            ORDER BY "occurredAt" ASC, "_id" ASC"#,
