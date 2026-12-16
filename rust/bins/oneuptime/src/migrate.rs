@@ -1663,7 +1663,24 @@ mod tests {
             let left = node[rows_of].as_array().cloned().unwrap_or_default();
             assert_eq!(written.len(), left.len(), "{table} after run {run}");
             for (rust, node) in written.iter().zip(&left) {
-                compare(rust, node, secret, &OWN);
+                let mut expected = node.clone();
+                // The frozen Node fixture predates this release's Rust migrations.
+                if table == "InstanceChangeEvent" && node["kind"] == "migrations-ran" {
+                    let baseline_count = node["metadata"]["migrationCount"]
+                        .as_u64()
+                        .ok_or("fixture migration count is missing")?;
+                    let count = baseline_count + u64::try_from(rust_schema_migrations().len())?;
+                    expected["metadata"]["migrationCount"] = json!(count);
+                    expected["summary"] = json!(node["summary"]
+                        .as_str()
+                        .ok_or("fixture migration summary is missing")?
+                        .replacen(
+                            &format!("{baseline_count} schema migrations"),
+                            &format!("{count} schema migrations"),
+                            1
+                        ));
+                }
+                compare(rust, &expected, secret, &OWN);
             }
         }
         // Deeper in crates/ou-setup: here, that each is there.
@@ -2183,12 +2200,12 @@ mod tests {
                 .await?;
         }
 
-        // Non-migrating pod refuses to mark ready while those 2 migrations are absent.
+        // Non-migrating pod refuses to mark ready while the baseline and release migrations are absent.
         let shutdown = ou_runtime::ShutdownController::new();
         let wait_before = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[],
+            &rust_schema_migrations(),
             SchemaWaitPolicy {
                 timeout: Duration::from_millis(60),
                 poll_interval: Duration::from_millis(15),
@@ -2205,14 +2222,15 @@ mod tests {
 
         let env = test_env(&pg, &ch, &[("APP_VERSION", "18.8.0")])?;
 
-        // Dry run succeeds and plans both post-18.7.0 migrations.
+        // Dry run plans both post-18.7.0 bridges and the release migration.
         let planned: Value = serde_json::from_str(&run_migrate(&env, DRY).await?)?;
         assert_eq!(planned["postgres"]["baseline"]["kind"], "alreadyApplied");
         assert_eq!(
             planned["postgres"]["pending"],
             json!([
                 "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000"
+                "AddEnterpriseLicenseCustomerAccess1809353779000",
+                "AddIncidentSeverityHistory"
             ])
         );
 
@@ -2223,7 +2241,8 @@ mod tests {
             report["postgres"]["applied"],
             json!([
                 "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000"
+                "AddEnterpriseLicenseCustomerAccess1809353779000",
+                "AddIncidentSeverityHistory"
             ])
         );
         assert_eq!(report["records"]["schemaMigrationsRan"], true);
@@ -2247,11 +2266,24 @@ mod tests {
         .await?;
         assert!(has_activity_table);
 
+        let severity_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'IncidentFeed' AND column_name IN ('incidentSeverityChangedFromName', 'incidentSeverityChangedToName') ORDER BY column_name",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            severity_columns,
+            [
+                "incidentSeverityChangedFromName",
+                "incidentSeverityChangedToName"
+            ]
+        );
+
         // Non-migrating pod now sees the schema as current immediately.
         let wait_after = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[],
+            &rust_schema_migrations(),
             SchemaWaitPolicy {
                 timeout: Duration::from_secs(5),
                 poll_interval: Duration::from_millis(20),

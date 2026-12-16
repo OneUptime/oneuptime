@@ -1555,6 +1555,7 @@ mod tests {
     async fn serve_with_shutdown_starts_and_drains_otlp_grpc_listener_when_configured(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_db, _pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        ou_db_pg::run_schema_migrations(&_pool, &migrate::rust_schema_migrations()).await?;
         let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
             return Ok(());
         };
@@ -2011,6 +2012,7 @@ mod tests {
     async fn non_migrating_pod_fails_fast_on_encryption_secret_mismatch_and_schema_timeout(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        ou_db_pg::run_schema_migrations(&pool, &migrate::rust_schema_migrations()).await?;
         let pg_parsed = url::Url::parse(_db.url())?;
         let base_pairs = vec![
             ("BIND_HOST".to_string(), "127.0.0.1".to_string()),
