@@ -250,5 +250,12 @@ mod tests {
             )])),
             Some(300_000)
         );
+        assert_eq!(
+            escalation_delay(&Map::from_iter([(
+                "escalationAfterMinutes".into(),
+                json!(5.0)
+            )])),
+            Some(300_000)
+        );
     }
 }
