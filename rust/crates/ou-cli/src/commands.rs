@@ -3,7 +3,7 @@
 //! `deploy`, `dbt`, `dsym`, `data-checks`, `cloud-cost`, and dynamic schema-IR CRUD/action
 //! subcommands (`#13728`).
 
-use crate::client::{AdminDoctorHealthResponse, ApiClient};
+use crate::client::{AdminDoctorHealthResponse, ApiClient, ConnectionSettings};
 use crate::color::color_enabled;
 use crate::commander::{
     read_command, read_group, split_operands, CommandSpec, Given, GroupReading, OptionSpec, Parsed,
@@ -23,16 +23,17 @@ use crate::log_follow::{
     parse_server_date, LogFollowDeduper, FOLLOW_MAX_IDLE_INTERVAL_SECONDS, FOLLOW_SEEN_LIMIT,
 };
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
+use crate::prompt::SharedPrompter;
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, field_flag_options_for, find_person_id_by_email,
-    friendly_id_query, groupable_columns_pg, is_valid_uuid, normalize_person_email,
-    parse_dynamic_field_flags_for, parse_group_by_flag, person_fields, read_with_auto_strip,
-    ActionSpecKind, FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
-    COUNT_BY_GROUP_MAX_GROUPS,
+    default_select_for, describe_fields, field_flag_options_for, fields_left_out_note,
+    find_person_id_by_email, friendly_id_query, groupable_columns_pg, is_valid_uuid,
+    left_out_fields_warning, normalize_person_email, parse_dynamic_field_flags_for,
+    parse_group_by_flag, person_fields, read_with_auto_strip, ActionSpecKind, FieldFlagOperation,
+    FriendlyIdColumns, ResourceDescriptor, ResourceModelType, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::telemetry::{
-    build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
+    build_change_event, describe_recorded, dsym_upload_retry_wait_seconds,
     generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
     trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
@@ -41,7 +42,9 @@ use chrono::Utc;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -70,7 +73,11 @@ impl LiveStderr {
                 .lock()
                 .map(|mut lines| lines.push(line.to_string()))
                 .unwrap_or_default(),
-            None => eprintln!("{line}"),
+            None => {
+                // A closed standard error loses the line, as Node's did, without a panic.
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "{line}").and_then(|()| err.flush());
+            }
         }
     }
 }
@@ -82,6 +89,8 @@ pub struct LiveStdout {
     stream_to_process: bool,
     /// Optional buffer collecting emitted lines for tests.
     kept: Option<Arc<Mutex<Vec<String>>>>,
+    /// Whether whatever read standard output has gone (`logs --follow | head`).
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LiveStdout {
@@ -90,6 +99,7 @@ impl LiveStdout {
         Self {
             stream_to_process: true,
             kept: None,
+            closed: Arc::default(),
         }
     }
 
@@ -100,6 +110,7 @@ impl LiveStdout {
             Self {
                 stream_to_process: false,
                 kept: Some(Arc::clone(&lines)),
+                closed: Arc::default(),
             },
             lines,
         )
@@ -118,11 +129,19 @@ impl LiveStdout {
             }
         }
         if self.stream_to_process {
-            use std::io::Write as _;
             let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{line}");
-            let _ = out.flush();
+            if let Err(error) = writeln!(out, "{line}").and_then(|()| out.flush()) {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    self.closed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
         }
+    }
+
+    /// Whether whatever read standard output has gone, so nothing more is worth printing.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -147,8 +166,13 @@ pub struct CliRuntime {
     pub stdout_is_tty: bool,
     /// Whether stderr is an interactive TTY (`process.stderr.isTTY`).
     pub stderr_is_tty: bool,
-    /// Optional piped stdin text (for `--api-key-stdin` or interactive confirmations).
+    /// Whether stdin is an interactive TTY: a command asks a question only when stdin and
+    /// stdout both are (`isInteractiveTerminal`).
+    pub stdin_is_tty: bool,
+    /// Optional piped stdin text (for `--api-key-stdin`).
     pub stdin_data: Option<String>,
+    /// Who answers a question the command asks: the person at the terminal.
+    pub prompter: SharedPrompter,
     /// CLI version string (defaults to workspace package version).
     pub cli_version: String,
     /// How long one second of a retry wait lasts: one second, except in tests.
@@ -166,6 +190,18 @@ pub struct CliRuntime {
 }
 
 impl CliRuntime {
+    /// A client of the instance at `api_url` with `api_key`, trusting and waiting as this
+    /// runtime's environment says (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`).
+    pub fn api_client(&self, api_url: &str, api_key: &str) -> Result<ApiClient, CliError> {
+        let (settings, _) = ConnectionSettings::from_env(&self.env);
+        ApiClient::with_settings(api_url, api_key, &settings)
+    }
+
+    /// `isInteractiveTerminal`: whether a command may ask the person at the terminal.
+    pub fn is_interactive(&self) -> bool {
+        self.stdin_is_tty && self.stdout_is_tty
+    }
+
     /// Constructs a runtime backed by the real process environment.
     pub fn from_process(env: EnvSource, stdout_is_tty: bool) -> Self {
         let config = ConfigManager::from_env(&env);
@@ -174,7 +210,9 @@ impl CliRuntime {
             config,
             stdout_is_tty,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: None,
+            prompter: SharedPrompter::default(),
             cli_version: option_env!("ONEUPTIME_CLI_VERSION")
                 .filter(|v| !v.is_empty())
                 .unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -405,9 +443,9 @@ pub struct LogsArgs {
     /// Follow new logs continuously.
     #[arg(short = 'f', long)]
     pub follow: bool,
-    /// Poll interval in seconds for `--follow`.
-    #[arg(long, default_value_t = 2)]
-    pub interval: u64,
+    /// Poll interval in seconds for `--follow`, such as 2 or 0.5.
+    #[arg(long, default_value = "2")]
+    pub interval: String,
 }
 
 /// Arguments for `oneuptime deploy`.
@@ -536,8 +574,8 @@ pub enum CloudCostSubcommand {
         /// Custom end date.
         #[arg(long = "end-date")]
         end_date: Option<String>,
-        /// Filter to cloud account IDs.
-        #[arg(long = "account")]
+        /// Only these cloud accounts' costs, as `--account a b` or `--account a --account b`.
+        #[arg(long = "account", num_args = 1..)]
         accounts: Vec<String>,
         /// Currency code.
         #[arg(long)]
@@ -563,8 +601,8 @@ pub enum CloudCostSubcommand {
         /// Custom end date.
         #[arg(long = "end-date")]
         end_date: Option<String>,
-        /// Filter to cloud account IDs.
-        #[arg(long = "account")]
+        /// Only these cloud accounts' costs, as `--account a b` or `--account a --account b`.
+        #[arg(long = "account", num_args = 1..)]
         accounts: Vec<String>,
         /// Write CSV output to file instead of stdout.
         #[arg(long)]
@@ -629,6 +667,14 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
             }
         }
     };
+
+    // Node printed these as it started: a file of extra certificates it could not read, and
+    // certificate checks turned off.
+    for warning in ConnectionSettings::from_env(&runtime.env).1 {
+        runtime
+            .live_stderr
+            .print(&crate::color::warning(&warning, use_color));
+    }
 
     let options = line.options;
     let display = DisplayOptions::resolve(
@@ -1184,7 +1230,7 @@ async fn dispatch(
         RootSubcommand::Dbt { action } => cmd_dbt(action, cred_flags, display, runtime).await,
         RootSubcommand::Dsym { action } => cmd_dsym(action, cred_flags, display, runtime).await,
         RootSubcommand::DataChecks { action } => {
-            cmd_data_checks(action, cred_flags, display, runtime, stderr_lines).await
+            cmd_data_checks(action, cred_flags, display, runtime).await
         }
         RootSubcommand::CloudCost { action } => {
             cmd_cloud_cost(action, cred_flags, display, runtime).await
@@ -1192,10 +1238,14 @@ async fn dispatch(
     }
 }
 
-/// `oneuptime login`, as `ConfigCommands.ts` runs it without a terminal to prompt on: the
-/// instance URL from the argument, `--url` or `ONEUPTIME_URL`; the key from standard input,
-/// the argument, `--api-key` or `ONEUPTIME_API_KEY`, the first one given, trimmed; checked
-/// against the instance unless `--skip-verify`; saved and made current.
+/// The instance `oneuptime login` offers when it asks for one (`DEFAULT_INSTANCE_URL`).
+pub const DEFAULT_INSTANCE_URL: &str = "https://oneuptime.com";
+
+/// `oneuptime login`, as `ConfigCommands.ts` runs it: the instance URL from the argument,
+/// `--url` or `ONEUPTIME_URL`, else asked for at a terminal; the key from standard input, the
+/// argument, `--api-key` or `ONEUPTIME_API_KEY`, the first one given, trimmed, else asked for,
+/// hidden, at a terminal; checked against the instance unless `--skip-verify`; saved and made
+/// current.
 async fn cmd_login(
     args: LoginArgs,
     cred_flags: &CredentialFlags,
@@ -1214,13 +1264,28 @@ async fn cmd_login(
     .flatten()
     .find(|url| !url.is_empty())
     .map(ou_config::js::trim)
-    .unwrap_or_default();
+    .unwrap_or_default()
+    .to_string();
+    // At a terminal, a URL given nowhere is asked for, with oneuptime.com as the default.
+    let mut used_interactive_prompt = false;
+    let resolved_url = if resolved_url.is_empty() && runtime.is_interactive() {
+        used_interactive_prompt = true;
+        ou_config::js::trim(
+            &runtime
+                .prompter
+                .0
+                .text("OneUptime instance URL", Some(DEFAULT_INSTANCE_URL)),
+        )
+        .to_string()
+    } else {
+        resolved_url
+    };
     if resolved_url.is_empty() {
         return Err(CliError::new(
             "Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
         ));
     }
-    let api_url = validate_instance_url(resolved_url).map_err(CliError::new)?;
+    let api_url = validate_instance_url(&resolved_url).map_err(CliError::new)?;
 
     // The first key given is taken, trimmed, even when nothing is left of it.
     let (api_key, passed_key_in_argv) = if args.api_key_stdin {
@@ -1235,9 +1300,23 @@ async fn cmd_login(
     .find(|key| !key.is_empty())
     {
         (ou_config::js::trim(key).to_string(), true)
-    } else {
-        let key = runtime.env.get("ONEUPTIME_API_KEY").unwrap_or_default();
+    } else if let Some(key) = runtime
+        .env
+        .get("ONEUPTIME_API_KEY")
+        .filter(|key| !key.is_empty())
+    {
         (ou_config::js::trim(key).to_string(), false)
+    } else if runtime.is_interactive() {
+        // Asked for hidden, each character shown as `*`.
+        used_interactive_prompt = true;
+        let key = runtime
+            .prompter
+            .0
+            .secret("API key")
+            .map_err(CliError::new)?;
+        (ou_config::js::trim(&key).to_string(), false)
+    } else {
+        (String::new(), false)
     };
     if api_key.is_empty() {
         return Err(CliError::new(
@@ -1255,7 +1334,7 @@ async fn cmd_login(
     let mut verified = false;
     let mut project: Option<(String, String)> = None;
     if !args.skip_verify {
-        let client = ApiClient::new(&api_url, &api_key)?;
+        let client = runtime.api_client(&api_url, &api_key)?;
         project = client
             .read_key_project()
             .await?
@@ -1269,6 +1348,7 @@ async fn cmd_login(
             name: args.context_name.clone(),
             api_url: api_url.clone(),
             api_key,
+            other: Default::default(),
         })
         .map_err(CliError::new)?;
     runtime
@@ -1295,14 +1375,14 @@ async fn cmd_login(
         ),
         display.use_color,
     )];
-    // Without a terminal to prompt on, the details follow only a project the key read.
-    if let (true, Some((id, name))) = (verified, &project) {
+    // The details follow a key that was checked: one that read its project, or one asked for.
+    if verified && (project.is_some() || used_interactive_prompt) {
         lines.push(format!("Context: {}", args.context_name));
         lines.push(format!("Host:    {api_url}"));
-        lines.push(if name.is_empty() {
-            format!("Project: {id}")
-        } else {
-            format!("Project: {name} ({id})")
+        lines.push(match &project {
+            Some((id, name)) if name.is_empty() => format!("Project: {id}"),
+            Some((id, name)) => format!("Project: {name} ({id})"),
+            None => "Project: API key accepted (limited project read scope)".to_string(),
         });
     }
     Ok((lines.join("\n"), CliExitCode::Success))
@@ -1520,7 +1600,7 @@ async fn cmd_whoami(
         return Ok((lines.join("\n"), CliExitCode::Success));
     }
 
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let project = client.read_key_project().await?;
     let server_version = client.get_server_version().await.ok().flatten();
     let versions_match = match (&server_version, runtime.cli_version.as_str()) {
@@ -1639,131 +1719,34 @@ async fn cmd_doctor(
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let has_compose = args.compose.is_some();
-    let has_install_flags = args.namespace.is_some()
-        || args.release.is_some()
-        || args.kube_context.is_some()
-        || args.component.is_some()
-        || args.all
-        || args.logs
-        || args.since.is_some()
-        || args.reference.is_some()
-        || args.fix
-        || args.yes
-        || args.bundle;
-
-    if has_compose && args.kubernetes {
+    // The installation to check: Docker Compose's, the Helm release's, or the server the key reaches.
+    if args.compose.is_some() && args.kubernetes {
         return Err(CliError::new(
-            "Cannot pass both --compose and --kubernetes to `oneuptime doctor`.",
+            "--compose and --kubernetes check different installations: give one of them.",
         ));
     }
-    if !has_compose && !args.kubernetes && has_install_flags {
-        return Err(CliError::new(
-            "Installation doctor flags require either --compose or --kubernetes.",
+    let options =
+        crate::doctor::InstallationOptions::of(&args, display.is_json_requested(), display.quiet);
+    if let Some(folder) = &args.compose {
+        let argv = crate::doctor::doctor_argv_of(&options);
+        return Ok(crate::doctor::compose_doctor(
+            folder.as_deref(),
+            &argv,
+            runtime,
         ));
-    }
-    if let Some(ref maybe_dir) = args.compose {
-        if args.namespace.is_some()
-            || args.release.is_some()
-            || args.kube_context.is_some()
-            || args.component.is_some()
-        {
-            return Err(CliError::new(
-                "doctor-option-invalid: Kubernetes options cannot be used with --compose.",
-            )
-            .with_exit_code(CliExitCode::AuthError));
-        }
-        let folder = maybe_dir
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(".");
-        let doc_args = ou_ops::doctor::DoctorArgs {
-            folder: PathBuf::from(folder),
-            json: display.format == OutputFormat::Json,
-            quiet: display.quiet,
-            all: args.all,
-            fix: args.fix,
-            after_start: false,
-            quickstart: false,
-            exit_zero: false,
-        };
-        let mut out_buf: Vec<u8> = Vec::new();
-        let mut err_buf: Vec<u8> = Vec::new();
-        let mut input = std::io::empty();
-        let mut console = ou_ops::console::Console::new(&mut out_buf, &mut err_buf, &mut input);
-        let default_runner = ou_ops::runner::SystemRunner;
-        let runner: &dyn ou_ops::runner::Runner = match &runtime.ops_runner {
-            Some(shared) => shared.0.as_ref(),
-            None => &default_runner,
-        };
-        let mut make_secret = ou_ops::encryption_secret::generate_secret;
-        let mut doc_ctx = ou_ops::doctor::DoctorContext {
-            runner,
-            now: Utc::now(),
-            uid: ou_ops::files::current_uid(),
-            make_secret: &mut make_secret,
-        };
-        let code = Box::pin(ou_ops::doctor::run(&doc_args, &mut console, &mut doc_ctx)).await;
-        let stderr_text = String::from_utf8_lossy(&err_buf);
-        for line in stderr_text.lines() {
-            if !line.is_empty() {
-                runtime.live_stderr.print(line);
-            }
-        }
-        let stdout_text = String::from_utf8_lossy(&out_buf)
-            .trim_end_matches('\n')
-            .to_string();
-        let exit_code = match code {
-            0 => CliExitCode::Success,
-            1 => CliExitCode::GeneralError,
-            _ => CliExitCode::AuthError,
-        };
-        return Ok((stdout_text, exit_code));
     }
     if args.kubernetes {
-        if args.fix || args.yes || args.reference.is_some() || args.bundle {
-            return Err(CliError::new(
-                "doctor-option-invalid: Docker Compose options (--fix, --yes, --reference, --bundle) cannot be used with --kubernetes.",
-            )
-            .with_exit_code(CliExitCode::AuthError));
-        }
-        let k8s_args = ou_ops::doctor::kubernetes::KubernetesDoctorArgs {
-            namespace: args.namespace.clone(),
-            release: args.release.clone(),
-            context: args.kube_context.clone(),
-            component: args.component.clone(),
-            json: display.format == OutputFormat::Json,
-            quiet: display.quiet,
-            all: args.all,
-            logs: args.logs || args.component.is_some() || args.since.is_some(),
-            since: args.since.clone().unwrap_or_else(|| "1h".to_string()),
-        };
-        let mut out_buf: Vec<u8> = Vec::new();
-        let mut err_buf: Vec<u8> = Vec::new();
-        let mut input = std::io::empty();
-        let mut console = ou_ops::console::Console::new(&mut out_buf, &mut err_buf, &mut input);
-        let default_runner = ou_ops::runner::SystemRunner;
-        let runner: &dyn ou_ops::runner::Runner = match &runtime.ops_runner {
-            Some(shared) => shared.0.as_ref(),
-            None => &default_runner,
-        };
-        let code =
-            ou_ops::doctor::kubernetes::run(&k8s_args, &mut console, runner, Utc::now()).await;
-        let stderr_text = String::from_utf8_lossy(&err_buf);
-        for line in stderr_text.lines() {
-            if !line.is_empty() {
-                runtime.live_stderr.print(line);
-            }
-        }
-        let stdout_text = String::from_utf8_lossy(&out_buf)
-            .trim_end_matches('\n')
-            .to_string();
-        let exit_code = match code {
-            0 => CliExitCode::Success,
-            1 => CliExitCode::GeneralError,
-            _ => CliExitCode::AuthError,
-        };
-        return Ok((stdout_text, exit_code));
+        return Ok(Box::pin(crate::doctor::kubernetes_doctor(
+            &options,
+            cred_flags.context.as_deref(),
+            runtime,
+        ))
+        .await);
+    }
+    if let Some(flag) = crate::doctor::installation_flag_of(&args) {
+        return Err(CliError::new(format!(
+            "{flag} is for checking an installation: give --compose (Docker Compose) or --kubernetes with it."
+        )));
     }
 
     // Remote API diagnostics
@@ -1786,7 +1769,7 @@ async fn cmd_doctor(
         }
     };
 
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     match client.get_server_version().await {
         Ok(Some(sv)) => {
             if runtime.cli_version != "1.0.0" && sv != runtime.cli_version {
@@ -1844,17 +1827,12 @@ async fn cmd_doctor(
 
     match client.get_admin_doctor_health().await {
         Ok(AdminDoctorHealthResponse::Ok(report)) => {
-            let (status, detail) = evaluate_server_health_verdict(&report);
-            if status == "fail" && exit_code == CliExitCode::Success {
+            // What OneUptime Health lists: fail on a finding to fix (#12810).
+            let verdict = crate::doctor::server_health_verdict_of(&report, &creds.api_url);
+            if verdict.status == "fail" && exit_code == CliExitCode::Success {
                 exit_code = CliExitCode::GeneralError;
             }
-            checks.push(json!({
-                "name": "server-health",
-                "status": status,
-                "detail": detail,
-                "findings": report.get("findings").cloned().unwrap_or_else(|| json!([])),
-                "unchecked": report.get("unchecked").cloned().unwrap_or_else(|| json!([])),
-            }));
+            checks.push(verdict.check());
         }
         Ok(AdminDoctorHealthResponse::Skipped(code)) => {
             checks.push(json!({
@@ -1910,7 +1888,11 @@ fn format_doctor_output(
                 .to_ascii_uppercase();
             let name = c.get("name").and_then(Value::as_str).unwrap_or("check");
             let detail = c.get("detail").and_then(Value::as_str).unwrap_or("");
-            format!("[{status}] {name}: {detail}")
+            // Under server-health, each of the server's findings and its fix.
+            std::iter::once(format!("[{status}] {name}: {detail}"))
+                .chain(crate::doctor::server_health_lines_of(c))
+                .collect::<Vec<_>>()
+                .join("\n")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1922,22 +1904,27 @@ async fn cmd_logs(
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let since_dt = parse_since(&args.since, Utc::now())?;
-    let severity_text = match args.severity.as_deref() {
-        Some(raw) => Some(normalize_log_severity(raw)?),
-        None => None,
-    };
-
+    // In Node's order: the credentials, `--since`, `--interval`, then `--severity`.
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
-
-    let primary_entity_id = match args.service.as_deref() {
+    let since_dt = parse_since(&args.since, Utc::now())?;
+    let interval_sec = follow_interval_seconds(&args.interval)?;
+    let severity_text = match args.severity.as_deref() {
+        Some(raw) => Some(normalize_log_severity(raw)?),
         None => None,
-        Some(svc) if uuid::Uuid::parse_str(svc.trim()).is_ok() => Some(svc.trim().to_string()),
+    };
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
+
+    // `resolveServiceFilter`: an ID as it is, else the service of that name, in any case.
+    let service = match args.service.as_deref() {
+        None => None,
+        Some(svc) if uuid::Uuid::parse_str(svc.trim()).is_ok() => {
+            Some((svc.trim().to_string(), svc.trim().to_string()))
+        }
         Some(svc_name) => {
+            let trimmed = ou_config::js::trim(svc_name);
             let resp = client
                 .list(
                     "/service",
@@ -1948,24 +1935,35 @@ async fn cmd_logs(
                     json!({}),
                 )
                 .await?;
-            let found = resp
+            let rows = resp
                 .body
                 .get("data")
                 .and_then(Value::as_array)
-                .and_then(|rows| {
-                    rows.iter().find_map(|r| {
-                        let name = r.get("name").and_then(Value::as_str)?;
-                        if name.eq_ignore_ascii_case(svc_name.trim()) {
-                            r.get("_id").and_then(Value::as_str).map(ToOwned::to_owned)
-                        } else {
-                            None
-                        }
-                    })
+                .cloned()
+                .unwrap_or_default();
+            let exact = rows
+                .iter()
+                .find(|row| {
+                    read_string_field(row, "name").to_lowercase() == trimmed.to_lowercase()
                 })
-                .ok_or_else(|| CliError::api(404, format!("Service \"{svc_name}\" not found.")))?;
-            Some(found)
+                .ok_or_else(|| {
+                    CliError::new(format!(
+                        "Service \"{svc_name}\" not found. Run `oneuptime service list` to see available services."
+                    ))
+                })?;
+            let name = read_string_field(exact, "name");
+            Some((
+                read_string_field(exact, "_id"),
+                if name.is_empty() {
+                    trimmed.to_string()
+                } else {
+                    name
+                },
+            ))
         }
     };
+    let primary_entity_id = service.as_ref().map(|(id, _)| id.clone());
+    let service_names: BTreeMap<String, String> = service.into_iter().collect();
 
     let mut query = Map::new();
     query.insert(
@@ -2024,19 +2022,21 @@ async fn cmd_logs(
 
         if rows.is_empty() {
             return Ok((
-                "No logs found matching the filter.".to_string(),
+                crate::color::info("No logs found matching the filter.", display.use_color),
                 CliExitCode::Success,
             ));
         }
 
-        let lines: Vec<String> = rows.iter().map(format_human_log_row).collect();
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| format_log_line(row, &service_names, display.use_color))
+            .collect();
         return Ok((lines.join("\n"), CliExitCode::Success));
     }
 
     // Streaming `--follow` loop with bounded FIFO deduplication, server-clock cursor
     // advancement (30s overlap), idle backoff, HTTP 429 Retry-After handling, and
     // clean Ctrl-C / SIGTERM exit.
-    let interval_sec = args.interval.max(1);
     let mut wait_seconds = interval_sec;
     let mut cursor = since_dt;
     let mut deduper = LogFollowDeduper::new(FOLLOW_SEEN_LIMIT);
@@ -2085,7 +2085,7 @@ async fn cmd_logs(
                             newest_line_time = Some(ts);
                         }
                     }
-                    let formatted = format_follow_log_row(row, display);
+                    let formatted = format_follow_log_row(row, &service_names, display);
                     runtime.live_stdout.print(&formatted);
                     if !runtime.live_stdout.is_streaming() {
                         collected.push(formatted);
@@ -2100,21 +2100,23 @@ async fn cmd_logs(
             Err(err) if err.resolved_status() == Some(429) => {
                 let retry_wait = parse_retry_after_seconds(err.retry_after.as_deref(), Utc::now())
                     .unwrap_or(FOLLOW_MAX_IDLE_INTERVAL_SECONDS);
-                wait_seconds = interval_sec.max(retry_wait);
+                wait_seconds = interval_sec.max(retry_wait as f64);
             }
             Err(err) => return Err(err),
         }
 
-        if runtime
-            .follow_max_polls
-            .is_some_and(|max_polls| polls_done >= max_polls)
+        if runtime.live_stdout.is_closed()
+            || runtime
+                .follow_max_polls
+                .is_some_and(|max_polls| polls_done >= max_polls)
         {
             break;
         }
 
+        // `Math.round(waitSeconds * 1000)` milliseconds, of the runtime's unit of a second.
         let sleep_dur = runtime
             .retry_wait_unit
-            .saturating_mul(u32::try_from(wait_seconds).unwrap_or(u32::MAX));
+            .mul_f64(((wait_seconds * 1000.0).round() / 1000.0).min(f64::from(u32::MAX)));
         if wait_for_follow_interval_or_stop(sleep_dur, &mut stop_rx).await {
             break;
         }
@@ -2127,26 +2129,68 @@ async fn cmd_logs(
     }
 }
 
-fn format_human_log_row(row: &Value) -> String {
-    let ts = row.get("time").and_then(Value::as_str).unwrap_or("-");
-    let sev = row
-        .get("severityText")
-        .and_then(Value::as_str)
-        .unwrap_or("INFO")
-        .to_ascii_uppercase();
-    let svc = row
-        .get("primaryEntityId")
-        .and_then(Value::as_str)
-        .unwrap_or("-");
-    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
-    format!("{ts} [{sev}] [{svc}] {body}")
+/// `readStringField`: a field as text, the `value` of a `{ _type, value }` object, and nothing
+/// for a missing or null one.
+fn read_string_field(row: &Value, key: &str) -> String {
+    match row.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Object(object)) if object.contains_key("value") => match object.get("value") {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => js_to_string(value),
+        },
+        Some(value) => js_to_string(value),
+    }
 }
 
-fn format_follow_log_row(row: &Value, display: DisplayOptions) -> String {
+/// chalk's gray and cyan, which `formatLogLine` paints a log line's time and service in.
+const GRAY: &str = "\x1b[90m";
+const CYAN: &str = "\x1b[36m";
+
+/// `formatLogLine`: the time, the severity, the service (its name when `--service` named it)
+/// and the body; painted, the severity in red, yellow, gray or blue by how severe it is.
+fn format_log_line(
+    row: &Value,
+    service_names: &BTreeMap<String, String>,
+    use_color: bool,
+) -> String {
+    let time = read_string_field(row, "time");
+    let severity = match read_string_field(row, "severityText") {
+        text if text.is_empty() => "INFO".to_string(),
+        text => text.to_uppercase(),
+    };
+    let service_id = read_string_field(row, "primaryEntityId");
+    let service_label = match service_names.get(&service_id) {
+        Some(name) if !service_id.is_empty() && !name.is_empty() => name.clone(),
+        _ if !service_id.is_empty() => service_id,
+        _ => "-".to_string(),
+    };
+    let body = read_string_field(row, "body");
+    if !use_color {
+        return format!("{time} [{severity}] [{service_label}] {body}");
+    }
+    let severity_color = match severity.as_str() {
+        "ERROR" | "FATAL" => crate::error::RED,
+        "WARNING" | "WARN" => crate::error::YELLOW,
+        "DEBUG" | "TRACE" => GRAY,
+        _ => crate::error::BLUE,
+    };
+    format!(
+        "{} [{}] [{}] {body}",
+        crate::error::chalk_foreground(GRAY, &time),
+        crate::error::chalk_foreground(severity_color, &severity),
+        crate::error::chalk_foreground(CYAN, &service_label),
+    )
+}
+
+fn format_follow_log_row(
+    row: &Value,
+    service_names: &BTreeMap<String, String>,
+    display: DisplayOptions,
+) -> String {
     match display.format {
         OutputFormat::Json => serde_json::to_string(row).unwrap_or_default(),
         OutputFormat::Yaml => format_value(row, display),
-        _ => format_human_log_row(row),
+        _ => format_log_line(row, service_names, display.use_color),
     }
 }
 
@@ -2235,6 +2279,13 @@ async fn cmd_deploy(
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
+    // In `DeployCommands.ts`'s order: where to send it, the key, then the event.
+    let base_url = runtime
+        .config
+        .resolve_instance_url(cred_flags, &runtime.env)
+        .map_err(CliError::new)?;
+    let key = ConfigManager::resolve_ingestion_key(args.ingestion_key.as_deref(), &runtime.env)
+        .map_err(CliError::new)?;
     let attrs = parse_key_value_attributes(&args.attributes)?;
     let event = build_change_event(
         &args.event_type,
@@ -2251,55 +2302,34 @@ async fn cmd_deploy(
         args.time.as_deref(),
         &attrs,
     )?;
-    let base_url = runtime
-        .config
-        .resolve_instance_url(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
-    let key = ConfigManager::resolve_ingestion_key(args.ingestion_key.as_deref(), &runtime.env)
-        .map_err(CliError::new)?;
 
-    let resp = ApiClient::post_ingest(
-        &base_url,
-        &key,
-        "/telemetry/change-events/v1/ingest",
-        json!({ "events": [event] }),
-    )
-    .await?;
+    let resp = runtime
+        .api_client(&base_url, "")?
+        .post_ingest(
+            &key,
+            "/telemetry/change-events/v1/ingest",
+            json!({ "events": [event] }),
+        )
+        .await?;
+    // `Number(result["ingested"] || 0)`.
     let ingested = resp
         .body
         .get("ingested")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if ingested < 1 {
-        return Err(CliError::new("Server did not ingest the change event."));
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if ingested < 1.0 {
+        return Err(CliError::new("OneUptime did not record the change."));
     }
     if display.is_json_requested() {
         return Ok((
-            format_json(&json!({ "ingested": ingested, "event": event })),
+            format_json(&json!({ "ingested": resp.body.get("ingested"), "event": event })),
             CliExitCode::Success,
         ));
     }
-    let msg = if args.event_type.eq_ignore_ascii_case("deployment") {
-        let mut s = "Recorded the deploy".to_string();
-        if let Some(ref svc) = args.service {
-            s.push_str(&format!(" of {svc}"));
-        }
-        if let Some(ref ver) = args.service_version {
-            s.push_str(&format!(" {ver}"));
-        }
-        s.push('.');
-        s
-    } else {
-        let title = event.get("title").and_then(Value::as_str).unwrap_or("");
-        match args.service {
-            Some(ref svc) => format!(
-                "Recorded the {} change \"{title}\" of {svc}.",
-                args.event_type
-            ),
-            None => format!("Recorded the {} change \"{title}\".", args.event_type),
-        }
-    };
-    Ok((msg, CliExitCode::Success))
+    Ok((
+        crate::color::success(&describe_recorded(&event), display.use_color),
+        CliExitCode::Success,
+    ))
 }
 
 /// `oneuptime dbt upload`, as `DbtCommands.ts` runs it: the instance and the ingestion key
@@ -2354,13 +2384,10 @@ async fn cmd_dbt(
         payload.insert("project".to_string(), Value::String(project.to_string()));
     }
 
-    let resp = ApiClient::post_ingest(
-        &base_url,
-        &key,
-        "/telemetry/dbt/v1/artifacts",
-        Value::Object(payload),
-    )
-    .await?;
+    let resp = runtime
+        .api_client(&base_url, "")?
+        .post_ingest(&key, "/telemetry/dbt/v1/artifacts", Value::Object(payload))
+        .await?;
 
     if display.is_json_requested() {
         return Ok((format_json(&resp.body), CliExitCode::Success));
@@ -2585,6 +2612,7 @@ async fn cmd_dsym(
             .print(&describe_left_out(&read.without_symbols));
     }
 
+    let client = runtime.api_client(&base_url, "")?;
     let mut stored = Vec::new();
     for symbol_files in build_dsym_uploads(&read.files, DSYM_UPLOAD_LIMITS) {
         let mut body = json!({ "symbolFiles": symbol_files });
@@ -2593,18 +2621,18 @@ async fn cmd_dsym(
         }
         let mut waited_seconds = 0;
         for attempt in 1.. {
-            let err =
-                match ApiClient::post_ingest(&base_url, &key, "/dsyms/v1/upload", body.clone())
-                    .await
-                {
-                    Ok(resp) => {
-                        if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
-                            stored.extend(answered.iter().cloned());
-                        }
-                        break;
+            let err = match client
+                .post_ingest(&key, "/dsyms/v1/upload", body.clone())
+                .await
+            {
+                Ok(resp) => {
+                    if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
+                        stored.extend(answered.iter().cloned());
                     }
-                    Err(err) => err,
-                };
+                    break;
+                }
+                Err(err) => err,
+            };
             // An error the server never answered has no status, and is not sent again.
             let status = err.resolved_status();
             let retry_after = err.retry_after.as_deref();
@@ -2652,20 +2680,26 @@ async fn cmd_data_checks(
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
-    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let DataChecksSubcommand::Apply {
         file,
         dry_run,
         prune,
     } = action;
-    let manifest = fs::read_to_string(&file)
-        .map_err(|e| CliError::new(format!("Failed reading manifest {}: {e}", file.display())))?;
+    // In `DataCheckCommands.ts`'s order: the credentials, then the file.
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    if !file.exists() {
+        return Err(CliError::new(format!(
+            "There is no file at {}.",
+            file.display()
+        )));
+    }
+    let manifest = fs::read_to_string(&file)
+        .map_err(|e| CliError::new(format!("Failed reading manifest {}: {e}", file.display())))?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client
         .post_api(
             "/api/data-observability/checks/apply",
@@ -2678,52 +2712,61 @@ async fn cmd_data_checks(
         )
         .await?;
 
-    if let Some(warnings) = resp.body.get("warnings").and_then(Value::as_array) {
-        for w in warnings.iter().filter_map(Value::as_str) {
-            stderr_lines.push(format!("Warning: {w}"));
-        }
-    }
-    if let Some(errors) = resp.body.get("errors").and_then(Value::as_array) {
-        if !errors.is_empty() {
-            let list: Vec<String> = errors
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|e| format!("  {e}"))
-                .collect();
-            return Err(CliError::new(format!(
-                "Nothing was applied:\n{}",
-                list.join("\n")
-            )));
-        }
-    }
+    // `DataObservabilityCheckApplyResult`: each change named, in a list.
+    let errors = js_list_len(resp.body.get("errors"));
     if display.is_json_requested() {
-        return Ok((format_json(&resp.body), CliExitCode::Success));
+        // The result is printed whether it applied or not; then an error exits non-zero.
+        let printed = format_json(&resp.body);
+        if errors == 0 {
+            return Ok((printed, CliExitCode::Success));
+        }
+        runtime.live_stdout.print(&printed);
     }
-    let verb = if dry_run { "Would apply" } else { "Applied" };
-    let created = resp
-        .body
-        .get("created")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let updated = resp
-        .body
-        .get("updated")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let removed = resp
-        .body
-        .get("removed")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let unchanged = resp
-        .body
-        .get("unchanged")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let described = describe_apply_result(&resp.body);
+    if errors > 0 {
+        return Err(CliError::new(described));
+    }
     Ok((
-        format!("{verb}: {created} to create, {updated} to update, {removed} to remove, {unchanged} unchanged."),
+        crate::color::success(&described, display.use_color),
         CliExitCode::Success,
     ))
+}
+
+/// The length of a list in an answer, none for anything else.
+fn js_list_len(value: Option<&Value>) -> usize {
+    value.and_then(Value::as_array).map_or(0, Vec::len)
+}
+
+/// `describeApplyResult`: what changed, in one line, then each warning; or nothing applied,
+/// and each error on its own line.
+fn describe_apply_result(result: &Value) -> String {
+    let texts = |key: &str| -> Vec<String> {
+        result
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| items.iter().map(js_string).collect())
+            .unwrap_or_default()
+    };
+    let errors = texts("errors");
+    if !errors.is_empty() {
+        let listed: Vec<String> = errors.iter().map(|error| format!("  {error}")).collect();
+        return format!("Nothing was applied:\n{}", listed.join("\n"));
+    }
+    let verb = if result.get("isDryRun").is_some_and(js_truthy) {
+        "Would apply"
+    } else {
+        "Applied"
+    };
+    let count = |key: &str| js_list_len(result.get(key));
+    let mut lines = vec![format!(
+        "{verb}: {} to create, {} to update, {} to remove, {} unchanged.",
+        count("created"),
+        count("updated"),
+        count("removed"),
+        count("unchanged")
+    )];
+    lines.extend(texts("warnings"));
+    lines.join("\n")
 }
 
 async fn cmd_cloud_cost(
@@ -2736,7 +2779,7 @@ async fn cmd_cloud_cost(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     match action {
         CloudCostSubcommand::Breakdown {
             by,
@@ -2751,25 +2794,34 @@ async fn cmd_cloud_cost(
             no_compare,
             csv,
         } => {
-            if start_date.is_some() != end_date.is_some() {
-                return Err(CliError::new(
-                    "Both --start-date and --end-date must be provided together.",
-                ));
+            // `toBreakdownBody`: what was given, and nothing else.
+            let mut body = Map::new();
+            body.insert(
+                "by".to_string(),
+                json!(non_empty(Some(by)).unwrap_or_else(|| "service".to_string())),
+            );
+            body.insert("compareWithPrevious".to_string(), json!(!no_compare));
+            if let Some(tag_key) = non_empty(tag_key) {
+                body.insert("tagKey".to_string(), json!(tag_key));
             }
-            let body = json!({
-                "by": by,
-                "tagKey": tag_key,
-                "viewId": view,
-                "period": period,
-                "startDate": start_date,
-                "endDate": end_date,
-                "accountIds": accounts,
-                "currency": currency,
-                "basis": basis,
-                "compare": !no_compare,
-            });
+            if let Some(view) = non_empty(view) {
+                body.insert("cloudCostViewId".to_string(), json!(view));
+            }
+            insert_cloud_cost_window(&mut body, period, start_date, end_date, "this-month")?;
+            if !accounts.is_empty() {
+                body.insert("cloudAccountIds".to_string(), json!(accounts));
+            }
+            if let Some(currency) = non_empty(currency) {
+                body.insert("currency".to_string(), json!(currency));
+            }
+            if let Some(basis) = non_empty(basis) {
+                body.insert("basis".to_string(), json!(basis));
+            }
+            if csv {
+                body.insert("format".to_string(), json!("csv"));
+            }
             let resp = client
-                .post_api("/api/cloud-cost/breakdown", body, csv)
+                .post_api("/api/cloud-cost/breakdown", Value::Object(body), csv)
                 .await?;
             if csv {
                 return Ok((
@@ -2780,14 +2832,14 @@ async fn cmd_cloud_cost(
             if display.is_json_requested() {
                 return Ok((format_json(&resp.body), CliExitCode::Success));
             }
-            let rows: Vec<Value> = resp
-                .body
-                .get("shares")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let rows = cloud_cost_breakdown_rows(&resp.body);
+            let total_line = cloud_cost_total_line(&resp.body);
             Ok((
-                format_value(&Value::Array(rows), display),
+                format!(
+                    "{}\n{}",
+                    format_value(&Value::Array(rows), display),
+                    crate::color::success(&total_line, display.use_color)
+                ),
                 CliExitCode::Success,
             ))
         }
@@ -2798,22 +2850,14 @@ async fn cmd_cloud_cost(
             accounts,
             file,
         } => {
-            if start_date.is_some() != end_date.is_some() {
-                return Err(CliError::new(
-                    "Both --start-date and --end-date must be provided together.",
-                ));
+            // `toExportBody`.
+            let mut body = Map::new();
+            insert_cloud_cost_window(&mut body, period, start_date, end_date, "last-month")?;
+            if !accounts.is_empty() {
+                body.insert("cloudAccountIds".to_string(), json!(accounts));
             }
             let resp = client
-                .post_api(
-                    "/api/cloud-cost/export",
-                    json!({
-                        "period": period,
-                        "startDate": start_date,
-                        "endDate": end_date,
-                        "accountIds": accounts,
-                    }),
-                    true,
-                )
+                .post_api("/api/cloud-cost/export", Value::Object(body), true)
                 .await?;
             let csv_text = resp.body.as_str().unwrap_or_default();
             if let Some(path) = file {
@@ -2831,10 +2875,9 @@ async fn cmd_cloud_cost(
                     ));
                 }
                 return Ok((
-                    format!(
-                        "Exported FOCUS 1.2 CSV ({} bytes) to {}.",
-                        csv_text.len(),
-                        path.display()
+                    crate::color::success(
+                        &format!("Wrote the FOCUS 1.2 file to {}.", path.display()),
+                        display.use_color,
                     ),
                     CliExitCode::Success,
                 ));
@@ -2842,6 +2885,193 @@ async fn cmd_cloud_cost(
             Ok((csv_text.to_string(), CliExitCode::Success))
         }
     }
+}
+
+/// `Number.parseFloat(options.interval)`, refused when it is not a number above zero.
+fn follow_interval_seconds(raw: &str) -> Result<f64, CliError> {
+    let trimmed = ou_config::js::trim(raw);
+    // `parseFloat` reads the longest number at the start and ignores the rest.
+    let numeric_prefix: String = {
+        let mut end = 0;
+        let bytes = trimmed.as_bytes();
+        let mut seen_dot = false;
+        let mut seen_digit = false;
+        if end < bytes.len() && (bytes[end] == b'+' || bytes[end] == b'-') {
+            end += 1;
+        }
+        while end < bytes.len() {
+            match bytes[end] {
+                b'0'..=b'9' => seen_digit = true,
+                b'.' if !seen_dot => seen_dot = true,
+                _ => break,
+            }
+            end += 1;
+        }
+        if seen_digit {
+            trimmed[..end].to_string()
+        } else {
+            String::new()
+        }
+    };
+    match numeric_prefix.parse::<f64>() {
+        Ok(seconds) if seconds > 0.0 && seconds.is_finite() => Ok(seconds),
+        _ => Err(CliError::new(format!(
+            "Invalid --interval value \"{raw}\". Provide a positive number of seconds."
+        ))),
+    }
+}
+
+/// `text`, unless it is missing or empty (what `options.x` is falsy for).
+fn non_empty(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty())
+}
+
+/// The days a cloud-cost request reads: both dates, else the period (`period`, else
+/// `default_period`), as `toBreakdownBody` and `toExportBody` put them.
+fn insert_cloud_cost_window(
+    body: &mut Map<String, Value>,
+    period: String,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    default_period: &str,
+) -> Result<(), CliError> {
+    match (non_empty(start_date), non_empty(end_date)) {
+        (Some(start), Some(end)) => {
+            body.insert("startDate".to_string(), json!(start));
+            body.insert("endDate".to_string(), json!(end));
+        }
+        (None, None) => {
+            let period = non_empty(Some(period)).unwrap_or_else(|| default_period.to_string());
+            body.insert("period".to_string(), json!(period));
+        }
+        _ => {
+            return Err(CliError::new(
+                "Give both --start-date and --end-date, such as --start-date 2026-11-01 --end-date 2026-11-30.",
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// `Math.round(value * 100) / 100`, as a JSON number JavaScript would write.
+fn cents(value: f64) -> Value {
+    let rounded = (value * 100.0 + 0.5).floor() / 100.0;
+    if rounded.fract() == 0.0 && rounded.abs() < 9.0e15 {
+        json!(rounded as i64)
+    } else {
+        json!(rounded)
+    }
+}
+
+/// `toChangePercent`: a change in percent, or "" with nothing to compare with.
+fn change_percent(amount: f64, previous: f64) -> String {
+    if !previous.is_finite() || previous.abs() < 0.005 {
+        return String::new();
+    }
+    format!("{:.1}%", (amount - previous) / previous.abs() * 100.0)
+}
+
+/// `toBreakdownRows`: each share and the rest, with the period before and the change between
+/// them when the answer has it. An answer that lists `items` (each a `key` with its billed
+/// cost) gives a row for each.
+fn cloud_cost_breakdown_rows(answer: &Value) -> Vec<Value> {
+    let has_previous = answer.get("previousTotal").is_some_and(Value::is_number);
+    let mut rows = Vec::new();
+    let has_shares = ["shares", "rest"]
+        .iter()
+        .any(|list| answer.get(*list).is_some_and(Value::is_array));
+    if !has_shares {
+        for item in answer
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = item.get("key").map(js_string).unwrap_or_default();
+            rows.push(json!({
+                "name": key,
+                "key": key,
+                "amount": cents(js_number_or_zero(item.get("billedCost"))),
+            }));
+        }
+        return rows;
+    }
+    for list in ["shares", "rest"] {
+        for item in answer
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            // `Number(x) || 0`.
+            let number = |key: &str| {
+                let n = js_number_or_zero(item.get(key));
+                if n.is_nan() {
+                    0.0
+                } else {
+                    n
+                }
+            };
+            let (amount, previous) = (number("amount"), number("previousAmount"));
+            let text_of = |value: Option<&Value>| match value {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(js_string(value)),
+            };
+            let mut row = Map::new();
+            row.insert(
+                "name".to_string(),
+                json!(text_of(item.get("name")).unwrap_or_default()),
+            );
+            row.insert(
+                "key".to_string(),
+                json!(text_of(item.get("key"))
+                    .or_else(|| text_of(item.get("kind")))
+                    .unwrap_or_default()),
+            );
+            row.insert("amount".to_string(), cents(amount));
+            if has_previous {
+                row.insert("previousAmount".to_string(), cents(previous));
+                row.insert(
+                    "change".to_string(),
+                    json!(change_percent(amount, previous)),
+                );
+            }
+            rows.push(Value::Object(row));
+        }
+    }
+    rows
+}
+
+/// The line after a breakdown's table: its days, its basis and its total, and the period
+/// before's. An answer with `totalBilledCost` in place of `total` is billed costs.
+fn cloud_cost_total_line(answer: &Value) -> String {
+    let text = |key: &str| {
+        answer
+            .get(key)
+            .filter(|value| js_truthy(value))
+            .map(js_string)
+            .unwrap_or_default()
+    };
+    let (total, basis) = match answer.get("total").filter(|total| !total.is_null()) {
+        Some(total) => (js_string(total), text("basis")),
+        None => match answer
+            .get("totalBilledCost")
+            .filter(|total| !total.is_null())
+        {
+            Some(total) => (js_string(total), "billed".to_string()),
+            None => (String::new(), text("basis")),
+        },
+    };
+    let before = match answer.get("previousTotal") {
+        Some(previous) if previous.is_number() => format!(" (before: {})", js_string(previous)),
+        _ => String::new(),
+    };
+    format!(
+        "{} to {}, {basis}: {total} {}{before}",
+        text("start"),
+        text("lastDay"),
+        text("currency")
+    )
 }
 
 /// Runs a resource's command, with what commander read for it.
@@ -2876,9 +3106,7 @@ async fn cmd_dynamic_resource(
         "create" => {
             cmd_resource_create(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
-        "update" => {
-            cmd_resource_update(resource, parsed, cred_flags, display, runtime, stderr_lines).await
-        }
+        "update" => cmd_resource_update(resource, parsed, cred_flags, display, runtime).await,
         "delete" => cmd_resource_delete(resource, parsed, cred_flags, display, runtime).await,
         "count" => cmd_resource_count(resource, parsed, cred_flags, display, runtime).await,
         "count-by-group" => {
@@ -2949,6 +3177,11 @@ fn cmd_resource_fields(
     ))
 }
 
+/// `--all`: the page size, and how many records it reads at most (`LIST_ALL_PAGE_SIZE`,
+/// `LIST_ALL_MAX_RECORDS`).
+const LIST_ALL_PAGE_SIZE: usize = 100;
+const LIST_ALL_MAX_RECORDS: usize = 100_000;
+
 async fn cmd_resource_list(
     resource: &ResourceDescriptor,
     parsed: &Parsed,
@@ -2975,7 +3208,7 @@ async fn cmd_resource_list(
             parse_count("--limit", parsed.text("--limit").unwrap_or("10"))?,
         )
     };
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
     if fetch_all {
         let mut all_rows: Vec<Value> = Vec::new();
@@ -2991,17 +3224,14 @@ async fn cmd_resource_list(
                 let q2 = q.clone();
                 let s2 = s.clone();
                 async move {
-                    c.list(&p, q2, sel, page_skip, 100, s2)
+                    c.list(&p, q2, sel, page_skip, LIST_ALL_PAGE_SIZE as u64, s2)
                         .await
                         .map(|r| r.body)
                 }
             })
             .await?;
-            if !stripped.is_empty() {
-                stderr_lines.push(format!(
-                    "Warning: skipped restricted columns: {}",
-                    stripped.join(", ")
-                ));
+            if let Some(warning) = left_out_fields_warning(&stripped) {
+                stderr_lines.push(crate::color::warning(&warning, display.use_color));
             }
             let batch = resp_val
                 .get("data")
@@ -3010,13 +3240,20 @@ async fn cmd_resource_list(
                 .unwrap_or_default();
             let batch_len = batch.len();
             all_rows.extend(batch);
-            if batch_len < 100 || all_rows.len() >= 100_000 {
-                if all_rows.len() >= 100_000 {
-                    stderr_lines.push("Warning: reached 100,000 record cap for --all.".to_string());
-                }
+            // `listAll`: a short page is the last; past the most it reads, it stops and says so.
+            if batch_len < LIST_ALL_PAGE_SIZE {
                 break;
             }
-            page_skip += 100;
+            if all_rows.len() >= LIST_ALL_MAX_RECORDS {
+                stderr_lines.push(crate::color::warning(
+                    &format!(
+                        "Stopped after {LIST_ALL_MAX_RECORDS} records. Narrow the list with --query, or page with --limit and --skip."
+                    ),
+                    display.use_color,
+                ));
+                break;
+            }
+            page_skip += LIST_ALL_PAGE_SIZE as u64;
         }
         return Ok((
             format_value(&Value::Array(all_rows), display),
@@ -3034,11 +3271,8 @@ async fn cmd_resource_list(
         async move { c.list(&p, q, sel, skip, limit, s).await.map(|r| r.body) }
     })
     .await?;
-    if !stripped.is_empty() {
-        stderr_lines.push(format!(
-            "Warning: skipped restricted columns: {}",
-            stripped.join(", ")
-        ));
+    if let Some(warning) = left_out_fields_warning(&stripped) {
+        stderr_lines.push(crate::color::warning(&warning, display.use_color));
     }
     let data = resp_val.get("data").cloned().unwrap_or(resp_val);
     Ok((format_value(&data, display), CliExitCode::Success))
@@ -3058,7 +3292,7 @@ async fn cmd_resource_get(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let api_path = resource.api_path.clone();
     let rid = record_id.clone();
     let (val, stripped) = read_with_auto_strip(select, explicit, move |sel| {
@@ -3076,11 +3310,8 @@ async fn cmd_resource_get(
         }
     })
     .await?;
-    if !stripped.is_empty() {
-        stderr_lines.push(format!(
-            "Warning: skipped restricted columns: {}",
-            stripped.join(", ")
-        ));
+    if let Some(warning) = left_out_fields_warning(&stripped) {
+        stderr_lines.push(crate::color::warning(&warning, display.use_color));
     }
     Ok((format_value(&val, display), CliExitCode::Success))
 }
@@ -3110,7 +3341,7 @@ async fn cmd_resource_create(
             resource.singular_name, resource.name
         )));
     }
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let (data, misc) = resolve_people(&client, resource, data).await?;
 
     let resp = client
@@ -3131,8 +3362,13 @@ async fn cmd_resource_create(
                 custom_hint: None,
             })
         })?;
-    if let Some(left_out) = resp.fields_left_out {
-        stderr_lines.push(format!("Warning: fields left out by server: {left_out}"));
+    // What the create left out because only OneUptime writes it (`FieldsLeftOut.getNote`).
+    if let Some(note) = resp
+        .fields_left_out
+        .as_deref()
+        .and_then(fields_left_out_note)
+    {
+        stderr_lines.push(crate::color::warning(&note, display.use_color));
     }
     Ok((format_value(&resp.body, display), CliExitCode::Success))
 }
@@ -3143,7 +3379,6 @@ async fn cmd_resource_update(
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
-    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let id = parsed.operands[0].clone();
     let creds = runtime
@@ -3157,7 +3392,7 @@ async fn cmd_resource_update(
             resource.name
         )));
     }
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     // An update sends no invitation: what it would invite by is left out.
     let (data, _) = resolve_people(&client, resource, data).await?;
 
@@ -3171,9 +3406,7 @@ async fn cmd_resource_update(
                 custom_hint: None,
             })
         })?;
-    if let Some(left_out) = resp.fields_left_out {
-        stderr_lines.push(format!("Warning: fields left out by server: {left_out}"));
-    }
+    // Node's update says nothing of what OneUptime left out: the note is about a new record.
     let out = format_value(&resp.body, display);
     if display.quiet && out.is_empty() {
         Ok((id, CliExitCode::Success))
@@ -3199,18 +3432,23 @@ async fn cmd_resource_delete(
         None
     };
 
+    // Node resolves the credentials before it asks: without them nothing is asked.
+    let creds = runtime
+        .config
+        .resolve_credentials(cred_flags, &runtime.env)
+        .map_err(CliError::new)?;
+
     if !force {
-        if !runtime.stdout_is_tty {
+        if !runtime.is_interactive() {
             return Err(CliError::new(format!(
-                "Refusing to delete {} {record_id} without --force or --yes in non-interactive mode.",
+                "Refusing to delete {} {record_id} in non-interactive mode without --force (or --yes).",
                 resource.singular_name
             )));
         }
-        let confirmed = runtime
-            .stdin_data
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "y" | "yes"));
+        let confirmed = runtime.prompter.0.confirm(&format!(
+            "Delete {} {record_id}? This cannot be undone.",
+            resource.singular_name
+        ));
         if !confirmed {
             if display.is_structured_requested() {
                 return Ok((
@@ -3221,15 +3459,14 @@ async fn cmd_resource_delete(
                     CliExitCode::Success,
                 ));
             }
-            return Ok(("Deletion cancelled.".to_string(), CliExitCode::Success));
+            return Ok((
+                crate::color::info("Deletion cancelled.", display.use_color),
+                CliExitCode::Success,
+            ));
         }
     }
 
-    let creds = runtime
-        .config
-        .resolve_credentials(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     client
         .delete(&resource.api_path, &record_id, misc.clone())
         .await
@@ -3262,9 +3499,12 @@ async fn cmd_resource_delete(
         ));
     }
     Ok((
-        format!(
-            "{} {record_id} deleted successfully.",
-            resource.singular_name
+        crate::color::success(
+            &format!(
+                "{} {record_id} deleted successfully.",
+                resource.singular_name
+            ),
+            display.use_color,
         ),
         CliExitCode::Success,
     ))
@@ -3282,7 +3522,7 @@ async fn cmd_resource_count(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let query = json_option(parsed, "--query")?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
     let val = resp.body.get("count").cloned().unwrap_or(resp.body);
     Ok((format_value(&val, display), CliExitCode::Success))
@@ -3310,7 +3550,7 @@ async fn cmd_resource_count_by_group(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let query = json_option(parsed, "--query")?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client
         .count_by_group(&resource.api_path, query, group_by)
         .await?;
@@ -3375,18 +3615,18 @@ async fn cmd_resource_action(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
     let record_id =
         resolve_record_id(&client, resource, spec.friendly_id_columns(), &raw_id).await?;
     let (state_path, timeline_path, internal_note_path, public_note_path) =
         spec.related_api_paths();
 
-    if let Some((body_md, is_public)) = parsed_note {
-        let target_path = if is_public {
-            public_note_path.unwrap_or(internal_note_path)
-        } else {
-            internal_note_path
+    if let Some((body_md, wants_public)) = parsed_note {
+        // `Boolean(options.public && target.publicNoteModelType)`.
+        let (is_public, target_path) = match public_note_path {
+            Some(public_path) if wants_public => (true, public_path),
+            _ => (false, internal_note_path),
         };
         let created = client
             .create(
@@ -3405,6 +3645,11 @@ async fn cmd_resource_action(
             .unwrap_or("")
             .to_string();
         let visibility = if is_public { "public" } else { "internal" };
+        // `registerAddNoteCommand`: `-q` the note's ID (nothing when the answer had none),
+        // JSON or YAML the note, else what became of it.
+        if display.quiet {
+            return Ok((note_id, CliExitCode::Success));
+        }
         if display.is_structured_requested() {
             return Ok((
                 format_value(
@@ -3414,133 +3659,180 @@ async fn cmd_resource_action(
                 CliExitCode::Success,
             ));
         }
-        return Ok((
+        let singular = &resource.singular_name;
+        let line = if is_public {
+            format!("Posted the note on the status pages that show {singular} {raw_id}.")
+        } else {
             format!(
-                "Added {visibility} note to {} {record_id}.",
-                resource.singular_name
-            ),
+                "Added the note to {singular} {raw_id}. Only the people who can see the {singular} can read it."
+            )
+        };
+        return Ok((
+            crate::color::success(&line, display.use_color),
             CliExitCode::Success,
         ));
     }
 
-    // State transition: acknowledge / resolve / start / end
-    let (current_state_col, _) = spec.state_id_field();
+    // State transition: acknowledge / resolve / start / end, as `changeRecordState` in
+    // `packages/CLI/Commands/ActionCommands.ts` makes it. `action_names()` admitted the action
+    // above and `add-note` returned early, so only the four state changes get here.
+    let flag = spec.state_flag(action).ok_or_else(|| {
+        CliError::new(format!(
+            "{} has no \"{action}\" action.",
+            resource.singular_name
+        ))
+    })?;
+    // The first state from the top with the action's flag: where the action moves the record.
+    // The select names only the flags the state table has; the server refuses any other.
+    let states_resp = client
+        .list(
+            state_path,
+            json!({ flag: true }),
+            spec.state_select(),
+            0,
+            1,
+            json!({ "order": "ASC" }),
+        )
+        .await?;
+    let target = rows_of(&states_resp.body).first().cloned();
+    let target_id = id_of(target.as_ref().and_then(|t| t.get("_id")));
+    let Some(target) = target.filter(|_| !target_id.is_empty()) else {
+        let states_name = state_path_plural_name(state_path);
+        return Err(CliError::new(format!(
+            "This project has no state for \"{action}\" that this key may read. Give the key a permission that reads {states_name}."
+        )));
+    };
+    let target_name = js_string_or_empty(target.get("name"));
+
+    // The record's own state, read through its relation with the same flags.
+    let relation = spec.current_state_relation();
     let record = client
         .read(
             &resource.api_path,
             &record_id,
-            json!({ "_id": true, current_state_col: true }),
+            json!({ "_id": true, relation: spec.state_select() }),
         )
         .await?;
-    let current_state_id = record
+    let current = record
         .body
-        .get(current_state_col)
-        .and_then(|v| v.get("value").or(Some(v)))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let states_resp = client
-        .list(
-            state_path,
-            json!({}),
-            json!({
-                "_id": true,
-                "name": true,
-                "order": true,
-                "isAcknowledgedState": true,
-                "isResolvedState": true,
-                "isOngoingState": true,
-                "isEndedState": true,
-            }),
-            0,
-            100,
-            json!({ "order": "ASC" }),
-        )
-        .await?;
-    let states = states_resp
-        .body
-        .get("data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .get(relation)
+        .filter(|state| state.is_object())
+        .cloned();
 
-    // `action_names()` admitted the action above and `add-note` returned early, so only the
-    // four state transitions get here; `end` is the one left for the last arm.
-    let flag_key = match action {
-        "acknowledge" => "isAcknowledgedState",
-        "resolve" => "isResolvedState",
-        "start" => "isOngoingState",
-        _ => "isEndedState",
-    };
-    let target_state = states
-        .iter()
-        .find(|s| s.get(flag_key).and_then(Value::as_bool) == Some(true))
-        .ok_or_else(|| CliError::new(format!("No {action} state configured in this project.")))?;
-    let target_id = target_state
-        .get("_id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let target_name = target_state
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(action)
-        .to_string();
-    let target_order = target_state
-        .get("order")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-
-    let current_order = current_state_id.as_deref().and_then(|cid| {
-        states
-            .iter()
-            .find(|s| s.get("_id").and_then(Value::as_str) == Some(cid))
-            .and_then(|s| s.get("order").and_then(Value::as_i64))
-    });
-
-    let already_reached = current_state_id.as_deref() == Some(target_id.as_str())
-        || (action == "acknowledge" && current_order.is_some_and(|co| co >= target_order));
-
-    let changed = !already_reached;
-    if changed {
-        let (_, timeline_state_field) = spec.state_id_field();
-        client
-            .create(
-                timeline_path,
-                json!({
-                    spec.parent_id_field(): record_id,
-                    timeline_state_field: target_id,
-                }),
-                None,
-            )
-            .await?;
-    }
-
-    if display.is_structured_requested() {
-        return Ok((
-            format_value(
-                &json!({
-                    "_id": record_id,
-                    "action": action,
-                    "changed": changed,
-                    "state": { "_id": target_id, "name": target_name },
-                }),
-                display,
-            ),
-            CliExitCode::Success,
+    if let Some(current) = current.filter(|current| {
+        current.get(flag).and_then(Value::as_bool) == Some(true)
+            || (action == "acknowledge" && is_state_acknowledged(current, &target))
+    }) {
+        let result = json!({
+            "_id": record_id,
+            "action": action,
+            "changed": false,
+            "state": {
+                "_id": id_of(current.get("_id")),
+                "name": js_string_or_empty(current.get("name")),
+            },
+        });
+        return Ok(state_change_output(
+            &result, resource, &raw_id, action, display,
         ));
     }
-    let summary = if changed {
-        format!(
-            "Updated {} {record_id} to {target_name}.",
-            resource.singular_name
+
+    let (_, timeline_state_field) = spec.state_id_field();
+    client
+        .create(
+            timeline_path,
+            json!({
+                spec.parent_id_field(): record_id,
+                timeline_state_field: target_id,
+            }),
+            None,
+        )
+        .await?;
+    let result = json!({
+        "_id": record_id,
+        "action": action,
+        "changed": true,
+        "state": { "_id": target_id, "name": target_name },
+    });
+    Ok(state_change_output(
+        &result, resource, &raw_id, action, display,
+    ))
+}
+
+/// `DONE` in `ActionCommands.ts`: what a state change did, in the past tense.
+fn state_change_done(action: &str) -> &'static str {
+    match action {
+        "acknowledge" => "acknowledged",
+        "resolve" => "resolved",
+        "start" => "started",
+        _ => "ended",
+    }
+}
+
+/// The plural name of the states at `state_path` (`new machine.stateModelType().pluralName`):
+/// "Incident States", "Alert States", "Scheduled Maintenance States".
+fn state_path_plural_name(state_path: &str) -> String {
+    build_resource_catalog()
+        .iter()
+        .find(|resource| resource.api_path == state_path)
+        .map(|resource| resource.plural_name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "states".to_string())
+}
+
+/// `AcknowledgedStateUtil.isStateAcknowledged` with the project's acknowledged state as the
+/// only row: a state flagged acknowledged or resolved, or one placed at or after it.
+fn is_state_acknowledged(current: &Value, acknowledged: &Value) -> bool {
+    let flagged = |flag: &str| current.get(flag).and_then(Value::as_bool) == Some(true);
+    if flagged("isAcknowledgedState") || flagged("isResolvedState") {
+        return true;
+    }
+    match (
+        current.get("order").and_then(Value::as_f64),
+        acknowledged.get("order").and_then(Value::as_f64),
+    ) {
+        (Some(order), Some(acknowledged_order)) => order >= acknowledged_order,
+        _ => false,
+    }
+}
+
+/// What a state change prints, as `registerStateChangeCommand` prints it: `-q` the record's
+/// ID; JSON or YAML the result; else a sentence naming the record as it was given and the
+/// state it is in (green when it moved, blue when it was there already).
+fn state_change_output(
+    result: &Value,
+    resource: &ResourceDescriptor,
+    given_id: &str,
+    action: &str,
+    display: DisplayOptions,
+) -> (String, CliExitCode) {
+    if display.quiet {
+        return (id_of(result.get("_id")), CliExitCode::Success);
+    }
+    if display.is_structured_requested() {
+        return (format_value(result, display), CliExitCode::Success);
+    }
+    let done = state_change_done(action);
+    let state_name = result
+        .get("state")
+        .and_then(|state| state.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let singular = &resource.singular_name;
+    let line = if result.get("changed").and_then(Value::as_bool) == Some(true) {
+        crate::color::success(
+            &format!("{singular} {given_id} {done}: it is in {state_name} now."),
+            display.use_color,
         )
     } else {
-        format!(
-            "{} {record_id} is already {target_name}.",
-            resource.singular_name
+        crate::color::info(
+            &format!(
+                "{singular} {given_id} is {done} already: it is in {state_name}. Nothing changed."
+            ),
+            display.use_color,
         )
     };
-    Ok((summary, CliExitCode::Success))
+    (line, CliExitCode::Success)
 }
 
 /// `resolveRecordId` in `packages/CLI/Commands/ActionCommands.ts`: a UUID as it is; a
@@ -3975,7 +4267,7 @@ mod tests {
             .route(
                 "/api/data-observability/checks/apply",
                 post(|| async {
-                    Json(json!({ "created": 2, "updated": 1, "removed": 0, "unchanged": 3, "warnings": ["minor"], "errors": [] }))
+                    Json(json!({ "isDryRun": true, "created": ["a", "b"], "updated": ["c"], "removed": [], "unchanged": ["d", "e", "f"], "warnings": ["minor"], "errors": [] }))
                 }),
             )
             .route(
@@ -4005,7 +4297,9 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: Some("live-api-key-123456\n".into()),
+            prompter: SharedPrompter::default(),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
@@ -4188,27 +4482,8 @@ mod tests {
         assert!(grp.stdout.contains("DB"));
         assert!(grp.stderr.contains("More than 1000 groups"));
 
-        // Incident actions (friendly ID + acknowledge + public note)
-        let ack = run_cli(
-            &args(&["oneuptime", "incident", "acknowledge", "INC-1", "--json"]),
-            &rt,
-        )
-        .await;
-        assert!(ack.stdout.contains("\"changed\": true"));
-        let note = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "add-note",
-                "INC-1",
-                "--note",
-                "Looking into it",
-                "--public",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(note.stdout.contains("Added public note"));
+        // Incident actions (acknowledge, resolve, start, end, add-note) run against the real
+        // API in `tests/real_server/actions.rs`: this fake ignores the select they send.
 
         // TeamMember email invite fallback
         let invite = run_cli(
@@ -4314,8 +4589,11 @@ mod tests {
             &rt,
         )
         .await;
-        assert!(dc.stdout.contains("Would apply: 2 to create"));
-        assert!(dc.stderr.contains("Warning: minor"));
+        // `describeApplyResult`: the counts of each list, then each warning on its own line.
+        assert_eq!(
+            dc.stdout,
+            "Would apply: 2 to create, 1 to update, 0 to remove, 3 unchanged.\nminor"
+        );
 
         let ccb = run_cli(
             &args(&["oneuptime", "cloud-cost", "breakdown", "--json"]),
@@ -4336,12 +4614,16 @@ mod tests {
             &rt,
         )
         .await;
-        assert!(cce.stdout.contains("Exported FOCUS 1.2 CSV"));
+        assert_eq!(
+            cce.stdout,
+            format!("Wrote the FOCUS 1.2 file to {}.", csv_out.display())
+        );
         assert!(fs::read_to_string(&csv_out)?.contains("42.5,EC2"));
 
         // Context delete + TTY delete cancel path
         rt.stdout_is_tty = true;
-        rt.stdin_data = Some("n\n".into());
+        rt.stdin_is_tty = true;
+        rt.prompter = SharedPrompter(crate::prompt::ScriptedPrompter::new(&["n"]));
         let cancel = run_cli(
             &args(&[
                 "oneuptime",
@@ -4374,7 +4656,9 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: true,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: Some("y\n".into()),
+            prompter: SharedPrompter::default(),
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
@@ -4511,7 +4795,7 @@ mod tests {
             .exit_code,
             CliExitCode::AuthError
         );
-        // Real Compose doctor via ou_ops: missing config.env exits 1 (GeneralError)
+        // A folder with no OneUptime in it: nothing could be checked, exit 2
         let missing_cfg = run_cli(
             &args(&[
                 "oneuptime",
@@ -4522,9 +4806,14 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(missing_cfg.exit_code, CliExitCode::GeneralError);
-        assert!(missing_cfg.stdout.contains("config.env is missing"));
-        // Compose doctor JSON mode reports config-missing in DoctorReport v1 schema
+        assert_eq!(missing_cfg.exit_code, CliExitCode::AuthError);
+        assert!(missing_cfg
+            .stdout
+            .contains("holds no OneUptime installed with Docker Compose"));
+        assert!(missing_cfg
+            .stdout
+            .ends_with("\n\nNothing could be checked."));
+        // ... and with --json, the DoctorReport v1 of that finding
         let missing_cfg_json = run_cli(
             &args(&[
                 "oneuptime",
@@ -4536,10 +4825,12 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(missing_cfg_json.exit_code, CliExitCode::GeneralError);
+        assert_eq!(missing_cfg_json.exit_code, CliExitCode::AuthError);
         let compose_rep: Value = serde_json::from_str(&missing_cfg_json.stdout)?;
-        assert_eq!(compose_rep["tool"], "npm-run-doctor");
-        assert_eq!(compose_rep["findings"][0]["id"], "config-missing");
+        assert_eq!(compose_rep["tool"], "oneuptime-doctor");
+        assert_eq!(compose_rep["target"]["kind"], "docker-compose");
+        assert_eq!(compose_rep["findings"][0]["id"], "compose-folder-missing");
+        assert_eq!(compose_rep["exitCode"], 2);
         // Kubernetes doctor rejects compose-only --fix with AuthError (exit 2)
         assert_eq!(
             run_cli(
@@ -4713,7 +5004,7 @@ mod tests {
         )
         .await
         .stdout
-        .contains("\"created\": 2"));
+        .contains("\"created\": [\n    \"a\","));
 
         // cloud-cost validation, table, csv, stdout export, json export
         assert_eq!(
@@ -4940,6 +5231,10 @@ mod tests {
         .contains("\"hasMore\": true"));
 
         // TTY confirmed delete with "y"
+        let mut tty = rt.clone();
+        tty.stdin_is_tty = true;
+        let asker = crate::prompt::ScriptedPrompter::new(&["y"]);
+        tty.prompter = SharedPrompter(asker.clone());
         let del_tty = run_cli(
             &args(&[
                 "oneuptime",
@@ -4948,10 +5243,14 @@ mod tests {
                 "11111111-1111-4111-8111-111111111111",
                 "--json",
             ]),
-            &rt,
+            &tty,
         )
         .await;
         assert!(del_tty.stdout.contains("\"deleted\": true"));
+        assert_eq!(
+            asker.asked(),
+            ["Delete Custom Role 11111111-1111-4111-8111-111111111111? This cannot be undone. [y/N] "]
+        );
 
         // Alert add-note rejects --public
         let alert_pub = run_cli(
@@ -5015,7 +5314,12 @@ mod tests {
                 "/api/admin/health/doctor",
                 get(|| async {
                     Json(json!({
-                        "findings": [{ "level": "fix", "id": "disk-low" }],
+                        "findings": [{
+                            "id": "disk-low",
+                            "level": "fix",
+                            "title": "Disk",
+                            "sentence": "The data disk is almost full."
+                        }],
                         "unchecked": []
                     }))
                 }),
@@ -5116,7 +5420,9 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: None,
+            prompter: SharedPrompter::default(),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
             live_stderr,
@@ -5137,12 +5443,7 @@ mod tests {
         let logs = run_cli(&args(&["oneuptime", "logs", "-o", "table"]), &rt).await;
         assert_eq!(logs.stdout, "No logs found matching the filter.");
 
-        // Already-acknowledged idempotency (UUID path) & resolve transition
         let uid = "11111111-1111-4111-8111-111111111111";
-        let ack_idem = run_cli(&args(&["oneuptime", "incident", "acknowledge", uid]), &rt).await;
-        assert!(ack_idem.stdout.contains("is already Acknowledged"));
-        let res_ok = run_cli(&args(&["oneuptime", "incident", "resolve", uid]), &rt).await;
-        assert!(res_ok.stdout.contains("Updated Incident"));
 
         // An update names a team member's person by address in --data (Node has no
         // --user-email on an update, where userId cannot change): found, given twice, and
@@ -5422,7 +5723,9 @@ mod tests {
             config: ConfigManager::from_home(home),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: None,
+            prompter: SharedPrompter::default(),
             cli_version: "18.7.0".to_string(),
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
@@ -6246,7 +6549,9 @@ mod tests {
             assert_fails(&rt, tokens, *exit_code, stderr).await;
         }
         let blank_stdin = CliRuntime {
+            stdin_is_tty: false,
             stdin_data: Some(" \n".into()),
+            prompter: SharedPrompter::default(),
             ..rt.clone()
         };
         assert_fails(
@@ -6434,6 +6739,7 @@ mod tests {
                 name: name.to_string(),
                 api_url: format!("https://{name}.example"),
                 api_key: format!("{name}-key-123456"),
+                other: Default::default(),
             })?;
         }
         rt.config.set_current_context("staging")?;
@@ -6693,16 +6999,63 @@ mod tests {
         Ok(())
     }
 
+    /// What GET /api/admin/health/doctor answers (`ou-admin`'s `AdminHealthSummary`): a
+    /// finding to fix with its Admin Dashboard page, one worth a look with its guide, an
+    /// informational one the doctor leaves out, and a check that could not run.
+    fn admin_health_answer() -> Value {
+        json!({
+            "findings": [
+                {
+                    "id": "disk-low",
+                    "level": "fix",
+                    "component": "host",
+                    "message": "Disk: The data disk is almost full.",
+                    "title": "Disk",
+                    "sentence": "The data disk is almost full.",
+                    "fixSentence": "Free space on the data disk.",
+                    "adminPath": "/admin/settings/health",
+                    "details": [],
+                },
+                {
+                    "id": "email-not-set-up",
+                    "level": "warn",
+                    "component": "email",
+                    "message": "Email: No SMTP server is set.",
+                    "title": "Email",
+                    "sentence": "No SMTP server is set.",
+                    "guidePath": "/docs/self-hosted/email",
+                    "details": [],
+                },
+                {
+                    "id": "telemetry-quiet",
+                    "level": "info",
+                    "title": "Telemetry",
+                    "sentence": "Nothing was ingested today.",
+                    "details": [],
+                },
+                {
+                    "id": "unchecked-queue-workers",
+                    "level": "warn",
+                    "title": "Queue workers",
+                    "sentence": "The queue could not be read.",
+                    "details": [],
+                },
+            ],
+            "checked": ["postgres", "clickhouse"],
+            "unchecked": [
+                { "check": "queue-workers", "title": "Queue workers", "sentence": "The queue could not be read." },
+                { "check": "valkey", "title": "Valkey", "sentence": "Valkey did not answer." },
+            ],
+        })
+    }
+
     #[tokio::test]
-    async fn doctor_fails_when_admin_health_has_a_critical_finding(
+    async fn doctor_lists_each_server_finding_with_its_fix_and_link(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, _fake) = spawn_doctor_fake(
             Reply::ok(json!({ "version": "18.7.0" })),
             Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
-            Some(Reply::ok(json!({
-                "findings": [{ "level": "fix", "title": "Disk almost full" }],
-                "unchecked": [],
-            }))),
+            Some(Reply::ok(admin_health_answer())),
         )
         .await?;
         let dir = tempdir()?;
@@ -6710,18 +7063,82 @@ mod tests {
 
         let out = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        let origin = base_url.trim_end_matches('/');
         assert_eq!(
             out.stdout.lines().skip(2).collect::<Vec<_>>(),
             [
-                "[PASS] authentication: Authenticated for project \"Acme\".",
-                "[FAIL] server-health: 1 critical finding(s) require action.",
+                "[PASS] authentication: Authenticated for project \"Acme\".".to_string(),
+                "[FAIL] server-health: The server reports 1 finding to fix and 2 worth a look; 1 check could not run.".to_string(),
+                "    To fix: Disk: The data disk is almost full.".to_string(),
+                format!("      Fix: Free space on the data disk. {origin}/admin/settings/health"),
+                "    Worth a look: Email: No SMTP server is set.".to_string(),
+                "      Fix: https://oneuptime.com/docs/self-hosted/email".to_string(),
+                "    Worth a look: Queue workers: The queue could not be read.".to_string(),
+                "    Not checked: Valkey: Valkey did not answer.".to_string(),
             ]
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn doctor_json_fills_in_missing_admin_findings_lists(
+    async fn doctor_json_gives_each_server_finding_its_id_fix_and_link(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _fake) = spawn_doctor_fake(
+            Reply::ok(json!({ "version": "18.7.0" })),
+            Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
+            Some(Reply::ok(admin_health_answer())),
+        )
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        let out = run_cli(&args(&["oneuptime", "doctor", "--json"]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        let report: Value = serde_json::from_str(&out.stdout)?;
+        assert_eq!(report["ok"], json!(false));
+        let origin = base_url.trim_end_matches('/');
+        assert_eq!(
+            report["checks"][3],
+            json!({
+                "name": "server-health",
+                "status": "fail",
+                "detail": "The server reports 1 finding to fix and 2 worth a look; 1 check could not run.",
+                "findings": [
+                    {
+                        "id": "disk-low",
+                        "level": "fix",
+                        "title": "Disk",
+                        "sentence": "The data disk is almost full.",
+                        "fix": "Free space on the data disk.",
+                        "link": format!("{origin}/admin/settings/health"),
+                    },
+                    {
+                        "id": "email-not-set-up",
+                        "level": "warn",
+                        "title": "Email",
+                        "sentence": "No SMTP server is set.",
+                        "fix": null,
+                        "link": "https://oneuptime.com/docs/self-hosted/email",
+                    },
+                    {
+                        "id": "unchecked-queue-workers",
+                        "level": "warn",
+                        "title": "Queue workers",
+                        "sentence": "The queue could not be read.",
+                        "fix": null,
+                        "link": null,
+                    },
+                ],
+                "unchecked": [
+                    { "check": "valkey", "title": "Valkey", "sentence": "Valkey did not answer." },
+                ],
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doctor_warns_on_an_admin_health_answer_without_findings(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, _fake) = spawn_doctor_fake(
             Reply::ok(json!({ "version": "18.7.0" })),
@@ -6741,8 +7158,8 @@ mod tests {
             report["checks"][3],
             json!({
                 "name": "server-health",
-                "status": "pass",
-                "detail": "Server health checks passed.",
+                "status": "warn",
+                "detail": "The server's answer to /api/admin/health/doctor lists no findings the CLI can read, so it cannot tell how OneUptime is. Open OneUptime Health in the Admin Dashboard.",
                 "findings": [],
                 "unchecked": [],
             })
@@ -6770,7 +7187,8 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::Success);
         let last = out.stdout.lines().last().ok_or("doctor printed nothing")?;
         assert!(
-            last.starts_with("[WARN] server-health: Request failed: error following redirect"),
+            last.starts_with("[WARN] server-health: Request failed to http://127.0.0.1:")
+                && last.contains("Refused redirect to different server: elsewhere.invalid"),
             "{last}"
         );
         assert_eq!(
@@ -6858,8 +7276,8 @@ mod tests {
             fake.bodies(Method::POST, "/telemetry/change-events/v1/ingest")
                 .await,
             [
-                json!({ "events": [{ "type": "deployment", "title": "Deploy" }] }),
-                json!({ "events": [{ "type": "config", "title": "Flip" }] }),
+                json!({ "events": [{ "title": "Deploy", "eventType": "deployment" }] }),
+                json!({ "events": [{ "title": "Flip", "eventType": "config" }] }),
             ]
         );
         assert_eq!(
@@ -6869,6 +7287,125 @@ mod tests {
                 Some("ingest-key-1".to_string())
             ]
         );
+        Ok(())
+    }
+
+    /// REGRESSION (#14472, finding 6): the breakdown sent `startDate` and `endDate` as null,
+    /// `accountIds`, `viewId` and `compare` the server does not read, and no `format`; and it
+    /// printed only `shares`, never the rest or the total.
+    #[tokio::test]
+    async fn cloud_cost_breakdown_sends_what_was_given_and_prints_each_share_and_the_total(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/cloud-cost/breakdown",
+            vec![
+                Reply::ok(json!({
+                    "start": "2026-12-01",
+                    "lastDay": "2026-12-16",
+                    "basis": "billed",
+                    "currency": "USD",
+                    "total": 120.5,
+                    "previousTotal": 100,
+                    "shares": [{ "name": "EC2", "key": "AmazonEC2", "amount": 100.456, "previousAmount": 80 }],
+                    "rest": [{ "name": "Everything else", "kind": "rest", "amount": 20.044, "previousAmount": 20 }],
+                })),
+                Reply::ok(json!({
+                    "start": "2026-11-01",
+                    "lastDay": "2026-11-30",
+                    "totalBilledCost": 7,
+                    "items": [{ "key": "S3", "billedCost": 7, "effectiveCost": 6 }],
+                })),
+            ],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        let shares = run_cli(&args(&["oneuptime", "cloud-cost", "breakdown"]), &rt).await;
+        assert_eq!(shares.exit_code, CliExitCode::Success, "{}", shares.stderr);
+        let (table, total) = shares
+            .stdout
+            .rsplit_once('\n')
+            .ok_or("a table and a total")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(table)?,
+            json!([
+                { "name": "EC2", "key": "AmazonEC2", "amount": 100.46, "previousAmount": 80, "change": "25.6%" },
+                { "name": "Everything else", "key": "rest", "amount": 20.04, "previousAmount": 20, "change": "0.2%" },
+            ])
+        );
+        assert_eq!(
+            total,
+            "2026-12-01 to 2026-12-16, billed: 120.5 USD (before: 100)"
+        );
+
+        let items = run_cli(
+            &args(&[
+                "oneuptime",
+                "cloud-cost",
+                "breakdown",
+                "--by",
+                "account",
+                "--start-date",
+                "2026-11-01",
+                "--end-date",
+                "2026-11-30",
+                "--account",
+                "a1",
+                "a2",
+                "--currency",
+                "EUR",
+                "--basis",
+                "net",
+                "--no-compare",
+                "--view",
+                "v1",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(items.exit_code, CliExitCode::Success, "{}", items.stderr);
+        assert!(
+            items
+                .stdout
+                .ends_with("\n2026-11-01 to 2026-11-30, billed: 7 "),
+            "{}",
+            items.stdout
+        );
+
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/cloud-cost/breakdown").await,
+            [
+                json!({ "by": "service", "compareWithPrevious": true, "period": "this-month" }),
+                json!({
+                    "by": "account",
+                    "compareWithPrevious": false,
+                    "cloudCostViewId": "v1",
+                    "startDate": "2026-11-01",
+                    "endDate": "2026-11-30",
+                    "cloudAccountIds": ["a1", "a2"],
+                    "currency": "EUR",
+                    "basis": "net",
+                }),
+            ]
+        );
+
+        let one_date = run_cli(
+            &args(&[
+                "oneuptime",
+                "cloud-cost",
+                "export",
+                "--start-date",
+                "2026-11-01",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(one_date.exit_code, CliExitCode::GeneralError);
+        assert!(one_date.stderr.starts_with(
+            "Error: Give both --start-date and --end-date, such as --start-date 2026-11-01 --end-date 2026-11-30."
+        ));
         Ok(())
     }
 
@@ -7505,7 +8042,7 @@ mod tests {
             &rt,
             &["data-checks", "apply", "no-such-checks.yaml"],
             CliExitCode::GeneralError,
-            "Error: Failed reading manifest no-such-checks.yaml: No such file or directory (os error 2)",
+            "Error: There is no file at no-such-checks.yaml.",
         )
         .await;
         Ok(())
@@ -7517,7 +8054,16 @@ mod tests {
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
             "/api/data-observability/checks/apply",
-            vec![Reply::ok(json!({ "created": 1 }))],
+            // `DataObservabilityCheckApplyResult` names each check in a list.
+            vec![Reply::ok(json!({
+                "isDryRun": false,
+                "created": ["orders-fresh"],
+                "updated": [],
+                "removed": [],
+                "unchanged": [],
+                "errors": [],
+                "warnings": [],
+            }))],
         )])
         .await?;
         let dir = tempdir()?;
@@ -7798,7 +8344,7 @@ mod tests {
         );
         assert_eq!(
             out.stderr,
-            "Warning: skipped restricted columns: description"
+            "Left out fields this API key may not read: description."
         );
         let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
         assert_eq!(bodies.len(), 2);
@@ -7838,7 +8384,7 @@ mod tests {
         // Only the first page was refused a column.
         assert_eq!(
             out.stderr,
-            "Warning: skipped restricted columns: description"
+            "Left out fields this API key may not read: description."
         );
         let skips: Vec<Value> = fake
             .bodies(Method::POST, "/api/incident/get-list")
@@ -7870,7 +8416,7 @@ mod tests {
         .await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(out.stdout.lines().count(), 100_000);
-        assert_eq!(out.stderr, "Warning: reached 100,000 record cap for --all.");
+        assert_eq!(out.stderr, "Stopped after 100000 records. Narrow the list with --query, or page with --limit and --skip.");
         let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
         assert_eq!(bodies.len(), 1_000);
         assert_eq!(
@@ -7903,7 +8449,7 @@ mod tests {
         );
         assert_eq!(
             out.stderr,
-            "Warning: skipped restricted columns: description"
+            "Left out fields this API key may not read: description."
         );
         let bodies = fake.bodies(Method::POST, "/api/incident/i1/get-item").await;
         assert_eq!(bodies.len(), 2);
@@ -8080,12 +8626,15 @@ mod tests {
             serde_json::from_str::<Value>(&out.stdout)?,
             json!({ "_id": "i9", "title": "Disk full" })
         );
-        assert_eq!(out.stderr, "Warning: fields left out by server: rootCause");
+        assert_eq!(
+            out.stderr,
+            "OneUptime left out rootCause: only OneUptime writes it, so the new record has OneUptime's value."
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn update_turns_email_flags_into_user_ids_and_warns_about_left_out_fields(
+    async fn update_turns_email_flags_into_user_ids_and_says_nothing_of_left_out_fields(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![
             (
@@ -8121,10 +8670,7 @@ mod tests {
             serde_json::from_str::<Value>(&out.stdout)?,
             json!({ "_id": "o1" })
         );
-        assert_eq!(
-            out.stderr,
-            "Warning: fields left out by server: routeAlertsToUserId"
-        );
+        assert_eq!(out.stderr, "");
         assert_eq!(
             fake.bodies(Method::PUT, "/api/on-call-duty-policy-user-override/o1/")
                 .await,
@@ -8280,7 +8826,8 @@ mod tests {
         let dir = tempdir()?;
         let mut rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
         rt.stdout_is_tty = true;
-        rt.stdin_data = Some("n\n".to_string());
+        rt.stdin_is_tty = true;
+        rt.prompter = SharedPrompter(crate::prompt::ScriptedPrompter::new(&["n"]));
 
         let out = run_cli(
             &args(&["oneuptime", "incident", "delete", "i1", "--json"]),
@@ -8449,7 +8996,7 @@ mod tests {
         assert_eq!(text.exit_code, CliExitCode::Success, "{}", text.stderr);
         assert_eq!(
             text.stdout,
-            format!("Added internal note to Incident {INCIDENT_ID}.")
+            format!("Added the note to Incident {INCIDENT_ID}. Only the people who can see the Incident can read it.")
         );
 
         let structured = run_cli(
@@ -8484,47 +9031,6 @@ mod tests {
                 json!({ "data": { "incidentId": INCIDENT_ID, "note": "  Rolled back  " } }),
                 json!({ "data": { "incidentId": INCIDENT_ID, "note": "Paged" } }),
             ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn resolve_needs_a_resolved_state_in_the_project(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let item_path = format!("/api/incident/{INCIDENT_ID}/get-item");
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                item_path.as_str(),
-                vec![Reply::ok(json!({ "_id": INCIDENT_ID, "currentIncidentStateId": "s1" }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-state/get-list",
-                vec![Reply::ok(json!({
-                    "data": [
-                        { "_id": "s1", "name": "Created", "order": 1 },
-                        { "_id": "s2", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                    ]
-                }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["incident", "resolve", INCIDENT_ID],
-            CliExitCode::GeneralError,
-            "Error: No resolve state configured in this project.",
-        )
-        .await;
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident-state-timeline")
-                .await
-                .len(),
-            0
         );
         Ok(())
     }
@@ -8660,424 +9166,113 @@ mod tests {
         Ok(())
     }
 
+    /// REGRESSION (#14472, finding 12): a log line named its service by ID and was never
+    /// painted, a service name no service has exited 3 with "API error (404)", and
+    /// `--interval 0.5` was refused.
     #[tokio::test]
-    async fn scheduled_maintenance_starts_and_ends_by_friendly_id(
+    async fn logs_name_the_service_paint_the_line_and_take_a_fractional_interval(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/scheduled-maintenance/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "sm1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/scheduled-maintenance/sm1/get-item",
-                vec![Reply::ok(json!({
-                    "_id": "sm1", "currentScheduledMaintenanceStateId": "st-scheduled"
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/scheduled-maintenance-state/get-list",
-                vec![Reply::ok(json!({
-                    "data": [
-                        { "_id": "st-scheduled", "name": "Scheduled", "order": 1 },
-                        { "_id": "st-ongoing", "name": "Ongoing", "order": 2, "isOngoingState": true },
-                        { "_id": "st-ended", "name": "Ended", "order": 3, "isEndedState": true },
-                    ]
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/scheduled-maintenance-state-timeline",
-                vec![Reply::ok(json!({ "_id": "tl1" }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let start = run_cli(
-            &args(&["oneuptime", "scheduled-maintenance-event", "start", "SM-5"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(start.exit_code, CliExitCode::Success, "{}", start.stderr);
-        assert_eq!(start.stdout, "Updated Maintenance Event sm1 to Ongoing.");
-
-        let end = run_cli(
-            &args(&["oneuptime", "scheduled-maintenance-event", "end", "SM-5"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(end.exit_code, CliExitCode::Success, "{}", end.stderr);
-        assert_eq!(end.stdout, "Updated Maintenance Event sm1 to Ended.");
-
-        let queries: Vec<Value> = fake
-            .bodies(Method::POST, "/api/scheduled-maintenance/get-list")
-            .await
-            .iter()
-            .map(|body| body["query"].clone())
-            .collect();
-        assert_eq!(
-            queries,
-            [
-                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
-                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
-            ]
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/scheduled-maintenance-state-timeline")
-                .await,
-            [
-                json!({ "data": { "scheduledMaintenanceId": "sm1", "scheduledMaintenanceStateId": "st-ongoing" } }),
-                json!({ "data": { "scheduledMaintenanceId": "sm1", "scheduledMaintenanceStateId": "st-ended" } }),
-            ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn friendly_ids_look_up_each_kind_by_its_prefixed_column(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let alert_states = Reply::ok(json!({
-            "data": [
-                { "_id": "as-new", "name": "Created", "order": 1 },
-                { "_id": "as-ack", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                { "_id": "as-done", "name": "Resolved", "order": 3, "isResolvedState": true },
-            ]
-        }));
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/alert/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "a1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/alert/a1/get-item",
-                vec![Reply::ok(json!({ "_id": "a1", "currentAlertStateId": "as-new" }))],
-            ),
-            (Method::POST, "/api/alert-state/get-list", vec![alert_states]),
-            (Method::POST, "/api/alert-state-timeline", vec![Reply::ok(json!({}))]),
-            (
-                Method::POST,
-                "/api/incident-episode/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "ie1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-episode/ie1/get-item",
-                vec![Reply::ok(json!({
-                    "_id": "ie1", "currentIncidentStateId": { "_type": "ObjectID", "value": "is-new" }
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-state/get-list",
-                vec![Reply::ok(json!({
-                    "data": [
-                        { "_id": "is-new", "name": "Created", "order": 1 },
-                        { "_id": "is-ack", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                    ]
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-episode-state-timeline",
-                vec![Reply::ok(json!({}))],
-            ),
-            (
-                Method::POST,
-                "/api/alert-episode/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "ae1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/alert-episode/ae1/get-item",
-                vec![Reply::ok(json!({ "_id": "ae1", "currentAlertStateId": "as-ack" }))],
-            ),
-            (
-                Method::POST,
-                "/api/alert-episode-state-timeline",
-                vec![Reply::ok(json!({}))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        for (tokens, summary) in [
-            (
-                ["alert", "acknowledge", "ALT-3"],
-                "Updated Alert a1 to Acknowledged.",
-            ),
-            (
-                ["incident-episode", "acknowledge", "IE-4"],
-                "Updated Incident Episode ie1 to Acknowledged.",
-            ),
-            (
-                ["alert-episode", "resolve", "AE-7"],
-                "Updated Alert Episode ae1 to Resolved.",
-            ),
-        ] {
-            let mut argv = vec!["oneuptime"];
-            argv.extend(tokens);
-            let out = run_cli(&args(&argv), &rt).await;
-            assert_eq!(
-                out.exit_code,
-                CliExitCode::Success,
-                "{argv:?}: {}",
-                out.stderr
-            );
-            assert_eq!(out.stdout, summary);
-        }
-
-        for (path, query) in [
-            (
-                "/api/alert/get-list",
-                json!({ "alertNumberWithPrefix": "ALT-3" }),
-            ),
-            (
-                "/api/incident-episode/get-list",
-                json!({ "episodeNumberWithPrefix": "IE-4" }),
-            ),
-            (
-                "/api/alert-episode/get-list",
-                json!({ "episodeNumberWithPrefix": "AE-7" }),
-            ),
-        ] {
-            let bodies = fake.bodies(Method::POST, path).await;
-            assert_eq!(bodies.len(), 1, "{path}");
-            assert_eq!(bodies[0]["query"], query, "{path}");
-        }
-        for (path, timeline) in [
-            (
-                "/api/alert-state-timeline",
-                json!({ "data": { "alertId": "a1", "alertStateId": "as-ack" } }),
-            ),
-            (
-                "/api/incident-episode-state-timeline",
-                json!({ "data": { "incidentEpisodeId": "ie1", "incidentStateId": "is-ack" } }),
-            ),
-            (
-                "/api/alert-episode-state-timeline",
-                json!({ "data": { "alertEpisodeId": "ae1", "alertStateId": "as-done" } }),
-            ),
-        ] {
-            assert_eq!(fake.bodies(Method::POST, path).await, [timeline], "{path}");
-        }
-        Ok(())
-    }
-
-    #[derive(Debug)]
-    struct StaticOpsRunner {
-        answers: Vec<(String, ou_ops::runner::Finished)>,
-    }
-
-    impl ou_ops::runner::Runner for StaticOpsRunner {
-        fn run(&self, command: &ou_ops::runner::Command) -> ou_ops::runner::Finished {
-            let shown = command.shown();
-            self.answers
-                .iter()
-                .find(|(prefix, _)| shown.starts_with(prefix.as_str()))
-                .map_or_else(
-                    || ou_ops::runner::Finished::not_run("not-found"),
-                    |(_, f)| f.clone(),
-                )
-        }
-    }
-
-    #[tokio::test]
-    async fn doctor_compose_and_kubernetes_use_real_ou_ops_human_and_json(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempdir()?;
-        // 1. Compose doctor with real config.env + mocked docker/ingress
-        let ready_app = Router::new()
+        let app = Router::new()
             .route(
-                "/status/ready",
-                get(|| async { (StatusCode::OK, Json(json!({}))) }),
+                "/api/service/get-list",
+                post(|| async {
+                    Json(json!({ "data": [{ "_id": "svc-1", "name": "Checkout" }] }))
+                }),
             )
             .route(
-                "/api/admin/health/doctor",
+                "/api/logs/get-list",
                 post(|| async {
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "findings": [],
-                            "checked": ["queue-workers"],
-                            "version": {"current": "18.7.0"}
-                        })),
-                    )
+                    Json(json!({ "data": [
+                        { "time": { "_type": "DateTime", "value": "2026-12-12T12:04:55.000Z" }, "severityText": "error", "primaryEntityId": "svc-1", "body": "card declined" },
+                        { "time": "2026-12-12T12:04:50.000Z", "primaryEntityId": "svc-2", "body": "started" }
+                    ] }))
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
+        let base_url = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move {
-            let _ = axum::serve(listener, ready_app).await;
+            let _ = axum::serve(listener, app).await;
         });
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
 
-        let cfg_path = dir.path().join("config.env");
-        fs::write(
-            &cfg_path,
-            format!(
-                "HOST=status.mycompany.org\nHTTP_PROTOCOL=https\nONEUPTIME_SECRET=real-cluster-key\nONEUPTIME_HTTP_PORT=127.0.0.1:{port}\n"
+        let plain = run_cli(
+            &args(&["oneuptime", "logs", "--service", "checkout", "-o", "table"]),
+            &rt,
+        )
+        .await;
+        assert_eq!(plain.exit_code, CliExitCode::Success, "{}", plain.stderr);
+        assert_eq!(
+            plain.stdout,
+            "2026-12-12T12:04:50.000Z [INFO] [svc-2] started\n2026-12-12T12:04:55.000Z [ERROR] [Checkout] card declined"
+        );
+
+        let mut painted_rt = env_runtime(dir.path(), &base_url)?;
+        painted_rt.env = EnvSource::from_pairs([
+            ("HOME", dir.path().to_str().ok_or("utf8")?),
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("ONEUPTIME_API_KEY", "test-key-123456"),
+            ("FORCE_COLOR", "1"),
+        ]);
+        let painted = run_cli(
+            &args(&["oneuptime", "logs", "--service", "checkout", "-o", "table"]),
+            &painted_rt,
+        )
+        .await;
+        assert!(
+            painted.stdout.ends_with(
+                "\x1b[90m2026-12-12T12:04:55.000Z\x1b[39m [\x1b[31mERROR\x1b[39m] [\x1b[36mCheckout\x1b[39m] card declined"
             ),
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        let compose_runner = SharedOpsRunner(Arc::new(StaticOpsRunner {
-            answers: vec![
-                (
-                    "docker info".to_string(),
-                    ou_ops::runner::Finished::exited(
-                        0,
-                        "27.3.1|8000000000|/var/lib/docker|srv|[]\n",
-                    ),
-                ),
-                (
-                    "docker compose version".to_string(),
-                    ou_ops::runner::Finished::exited(0, "v2.29.7\n"),
-                ),
-                (
-                    "df -Pk /var/lib/docker".to_string(),
-                    ou_ops::runner::Finished::exited(
-                        0,
-                        "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/sda1 100000000 1000000 99000000 1% /\n",
-                    ),
-                ),
-            ],
-        }));
-
-        let mut rt = CliRuntime::from_process(EnvSource::new(), false);
-        rt.ops_runner = Some(compose_runner);
-        let dir_str = dir.path().to_str().ok_or("utf8")?;
-
-        let compose_human =
-            run_cli(&args(&["oneuptime", "doctor", "--compose", dir_str]), &rt).await;
-        assert_eq!(
-            compose_human.exit_code,
-            CliExitCode::Success,
-            "{}",
-            compose_human.stdout
+            "{:?}",
+            painted.stdout
         );
-        assert!(compose_human.stdout.contains("Everything looks right."));
 
-        let compose_json = run_cli(
-            &args(&["oneuptime", "doctor", "--compose", dir_str, "--json"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(compose_json.exit_code, CliExitCode::Success);
-        let rep: Value = serde_json::from_str(&compose_json.stdout)?;
-        assert_eq!(rep["tool"], "npm-run-doctor");
-        assert_eq!(rep["target"]["kind"], "docker-compose");
-        assert_eq!(rep["exitCode"], 0);
+        let unknown = run_cli(&args(&["oneuptime", "logs", "--service", "billing"]), &rt).await;
+        assert_eq!(unknown.exit_code, CliExitCode::NotFound);
+        assert!(
+            unknown.stderr.starts_with(
+                "Not found: Service \"billing\" not found. Run `oneuptime service list` to see available services."
+            ),
+            "{}",
+            unknown.stderr
+        );
 
-        // 2. Kubernetes doctor (healthy + unhealthy JSON & human)
-        let k8s_pods = json!({
-            "items": [{
-                "metadata": {"name": "ou-app-0", "labels": {"appname": "oneuptime", "app": "ou-app"}},
-                "spec": {"nodeName": "n1"},
-                "status": {
-                    "phase": "Running",
-                    "conditions": [{"type": "Ready", "status": "True"}],
-                    "containerStatuses": [{"name": "ou-app", "restartCount": 0, "state": {"running": {}}}]
-                }
-            }]
-        });
-        let k8s_health =
-            json!({"findings": [], "checked": ["queue-workers"], "version": {"current": "18.7.0"}});
-        let k8s_runner = SharedOpsRunner(Arc::new(StaticOpsRunner {
-            answers: vec![
-                (
-                    "kubectl version".to_string(),
-                    ou_ops::runner::Finished::exited(0, "{}"),
-                ),
-                (
-                    "kubectl config current-context".to_string(),
-                    ou_ops::runner::Finished::exited(0, "prod\n"),
-                ),
-                (
-                    "kubectl get pods".to_string(),
-                    ou_ops::runner::Finished::exited(0, &k8s_pods.to_string()),
-                ),
-                (
-                    "kubectl get events".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get jobs".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get pvc".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get hpa".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get nodes".to_string(),
-                    ou_ops::runner::Finished::exited(
-                        0,
-                        r#"{"items":[{"metadata":{"name":"n1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}"#,
-                    ),
-                ),
-                (
-                    "kubectl exec".to_string(),
-                    ou_ops::runner::Finished::exited(0, &k8s_health.to_string()),
-                ),
-            ],
-        }));
-        rt.ops_runner = Some(k8s_runner);
-
-        let k8s_human = run_cli(
+        let fraction = run_cli(
             &args(&[
                 "oneuptime",
-                "doctor",
-                "--kubernetes",
-                "-n",
-                "ou",
-                "-r",
-                "ou",
+                "logs",
+                "--follow",
+                "--interval",
+                "0.5",
+                "-o",
+                "json",
             ]),
-            &rt,
+            &{
+                let mut follow_rt = env_runtime(dir.path(), &base_url)?;
+                follow_rt.follow_max_polls = Some(1);
+                follow_rt
+            },
         )
         .await;
         assert_eq!(
-            k8s_human.exit_code,
+            fraction.exit_code,
             CliExitCode::Success,
             "{}",
-            k8s_human.stdout
+            fraction.stderr
         );
-        assert!(k8s_human.stdout.contains("Everything looks right."));
-
-        let k8s_json = run_cli(
-            &args(&[
-                "oneuptime",
-                "doctor",
-                "--kubernetes",
-                "-n",
-                "ou",
-                "-r",
-                "ou",
-                "--json",
-            ]),
+        let refused = run_cli(
+            &args(&["oneuptime", "logs", "--follow", "--interval", "0"]),
             &rt,
         )
         .await;
-        assert_eq!(k8s_json.exit_code, CliExitCode::Success);
-        let krep: Value = serde_json::from_str(&k8s_json.stdout)?;
-        assert_eq!(krep["tool"], "oneuptime-doctor");
-        assert_eq!(krep["target"]["kind"], "kubernetes");
-        assert_eq!(krep["target"]["namespace"], "ou");
-        assert_eq!(krep["exitCode"], 0);
+        assert_eq!(refused.exit_code, CliExitCode::GeneralError);
+        assert!(
+            refused
+                .stderr
+                .contains("Invalid --interval value \"0\". Provide a positive number of seconds."),
+            "{}",
+            refused.stderr
+        );
         Ok(())
     }
 

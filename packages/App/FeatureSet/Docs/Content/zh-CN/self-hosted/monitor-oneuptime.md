@@ -504,9 +504,6 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 | `probe.network_device.poll.slots.in_use` | 仪表 | `1` | — | 当前正在运行的网络设备轮询 |
 | `probe.network_device.poll.slots.capacity` | 仪表 | `1` | — | 可同时运行的最大数量（`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`） |
 | `probe.network_device.poll.slots.waiting` | 仪表 | `1` | — | 当前正在等待槽位的轮询 |
-| `probe.certificate_revocation.cache.lookup.count` | 计数器 | `1` | `cache`、`result` | 证书吊销缓存的查找，按 `cache`（`ocsp` 或 `crl`）和 `result` 区分 |
-| `probe.certificate_revocation.crl_cache.size` | 仪表 | `1` | — | 当前保留的证书吊销列表 |
-| `probe.certificate_revocation.crl_cache.bytes` | 仪表 | `By` | — | 它们占用的内存，上限为 `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | 计数器 | `1` | `outcome` | 发送到 OneUptime 的检查结果批次，按 `outcome` 区分 |
 | `probe.ingest.batch.duration` | 直方图 | `ms` | `outcome` | 发送每个批次所用的时间 |
 | `probe.ingest.batch.size` | 直方图 | `1` | `outcome` | 每个批次中的检查结果数 |

@@ -504,9 +504,6 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `probe.network_device.poll.slots.in_use` | ゲージ | `1` | — | 現在実行中のネットワークデバイスのポーリング |
 | `probe.network_device.poll.slots.capacity` | ゲージ | `1` | — | 同時に実行できる上限 (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | ゲージ | `1` | — | 現在スロットを待っているポーリング |
-| `probe.certificate_revocation.cache.lookup.count` | カウンター | `1` | `cache`, `result` | 証明書失効のキャッシュの参照。`cache` (`ocsp` または `crl`) と `result` ごと |
-| `probe.certificate_revocation.crl_cache.size` | ゲージ | `1` | — | 現在保持している証明書失効リスト |
-| `probe.certificate_revocation.crl_cache.bytes` | ゲージ | `By` | — | それらが使うメモリ。`PROBE_CRL_CACHE_MAX_MB` までに抑えられます |
 | `probe.ingest.batch.count` | カウンター | `1` | `outcome` | OneUptime に送ったチェック結果のバッチ。`outcome` ごと |
 | `probe.ingest.batch.duration` | ヒストグラム | `ms` | `outcome` | 各バッチの送信にかかった時間 |
 | `probe.ingest.batch.size` | ヒストグラム | `1` | `outcome` | 各バッチのチェック結果の数 |
