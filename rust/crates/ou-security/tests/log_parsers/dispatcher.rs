@@ -16,9 +16,10 @@ use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{json, Value};
 
 use super::common::{
-    generated_texts, log_line, log_line_attrs, ssh_lines, sudo_lines, NOT_SSH_SIGN_INS,
-    NOT_SUDO_LINES,
+    generated_texts, log_line, log_line_attrs, ssh_lines, sudo_lines, SeededRandom,
+    NOT_SSH_SIGN_INS, NOT_SUDO_LINES,
 };
+use super::security_device::device_lines;
 
 fn parse(body: &str) -> Vec<NormalizedEvent> {
     parse_security_log_line(&log_line_attrs(body, json!({ "host.name": "web-03" })))
@@ -47,6 +48,22 @@ fn event_lines() -> Vec<(SecurityLogFormat, String)> {
             .map(|line| (SecurityLogFormat::Sudo, (*line).to_owned())),
     );
 
+    for line in [
+        device_lines::PALO_ALTO_THREAT,
+        device_lines::PALO_ALTO_DENY,
+        device_lines::FORTI_GATE_ADMIN_LOGIN_FAILED,
+        device_lines::MIKRO_TIK_LOGIN_FAILURE,
+    ] {
+        lines.push((SecurityLogFormat::Cef, line.to_owned()));
+    }
+
+    for line in [
+        device_lines::ZSCALER_LEEF_BLOCKED,
+        device_lines::QRADAR_LEEF2,
+    ] {
+        lines.push((SecurityLogFormat::Leef, line.to_owned()));
+    }
+
     lines
 }
 
@@ -69,6 +86,7 @@ fn lines_that_hold_no_security_record_are_no_events() {
         .iter()
         .chain(NOT_SUDO_LINES.iter())
         .chain(["GET /index.html 200", "INFO order 1234 shipped"].iter())
+        .chain(device_lines::NOT_KEPT.iter())
     {
         assert!(parse(line).is_empty(), "{line:?}");
     }
@@ -314,4 +332,107 @@ fn a_log_sent_under_no_record_connects_its_event_to_nothing() {
 #[test]
 fn an_empty_line_is_no_event() {
     assert!(parse_security_log_line(&log_line("")).is_empty());
+}
+
+#[test]
+fn the_prefilter_holds_cef_and_leef_lines_of_every_name_severity_action_and_separator() {
+    let mut random = SeededRandom::new(5150);
+    let names = [
+        "Traffic",
+        "Port Scan",
+        "Web attack",
+        "Admin log in",
+        "vpn sign-in",
+        "system,error",
+        "Tunnel down",
+        "Bad\\|name",
+        "",
+    ];
+    let severities = ["1", "3", "7", "10", "High", "Very-High", "Low", " 8 ", "x"];
+    let actions = [
+        "block",
+        "allow",
+        "reset-both",
+        "alert",
+        "Accept",
+        "Prevent",
+        "",
+    ];
+    let values = [
+        "203.0.113.7",
+        "192.0.2.1",
+        "22",
+        "user guest login failure",
+        "/a?b\\=c",
+        "two words",
+        "",
+    ];
+    let keys = [
+        "src", "dst", "dpt", "msg", "request", "cat", "suser", "outcome", "sev",
+    ];
+    let mut held = 0;
+
+    for _ in 0..20000 {
+        let is_cef = random.below(2) == 0;
+        let separator = if is_cef {
+            " "
+        } else {
+            ["\t", "^", " "][random.below(3)]
+        };
+        let mut pairs: Vec<String> = Vec::new();
+        let pair_count = random.below(5);
+
+        if random.below(3) != 0 {
+            let action = actions[random.below(actions.len())];
+            pairs.push(format!(
+                "{}={action}",
+                if is_cef { "act" } else { "action" }
+            ));
+        }
+
+        for _ in 0..pair_count {
+            let key = keys[random.below(keys.len())];
+            let value = values[random.below(values.len())];
+            pairs.push(format!("{key}={value}"));
+        }
+
+        if !is_cef && random.below(2) == 0 {
+            pairs.push(format!(
+                "sev={}",
+                severities[random.below(severities.len())]
+            ));
+        }
+
+        let prefix = ["", "<134>", "Oct 30 10:00:00 fw-01 "][random.below(3)];
+        let line = if is_cef {
+            let class_id = random.below(1000);
+            let name = names[random.below(names.len())];
+            let severity = severities[random.below(severities.len())];
+
+            format!(
+                "{prefix}CEF:0|Acme|Gateway|1.0|{class_id}|{name}|{severity}|{}",
+                pairs.join(separator)
+            )
+        } else {
+            let name = names[random.below(names.len())];
+            let (version, separator_field) = if separator == "\t" {
+                ("1.0", String::new())
+            } else {
+                ("2.0", format!("{separator}|"))
+            };
+
+            format!(
+                "{prefix}LEEF:{version}|Acme|Gateway|1.0|{name}|{separator_field}{}",
+                pairs.join(separator)
+            )
+        };
+
+        if !parse_security_log_line(&log_line(&line)).is_empty() {
+            held += 1;
+            assert!(matches_security_log_prefilter(&line), "{line:?}");
+        }
+    }
+
+    // Node's parsers read 15,184 of these lines, and so do these.
+    assert_eq!(held, 15184);
 }

@@ -14,15 +14,18 @@
 //! Pure: no database, no network. Every parser reads a line with `find` and slices, never a
 //! regular expression with a repeat, so the time it takes grows in line with the line.
 
+pub mod cef;
 pub mod client_address_trust;
 pub mod database_server;
 pub mod format;
 pub mod helpers;
 pub mod js;
 pub mod json;
+pub mod leef;
 pub mod log_line;
 pub mod ocsf;
 pub mod scrubbed;
+pub mod security_device;
 pub mod ssh;
 pub mod sudo;
 
@@ -43,12 +46,17 @@ type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 /// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
 /// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
 /// it, never moved.
-const PARSERS: [LogLineParser; 2] = [ssh::parse, sudo::parse];
+const PARSERS: [LogLineParser; 3] = [security_device::parse, ssh::parse, sudo::parse];
 
 /// The formats [`parse_security_log_line`] reads. Lines of every other format make no event
 /// yet: the scan names them in its not-ported register.
 pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
-    &[SecurityLogFormat::SshSignIn, SecurityLogFormat::Sudo]
+    &[
+        SecurityLogFormat::SshSignIn,
+        SecurityLogFormat::Sudo,
+        SecurityLogFormat::Cef,
+        SecurityLogFormat::Leef,
+    ]
 }
 
 /// `SecurityLogParser.parse`: the security events one log line holds.
@@ -118,10 +126,19 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
     // sudo
     any_of.push("; command=".to_owned());
 
-    SecurityLogPrefilter {
-        any_of,
-        groups: Vec::new(),
+    let mut groups: Vec<SecurityLogPrefilterGroup> = Vec::new();
+
+    // A security product's CEF or LEEF record: a threat, something blocked or detected, a
+    // sign-in, or a High severity - never an allowed connection.
+    for requires in ["cef:", "leef:"] {
+        groups.push(SecurityLogPrefilterGroup {
+            requires: requires.to_owned(),
+            any_of: security_device::security_device_prefilter_words(),
+            ..SecurityLogPrefilterGroup::default()
+        });
     }
+
+    SecurityLogPrefilter { any_of, groups }
 }
 
 fn holds_any(lower_text: &str, words: &[String]) -> bool {

@@ -11,6 +11,8 @@ mod dispatcher;
 mod log_line;
 #[path = "log_parsers/oracle.rs"]
 mod oracle;
+#[path = "log_parsers/security_device.rs"]
+mod security_device;
 #[path = "log_parsers/ssh.rs"]
 mod ssh;
 #[path = "log_parsers/sudo.rs"]
