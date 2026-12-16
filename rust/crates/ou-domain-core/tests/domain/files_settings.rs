@@ -2114,21 +2114,6 @@ async fn the_ip_allow_list_is_read_by_anybody_at_the_root_and_under_the_api() ->
     Ok(())
 }
 
-/// The custom field tables whose fields tell how often each option is used.
-const OPTION_USAGE_TABLES: [&str; 11] = [
-    "/incident-custom-field",
-    "/alert-custom-field",
-    "/monitor-custom-field",
-    "/scheduled-maintenance-custom-field",
-    "/status-page-custom-field",
-    "/on-call-duty-policy-custom-field",
-    "/service-custom-field",
-    "/inventory-item-custom-field",
-    "/team-custom-field",
-    "/team-member-custom-field",
-    "/security-case-custom-field",
-];
-
 const FIELD: &str = "cf000000-0000-4000-8000-000000000001";
 
 fn definition(table_path: &str, project: &str) -> CustomFieldDefinitionEntry {
@@ -2157,23 +2142,86 @@ fn option_usage(table_path: &str, field: &str) -> String {
     format!("/api{table_path}/{field}/option-usage")
 }
 
-const OPTION_USAGE_NOT_SERVED: &str =
-    "Counting how often a custom field's options are used is not served by this OneUptime server yet.";
+/// What a field's option usage answers with the counts `definition` holds.
+fn told_usage() -> Value {
+    json!({
+        "values": [{ "value": "High", "count": 3 }, { "value": "Low", "count": 0 }],
+        "copiedBy": [{ "resource": "Alert", "fieldName": "Priority" }],
+    })
+}
 
-/// Counting how often a field's options are used is not served yet:
-/// whoever may open the field's project - with GET or POST, read-only
-/// credentials too - is told so, for a field of every table.
+/// What a plain member of the project is refused, by the fields' route:
+/// editing the fields of every kind but a security case's, whose fields
+/// they may not even read.
+const MEMBER_REFUSALS: [(&str, &str); 11] = [
+    (
+        "/incident-custom-field",
+        "You do not have permission to update incident custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Incident Custom Field.",
+    ),
+    (
+        "/alert-custom-field",
+        "You do not have permission to update alert custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Alert Custom Field.",
+    ),
+    (
+        "/monitor-custom-field",
+        "You do not have permission to update monitor custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Monitor Custom Field.",
+    ),
+    (
+        "/scheduled-maintenance-custom-field",
+        "You do not have permission to update scheduled maintenance custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Scheduled Maintenance Custom Field.",
+    ),
+    (
+        "/status-page-custom-field",
+        "You do not have permission to update status page custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Status Page Custom Field.",
+    ),
+    (
+        "/on-call-duty-policy-custom-field",
+        "You do not have permission to update on-call policy custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit On-Call Policy Custom Field.",
+    ),
+    (
+        "/service-custom-field",
+        "You do not have permission to update service custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Settings Admin, Edit Service, Service Admin.",
+    ),
+    (
+        "/inventory-item-custom-field",
+        "You do not have permission to update inventory item custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Inventory Item, Inventory Admin.",
+    ),
+    (
+        "/team-custom-field",
+        "You do not have permission to update team custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Team Custom Field.",
+    ),
+    (
+        "/team-member-custom-field",
+        "You do not have permission to update team member custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Team Member Custom Field.",
+    ),
+    (
+        "/security-case-custom-field",
+        "You do not have permission to read security case custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Security Admin, Security Member, Security Viewer, Read Security Case Custom Field.",
+    ),
+];
+
+/// A field's option usage is told, with GET or POST, to whoever may edit
+/// the project's fields of its kind - its owner, an API key that may, a
+/// master admin, the master API key - and refused to who may only read
+/// them: a plain member, a Viewer's key, and a credential that cannot
+/// write. The counts themselves are checked on PostgreSQL
+/// (`tests/custom_field_option_usage_pg.rs`).
 #[tokio::test]
-async fn a_fields_option_usage_is_not_served_yet() -> TestResult {
+async fn a_fields_option_usage_is_told_to_whoever_may_edit_it() -> TestResult {
     let fx = Fixture::new()?;
-    for table_path in OPTION_USAGE_TABLES {
+    for (table_path, member_refusal) in MEMBER_REFUSALS {
         fx.store
             .insert_custom_field_definition(definition(table_path, PROJECT));
         let uri = option_usage(table_path, FIELD);
-        for call in [fx.get(&uri).by_owner(), fx.post(&uri).by_member()] {
+        for call in [fx.get(&uri).by_owner(), fx.post(&uri).by_owner()] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(reply.json, told_usage(), "{table_path}");
+        }
+        for call in [fx.get(&uri).by_member(), fx.post(&uri).by_member()] {
             call.send()
                 .await?
-                .assert_error(StatusCode::BAD_REQUEST, OPTION_USAGE_NOT_SERVED);
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, member_refusal);
         }
     }
     let uri = option_usage("/incident-custom-field", &FIELD.to_uppercase());
@@ -2181,33 +2229,60 @@ async fn a_fields_option_usage_is_not_served_yet() -> TestResult {
         fx.get(&uri).by_master(),
         fx.get(&uri).with_master_api_key().project(PROJECT),
         fx.get(&uri).with_api_key(),
-        fx.get(&uri).with_read_only_api_key(),
-        fx.get(&uri).through_read_only_mcp(),
     ] {
-        call.send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, OPTION_USAGE_NOT_SERVED);
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, told_usage());
     }
+    fx.get(&uri)
+        .with_viewer_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MEMBER_REFUSALS[0].1);
+    fx.get(&uri)
+        .with_read_only_api_key()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This credential is read-only and cannot perform write operations.",
+        );
+    fx.get(&uri)
+        .through_read_only_mcp()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
+        );
     Ok(())
 }
 
-/// A field's option usage takes a field id and a project, is refused to
-/// whoever may not open the project, and is not found for a field of
-/// another project or of another table.
+/// A field's option usage takes a field ID and a project, is refused to
+/// whoever may not read the project's fields of its kind, and is not found
+/// for a field of another project or of another table.
 #[tokio::test]
 async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestResult {
     let fx = Fixture::new()?;
     fx.store
         .insert_custom_field_definition(definition("/incident-custom-field", PROJECT));
     let uri = option_usage("/incident-custom-field", FIELD);
-    fx.get(&option_usage("/incident-custom-field", "not-a-field"))
-        .by_owner()
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid custom field definition ID.",
-        );
+    let long = "x".repeat(81);
+    for (field, shown) in [
+        ("not-a-field", "not-a-field".to_string()),
+        (long.as_str(), format!("{}…", "x".repeat(80))),
+    ] {
+        fx.get(&option_usage("/incident-custom-field", field))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    r#"Invalid ID format: "{shown}". Expected a valid UUID (e.g., "550e8400-e29b-41d4-a716-446655440000")."#
+                ),
+            );
+    }
     fx.get(&uri)
         .send()
         .await?
@@ -2218,9 +2293,9 @@ async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestRes
     );
     fx.get(&uri).by_outsider().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "You are not authorized to access this project's data.",
+        "You do not have permission to read incident custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident Custom Field.",
     );
-    let not_found = "Custom field definition not found.";
+    let not_found = "Custom field not found.";
     for call in [
         fx.get(&option_usage("/alert-custom-field", FIELD))
             .by_owner(),
@@ -2229,6 +2304,11 @@ async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestRes
             "cf000000-0000-4000-8000-000000000099",
         ))
         .by_owner(),
+        fx.get(&option_usage(
+            "/incident-custom-field",
+            "cf000000-0000-4000-8000-000000000099",
+        ))
+        .by_member(),
         fx.get(&uri).bearer(&fx.master).project(OTHER_PROJECT),
     ] {
         call.send()
