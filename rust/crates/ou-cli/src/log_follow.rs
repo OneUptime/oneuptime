@@ -128,16 +128,14 @@ pub fn next_follow_cursor(
 /// resets to `base_interval` when lines were printed; otherwise doubles up to
 /// `max(base_interval, 30)`.
 pub fn next_follow_interval_seconds(
-    last_interval: u64,
-    base_interval: u64,
+    last_interval: f64,
+    base_interval: f64,
     printed_lines: usize,
-) -> u64 {
-    let base = base_interval.max(1);
+) -> f64 {
     if printed_lines > 0 {
-        return base;
+        return base_interval;
     }
-    let doubled = last_interval.max(1).saturating_mul(2);
-    base.max(doubled.min(FOLLOW_MAX_IDLE_INTERVAL_SECONDS))
+    base_interval.max((last_interval * 2.0).min(FOLLOW_MAX_IDLE_INTERVAL_SECONDS as f64))
 }
 
 /// Parses `Retry-After` header (non-negative integer seconds or HTTP-date),
@@ -200,10 +198,13 @@ mod tests {
 
     #[test]
     fn interval_backs_off_and_resets() {
-        assert_eq!(next_follow_interval_seconds(2, 2, 0), 4);
-        assert_eq!(next_follow_interval_seconds(16, 2, 0), 30);
-        assert_eq!(next_follow_interval_seconds(30, 2, 1), 2);
-        assert_eq!(next_follow_interval_seconds(45, 45, 0), 45);
+        assert_eq!(next_follow_interval_seconds(2.0, 2.0, 0), 4.0);
+        assert_eq!(next_follow_interval_seconds(16.0, 2.0, 0), 30.0);
+        assert_eq!(next_follow_interval_seconds(30.0, 2.0, 1), 2.0);
+        assert_eq!(next_follow_interval_seconds(45.0, 45.0, 0), 45.0);
+        // `--interval 0.5`: half a second after a poll that printed, doubling when idle.
+        assert_eq!(next_follow_interval_seconds(0.5, 0.5, 0), 1.0);
+        assert_eq!(next_follow_interval_seconds(1.0, 0.5, 3), 0.5);
     }
 
     #[test]

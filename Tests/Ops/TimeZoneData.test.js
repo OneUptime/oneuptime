@@ -20,11 +20,13 @@
  *   - the issue opens on the first day a copy is behind, is rewritten while
  *     one is, and closes once every copy is current; only an issue with
  *     exactly its title counts;
- *   - the copies read are every Node.js base image the Dockerfile
- *     templates build from, the moment-timezone the Common lockfile pins,
- *     and docker-compose.base.yml's ClickHouse - not its Postgres, which
- *     cuts nothing in a zone (a status page's days reach it as instants,
- *     #10039).
+ *   - the copies read are the chrono-tz the Cargo lockfiles pin (the
+ *     server's), the moment-timezone the Common lockfile pins (the browser
+ *     bundles') and docker-compose.base.yml's ClickHouse, read from
+ *     mirror.gcr.io - not its Postgres, which cuts nothing in a zone (a
+ *     status page's days reach it as instants, #10039), and no Node.js
+ *     image: the server is Rust, and no image that still runs Node.js shows
+ *     a time.
  *
  * And the workflow around them: weekly and by hand, the report on main
  * only and the only job that may write issues. Nothing here reaches the
@@ -36,13 +38,16 @@ const os = require("os");
 const path = require("path");
 const yaml = require("js-yaml");
 const {
+  CARGO_LOCKFILES,
   GRACE_DAYS,
   assess,
+  chronoTzReleaseFromDirectory,
+  chronoTzVersionsFromCargoLock,
   compareReleases,
   composeImage,
   issueBody,
+  mirrorImage,
   momentTimezoneVersionFromLockfile,
-  nodeImagesFromDockerfiles,
   parseRelease,
   readIanaRelease,
   sourcesToRead,
@@ -191,19 +196,98 @@ describe("what the check reads", () => {
     }).toThrow("no moment-timezone");
   });
 
-  test("the Node.js images are every FROM of a node image, once each", () => {
-    expect(
-      nodeImagesFromDockerfiles([
-        "FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS base\nRUN x\nFROM public.ecr.aws/docker/library/node:26-alpine3.24 AS runtime",
-        "# FROM node:1 in a comment is not one\nFROM public.ecr.aws/docker/library/node:26-bookworm-slim",
-        "FROM nginx:1.30.7-alpine3.24 AS base",
-        "from --platform=linux/amd64 public.ecr.aws/docker/library/node:26-trixie-slim",
-      ]),
-    ).toEqual([
-      "public.ecr.aws/docker/library/node:26-alpine3.24",
-      "public.ecr.aws/docker/library/node:26-bookworm-slim",
-      "public.ecr.aws/docker/library/node:26-trixie-slim",
+  test("chrono-tz's versions are the ones a Cargo.lock builds from crates.io", () => {
+    const lockfile = [
+      "version = 4",
+      "",
+      "[[package]]",
+      'name = "chrono"',
+      'version = "0.4.42"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "chrono-tz"',
+      'version = "0.10.4"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      'checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"',
+      "dependencies = [",
+      ' "chrono",',
+      "]",
+      "",
+      "[[package]]",
+      'name = "chrono-tz"',
+      'version = "0.8.6"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "chrono-tz-build"',
+      'version = "0.4.1"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "chrono-tz"',
+      'version = "0.11.0"',
+      'source = "git+https://github.com/chronotope/chrono-tz#abc"',
+    ].join("\n");
+
+    // A git checkout is not a crates.io crate: the check could not read it.
+    expect(chronoTzVersionsFromCargoLock(lockfile)).toEqual([
+      "0.10.4",
+      "0.8.6",
     ]);
+    expect(
+      chronoTzVersionsFromCargoLock('[[package]]\nname = "chrono"\n'),
+    ).toEqual([]);
+  });
+
+  test("both Cargo lockfiles the images are built from pin one chrono-tz, the one Cargo.toml asks for", () => {
+    const manifest = fs.readFileSync(
+      path.join(REPO_ROOT, "rust", "Cargo.toml"),
+      "utf8",
+    );
+    const wanted = /^chrono-tz = "(\d+)\.(\d+)"/m.exec(manifest);
+
+    expect(CARGO_LOCKFILES).toEqual(["rust/Cargo.lock", "ee/Rust/Cargo.lock"]);
+    expect(wanted).not.toBeNull();
+    for (const lockfile of CARGO_LOCKFILES) {
+      const versions = chronoTzVersionsFromCargoLock(
+        fs.readFileSync(path.join(REPO_ROOT, lockfile), "utf8"),
+      );
+
+      expect({ lockfile, versions: versions.length }).toEqual({
+        lockfile,
+        versions: 1,
+      });
+      expect(versions[0].startsWith(`${wanted[1]}.${wanted[2]}.`)).toBe(true);
+    }
+  });
+
+  test("chrono-tz's release is the IANA_TZDB_VERSION of its prebuilt zones", () => {
+    expect(
+      chronoTzReleaseFromDirectory(
+        'pub const IANA_TZDB_VERSION: &str = "2025b";\n\npub const TZ_VARIANTS: [Tz; 597] = [',
+      ),
+    ).toBe("2025b");
+    expect(() => {
+      return chronoTzReleaseFromDirectory(
+        "pub const TZ_VARIANTS: [Tz; 597] = [",
+      );
+    }).toThrow("names no IANA_TZDB_VERSION");
+  });
+
+  test("a Docker Hub image is read from mirror.gcr.io, another registry's from that registry", () => {
+    expect(mirrorImage("clickhouse/clickhouse-server:26.7.38.18")).toBe(
+      "mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18",
+    );
+    expect(mirrorImage("postgres:15")).toBe(
+      "mirror.gcr.io/library/postgres:15",
+    );
+    expect(mirrorImage("public.ecr.aws/docker/library/node:26")).toBe(
+      "public.ecr.aws/docker/library/node:26",
+    );
+    expect(mirrorImage("localhost:5000/clickhouse:1")).toBe(
+      "localhost:5000/clickhouse:1",
+    );
   });
 
   test("a Compose service's image is read from its own block", () => {
@@ -232,7 +316,7 @@ describe("what the check reads", () => {
     }).toThrow("no service missing");
   });
 
-  test("the copies are moment-timezone, every Node.js base image, and Compose's ClickHouse - not its Postgres", () => {
+  test("the copies are the server's chrono-tz, the browser's moment-timezone and Compose's ClickHouse - not Postgres, nor Node.js", () => {
     const sources = sourcesToRead();
     const names = sources.map((candidate) => {
       return candidate.name;
@@ -241,35 +325,29 @@ describe("what the check reads", () => {
       path.join(REPO_ROOT, "docker-compose.base.yml"),
       "utf8",
     );
+    const chronoTz = chronoTzVersionsFromCargoLock(
+      fs.readFileSync(path.join(REPO_ROOT, "rust", "Cargo.lock"), "utf8"),
+    )[0];
 
-    expect(names[0]).toMatch(/^moment-timezone \d+\.\d+\.\d+$/);
-    expect(names).toContain(
+    expect(names).toEqual([
+      `chrono-tz ${chronoTz}`,
+      expect.stringMatching(/^moment-timezone \d+\.\d+\.\d+$/),
       `ClickHouse ${composeImage(compose, "clickhouse").split(":").pop()}`,
-    );
+    ]);
+    // The server's and the Enterprise Edition's binaries carry the same one.
+    expect(sources[0].where).toBe("rust/Cargo.lock, ee/Rust/Cargo.lock");
     /*
      * Postgres cuts no day in a zone: a status page's days reach it as
-     * instants worked out with moment's data (#10039), so its zoneinfo is no
-     * copy to keep current.
+     * instants worked out with chrono-tz's data (#10039), so its zoneinfo is
+     * no copy to keep current. Nor is Node.js's ICU: the server is Rust, and
+     * the images that still run Node.js (the browser runner, the SIP voice
+     * gateway) show no time.
      */
     expect(
       names.some((name) => {
-        return name.startsWith("Postgres");
+        return name.startsWith("Postgres") || name.startsWith("Node.js");
       }),
     ).toBe(false);
-
-    // Every Node image the App frontends, BrowserRunner, Home and Nginx images start from.
-    for (const template of [
-      "rust/Dockerfile.app",
-      "packages/BrowserRunner/Dockerfile.tpl",
-      "packages/Home/Dockerfile.tpl",
-      "packages/Nginx/Dockerfile.tpl",
-    ]) {
-      for (const image of nodeImagesFromDockerfiles([
-        fs.readFileSync(path.join(REPO_ROOT, template), "utf8"),
-      ])) {
-        expect(names).toContain(`Node.js in ${image}`);
-      }
-    }
 
     for (const candidate of sources) {
       expect(typeof candidate.read).toBe("function");
@@ -372,14 +450,14 @@ describe("the issue's text", () => {
     [
       source("moment-timezone 0.6.6", "2026f"),
       {
-        ...source("Node.js in node:26-alpine3.24", "2026e"),
-        update: "wait for Node.js",
-        where: "the Dockerfile.tpl FROM lines",
+        ...source("chrono-tz 0.10.4", "2025b"),
+        update: "move chrono-tz",
+        where: "rust/Cargo.lock",
       },
       {
-        ...source("Node.js in node:26-bookworm-slim", "2026e"),
-        update: "wait for Node.js",
-        where: "the Dockerfile.tpl FROM lines",
+        ...source("chrono-tz 0.8.6", "2024a"),
+        update: "move chrono-tz",
+        where: "rust/Cargo.lock",
       },
       source("ClickHouse 26.7.38.18", "2026e"),
       source("Postgres 15", null),
@@ -408,7 +486,7 @@ describe("the issue's text", () => {
 
   test("says how to update each copy that is not current, once per way", () => {
     expect(body).toContain(
-      "- **Node.js in node:26-alpine3.24**, **Node.js in node:26-bookworm-slim** (the Dockerfile.tpl FROM lines): wait for Node.js",
+      "- **chrono-tz 0.10.4**, **chrono-tz 0.8.6** (rust/Cargo.lock): move chrono-tz",
     );
     expect(body).toContain(
       "- **ClickHouse 26.7.38.18** (ClickHouse 26.7.38.18's place): update ClickHouse 26.7.38.18",
@@ -416,13 +494,21 @@ describe("the issue's text", () => {
     expect(body).not.toContain("update moment-timezone 0.6.6");
   });
 
-  test("says when the workflow starts to fail, and names the tests that pin British Columbia", () => {
+  test("says when the workflow starts to fail, and names the test that pins British Columbia", () => {
     expect(body).toContain("fails from 2026-11-27 (30 days after the release)");
-    expect(body).toContain("TimezoneBritishColumbia.test.ts");
-    expect(body).toContain("BritishColumbiaZoneClickhouse.test.ts");
     expect(body).toContain(
-      "MonitorStatusTimelineBritishColumbiaPostgres.test.ts",
+      "`packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone)",
     );
+    expect(
+      fs.existsSync(
+        path.join(
+          REPO_ROOT,
+          "packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts",
+        ),
+      ),
+    ).toBe(true);
+    // The server's copy has no test that pins it yet: its issue says why.
+    expect(body).toContain("chrono-tz, is followed in issue #14528");
   });
 });
 
@@ -564,7 +650,16 @@ describe("the workflow", () => {
     );
   });
 
-  test("pulls the images people pull, not a mirror's copy of the tag", () => {
+  test("reads ClickHouse's pinned patch from mirror.gcr.io, nothing from Docker Hub without an account", () => {
+    const clickhouse = sourcesToRead().find((candidate) => {
+      return candidate.name.startsWith("ClickHouse");
+    });
+
+    // A patch is never pushed again: the mirror's copy is the one people pull.
+    expect(clickhouse.image).toMatch(
+      /^mirror\.gcr\.io\/clickhouse\/clickhouse-server:\d+\.\d+\.\d+\.\d+$/,
+    );
+    // The image is named in the script, not mirrored for the whole job.
     expect(JSON.stringify(workflow.jobs.check.steps)).not.toContain(
       "docker-hub-mirror",
     );

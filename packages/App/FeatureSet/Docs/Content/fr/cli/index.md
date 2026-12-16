@@ -27,6 +27,7 @@ Chaque ressource de l'API de OneUptime est une commande, 450 et plus, de `incide
 ## Avant de commencer
 
 - **Node.js et npm**, dans une version LTS actuelle, pour installer la CLI.
+- **Un ordinateur pour lequel la CLI est compilée** : Linux sur x64 ou arm64 avec glibc 2.38 ou plus récente (comme Ubuntu 24.04, Debian 13, Fedora 39 ou RHEL 10 et suivantes), macOS sur Intel ou Apple silicon, ou Windows sur x64. Alpine Linux et les autres systèmes Linux sans glibc ne sont pas encore pris en charge.
 - **Une clé API de votre projet.** Créez-en une dans **Paramètres du projet → Avancé → Clés API** avec **Créer : Clé API** : voir [Créer une clé API](/docs/api-reference/api-reference#créer-une-clé-api).
 - **Sur OneUptime Cloud, l'offre Growth ou supérieure.** Les clés API d'un projet ne fonctionnent qu'avec elle : voir [Clés API et SCIM sous leur offre](/docs/api-reference/api-reference#clés-api-et-scim-sous-leur-offre).
 
@@ -45,6 +46,8 @@ Ou installez vous-même le paquet `@oneuptime/cli` depuis npm. Il ajoute la comm
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Pendant l'installation, le paquet télécharge la CLI compilée pour votre ordinateur depuis la version de OneUptime sur GitHub, et la vérifie avec la somme de contrôle que contient le paquet. Derrière un proxy, il passe par le proxy que nomme `HTTPS_PROXY` ou le réglage `https-proxy` de npm, et joint directement les hôtes que liste `NO_PROXY`. Sans accès à GitHub, définissez `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` sur un miroir qui contient les fichiers `oneuptime-cli-*` de la version, ou `ONEUPTIME_CLI_BINARY_PATH` sur une CLI que vous avez compilée vous-même.
 
 La CLI sort en même temps que OneUptime et porte le même numéro de version. Sur un OneUptime auto-hébergé, installez la CLI de la version de votre OneUptime, afin que ses commandes correspondent aux enregistrements de votre serveur :
 

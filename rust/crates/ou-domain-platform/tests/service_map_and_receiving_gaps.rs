@@ -18,8 +18,8 @@ use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryImporterClient, InMemoryOAuthProvider,
-    PlatformConfig, PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_jobs::PgJobQueue;
@@ -57,7 +57,6 @@ fn platform_over(
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     )
     .with_receiving_coverage(ReceivingCoverage::new(pool.clone()).without_cache());
     (common::router(Arc::new(state)), store)

@@ -157,16 +157,7 @@ Een waarde boven het maximum wordt verlaagd tot het maximum.
 
 ### Geïntegreerde Windows-verificatie
 
-Kies voor Microsoft SQL Server **Windows Integrated Authentication** onder **Authenticatie** om een vertrouwde verbinding te openen met de identiteit van het sondeproces. Het formulier verbergt dan **Gebruikersnaam** en **Wachtwoord**, en geen van beide wordt aan het stuurprogramma doorgegeven. Omdat de sonde een identiteit nodig heeft die uw domein vertrouwt, gebruikt u voor deze verificatiemodus een zelfgehoste sonde.
-
-| De sonde draait op | Wat u instelt |
-|---|---|
-| **Windows** | De sondeservice laten draaien onder een domeinaccount met een alleen-lezen aanmelding bij SQL Server. |
-| **Linux of macOS** | Kerberos instellen voor het SQL Server-domein en het sondeproces een geldig ticket geven (bijvoorbeeld via een keytab). Het officiële Linux-image van de sonde bevat Microsoft ODBC Driver 18, unixODBC en de Kerberos-client. Koppel de Kerberos-configuratie en de ticketcache in de container, maak ze leesbaar voor het sondeproces en stel `KRB5_CONFIG` of `KRB5CCNAME` in als ze niet op de standaardlocatie staan. |
-
-De sonde heeft een Microsoft ODBC Driver for SQL Server nodig op de host waarop ze draait. Het officiële sonde-image bevat **ODBC Driver 18**. Draait u een zelfgehoste of aangepaste sonde, dan detecteert en gebruikt die automatisch de nieuwste `ODBC Driver N for SQL Server` die op de host geregistreerd is (bijvoorbeeld Driver 17 als die geïnstalleerd is): u hebt niet precies Driver 18 nodig. Om een specifiek stuurprogramma vast te leggen, stelt u de omgevingsvariabele `SQL_SERVER_ODBC_DRIVER` van de sonde in op de exacte naam van het stuurprogramma (bijvoorbeeld `ODBC Driver 17 for SQL Server`).
-
-SQL Server moet een passende service principal name `MSSQLSvc` hebben, de klokken van de sonde en de domeincontroller moeten gelijklopen, en de sonde moet SQL Server kunnen opzoeken en bereiken onder de hostnaam die die service principal dekt. Geef de vertrouwde identiteit alleen de databaserechten die de bewakingsquery nodig heeft.
+Voor Microsoft SQL Server biedt **Authenticatie** de optie **Windows Integrated Authentication**, die een vertrouwde verbinding opent met de identiteit van het sondeproces in plaats van met een gebruikersnaam en wachtwoord. De sonde van deze release kan zich nog niet zo aanmelden: een controle mislukt met `Windows Integrated Authentication is not available in this probe build`, of, wanneer de sonde geen Kerberos-ticket heeft, met `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Geef de monitor tot die tijd een alleen-lezen SQL Server-aanmelding onder **Gebruikersnaam en wachtwoord**.
 
 ## De query schrijven
 
@@ -274,7 +265,7 @@ Het certificaat van de database is zelfondertekend, of de sonde vertrouwt het ni
 :::
 
 :::details Geïntegreerde Windows-verificatie mislukt
-De sonde heeft een Microsoft ODBC Driver for SQL Server nodig en een identiteit die uw domein vertrouwt. Gebruik het officiële sonde-image, of installeer het stuurprogramma, en controleer dan de inrichting onder [Geïntegreerde Windows-verificatie](#geïntegreerde-windows-verificatie).
+De sonde van deze release kan zich nog niet met een Windows-account bij SQL Server aanmelden: zie [Geïntegreerde Windows-verificatie](#geïntegreerde-windows-verificatie). Geef de monitor een alleen-lezen SQL Server-aanmelding onder **Gebruikersnaam en wachtwoord**.
 :::
 
 ## Volgende stappen

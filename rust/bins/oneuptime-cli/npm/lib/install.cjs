@@ -2,16 +2,16 @@
 
 const crypto = require("crypto");
 const fs = require("fs");
-const http = require("http");
-const https = require("https");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
 const {
   archiveFileName,
+  detectLibc,
   downloadUrl,
   resolvePlatform,
 } = require("./platform.cjs");
+const { describeProxy, getVia, proxyFor } = require("./proxy.cjs");
 
 const MAX_REDIRECTS = 10;
 const CHECKSUMS_FILE_NAME = "oneuptime-cli-checksums.txt";
@@ -69,7 +69,23 @@ function readBundledChecksums(packageDir) {
   return parsed;
 }
 
-function downloadOnce(urlString, destPath, redirectsRemaining = MAX_REDIRECTS) {
+// The codes of a download that reached no server: a host that cannot be found, or a network closed to it.
+const UNREACHED_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+]);
+
+function downloadOnce(
+  urlString,
+  destPath,
+  redirectsRemaining = MAX_REDIRECTS,
+  env = process.env,
+) {
   return new Promise((resolve, reject) => {
     let parsedUrl;
     try {
@@ -88,9 +104,19 @@ function downloadOnce(urlString, destPath, redirectsRemaining = MAX_REDIRECTS) {
       return;
     }
 
-    const transport = parsedUrl.protocol === "https:" ? https : http;
-    const req = transport.get(
+    // Each hop of a redirect finds its own proxy: NO_PROXY may name one host and not the next.
+    let proxy;
+    try {
+      proxy = proxyFor(parsedUrl, env);
+    } catch (err) {
+      err.permanent = true;
+      reject(err);
+      return;
+    }
+
+    const req = getVia(
       parsedUrl,
+      proxy,
       {
         headers: {
           "User-Agent": "@oneuptime/cli-installer",
@@ -112,7 +138,7 @@ function downloadOnce(urlString, destPath, redirectsRemaining = MAX_REDIRECTS) {
             return;
           }
           const nextUrl = new URL(res.headers.location, parsedUrl).toString();
-          downloadOnce(nextUrl, destPath, redirectsRemaining - 1).then(
+          downloadOnce(nextUrl, destPath, redirectsRemaining - 1, env).then(
             resolve,
             reject,
           );
@@ -122,7 +148,7 @@ function downloadOnce(urlString, destPath, redirectsRemaining = MAX_REDIRECTS) {
         if (status < 200 || status >= 300) {
           res.resume();
           const error = new Error(
-            `Failed to download ${urlString}: HTTP ${status}`,
+            `Failed to download ${urlString}${proxy ? ` through the proxy ${describeProxy(proxy)}` : ""}: HTTP ${status}`,
           );
           error.statusCode = status;
           reject(error);
@@ -152,9 +178,27 @@ function downloadOnce(urlString, destPath, redirectsRemaining = MAX_REDIRECTS) {
     );
 
     req.on("timeout", () => {
-      req.destroy(new Error(`Timed out downloading ${urlString}`));
+      const timedOut = new Error(`Timed out downloading ${urlString}`);
+      timedOut.code = "ETIMEDOUT";
+      req.destroy(timedOut);
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (!proxy) {
+        err.unreached = UNREACHED_CODES.has(err.code);
+        reject(err);
+        return;
+      }
+      // What went wrong behind the proxy says which proxy it was.
+      const wrapped = /proxy/i.test(err.message)
+        ? err
+        : new Error(
+            `Downloading ${urlString} through the proxy ${describeProxy(proxy)} failed: ${err.message}`,
+          );
+      if (err.statusCode && !wrapped.statusCode) {
+        wrapped.statusCode = err.statusCode;
+      }
+      reject(wrapped);
+    });
   });
 }
 
@@ -165,28 +209,30 @@ function sleep(ms) {
 }
 
 async function downloadToFile(urlString, destPath, options = {}) {
+  const env = options.env || process.env;
   const maxAttempts = options.maxAttempts || 3;
   const retryDelayMs =
     options.retryDelayMs !== undefined
       ? options.retryDelayMs
-      : Number(process.env.ONEUPTIME_CLI_RETRY_DELAY_MS || "1000");
+      : Number(env.ONEUPTIME_CLI_RETRY_DELAY_MS || "1000");
 
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await downloadOnce(urlString, destPath);
+      return await downloadOnce(urlString, destPath, MAX_REDIRECTS, env);
     } catch (err) {
       lastError = err;
       if (fs.existsSync(destPath)) {
         fs.rmSync(destPath, { force: true });
       }
-      // Do not retry permanent 4xx errors other than 408/429.
+      // Do not retry a setting that is wrong, or permanent 4xx errors other than 408/429.
       if (
-        err.statusCode &&
-        err.statusCode >= 400 &&
-        err.statusCode < 500 &&
-        err.statusCode !== 408 &&
-        err.statusCode !== 429
+        err.permanent ||
+        (err.statusCode &&
+          err.statusCode >= 400 &&
+          err.statusCode < 500 &&
+          err.statusCode !== 408 &&
+          err.statusCode !== 429)
       ) {
         throw err;
       }
@@ -194,6 +240,9 @@ async function downloadToFile(urlString, destPath, options = {}) {
         await sleep(retryDelayMs * attempt);
       }
     }
+  }
+  if (lastError && lastError.unreached) {
+    lastError.message = `${lastError.message}. If this computer reaches the internet through a proxy, set HTTPS_PROXY (or npm's https-proxy setting) to it. Without access to GitHub, set ONEUPTIME_CLI_DOWNLOAD_BASE_URL to a mirror that holds the release's oneuptime-cli files, or ONEUPTIME_CLI_BINARY_PATH to an oneuptime-cli binary you have.`;
   }
   throw lastError;
 }
@@ -318,6 +367,7 @@ async function resolveExpectedChecksum({
   baseUrlOverride,
   checksumsFileOverride,
   tempDir,
+  env,
 }) {
   if (checksumsFileOverride) {
     const parsed = parseChecksums(
@@ -337,7 +387,7 @@ async function resolveExpectedChecksum({
     baseUrlOverride,
   );
   const checksumsPath = path.join(tempDir, CHECKSUMS_FILE_NAME);
-  await downloadToFile(remoteChecksumsUrl, checksumsPath);
+  await downloadToFile(remoteChecksumsUrl, checksumsPath, { env });
   const parsed = parseChecksums(fs.readFileSync(checksumsPath, "utf8"));
   return parsed[archiveName];
 }
@@ -369,7 +419,15 @@ async function installBinary(options = {}) {
   const version = options.version || pkg.version;
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
-  const targetInfo = resolvePlatform(platform, arch);
+  // This computer's C library decides whether the Linux build starts here; a
+  // platform given for another computer has none to read.
+  const libc =
+    options.libc !== undefined
+      ? options.libc
+      : platform === process.platform
+        ? detectLibc()
+        : null;
+  const targetInfo = resolvePlatform(platform, arch, libc);
 
   const vendorDir = path.join(packageDir, "vendor");
   const destBinaryPath = path.join(vendorDir, targetInfo.binaryName);
@@ -400,11 +458,13 @@ async function installBinary(options = {}) {
       baseUrlOverride,
       checksumsFileOverride,
       tempDir,
+      env,
     });
 
     const url = downloadUrl(version, archiveName, baseUrlOverride);
     await downloadToFile(url, archivePath, {
       retryDelayMs: options.retryDelayMs,
+      env,
     });
 
     verifyChecksum(archivePath, expectedChecksum, archiveName);

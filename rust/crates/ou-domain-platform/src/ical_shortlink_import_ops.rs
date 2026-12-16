@@ -2,16 +2,15 @@
 //! - RFC 5545 `.ics` Calendar Feeds (`OnCallCalendarAPI`, `ScheduledMaintenanceCalendarAPI`,
 //!   `ICalendar`, `CalendarFeedToken`)
 //! - `ShortLinkAPI` (8-char `shortId`, `"status"` health check, 3-day billing TTL)
-//! - `ToolImportAPI` (human-only, 11 sources, write-only API key purge, state machine,
-//!   single active run, creator-only start/cancel)
+//! - `ToolImportAPI` (human-only; reads and imports queued as Worker jobs, see
+//!   `crate::tool_import`)
 //! - `StatusAPI` & `VersionAPI` (mounted on both `/{appName}` and `/`, 5s TTL cache for
 //!   success & failure, single-flight deduplication, 3500ms `/status/ready` ceiling,
 //!   process-only `/status/live`).
 
 use crate::state::{
     CachedCalendarBody, CachedHealthOutcome, CalendarFeedKind, CalendarFeedRecord,
-    PlatformDomainState, ShortLinkRecord, StoreResult, ToolImportProgress, ToolImportRunRecord,
-    ToolImportRunStatus, ToolImportSource,
+    PlatformDomainState, ShortLinkRecord, StoreResult,
 };
 use crate::{
     assert_authenticated_project_member, assert_can_write, assert_on_plan, PlatformError,
@@ -1570,121 +1569,71 @@ fn push_encode_uri(out: &mut String, c: char) {
 // ============================================================================
 // ToolImportAPI
 // ============================================================================
+//
+// The routes only check and queue: a read and an import run on a worker
+// (`crate::tool_import::runs`). They answer what the Dashboard reads: a read
+// or an upload `{ runId }`, a run `{ run, plan?, report? }`.
 
-fn render_tool_import_view(
-    run: &ToolImportRunRecord,
-    caller_user_id: &str,
-    include_preview: bool,
-) -> Value {
-    let is_mine = run.created_by_user_id == caller_user_id;
-    let mut map = serde_json::Map::new();
-    map.insert("id".to_string(), json!(run.id));
-    map.insert("source".to_string(), json!(run.source));
-    map.insert("status".to_string(), json!(run.status));
-    map.insert("createdAt".to_string(), json!(run.created_at.to_rfc3339()));
-    map.insert("isMine".to_string(), json!(is_mine));
-    if let Some(ref completed) = run.completed_at {
-        map.insert("completedAt".to_string(), json!(completed.to_rfc3339()));
-    }
-    if let Some(ref acct) = run.account_name {
-        map.insert("accountName".to_string(), json!(acct));
-    }
-    if let Some(ref reg) = run.region {
-        map.insert("region".to_string(), json!(reg));
-    }
-    if let Some(ref name) = run.created_by_user_name {
-        map.insert("createdByUserName".to_string(), json!(name));
-    }
-    if let Some(ref prog) = run.progress {
-        map.insert("progress".to_string(), json!(prog));
-    }
-    if let Some(ref err) = run.error {
-        map.insert("error".to_string(), json!(err));
-    }
-    if let Some(ref counts) = run.counts {
-        map.insert("counts".to_string(), json!(counts));
-    }
-    if let Some(ref report) = run.report {
-        map.insert("report".to_string(), report.clone());
-    }
-    // Preview visible ONLY while ReadyToReview and ONLY to the creator!
-    if include_preview && is_mine && run.status == ToolImportRunStatus::ReadyToReview {
-        if let Some(ref preview) = run.preview {
-            map.insert("preview".to_string(), preview.clone());
+fn tool_import_error(error: ou_db_pg::DbError) -> PlatformError {
+    use ou_db_pg::DbError;
+    match error {
+        DbError::BadData(message)
+        | DbError::NameTaken { message, .. }
+        | DbError::ValueTaken { message, .. }
+        | DbError::ReauthenticationRequired { message, .. }
+        | DbError::Conflict(message) => PlatformError::BadData(message),
+        DbError::NotAuthenticated(message) => PlatformError::NotAuthenticated(message),
+        DbError::NotAuthorized(message)
+        | DbError::Forbidden(message)
+        | DbError::PaymentRequired(message)
+        | DbError::SsoRequired(message) => PlatformError::NotAuthorized(message),
+        DbError::NotFound(message) | DbError::TenantNotFound(message) => {
+            PlatformError::NotFound(message)
         }
+        DbError::TooManyRequests(message)
+        | DbError::Database(message)
+        | DbError::ServiceUnavailable(message)
+        | DbError::QueryTimeout(message) => PlatformError::Internal(message),
     }
-    Value::Object(map)
 }
 
-/// The tool a read or an upload names (`isToolImportSource`), or Node's refusal.
-fn requested_tool_import_source(body: &Value) -> Result<ToolImportSource, PlatformError> {
-    body.get("source")
-        .and_then(Value::as_str)
-        .and_then(ToolImportSource::parse)
-        .ok_or_else(|| PlatformError::BadData("Choose a tool to import from.".to_string()))
+/// The project's database: an import is kept there, and refused without it.
+fn tool_import_pool(state: &PlatformDomainState) -> Result<sqlx::PgPool, PlatformError> {
+    state.store.pg_pool().cloned().ok_or_else(|| {
+        PlatformError::BadData(
+            "Importing from other tools needs the server's database, which this server does not have."
+                .to_string(),
+        )
+    })
 }
 
-async fn ensure_no_active_import_run(
-    state: &PlatformDomainState,
-    project_id: &str,
-) -> Result<(), PlatformError> {
-    let existing = state.store.list_tool_import_runs(project_id, 50).await?;
-    if existing.iter().any(|r| r.status.is_active()) {
-        return Err(PlatformError::BadData(
-            "An import is already in progress for this project. Wait for it to finish or cancel it first.".to_string(),
-        ));
+fn tool_import_settings(state: &PlatformDomainState) -> crate::tool_import::runs::RunSettings {
+    crate::tool_import::runs::RunSettings {
+        encryption_secret: state.config.encryption_secret.clone(),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+        billing_enabled: state.config.is_billing_enabled,
+        subscription_plans: state.config.subscription_plans.clone(),
     }
-    Ok(())
 }
 
-/// The tables an import creates records in for each kind it brings over
-/// (`TOOL_IMPORT_KIND_TARGETS`' `createModels`): the caller may import a kind
-/// only if they may create in every one of them.
-const IMPORT_KIND_TABLES: [(&str, &[&str]); 8] = [
-    ("team", &["Team"]),
-    (
-        "onCallPolicy",
-        &["OnCallDutyPolicy", "OnCallDutyPolicyEscalationRule"],
-    ),
-    (
-        "onCallSchedule",
-        &[
-            "OnCallDutyPolicySchedule",
-            "OnCallDutyPolicyScheduleLayer",
-            "OnCallDutyPolicyScheduleLayerUser",
-        ],
-    ),
-    ("escalationRule", &["OnCallDutyPolicyEscalationRule"]),
-    ("monitor", &["Monitor"]),
-    ("statusPage", &["StatusPage", "StatusPageResource"]),
-    ("statusPageResource", &["StatusPageResource"]),
-    ("statusPageSubscriber", &["StatusPageSubscriber"]),
-];
-
-fn ensure_can_create_for_source(
+/// The tool `body` names, and whether the caller may create anything it
+/// brings over (`ToolImportAPIAccess.assertCanImportAnything`).
+fn assert_tool_import_allowed(
     principal: &crate::state::CallerPrincipal,
-    source: ToolImportSource,
+    body: &Value,
 ) -> Result<(), PlatformError> {
+    let source = crate::tool_import::runs::requested_source(body).map_err(tool_import_error)?;
     if principal.is_owner_or_admin() {
         return Ok(());
     }
-    let allowed = source.resource_kinds().iter().any(|kind| {
-        IMPORT_KIND_TABLES
-            .iter()
-            .find(|(name, _)| name == kind)
-            .is_some_and(|(_, tables)| {
-                tables
-                    .iter()
-                    .all(|table| principal.may(table, DatabaseRequestType::Create))
-            })
-    });
-    if !allowed {
-        return Err(PlatformError::NotAuthorized(
-            "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import."
-                .to_string(),
-        ));
-    }
-    Ok(())
+    crate::tool_import::runs::assert_can_import_anything(source, |table| {
+        principal.may(table, DatabaseRequestType::Create)
+    })
+    .map_err(tool_import_error)
+}
+
+fn tool_import_rbac(state: &PlatformDomainState) -> ou_db_pg::RbacEngine {
+    ou_db_pg::RbacEngine::new().with_billing_enabled(state.config.is_billing_enabled)
 }
 
 async fn tool_import_list_runs(
@@ -1692,17 +1641,17 @@ async fn tool_import_list_runs(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    let runs = state
-        .store
-        .list_tool_import_runs(&project_id, TOOL_IMPORT_RUN_LIST_LIMIT)
-        .await?;
-    let see_all = principal.is_owner_or_admin();
-    let views: Vec<Value> = runs
-        .iter()
-        .filter(|r| see_all || r.created_by_user_id == user_id)
-        .map(|r| render_tool_import_view(r, &user_id, false))
-        .collect();
-    Ok(Json(json!({ "runs": views })))
+    let pool = tool_import_pool(&state)?;
+    crate::tool_import::runs::list_runs(
+        &pool,
+        &project_id,
+        &user_id,
+        principal.is_owner_or_admin(),
+        state.config.now(),
+    )
+    .await
+    .map(Json)
+    .map_err(tool_import_error)
 }
 
 async fn tool_import_read(
@@ -1712,208 +1661,33 @@ async fn tool_import_read(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
-
-    let source = requested_tool_import_source(&body)?;
-    if source.is_upload_source() {
-        return Err(PlatformError::BadData(format!(
-            "{} is read from a file. Choose the file to read.",
-            source.title()
-        )));
-    }
-
-    ensure_can_create_for_source(&principal, source)?;
-    ensure_no_active_import_run(&state, &project_id).await?;
-
-    let region = body.get("region").and_then(Value::as_str);
-    let api_url = body
-        .get("apiUrl")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if source.requires_api_url() {
-        let Some(url) = api_url else {
-            return Err(PlatformError::BadData(format!(
-                "Paste your {} API URL.",
-                source.title()
-            )));
-        };
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(PlatformError::BadData(format!(
-                "That does not look like your {} API URL. Copy it from {}'s settings.",
-                source.title(),
-                source.title()
-            )));
-        }
-    }
-
-    let api_key_id = body
-        .get("apiKeyId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if source.requires_api_key_id() {
-        let Some(id_val) = api_key_id else {
-            return Err(PlatformError::BadData(format!(
-                "Paste your {} API ID.",
-                source.title()
-            )));
-        };
-        if id_val.len() > 256 || id_val.chars().any(char::is_whitespace) {
-            return Err(PlatformError::BadData(format!(
-                "That does not look like your {} API ID. Paste the ID on its own.",
-                source.title()
-            )));
-        }
-    }
-
-    let api_key = body
-        .get("apiKey")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData(format!("Paste your {} API key.", source.title())))?;
-    if api_key.len() > 512 || api_key.chars().any(char::is_whitespace) {
-        return Err(PlatformError::BadData(format!(
-            "That does not look like your {} API key. Paste the key on its own.",
-            source.title()
-        )));
-    }
-
-    let now = state.config.now();
-    let mut run = ToolImportRunRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id: project_id.clone(),
-        created_by_user_id: user_id.clone(),
-        created_by_user_name: principal.user_name.clone(),
-        source,
-        region: region.map(ToString::to_string),
-        transient_api_key: Some(api_key.to_string()),
-        status: ToolImportRunStatus::Reading,
-        account_name: None,
-        progress: Some(ToolImportProgress {
-            done: 0,
-            total: 1,
-            kind: None,
-        }),
-        preview: None,
-        report: None,
-        counts: None,
-        error: None,
-        created_at: now,
-        completed_at: None,
-    };
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    let read_result = state
-        .importer_client
-        .read_from_api(source, region, api_key, api_key_id, api_url)
-        .await;
-
-    // Security invariant: write-only API key is ALWAYS purged immediately after read!
-    run.transient_api_key = None;
-
-    match read_result {
-        Ok(output) => {
-            run.status = ToolImportRunStatus::ReadyToReview;
-            run.account_name = Some(output.account_name);
-            run.progress = Some(ToolImportProgress {
-                done: output.total_items,
-                total: output.total_items,
-                kind: None,
-            });
-            run.preview = Some(output.preview);
-        }
-        Err(err) => {
-            run.status = ToolImportRunStatus::Failed;
-            run.error = Some(err);
-            run.completed_at = Some(state.config.now());
-        }
-    }
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    Ok(Json(render_tool_import_view(&run, &user_id, true)))
+    assert_tool_import_allowed(&principal, &body)?;
+    crate::tool_import::runs::check_read_request(&body).map_err(tool_import_error)?;
+    let pool = tool_import_pool(&state)?;
+    let run_id = crate::tool_import::runs::start_read(
+        &pool,
+        &tool_import_settings(&state),
+        &project_id,
+        &user_id,
+        &body,
+        state.config.now(),
+    )
+    .await
+    .map_err(tool_import_error)?;
+    Ok(Json(json!({ "runId": run_id })))
 }
 
 async fn tool_import_upload(
-    State(state): State<Arc<PlatformDomainState>>,
+    State(_state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    let (principal, _user_id, _project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
-
-    let source = requested_tool_import_source(&body)?;
-    if !source.is_upload_source() {
-        return Err(PlatformError::BadData(format!(
-            "{} is read over its API, not from a file.",
-            source.title()
-        )));
-    }
-
-    ensure_can_create_for_source(&principal, source)?;
-    ensure_no_active_import_run(&state, &project_id).await?;
-
-    let file_name = body
-        .get("fileName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("fileName is required.".to_string()))?;
-    let content = body
-        .get("content")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| PlatformError::BadData("content is required.".to_string()))?;
-
-    let now = state.config.now();
-    let mut run = ToolImportRunRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id: project_id.clone(),
-        created_by_user_id: user_id.clone(),
-        created_by_user_name: principal.user_name.clone(),
-        source,
-        region: None,
-        transient_api_key: None,
-        status: ToolImportRunStatus::Reading,
-        account_name: None,
-        progress: Some(ToolImportProgress {
-            done: 0,
-            total: 1,
-            kind: None,
-        }),
-        preview: None,
-        report: None,
-        counts: None,
-        error: None,
-        created_at: now,
-        completed_at: None,
-    };
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    match state
-        .importer_client
-        .read_from_upload(source, file_name, content)
-        .await
-    {
-        Ok(output) => {
-            run.status = ToolImportRunStatus::ReadyToReview;
-            run.account_name = Some(output.account_name);
-            run.progress = Some(ToolImportProgress {
-                done: output.total_items,
-                total: output.total_items,
-                kind: None,
-            });
-            run.preview = Some(output.preview);
-        }
-        Err(err) => {
-            run.status = ToolImportRunStatus::Failed;
-            run.error = Some(err);
-            run.completed_at = Some(state.config.now());
-        }
-    }
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    Ok(Json(render_tool_import_view(&run, &user_id, true)))
+    assert_tool_import_allowed(&principal, &body)?;
+    Err(tool_import_error(crate::tool_import::runs::refuse_upload(
+        &body,
+    )))
 }
 
 async fn tool_import_get_run(
@@ -1922,25 +1696,22 @@ async fn tool_import_get_run(
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    if Uuid::parse_str(run_id.trim()).is_err() {
-        return Err(PlatformError::BadData(
-            "This import was not found.".to_string(),
-        ));
-    }
-    let run = state
-        .store
-        .get_tool_import_run(&project_id, run_id.trim())
-        .await?
-        .ok_or_else(|| PlatformError::BadData("This import was not found.".to_string()))?;
-
-    let is_mine = run.created_by_user_id == user_id;
-    if !is_mine && !principal.is_owner_or_admin() {
-        return Err(PlatformError::BadData(
-            "This import was not found.".to_string(),
-        ));
-    }
-
-    Ok(Json(render_tool_import_view(&run, &user_id, true)))
+    let pool = tool_import_pool(&state)?;
+    let props = headers.props()?.clone();
+    crate::tool_import::runs::get_run(
+        &pool,
+        &tool_import_rbac(&state),
+        state.config.is_billing_enabled,
+        &props,
+        &project_id,
+        &user_id,
+        principal.is_owner_or_admin(),
+        run_id.trim(),
+        state.config.now(),
+    )
+    .await
+    .map(Json)
+    .map_err(tool_import_error)
 }
 
 async fn tool_import_start_run(
@@ -1951,84 +1722,18 @@ async fn tool_import_start_run(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
-
-    let mut run = state
-        .store
-        .get_tool_import_run(&project_id, run_id.trim())
-        .await?
-        .ok_or_else(|| PlatformError::BadData("This import was not found.".to_string()))?;
-
-    if run.created_by_user_id != user_id {
-        return Err(PlatformError::NotAuthorized(
-            "Only the person who started reading this tool can start importing it.".to_string(),
-        ));
-    }
-    if run.status != ToolImportRunStatus::ReadyToReview {
-        return Err(PlatformError::BadData(
-            "This import is not ready to start.".to_string(),
-        ));
-    }
-    ensure_no_active_import_run(&state, &project_id).await?;
-
-    let selected_keys: Vec<String> = body
-        .get("selectedKeys")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    if selected_keys.is_empty() {
-        return Err(PlatformError::BadData(
-            "Select at least one item to import.".to_string(),
-        ));
-    }
-    let invite_team_id = body.get("inviteTeamId").and_then(Value::as_str);
-
-    run.status = ToolImportRunStatus::Importing;
-    run.progress = Some(ToolImportProgress {
-        done: 0,
-        total: selected_keys.len() as u64,
-        kind: None,
-    });
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    match state
-        .importer_client
-        .import_selected_for_run(
-            &project_id,
-            &run.id,
-            &user_id,
-            run.source,
-            run.preview.as_ref(),
-            &selected_keys,
-            invite_team_id,
-        )
-        .await
-    {
-        Ok((report, counts)) => {
-            run.status = ToolImportRunStatus::Completed;
-            run.preview = None;
-            run.report = Some(report);
-            run.counts = Some(counts);
-            run.progress = Some(ToolImportProgress {
-                done: selected_keys.len() as u64,
-                total: selected_keys.len() as u64,
-                kind: None,
-            });
-            run.completed_at = Some(state.config.now());
-        }
-        Err(err) => {
-            run.status = ToolImportRunStatus::Failed;
-            run.error = Some(err);
-            run.completed_at = Some(state.config.now());
-        }
-    }
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    Ok(Json(render_tool_import_view(&run, &user_id, false)))
+    let pool = tool_import_pool(&state)?;
+    crate::tool_import::runs::start_import(
+        &pool,
+        &project_id,
+        &user_id,
+        run_id.trim(),
+        &body,
+        state.config.now(),
+    )
+    .await
+    .map_err(tool_import_error)?;
+    Ok(Json(json!({ "started": true })))
 }
 
 async fn tool_import_cancel_run(
@@ -2038,34 +1743,17 @@ async fn tool_import_cancel_run(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
-
-    let mut run = state
-        .store
-        .get_tool_import_run(&project_id, run_id.trim())
-        .await?
-        .ok_or_else(|| PlatformError::BadData("This import was not found.".to_string()))?;
-
-    if run.created_by_user_id != user_id {
-        return Err(PlatformError::NotAuthorized(
-            "Only the person who started this import can cancel it.".to_string(),
-        ));
-    }
-    if !matches!(
-        run.status,
-        ToolImportRunStatus::Reading | ToolImportRunStatus::ReadyToReview
-    ) {
-        return Err(PlatformError::BadData(
-            "Only a pending or reading import can be cancelled.".to_string(),
-        ));
-    }
-
-    run.status = ToolImportRunStatus::Cancelled;
-    run.preview = None;
-    run.transient_api_key = None;
-    run.completed_at = Some(state.config.now());
-    state.store.upsert_tool_import_run(run.clone()).await?;
-
-    Ok(Json(render_tool_import_view(&run, &user_id, false)))
+    let pool = tool_import_pool(&state)?;
+    crate::tool_import::runs::cancel(
+        &pool,
+        &project_id,
+        &user_id,
+        run_id.trim(),
+        state.config.now(),
+    )
+    .await
+    .map_err(tool_import_error)?;
+    Ok(Json(json!({ "cancelled": true })))
 }
 
 // ============================================================================

@@ -368,7 +368,20 @@ describe("surfaces that count or offer SLOs leave archived ones out", () => {
 
   test("the Home page's SLO total is backed by POST /dashboard/home-overview in Rust", () => {
     const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
-    expect(rustOverview).toContain('"sloCount": slos.len()');
+    /*
+     * Home asks for the totalSlos total, and the server counts the
+     * project's SLOs that are not archived (4440fccbd00).
+     */
+    expect(rustOverview).toContain(
+      'const HOME_OVERVIEW_TOTALS: &[&str] = &["totalMonitors", "totalSlos"];',
+    );
+    const total: string = between(
+      rustOverview,
+      "async fn read_home_overview_total_pg(",
+      "\n}\n",
+    );
+    expect(total).toContain('"totalSlos" => "ServiceLevelObjective",');
+    expect(total).toContain('("isArchived", json!(false)),');
   });
 
   test("a monitor's delete warning names only the live SLOs it would change", () => {

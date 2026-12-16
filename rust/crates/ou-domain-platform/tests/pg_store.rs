@@ -475,7 +475,6 @@ async fn rows_node_wrote_are_read_as_node_reads_them() -> TestResult {
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(state);
     let accepted = send_json(
@@ -1432,7 +1431,6 @@ async fn pg_status_page_content_computes_status_uptime_and_lists() -> TestResult
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(state);
     for uri in [
