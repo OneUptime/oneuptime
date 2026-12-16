@@ -805,11 +805,13 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         .records_processed,
         6
     );
+    // A server that makes no checks of OneUptime Health records none
+    // (`health_record.rs` records the checks a server makes).
     assert_eq!(
         run_job(&deps, "InstanceHealth:RecordFindings", JobDeadline::none())
             .await?
             .records_processed,
-        1
+        0
     );
     assert_eq!(
         run_job(

@@ -494,6 +494,8 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 ये मेट्रिक्स प्रोब दर्ज करते हैं, सिवाय `probe.scheduling.*`, `probe.dispatch.lag` और `probe.monitor_test.wait` के, जिन्हें वे `app` सर्वर दर्ज करते हैं जो प्रोब को उनका काम सौंपते हैं।
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | काउंटर | `1` | `monitor.type`, `outcome` | चलाई गई मॉनिटर जाँच, `monitor.type` और `outcome` के हिसाब से |
@@ -504,6 +506,9 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `probe.network_device.poll.slots.in_use` | गेज | `1` | — | अभी चल रहे नेटवर्क डिवाइस पोल |
 | `probe.network_device.poll.slots.capacity` | गेज | `1` | — | एक साथ अधिकतम कितने चल सकते हैं (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | गेज | `1` | — | किसी स्लॉट के लिए अभी प्रतीक्षा कर रहे पोल |
+| `probe.certificate_revocation.cache.lookup.count` | काउंटर | `1` | `cache`, `result` | सर्टिफ़िकेट रिवोकेशन कैश के लुकअप, `cache` (`ocsp` या `crl`) और `result` के हिसाब से |
+| `probe.certificate_revocation.crl_cache.size` | गेज | `1` | — | अभी रखी गई सर्टिफ़िकेट रिवोकेशन सूचियाँ |
+| `probe.certificate_revocation.crl_cache.bytes` | गेज | `By` | — | वे जितनी मेमोरी लेती हैं, `PROBE_CRL_CACHE_MAX_MB` तक सीमित |
 | `probe.ingest.batch.count` | काउंटर | `1` | `outcome` | OneUptime को भेजे गए जाँच नतीजों के बैच, `outcome` के हिसाब से |
 | `probe.ingest.batch.duration` | हिस्टोग्राम | `ms` | `outcome` | हर बैच को भेजने में कितना समय लगा |
 | `probe.ingest.batch.size` | हिस्टोग्राम | `1` | `outcome` | हर बैच में जाँच नतीजे |

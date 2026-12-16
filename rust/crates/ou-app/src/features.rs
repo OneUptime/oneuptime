@@ -1113,7 +1113,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
-    .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
+    .with_monitored_queues(ou_admin::health_findings::MONITORED_QUEUES)
     .with_health_settings(HealthSettings::from_env(
         env,
         context.edition.is_enterprise(),

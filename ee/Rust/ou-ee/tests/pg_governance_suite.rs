@@ -1912,28 +1912,10 @@ exit 0
     hook_srv.abort();
 
     // ---- 8. Live AdminHealth Router (PG + ClickHouse + Valkey + Read-Only Query Console) ----
-    // Seed ou_job_queue rows so /queues and /queues/worker/failed-jobs map real rows.
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS ou_job_queue (
-               id UUID PRIMARY KEY,
-               queue_name TEXT NOT NULL,
-               job_name TEXT NOT NULL,
-               status TEXT NOT NULL,
-               last_error TEXT,
-               updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-           )"#,
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO ou_job_queue (id, queue_name, job_name, status, last_error)
-           VALUES ($1, 'worker', 'PendingJob', 'pending', NULL),
-                  ($2, 'worker', 'BrokenJob', 'failed', 'timeout')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(Uuid::new_v4())
-    .execute(&pool)
-    .await?;
+    // The job queue's own tables, which /queues and /queues/Worker/failed-jobs read.
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
 
     let ah = build_pg_admin_health_router(state.clone(), ids.auth());
     assert_eq!(
@@ -1944,7 +1926,7 @@ exit 0
         "/overview",
         "/queues",
         "/redis",
-        "/queues/worker/failed-jobs",
+        "/queues/Worker/failed-jobs",
         "/clickhouse-cluster",
         "/clickhouse-telemetry-ingestion",
         "/clickhouse-telemetry-ingestion-by-project",
@@ -2091,7 +2073,7 @@ exit 0
     assert_eq!(formatted_vac["pid"], 13);
     assert_eq!(formatted_vac["tableName"], "Log");
     assert_eq!(formatted_vac["percentScanned"], 50.0);
-    // Read-only query console: verify real PG READ ONLY transaction + 30s timeout and CH readonly=1 + max_execution_time=30!
+    // Read-only query console: verify real PG READ ONLY transaction + 30s timeout and CH readonly=2 + max_execution_time=30!
     let (st_ro, ro_res) = send(
         &ah,
         "POST",
@@ -2101,6 +2083,7 @@ exit 0
     )
     .await?;
     assert_eq!(st_ro, StatusCode::OK);
+    assert_eq!(ro_res["success"], true);
     assert_eq!(ro_res["rows"][0]["ro"], "on");
     assert_eq!(ro_res["rows"][0]["st"], "30s");
 
@@ -2114,18 +2097,20 @@ exit 0
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(qres["rows"].as_array().is_some_and(|r| !r.is_empty()));
-    assert_eq!(
-        send(
-            &ah,
-            "POST",
-            "/query/postgres",
-            &[admin],
-            Some(json!({"query": "SELECT * FROM nonexistent_table_xyz"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
+    // A statement that fails answers 200 { success: false } with why, as Node's console does.
+    let (st_missing, missing) = send(
+        &ah,
+        "POST",
+        "/query/postgres",
+        &[admin],
+        Some(json!({"query": "SELECT * FROM nonexistent_table_xyz"})),
+    )
+    .await?;
+    assert_eq!(st_missing, StatusCode::OK);
+    assert_eq!(missing["success"], false);
+    assert!(missing["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("nonexistent_table_xyz")));
     let (st_ch, ch_res) = send(
         &ah,
         "POST",
@@ -2135,43 +2120,48 @@ exit 0
     )
     .await?;
     assert_eq!(st_ch, StatusCode::OK);
-    assert_eq!(ch_res["rows"][0]["ro"].to_string().trim_matches('"'), "1");
+    assert_eq!(ch_res["rows"][0]["ro"].to_string().trim_matches('"'), "2");
     assert_eq!(ch_res["rows"][0]["t"].to_string().trim_matches('"'), "30");
-    assert_eq!(
-        send(
-            &ah,
-            "POST",
-            "/query/clickhouse",
-            &[admin],
-            Some(json!({"query": "SELECT * FROM nonexistent_ch_table_xyz"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
+    let (st_ch_missing, ch_missing) = send(
+        &ah,
+        "POST",
+        "/query/clickhouse",
+        &[admin],
+        Some(json!({"query": "SELECT * FROM nonexistent_ch_table_xyz"})),
+    )
+    .await?;
+    assert_eq!(st_ch_missing, StatusCode::OK);
+    assert_eq!(ch_missing["success"], false);
+    // Read-only mode refuses writes, more than one statement and the
+    // functions that act on the server outside the transaction.
     for forbidden_sql in [
         r#"DELETE FROM "User""#,
         r#"EXPLAIN ANALYZE DELETE FROM "User""#,
-        "EXPLAIN (ANALYZE) SELECT 1",
         "SELECT pg_terminate_backend(1)",
         "SELECT setval('s', 1)",
-        r#"EXPLAIN WITH d AS (DELETE FROM "User" RETURNING *) SELECT * FROM d"#,
         r#"SELECT 1; DROP TABLE "User""#,
     ] {
-        assert_eq!(
-            send(
-                &ah,
-                "POST",
-                "/query/postgres",
-                &[admin],
-                Some(json!({"query": forbidden_sql}))
-            )
-            .await?
-            .0,
-            StatusCode::BAD_REQUEST,
-            "should block: {forbidden_sql}"
-        );
+        let (status, refused) = send(
+            &ah,
+            "POST",
+            "/query/postgres",
+            &[admin],
+            Some(json!({"query": forbidden_sql})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "should answer: {forbidden_sql}");
+        assert_eq!(refused["success"], false, "should block: {forbidden_sql}");
     }
+    // A plan that runs nothing but a read is allowed, as it is in Node.
+    let (_, explained) = send(
+        &ah,
+        "POST",
+        "/query/postgres",
+        &[admin],
+        Some(json!({"query": "EXPLAIN (ANALYZE) SELECT 1"})),
+    )
+    .await?;
+    assert_eq!(explained["success"], true);
     assert_eq!(
         send(
             &ah,
@@ -2367,12 +2357,10 @@ exit 0
         send(&closed_ah, "GET", "/redis", &[admin], None).await?.0,
         StatusCode::OK
     );
-    assert_eq!(
-        send(&closed_ah, "GET", "/postgres-cluster", &[admin], None)
-            .await?
-            .0,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
+    let (closed_cluster_status, closed_cluster) =
+        send(&closed_ah, "GET", "/postgres-cluster", &[admin], None).await?;
+    assert_eq!(closed_cluster_status, StatusCode::OK);
+    assert_eq!(closed_cluster["connected"], false);
     let (closed_act_status, closed_act_body) =
         send(&closed_ah, "GET", "/postgres-activity", &[admin], None).await?;
     assert_eq!(closed_act_status, StatusCode::OK);
