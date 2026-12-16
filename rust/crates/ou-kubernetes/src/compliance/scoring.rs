@@ -1172,3 +1172,5 @@ pub fn score_kubernetes_frameworks(
 mod tests;
 #[cfg(test)]
 mod template_tests;
+#[cfg(test)]
+mod acceptance_tests;
