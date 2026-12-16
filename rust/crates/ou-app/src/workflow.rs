@@ -26,6 +26,7 @@ use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
@@ -219,9 +220,11 @@ pub fn engine(datastores: &Datastores, database: &AppDatabase) -> Arc<WorkflowEn
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed
-/// by PostgreSQL, `AppCache`, [`LiveIntegrationBackend`], and the shared [`AuthResolver`],
-/// with what the server's start-up report says of its parts: whether its OAuth 2.0
-/// variables' tokens are asked of their identity providers.
+/// by PostgreSQL, `AppCache`, [`LiveIntegrationBackend`], the shared [`AuthResolver`], and
+/// the server's [`ServerProducts`] (the routes Node refuses while Workflows is switched off
+/// read the switch for every request), with what the server's start-up report says of its
+/// parts: whether its OAuth 2.0 variables' tokens are asked of their identity providers,
+/// and whether its routes read the product switches.
 pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let parts = build_parts(
@@ -239,13 +242,13 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         ClientIpResolver::from_env(context.env),
     )
     .installation_cluster_key();
-    let wiring = vec![(
-        "refreshes_oauth_tokens",
-        parts.engine.oauth_refresher.asks_identity_providers(),
-    )];
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let server_products =
+        ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     let state = WorkflowState {
         cluster_key,
-        workflows_product_enabled: true,
+        server_products: Some(server_products),
         store: parts.store,
         queue: parts.queue,
         model_store: parts.model_store,
@@ -255,6 +258,16 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: Some(resolver),
     };
+    let wiring = vec![
+        (
+            "refreshes_oauth_tokens",
+            state.engine.oauth_refresher.asks_identity_providers(),
+        ),
+        (
+            "refuses_while_workflows_off",
+            state.server_products.is_some(),
+        ),
+    ];
     (ou_workflow::api::build_router(Arc::new(state)), wiring)
 }
 

@@ -47,8 +47,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- 하나의 리시버는 하나의 리전과 하나의 네임스페이스를 읽습니다: 리전마다 인스턴스를 추가하세요.",
   "To stream the metrics instead — a CloudWatch Metric Stream through Amazon Data Firehose to the collector's `awsfirehose` receiver — see [Amazon SQS](/docs/telemetry/queues#amazon-sqs).":
     "대신 메트릭을 스트리밍하려면(CloudWatch Metric Stream에서 Amazon Data Firehose를 거쳐 컬렉터의 `awsfirehose` 리시버로) [Amazon SQS](/docs/telemetry/queues#amazon-sqs)를 참조하세요.",
-  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER). On a self-hosted OneUptime, `MESSAGE_QUEUE_MIN_SPANS` sets that number.":
-    "큐로 메시지를 몇 개 보내세요. OneUptime은 10분마다 최근 15분의 스팬을 읽고, 그중 3개 이상이 나타내는 대상을 **큐**에 나열합니다(SERVER를 제외한 모든 종류의 스팬). 셀프 호스팅 OneUptime에서는 `MESSAGE_QUEUE_MIN_SPANS`로 이 수를 정합니다.",
+  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER).":
+    "큐로 메시지를 몇 개 보내세요. OneUptime은 10분마다 최근 15분의 스팬을 읽고, 그중 3개 이상이 나타내는 대상을 **큐**에 나열합니다(SERVER를 제외한 모든 종류의 스팬).",
   "One datapoint of a broker metric a queue page charts creates its queue too: cloud monitoring metrics arrive late, so each run reads them from the last 60 minutes. Messaging client metrics, and metrics of your own that carry `messaging.system` and `messaging.destination.name`, never create a queue: they show on the **Metrics** tab of one that exists.":
     "큐 페이지가 차트로 표시하는 브로커 메트릭은 데이터 포인트 하나만 도착해도 그 큐를 만듭니다. 클라우드 모니터링 메트릭은 늦게 도착하므로, 매 실행마다 최근 60분에서 읽습니다. 메시징 클라이언트 메트릭과, `messaging.system` 및 `messaging.destination.name`을 담은 자체 메트릭은 큐를 만들지 않습니다. 이미 있는 큐의 **메트릭** 탭에 표시됩니다.",
   "Queues are created on their own only while the project is under its [auto-create budget](/docs/telemetry/queues#the-auto-create-budget).":

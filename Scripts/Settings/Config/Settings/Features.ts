@@ -534,10 +534,6 @@ const FeaturesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
-      name: "CLOUD_APP_RETENTION_DAYS",
-      type: SettingType.String,
-    },
-    {
       name: "CLOUD_INSTANCE_STALE_MINUTES",
       type: SettingType.String,
     },
@@ -678,14 +674,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     },
     {
       name: "MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS",
-      type: SettingType.String,
-    },
-    {
-      name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
-      type: SettingType.String,
-    },
-    {
-      name: "MESSAGE_QUEUE_MIN_SPANS",
       type: SettingType.String,
     },
     {
