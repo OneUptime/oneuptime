@@ -2,14 +2,16 @@
 //! feature sets, at Node's paths, behind Node's middleware.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
 use axum::http::Method;
+use axum::Router;
 use ou_app::features::{runtime_info, Routes};
 use ou_app::frontend::page::{Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::keys::token_signing_key;
-use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
+use ou_app::{AppError, AppFiles, BootPolicy, BootStep, Datastores, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::message_limits::MessageKind;
 use ou_auth::store::{IdentityStore, UserRecord};
@@ -79,6 +81,34 @@ fn names(list: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+async fn assert_healthy(router: &Router, env: &EnvSource, headers: &[(&str, &str)]) -> TestResult {
+    let health = get(router, "/status/health", headers).await?;
+    let findings = if health.status != 200 {
+        let stores = Datastores::connect(env, Duration::from_secs(5)).await?;
+        Some(
+            ou_admin::server_health_evaluator(
+                stores.postgres.clone(),
+                env,
+                false,
+                Some(Arc::new(stores.clickhouse.clone())),
+                Some(stores.cache_backend()),
+            )
+            .evaluate_detailed()
+            .await
+            .findings,
+        )
+    } else {
+        None
+    };
+    assert_eq!(
+        health.status, 200,
+        "{}; findings: {findings:?}",
+        health.body
+    );
+    assert_eq!(health.json()?, json!({"status": "ok"}));
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let Some(services) = Services::start().await? else {
@@ -101,6 +131,7 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         ("HOST", "oneuptime.example.com"),
         ("ONEUPTIME_SECRET", CLUSTER),
         ("ENCRYPTION_SECRET", "compose-test-encryption-key"),
+        ("REGISTER_PROBE_KEY", "compose-test-probe-key"),
         ("APP_VERSION", "9.9.9"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT", "1"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP", "100000"),
@@ -590,9 +621,7 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let queue = get(router, "/worker/metrics/queue-size", &[]).await?;
     assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);
     // /status/health runs live PgInstallationHealthFindings rather than returning unknown.
-    let health = get(router, "/status/health", &[]).await?;
-    assert_eq!(health.status, 200, "{}", health.body);
-    assert_eq!(health.json()?, json!({"status": "ok"}));
+    assert_healthy(router, &env, &[]).await?;
 
     // App-level admin & fleet routes (ou-admin) behind PgAuthResolver.
     let probe_sched = get(router, "/metrics/probe-scheduling", &own).await?;
@@ -1170,6 +1199,10 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
                 "compose-test-encryption-key".to_string(),
             ),
             (
+                "REGISTER_PROBE_KEY".to_string(),
+                "compose-test-probe-key".to_string(),
+            ),
+            (
                 "PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT".to_string(),
                 "1".to_string(),
             ),
@@ -1243,9 +1276,7 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     let own = [("host", "single-node.example.com")];
 
     // 1. Health & datastore status endpoints.
-    let health = get(router, "/status/health", &own).await?;
-    assert_eq!(health.status, 200, "{}", health.body);
-    assert_eq!(health.json()?, json!({"status": "ok"}));
+    assert_healthy(router, &env, &own).await?;
     for path in [
         "/status/database",
         "/status/global-cache",
