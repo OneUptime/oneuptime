@@ -129,8 +129,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14468: cloud cost.
-    ("POST", "/api/cloud-budget/forecast", "#14468"),
-    ("POST", "/api/cloud-budget/{}/spend", "#14468"),
     ("POST", "/api/cloud-cost-group/{}/spend", "#14597"),
     ("POST", "/api/cloud-cost-report/{}/preview", "#14597"),
     ("POST", "/api/cloud-cost-report/{}/send-copy", "#14597"),

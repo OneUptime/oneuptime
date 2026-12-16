@@ -260,6 +260,17 @@ impl<'a> CloudCostReader<'a> {
         Ok(statement)
     }
 
+    /// What the caller may read of `CloudCostV1` and nothing else (`getScopedWhere`): the
+    /// ` AND ...` conditions their grants narrow it to, for a statement of its own - a budget's
+    /// read of its scope - to append. `columns` are the ones that statement reads.
+    pub fn caller_where(&self, columns: &[String]) -> Result<Statement, AnalyticsApiError> {
+        let table = cloud_cost_table()?;
+        let mut query = Map::new();
+        authorize_and_scope_query(self.caller, table, OperationKind::Read, &mut query, columns)?;
+        Ok(StatementGenerator::new(table, self.client.database())
+            .to_where_statement(&query, None)?)
+    }
+
     /// The ClickHouse client the reads go to.
     pub const fn client(&self) -> &'a ClickHouseClient {
         self.client

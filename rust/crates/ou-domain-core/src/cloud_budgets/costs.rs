@@ -467,178 +467,25 @@ pub fn started_anomalies(groups: &[AnomalyGroup]) -> Vec<AnomalyGroup> {
 
 /// How many months ahead a forecast says.
 pub const FORECAST_MONTHS_AHEAD: i32 = 12;
-/// Full months a trend is forecast from.
-const FORECAST_MIN_MONTHS_FOR_TREND: usize = 3;
-/// Full months a season is forecast from: a year.
-const FORECAST_MIN_MONTHS_FOR_SEASON: usize = 12;
-
-/// `getCloudCostForecastHistory`: the full months before this one from the first that cost
-/// anything, each month there, in cents.
-fn forecast_history(history: &BTreeMap<String, f64>, current_month: &str) -> Vec<(String, f64)> {
-    let amounts: BTreeMap<&str, f64> = history
-        .iter()
-        .filter(|(month, _)| is_month_text(month) && month.as_str() < current_month)
-        .map(|(month, amount)| {
-            (
-                month.as_str(),
-                if amount.is_finite() { *amount } else { 0.0 },
-            )
-        })
-        .collect();
-    let Some(first) = amounts
-        .iter()
-        .filter(|(_, amount)| **amount > 0.005)
-        .map(|(month, _)| *month)
-        .min()
-    else {
-        return Vec::new();
-    };
-    let mut months = Vec::new();
-    let mut month = first.to_string();
-    while month.as_str() < current_month {
-        let amount = amounts.get(month.as_str()).copied().unwrap_or(0.0);
-        months.push((month.clone(), round_cents(amount)));
-        let next = add_month_text(&month, 1);
-        if next <= month {
-            break;
-        }
-        month = next;
-    }
-    months
-}
-
-/// `isCloudCostMonth`.
-fn is_month_text(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let shaped = bytes.len() == 7
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            4 => *byte == b'-',
-            _ => byte.is_ascii_digit(),
-        });
-    shaped
-        && value
-            .get(5..7)
-            .and_then(|m| m.parse::<u32>().ok())
-            .is_some_and(|m| (1..=12).contains(&m))
-}
-
-/// `fitCloudCostTrend`: a Theil-Sen line - the median of the slopes between every two points,
-/// and the median of what is left.
-fn fit_trend(points: &[(f64, f64)]) -> (f64, f64) {
-    if points.is_empty() {
-        return (0.0, 0.0);
-    }
-    let mut slopes = Vec::new();
-    for (i, (xi, yi)) in points.iter().enumerate() {
-        for (xj, yj) in points.iter().skip(i + 1) {
-            let dx = xj - xi;
-            if dx != 0.0 {
-                slopes.push((yj - yi) / dx);
-            }
-        }
-    }
-    let slope = if slopes.is_empty() {
-        0.0
-    } else {
-        median(&slopes)
-    };
-    let intercept = median(
-        &points
-            .iter()
-            .map(|(x, y)| y - slope * x)
-            .collect::<Vec<_>>(),
-    );
-    (slope, intercept)
-}
 
 /// `forecastCloudCosts` as `getCloudCostForecastByMonth` reads it: each month ahead of this one,
-/// "2026-12" -> what it is forecast to cost.
+/// "2026-12" -> what it is forecast to cost ([`super::forecast`]).
 pub fn forecast_months_ahead(
     history: &BTreeMap<String, f64>,
     current_month: &str,
     daily_pace: f64,
 ) -> BTreeMap<String, f64> {
-    let history = forecast_history(history, current_month);
-    let n = history.len();
-    let pace = if daily_pace.is_finite() {
-        daily_pace.max(0.0)
-    } else {
-        0.0
-    };
-    let mut ahead = BTreeMap::new();
-    if n < FORECAST_MIN_MONTHS_FOR_TREND {
-        for step in 1..=FORECAST_MONTHS_AHEAD {
-            let month = add_month_text(current_month, step);
-            let days = f64::from(days_in_month_text(&month));
-            ahead.insert(month, round_cents(pace * days));
-        }
-        return ahead;
-    }
-    // Each month's daily average, so a February is not a dip.
-    let points: Vec<(f64, f64)> = history
-        .iter()
-        .enumerate()
-        .map(|(index, (month, amount))| {
-            (index as f64, amount / f64::from(days_in_month_text(month)))
-        })
-        .collect();
-    let (raw_slope, raw_intercept) = fit_trend(&points);
-    let raw_at = |x: f64| raw_intercept + raw_slope * x;
-    let mut seasonal: Option<HashMap<String, f64>> = None;
-    if n >= FORECAST_MIN_MONTHS_FOR_SEASON {
-        let last_year: Vec<(f64, f64, &str)> = points
-            .iter()
-            .zip(history.iter())
-            .skip(n - 12)
-            .map(|((x, y), (month, _))| (*x, *y, month.as_str()))
-            .collect();
-        if last_year.iter().all(|(x, _, _)| raw_at(*x) > 0.0) {
-            let ratios: Vec<f64> = last_year.iter().map(|(x, y, _)| y / raw_at(*x)).collect();
-            let mean = ratios.iter().sum::<f64>() / ratios.len() as f64;
-            if mean > 0.0 {
-                seasonal = Some(
-                    last_year
-                        .iter()
-                        .zip(ratios.iter())
-                        .map(|((_, _, month), ratio)| {
-                            (
-                                month.get(5..7).unwrap_or_default().to_string(),
-                                ratio / mean,
-                            )
-                        })
-                        .collect(),
-                );
-            }
-        }
-    }
-    let factor_of = |month: &str| -> f64 {
-        seasonal
-            .as_ref()
-            .and_then(|factors| factors.get(month.get(5..7).unwrap_or_default()))
-            .copied()
-            .filter(|factor| *factor != 0.0 && !factor.is_nan())
-            .unwrap_or(1.0)
-    };
-    let (slope, intercept) = if seasonal.is_some() {
-        fit_trend(
-            &points
-                .iter()
-                .zip(history.iter())
-                .map(|((x, y), (month, _))| (*x, y / factor_of(month)))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        (raw_slope, raw_intercept)
-    };
-    for step in 1..=FORECAST_MONTHS_AHEAD {
-        let month = add_month_text(current_month, step);
-        // This month is x = n; the first month ahead x = n + 1.
-        let x = n as f64 + f64::from(step);
-        let level = (intercept + slope * x).max(0.0);
-        let amount = level * factor_of(&month) * f64::from(days_in_month_text(&month));
-        ahead.insert(month, round_cents(amount));
-    }
-    ahead
+    super::forecast::forecast(
+        history,
+        super::forecast::Current {
+            month: current_month,
+            spent: 0.0,
+            projected: 0.0,
+            daily_pace,
+        },
+        Some(i64::from(FORECAST_MONTHS_AHEAD)),
+    )
+    .by_month()
 }
 
 #[cfg(test)]

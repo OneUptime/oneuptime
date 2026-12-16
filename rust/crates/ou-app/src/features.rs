@@ -53,6 +53,7 @@ use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_budgets::routes::{routes as cloud_budget_routes, BudgetRoutesState};
 use ou_domain_core::cloud_cost_reports::routes::{
     routes as cloud_cost_report_routes, ReportRoutesState,
 };
@@ -1645,6 +1646,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
+    cloud_budgets(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
 }
 
@@ -1984,6 +1986,27 @@ fn cloud_cost_reports(
         Some(FeatureSet::BaseApi),
         CLOUD_COST_REPORT_ROUTER,
         Router::new().nest("/api", cloud_cost_report_routes(state)),
+    );
+}
+
+const CLOUD_BUDGET_ROUTER: &str = "ou_domain_core::cloud_budgets::routes (a budget's spend month by month and a scope's forecast; under /api) on ClickHouse and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudBudgetAPI`'s spend and forecast: a budget's figures and a scope's forecast, read from
+/// ClickHouse as the person asking may read them.
+fn cloud_budgets(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(BudgetRoutesState {
+        auth: resolver,
+        pool: context.datastores.postgres.clone(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_BUDGET_ROUTER,
+        Router::new().nest("/api", cloud_budget_routes(state)),
     );
 }
 

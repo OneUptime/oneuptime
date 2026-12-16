@@ -20,6 +20,11 @@
 //! - [`evaluator`]: the job itself.
 //! - [`commitments`]: `Cloud:EvaluateCloudCommitments`, the alerts of reserved instances,
 //!   savings plans and committed use discounts - their end, their use and their coverage.
+//! - [`forecast`]: what a scope's spend is on course to cost, month by month, with a likely
+//!   range and a what-if (`Types/Cloud/CloudCostForecast`).
+//! - [`page`]: what a budget's page and the Forecast page read (`Types/Cloud/CloudBudgetReads`).
+//! - [`routes`]: `POST /cloud-budget/:budgetId/spend` and `POST /cloud-budget/forecast`, read
+//!   as the person asking may read them (`CloudBudgetAPI`).
 
 pub mod alerts;
 pub mod budget;
@@ -27,8 +32,11 @@ pub mod commitments;
 pub mod costs;
 pub mod decide;
 pub mod evaluator;
+pub mod forecast;
 pub mod notices;
+pub mod page;
 pub mod rotation;
+pub mod routes;
 pub mod rules;
 pub mod spend_reader;
 pub mod summaries;

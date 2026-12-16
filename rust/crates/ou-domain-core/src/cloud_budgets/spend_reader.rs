@@ -48,6 +48,9 @@ pub struct ScopeRead {
     pub currency: String,
     /// The basis its costs are on.
     pub basis: CostBasis,
+    /// What the person asking may read of the costs (`CloudCostService.getScopedWhere`):
+    /// ` AND ...` conditions, or `None` for the server's own reads.
+    pub caller: Option<Statement>,
 }
 
 /// A read of costs that failed.
@@ -168,6 +171,9 @@ impl ScopeRead {
                 statement.push_text_param(&account.to_string(), ParamOptions::plain());
             }
         }
+        if let Some(caller) = &self.caller {
+            statement.append(caller);
+        }
         statement
     }
 
@@ -238,6 +244,7 @@ impl ScopeRead {
         let settings = QuerySettings {
             max_threads: Some(4),
             ..QuerySettings::background()
+            caller: None,
         };
         client
             .query_statement_json_values(statement, &settings)
@@ -523,6 +530,7 @@ mod tests {
             facts,
             currency: "USD".to_string(),
             basis: CostBasis::Billed,
+            caller: None,
         };
         let parts = read.parts();
         assert_eq!(parts.len(), 4);

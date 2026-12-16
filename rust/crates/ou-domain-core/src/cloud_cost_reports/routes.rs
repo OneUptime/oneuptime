@@ -69,7 +69,7 @@ pub fn routes(state: Arc<ReportRoutesState>) -> Router {
 }
 
 /// A refusal of the cost reads, in its own status and words.
-fn domain_error(error: AnalyticsApiError) -> DomainError {
+pub(crate) fn domain_error(error: AnalyticsApiError) -> DomainError {
     match error {
         AnalyticsApiError::BadData(message) => DomainError::BadData(message),
         AnalyticsApiError::NotAuthenticated(message) => DomainError::NotAuthenticated(message),

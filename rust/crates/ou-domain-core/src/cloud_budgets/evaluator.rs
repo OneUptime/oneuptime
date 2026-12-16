@@ -341,10 +341,41 @@ pub struct Figures {
 
 /// `CloudBudgetFigures.getDaysWindow`: the days read by the day - this month's, and at least
 /// the eight before today for the pace.
-fn days_window(today: NaiveDate) -> (NaiveDate, NaiveDate) {
+pub(crate) fn days_window(today: NaiveDate) -> (NaiveDate, NaiveDate) {
     let month_start = start_of_month(today);
     let week_back = add_days(today, -8);
     (week_back.min(month_start), today)
+}
+
+/// The apps a filter's rules name, with what each one is billed as (`getAppFacts`): what a
+/// rule naming an app reads of a cost.
+pub(crate) async fn read_app_facts(
+    pool: &sqlx::PgPool,
+    client: &ClickHouseClient,
+    read: &ScopeRead,
+    window: &CheckWindow,
+    today: NaiveDate,
+) -> Result<Vec<super::rules::AppFact>, BudgetFailure> {
+    let apps = read_apps(pool, read.project_id, &rule_ids(&read.rules, Field::App)).await?;
+    let rows = if apps_need_platform_rows(&apps, &read.facts.environments) {
+        let mut start = window
+            .period
+            .window
+            .start
+            .min(window.window.start)
+            .min(add_days(
+                today,
+                -(ANOMALY_DAYS_JUDGED + ANOMALY_BASELINE_DAYS),
+            ))
+            .min(days_window(today).0);
+        if let Some((history_start, _)) = history_window(today, CLOUD_COST_HISTORY_DAYS) {
+            start = start.min(history_start);
+        }
+        read.read_platform_rows(client, start, today).await?
+    } else {
+        Vec::new()
+    };
+    Ok(to_app_facts(&apps, &read.facts.environments, &rows))
 }
 
 /// `CloudBudgetFigures.read`: the period's costs so far and on course - the months after this
@@ -782,6 +813,7 @@ impl<'a> Evaluator<'a> {
             facts,
             currency: currency.clone(),
             basis,
+            caller: None,
         };
         if rule_fields(&read.rules).contains(&Field::App) {
             read.facts.apps = self.app_facts(client, &read, &window, today).await?;
@@ -844,31 +876,7 @@ impl<'a> Evaluator<'a> {
         window: &CheckWindow,
         today: NaiveDate,
     ) -> Result<Vec<super::rules::AppFact>, BudgetFailure> {
-        let apps = read_apps(
-            self.pool(),
-            read.project_id,
-            &rule_ids(&read.rules, Field::App),
-        )
-        .await?;
-        let rows = if apps_need_platform_rows(&apps, &read.facts.environments) {
-            let mut start = window
-                .period
-                .window
-                .start
-                .min(window.window.start)
-                .min(add_days(
-                    today,
-                    -(ANOMALY_DAYS_JUDGED + ANOMALY_BASELINE_DAYS),
-                ))
-                .min(days_window(today).0);
-            if let Some((history_start, _)) = history_window(today, CLOUD_COST_HISTORY_DAYS) {
-                start = start.min(history_start);
-            }
-            read.read_platform_rows(client, start, today).await?
-        } else {
-            Vec::new()
-        };
-        Ok(to_app_facts(&apps, &read.facts.environments, &rows))
+        read_app_facts(self.pool(), client, read, window, today).await
     }
 
     /// `getPeople`: the people the budget names, the accepted members of the teams it names
