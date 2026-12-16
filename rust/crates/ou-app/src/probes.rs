@@ -91,6 +91,8 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_probe_store(store)
     .with_heartbeat_stores(heartbeat_stores)
     .with_work_store(work_store)
+    .with_clickhouse(datastores.clickhouse.clone())
+    .with_billing_enabled(crate::billing_enabled(env))
     .with_scheduling_metrics(ProbeSchedulingMetrics::new(replica_name));
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));

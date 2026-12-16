@@ -59,6 +59,7 @@ use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyError, ValkeyReplay};
 use ou_ingest::secondary;
+pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
@@ -199,6 +200,7 @@ fn build_otlp_runtime_parts(
         db_config.encryption_secret,
         db_config.previous_encryption_secret,
     );
+    config.apply_env(env);
     config.billing_enabled = crate::billing_enabled(env);
     config.subscription_plans = SubscriptionPlans::from_env(crate::env_vars(env, env_names));
     config.billing_service = billing_service(env, edition, enterprise);
@@ -816,7 +818,7 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
         )),
     };
     shedding.set_queue_shedder(Some(queue_shedder));
-    let state = TelemetryState::postgres(
+    let mut state = TelemetryState::postgres(
         key_store,
         Arc::new(ClickHouseInserts::new(
             context.datastores.clickhouse.clone(),
@@ -835,7 +837,28 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
             .env
             .get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET"),
     );
+    if let Some(runtime) = context.otlp {
+        state = state
+            .with_otlp_service(Arc::clone(&runtime.service))
+            .with_budget_gate(Arc::clone(&runtime.service.budget_gate));
+    }
     state
+}
+
+/// Builds the production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys,
+/// ClickHouse insert fallback, and the shared production [`ou_telemetry::OtlpIngestService`]
+/// (`#14435`).
+pub fn build_mqtt_broker(context: &Context<'_>) -> Arc<MqttBroker> {
+    let mqtt_cfg = MqttTcpConfig::from_env(context.env);
+    let key_store = telemetry_key_store(context);
+    let ingest_buffer = Arc::new(ClickHouseInserts::new(
+        context.datastores.clickhouse.clone(),
+    ));
+    let mut broker = MqttBroker::new(key_store, ingest_buffer, mqtt_cfg.max_connections);
+    if let Some(runtime) = context.otlp {
+        broker = broker.with_otlp_service(Arc::clone(&runtime.service));
+    }
+    Arc::new(broker)
 }
 
 /// The compatible routes on `context`'s stores: PostgreSQL's keys with
@@ -875,13 +898,23 @@ pub fn source_maps_router(context: &Context<'_>) -> Router {
 pub fn session_replay_router(context: &Context<'_>) -> Router {
     let pool = context.datastores.postgres.clone();
     let key_store = telemetry_key_store(context);
-    let chunk_storage = SessionReplayChunkStorage::new(
+    let blob_explicit = crate::datastores::blob_store_is_explicitly_configured(context.env);
+    let mut chunk_storage = SessionReplayChunkStorage::new(
         context.datastores.blob.clone(),
         Arc::new(ClickHouseInserts::new(
             context.datastores.clickhouse.clone(),
         )),
         false,
     );
+    if !blob_explicit {
+        // Without an explicitly configured persistent blob store, keep replay chunks
+        // durably inside ClickHouse (`RumSessionChunkV1.payload`) as Node did, rather
+        // than offloading >64 KiB chunks to an ephemeral container temp directory (#14396).
+        tracing::warn!(
+            "BLOB_STORE_BACKEND / BLOB_STORE_LOCAL_DIR not configured; keeping session replay chunks inline in ClickHouse so restarts and multiple replicas never lose recordings"
+        );
+        chunk_storage = chunk_storage.with_threshold(usize::MAX);
+    }
     let replay_valkey: Arc<dyn ReplayValkey> = match &context.datastores.cache {
         Some(valkey) => Arc::new(ValkeyReplay::new(valkey.client().clone())),
         None => Arc::new(CacheReplayValkey(context.datastores.app_cache())),

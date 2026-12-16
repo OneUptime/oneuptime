@@ -1105,16 +1105,30 @@ async fn copy_clickhouse_s3(
         }
     }
     if let Some(reason) = failure {
+        let mut delete_failures = 0usize;
         for path in uploaded {
-            let _ = store.delete(&path).await;
+            if let Err(err) = store.delete(&path).await {
+                delete_failures += 1;
+                console.say(&format!(
+                    "Could not delete partial off-site object {path}: {}.",
+                    redact_secrets(&err.to_string(), env)
+                ));
+            }
         }
         console.say(&format!(
             "Copying ClickHouse's part of the backup off this server failed: {reason}."
         ));
-        console.say(&format!(
-            "Deleted what was copied of it there, so that it does not pass for a whole one. It is still in {}.",
-            src_dir.display()
-        ));
+        if delete_failures == 0 {
+            console.say(&format!(
+                "Deleted what was copied of it there, so that it does not pass for a whole one. It is still in {}.",
+                src_dir.display()
+            ));
+        } else {
+            console.say(&format!(
+                "Warning: {delete_failures} partial object(s) could not be deleted off-site; clean up the partial ClickHouse backup directory manually. The local backup is still in {}.",
+                src_dir.display()
+            ));
+        }
         return false;
     }
     console.say(&format!(

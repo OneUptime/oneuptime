@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ou_app::datastores::{
-    blob_store, blob_store_with_fallbacks, clickhouse_client, connect_valkey,
-    describe_postgres_tls_error, describe_postgres_tls_error_text, postgres_options, AppCache,
-    Datastores, PostgresTlsInfo,
+    blob_store, blob_store_with_fallbacks, clickhouse_client, clickhouse_client_with_env,
+    connect_valkey, describe_postgres_tls_error, describe_postgres_tls_error_text,
+    postgres_options, AppCache, Datastores, PostgresTlsInfo,
 };
 use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
@@ -516,6 +516,62 @@ async fn app_cache_forwards_increment_with_expiry() -> TestResult {
             .increment_by_with_expiry("app-cache-incr-test", 4, Duration::from_secs(60))
             .await?,
         5
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn clickhouse_client_with_env_applies_insert_settings() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let captured = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await?;
+        let mut buf = vec![0_u8; 4096];
+        let n = tcp.read(&mut buf).await?;
+        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+        let _ = tcp
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        Ok::<String, std::io::Error>(req)
+    });
+
+    let env = EnvSource::from_pairs([
+        ("TELEMETRY_WAIT_FOR_ASYNC_INSERT", "false"),
+        ("TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES", "2097152"),
+        ("TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS", "250"),
+    ]);
+    let client = clickhouse_client_with_env(
+        &ClickHouseSettings {
+            url: format!("http://127.0.0.1:{port}"),
+            username: "default".into(),
+            password: String::new(),
+            database: "oneuptime".into(),
+            cluster: String::new(),
+            sharding_key: None,
+            tls: None,
+        },
+        &env,
+    )?;
+    client
+        .insert_json_each_row_bytes("LogItemV3", br#"{"body":"hi"}"#)
+        .await?;
+    let req = tokio::time::timeout(Duration::from_secs(5), captured).await???;
+    let first_line = req.lines().next().unwrap_or_default();
+    assert!(
+        first_line.contains("async_insert=1"),
+        "expected async_insert=1 in ClickHouse request line: {first_line}"
+    );
+    assert!(
+        first_line.contains("wait_for_async_insert=0"),
+        "expected wait_for_async_insert=0 in ClickHouse request line: {first_line}"
+    );
+    assert!(
+        first_line.contains("async_insert_max_data_size=2097152"),
+        "expected async_insert_max_data_size in ClickHouse request line: {first_line}"
+    );
+    assert!(
+        first_line.contains("async_insert_busy_timeout_ms=250"),
+        "expected async_insert_busy_timeout_ms in ClickHouse request line: {first_line}"
     );
     Ok(())
 }

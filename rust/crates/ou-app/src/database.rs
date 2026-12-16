@@ -33,14 +33,20 @@ use ou_billing::{
 };
 use ou_config::EnvSource;
 use ou_db_pg::{
-    AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
-    OnUpdate, PermissionRefreshRelay, PgExecutor, PgHookRegistry, PgService, PgServiceConfig,
-    RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy,
-    WorkflowTriggerEmitter,
+    find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay, PgExecutor,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
+    RealtimeEventEmitter, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter,
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_telemetry::validation::{
+    validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
+    validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
+    validate_telemetry_retention_days, validate_trace_scrub_rule, DropFilterValidationCandidate,
+    MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
+};
 use ou_telemetry::{CacheClock, IngestionKeyError, PgBillingProjectAdmission, SystemClock};
 use ou_workers::{PgQueueBackend, WorkerQueueBackend};
 use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
@@ -539,6 +545,644 @@ impl ModelHooks for MonitorPaygHooks {
     }
 }
 
+/// Resource tables carrying per-resource telemetry retention columns
+/// (`retainTelemetryDataForDays` / `telemetryRetentionConfig`).
+pub const TELEMETRY_RETENTION_RESOURCE_TABLES: &[&str] = &[
+    "CephCluster",
+    "CloudResource",
+    "DatabaseServer",
+    "DockerHost",
+    "DockerSwarmCluster",
+    "Host",
+    "IoTFleet",
+    "KubernetesCluster",
+    "OpenStackCloud",
+    "PodmanHost",
+    "ProxmoxCluster",
+    "RumApplication",
+    "ServerlessFunction",
+    "Service",
+    "StorageArray",
+    "VMwareVCenter",
+    "XcpNgPool",
+];
+
+fn row_opt_str<'a>(row: &'a PgRow, key: &str) -> Option<&'a str> {
+    match row.get(key) {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Object(obj)) => obj.get("value").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+fn row_opt_f64(row: &PgRow, key: &str) -> Option<f64> {
+    match row.get(key) {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn row_opt_i64(row: &PgRow, key: &str) -> Option<i64> {
+    match row.get(key) {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && f.fract() == 0.0)
+                .map(|f| f as i64)
+        }),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn extract_string_array(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect(),
+        Some(Value::String(s)) => serde_json::from_str::<Vec<String>>(s).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn merged_row(existing: &PgRow, patch: &PgRow) -> PgRow {
+    let mut merged = existing.clone();
+    for (k, v) in patch {
+        merged.insert(k.clone(), v.clone());
+    }
+    merged
+}
+
+fn validate_scrub_rule_row(row: &PgRow, is_trace: bool) -> Result<(), DbError> {
+    let pattern_type = row_opt_str(row, "patternType").unwrap_or_default();
+    let custom_regex = row_opt_str(row, "customRegex");
+    let fields_to_scrub = row_opt_str(row, "fieldsToScrub");
+    let scrub_action = row_opt_str(row, "scrubAction");
+    let attribute_keys = extract_string_array(row.get("attributeKeys"));
+    let candidate = ScrubRuleValidationCandidate {
+        pattern_type,
+        custom_regex,
+        fields_to_scrub,
+        attribute_keys: &attribute_keys,
+        scrub_action,
+    };
+    let result = if is_trace {
+        validate_trace_scrub_rule(&candidate)
+    } else {
+        validate_log_scrub_rule(&candidate)
+    };
+    result.map_err(|err| DbError::BadData(err.to_string()))
+}
+
+/// Save-time validation hook for `LogScrubRule` and `TraceScrubRule` (`#14435` / `#14439`).
+#[derive(Debug, Clone, Copy)]
+struct TelemetryScrubRuleValidationHooks {
+    is_trace: bool,
+}
+
+#[async_trait]
+impl ModelHooks for TelemetryScrubRuleValidationHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks {
+            validate_scrub_rule_row(&create_by.data, self.is_trace)?;
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        const FIELDS: [&str; 5] = [
+            "patternType",
+            "customRegex",
+            "fieldsToScrub",
+            "attributeKeys",
+            "scrubAction",
+        ];
+        if !update_by.props.ignore_hooks && FIELDS.iter().any(|k| update_by.data.contains_key(*k)) {
+            let select: Map<String, Value> = [
+                ("_id", Value::Bool(true)),
+                ("patternType", Value::Bool(true)),
+                ("customRegex", Value::Bool(true)),
+                ("fieldsToScrub", Value::Bool(true)),
+                ("attributeKeys", Value::Bool(true)),
+                ("scrubAction", Value::Bool(true)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            for row in &rows {
+                let candidate = merged_row(row, &update_by.data);
+                validate_scrub_rule_row(&candidate, self.is_trace)?;
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+fn validate_drop_filter_row(row: &PgRow) -> Result<(), DbError> {
+    let filter_query = row_opt_str(row, "filterQuery").unwrap_or_default();
+    let action = row_opt_str(row, "action").unwrap_or_default();
+    let sample_percentage = row_opt_f64(row, "samplePercentage");
+    let candidate = DropFilterValidationCandidate {
+        filter_query,
+        action,
+        sample_percentage,
+    };
+    validate_drop_filter(&candidate).map_err(|err| DbError::BadData(err.to_string()))
+}
+
+/// Save-time validation hook for `LogDropFilter` and `TraceDropFilter` (`#14435` / `#14439`).
+#[derive(Debug, Clone, Copy, Default)]
+struct TelemetryDropFilterValidationHooks;
+
+#[async_trait]
+impl ModelHooks for TelemetryDropFilterValidationHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks {
+            validate_drop_filter_row(&create_by.data)?;
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        const FIELDS: [&str; 3] = ["filterQuery", "action", "samplePercentage"];
+        if !update_by.props.ignore_hooks && FIELDS.iter().any(|k| update_by.data.contains_key(*k)) {
+            let select: Map<String, Value> = [
+                ("_id", Value::Bool(true)),
+                ("filterQuery", Value::Bool(true)),
+                ("action", Value::Bool(true)),
+                ("samplePercentage", Value::Bool(true)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            for row in &rows {
+                let candidate = merged_row(row, &update_by.data);
+                validate_drop_filter_row(&candidate)?;
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// Save-time validation hook for `LogPipelineProcessor` (`#14435` / `#14439`).
+#[derive(Debug, Clone, Copy, Default)]
+struct LogPipelineProcessorValidationHooks;
+
+#[async_trait]
+impl ModelHooks for LogPipelineProcessorValidationHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks {
+            let processor_type = row_opt_str(&create_by.data, "processorType").unwrap_or_default();
+            validate_log_pipeline_processor(processor_type, create_by.data.get("configuration"))
+                .map_err(|err| DbError::BadData(err.to_string()))?;
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.ignore_hooks
+            && (update_by.data.contains_key("processorType")
+                || update_by.data.contains_key("configuration"))
+        {
+            let select: Map<String, Value> = [
+                ("_id", Value::Bool(true)),
+                ("processorType", Value::Bool(true)),
+                ("configuration", Value::Bool(true)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            for row in &rows {
+                let candidate = merged_row(row, &update_by.data);
+                let processor_type = row_opt_str(&candidate, "processorType").unwrap_or_default();
+                validate_log_pipeline_processor(processor_type, candidate.get("configuration"))
+                    .map_err(|err| DbError::BadData(err.to_string()))?;
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+fn extract_metric_rule_regex_patterns(row: &PgRow) -> Vec<String> {
+    let mut patterns = Vec::new();
+    let parsed_filters: Option<Value> = match row.get("filters") {
+        Some(Value::Array(_)) => row.get("filters").cloned(),
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        _ => None,
+    };
+    if let Some(Value::Array(items)) = parsed_filters {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let cond = obj
+                .get("conditionType")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if cond.eq_ignore_ascii_case("Matches Regex")
+                || cond.eq_ignore_ascii_case("Does Not Match Regex")
+                || cond.eq_ignore_ascii_case("MatchesPattern")
+            {
+                let pat = obj
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                patterns.push(pat);
+            }
+        }
+    }
+    patterns
+}
+
+fn validate_metric_pipeline_rule_row(row: &PgRow) -> Result<(), DbError> {
+    let rule_type = row_opt_str(row, "ruleType").unwrap_or_default();
+    let filter_regex_patterns = extract_metric_rule_regex_patterns(row);
+    let rename_to_metric_name =
+        row_opt_str(row, "renameToKey").or_else(|| row_opt_str(row, "renameToMetricName"));
+    let sample_percentage = row_opt_f64(row, "samplePercentage");
+    let candidate = MetricPipelineRuleValidationCandidate {
+        rule_type,
+        filter_regex_patterns: &filter_regex_patterns,
+        rename_to_metric_name,
+        sample_percentage,
+    };
+    validate_metric_pipeline_rule(&candidate).map_err(|err| DbError::BadData(err.to_string()))
+}
+
+/// Save-time validation hook for `MetricPipelineRule` (`#14435` / `#14439`).
+#[derive(Debug, Clone, Copy, Default)]
+struct MetricPipelineRuleValidationHooks;
+
+#[async_trait]
+impl ModelHooks for MetricPipelineRuleValidationHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks {
+            validate_metric_pipeline_rule_row(&create_by.data)?;
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        const FIELDS: [&str; 4] = ["ruleType", "filters", "renameToKey", "samplePercentage"];
+        if !update_by.props.ignore_hooks && FIELDS.iter().any(|k| update_by.data.contains_key(*k)) {
+            let select: Map<String, Value> = [
+                ("_id", Value::Bool(true)),
+                ("ruleType", Value::Bool(true)),
+                ("filters", Value::Bool(true)),
+                ("renameToKey", Value::Bool(true)),
+                ("samplePercentage", Value::Bool(true)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            for row in &rows {
+                let candidate = merged_row(row, &update_by.data);
+                validate_metric_pipeline_rule_row(&candidate)?;
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// Save-time validation hook for `MetricRecordingRule.outputMetricName` (`#14435` / `#14439`).
+#[derive(Debug, Clone, Copy, Default)]
+struct MetricRecordingRuleValidationHooks;
+
+#[async_trait]
+impl ModelHooks for MetricRecordingRuleValidationHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks {
+            if let Some(raw) = create_by.data.get("outputMetricName") {
+                if !raw.is_null() {
+                    let name = raw.as_str().unwrap_or_default();
+                    let normalized = validate_metric_recording_rule_output_name(name)
+                        .map_err(|err| DbError::BadData(err.to_string()))?;
+                    create_by
+                        .data
+                        .insert("outputMetricName".to_string(), Value::String(normalized));
+                }
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.ignore_hooks {
+            if let Some(raw) = update_by.data.get("outputMetricName") {
+                if !raw.is_null() {
+                    let name = raw.as_str().unwrap_or_default();
+                    let normalized = validate_metric_recording_rule_output_name(name)
+                        .map_err(|err| DbError::BadData(err.to_string()))?;
+                    update_by
+                        .data
+                        .insert("outputMetricName".to_string(), Value::String(normalized));
+                }
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+fn collect_retention_config_days(val: &Value, out: &mut Vec<i64>) -> Result<(), DbError> {
+    match val {
+        Value::Null => Ok(()),
+        Value::Number(n) => {
+            let days = n
+                .as_i64()
+                .or_else(|| {
+                    n.as_f64()
+                        .filter(|f| f.is_finite() && f.fract() == 0.0)
+                        .map(|f| f as i64)
+                })
+                .ok_or_else(|| {
+                    DbError::BadData("Telemetry retention days must be a whole number.".to_string())
+                })?;
+            out.push(days);
+            Ok(())
+        }
+        Value::Object(map) => {
+            for child in map.values() {
+                collect_retention_config_days(child, out)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn load_retention_limits_for_project(
+    ctx: HookContext<'_>,
+    project_id: Option<&str>,
+    is_root: bool,
+) -> (Option<i64>, Option<i64>) {
+    if is_root {
+        return (None, None);
+    }
+    let mut root_no_hooks = InteractionProps::root();
+    root_no_hooks.ignore_hooks = true;
+
+    let mut server_max: Option<i64> = None;
+    if let Some(gc_table) = find_table("GlobalConfig") {
+        let sel = Map::from_iter([("maxTelemetryRetentionInDays".to_string(), Value::Bool(true))]);
+        if let Ok(found) = ctx
+            .service
+            .find_by(
+                gc_table,
+                Map::new(),
+                Some(&sel),
+                None,
+                0,
+                1,
+                &root_no_hooks,
+                false,
+            )
+            .await
+        {
+            server_max = found
+                .rows
+                .first()
+                .and_then(|r| row_opt_i64(r, "maxTelemetryRetentionInDays"));
+        }
+    }
+
+    let mut project_override_max: Option<i64> = None;
+    if let (Some(pid), Some(proj_table)) = (project_id, find_table("Project")) {
+        let query = Map::from_iter([("_id".to_string(), Value::String(pid.to_string()))]);
+        let sel = Map::from_iter([("maxTelemetryRetentionInDays".to_string(), Value::Bool(true))]);
+        if let Ok(found) = ctx
+            .service
+            .find_by(
+                proj_table,
+                query,
+                Some(&sel),
+                None,
+                0,
+                1,
+                &root_no_hooks,
+                false,
+            )
+            .await
+        {
+            project_override_max = found
+                .rows
+                .first()
+                .and_then(|r| row_opt_i64(r, "maxTelemetryRetentionInDays"));
+        }
+    }
+
+    (project_override_max, server_max)
+}
+
+fn validate_resource_retention_patch(
+    data: &PgRow,
+    project_override_max: Option<i64>,
+    server_max: Option<i64>,
+) -> Result<(), DbError> {
+    if let Some(raw) = data.get("retainTelemetryDataForDays") {
+        if !raw.is_null() {
+            let days = row_opt_i64(data, "retainTelemetryDataForDays").ok_or_else(|| {
+                DbError::BadData(
+                    "retainTelemetryDataForDays must be a whole number of days.".to_string(),
+                )
+            })?;
+            validate_telemetry_retention_days(days, project_override_max, server_max)
+                .map_err(|err| DbError::BadData(err.to_string()))?;
+        }
+    }
+    if let Some(cfg) = data.get("telemetryRetentionConfig") {
+        if !cfg.is_null() {
+            let mut days_list = Vec::new();
+            collect_retention_config_days(cfg, &mut days_list)?;
+            for days in days_list {
+                validate_telemetry_retention_days(days, project_override_max, server_max)
+                    .map_err(|err| DbError::BadData(err.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Save-time validation hook for resource telemetry retention overrides
+/// (`retainTelemetryDataForDays` and `telemetryRetentionConfig`, `#14435` / `#14439`).
+#[derive(Debug, Clone, Copy, Default)]
+struct TelemetryRetentionValidationHooks;
+
+#[async_trait]
+impl ModelHooks for TelemetryRetentionValidationHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks
+            && (create_by.data.contains_key("retainTelemetryDataForDays")
+                || create_by.data.contains_key("telemetryRetentionConfig"))
+        {
+            let project_id = create_by.props.normalized_tenant_id().or_else(|| {
+                create_by
+                    .data
+                    .get("projectId")
+                    .and_then(ou_db_pg::relation_id::read)
+            });
+            let (project_override_max, server_max) = load_retention_limits_for_project(
+                ctx,
+                project_id.as_deref(),
+                create_by.props.is_root,
+            )
+            .await;
+            validate_resource_retention_patch(&create_by.data, project_override_max, server_max)?;
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.ignore_hooks
+            && (update_by.data.contains_key("retainTelemetryDataForDays")
+                || update_by.data.contains_key("telemetryRetentionConfig"))
+        {
+            let tenant_pid = update_by.props.normalized_tenant_id();
+            if let Some(pid) = tenant_pid {
+                let (project_override_max, server_max) = load_retention_limits_for_project(
+                    ctx,
+                    Some(pid.as_str()),
+                    update_by.props.is_root,
+                )
+                .await;
+                validate_resource_retention_patch(
+                    &update_by.data,
+                    project_override_max,
+                    server_max,
+                )?;
+            } else if update_by.props.is_root {
+                validate_resource_retention_patch(&update_by.data, None, None)?;
+            } else {
+                let select: Map<String, Value> = [
+                    ("_id".to_string(), Value::Bool(true)),
+                    ("projectId".to_string(), Value::Bool(true)),
+                ]
+                .into_iter()
+                .collect();
+                let rows = ctx
+                    .service
+                    .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                    .await?;
+                let mut checked_projects: HashSet<String> = HashSet::new();
+                for row in &rows {
+                    let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read);
+                    let key = pid.as_deref().unwrap_or_default().to_ascii_lowercase();
+                    if checked_projects.insert(key) {
+                        let (project_override_max, server_max) =
+                            load_retention_limits_for_project(ctx, pid.as_deref(), false).await;
+                        validate_resource_retention_patch(
+                            &update_by.data,
+                            project_override_max,
+                            server_max,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// Registers save-time telemetry rule, filter, processor, recording rule, and
+/// resource retention validation hooks via `register_additional` (`#14435` / `#14439`).
+pub fn register_telemetry_validation_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "LogScrubRule",
+        Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),
+    )?;
+    registry.register_additional(
+        "TraceScrubRule",
+        Arc::new(TelemetryScrubRuleValidationHooks { is_trace: true }),
+    )?;
+    let drop_hooks: Arc<dyn ModelHooks> = Arc::new(TelemetryDropFilterValidationHooks);
+    registry.register_additional("LogDropFilter", Arc::clone(&drop_hooks))?;
+    registry.register_additional("TraceDropFilter", drop_hooks)?;
+    registry.register_additional(
+        "LogPipelineProcessor",
+        Arc::new(LogPipelineProcessorValidationHooks),
+    )?;
+    registry.register_additional(
+        "MetricPipelineRule",
+        Arc::new(MetricPipelineRuleValidationHooks),
+    )?;
+    registry.register_additional(
+        "MetricRecordingRule",
+        Arc::new(MetricRecordingRuleValidationHooks),
+    )?;
+    let retention_hooks: Arc<dyn ModelHooks> = Arc::new(TelemetryRetentionValidationHooks);
+    for table in TELEMETRY_RETENTION_RESOURCE_TABLES {
+        registry.register_additional(table, Arc::clone(&retention_hooks))?;
+    }
+    Ok(())
+}
+
 /// Registers every crate's model hooks into `registry`, the one the app
 /// hands every `PgService`, with `deps`, what they need beside the service:
 /// whether the server bills its projects (only then do a plan's limits
@@ -587,6 +1231,8 @@ fn register_model_hooks_inner(
             None,
         ),
     )?;
+    ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
+    register_telemetry_validation_hooks(registry)?;
     Ok(())
 }
 
@@ -750,7 +1396,10 @@ impl AppDatabase {
         // WorkflowLog rows are written through a service whose writes start no
         // workflow (preventing any circular reference while keeping hooks and
         // emitters consistent).
-        let runs_service = Arc::new(PgService::new(Arc::clone(&executor), base_config.clone()));
+        let runs_service = Arc::new(
+            PgService::new(Arc::clone(&executor), base_config.clone())
+                .with_access_changes(deps.access_changes.clone()),
+        );
         let standing_settings = PgAuthSettings {
             encryption_secret: Some(encryption_secret),
             previous_encryption_secret,
@@ -781,7 +1430,10 @@ impl AppDatabase {
             workflow_emitter,
             ..base_config
         };
-        let service = Arc::new(PgService::new(executor, config.clone()));
+        let service = Arc::new(
+            PgService::new(executor, config.clone())
+                .with_access_changes(deps.access_changes.clone()),
+        );
         Ok(Self {
             config,
             service,

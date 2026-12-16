@@ -4,7 +4,8 @@
 
 use async_trait::async_trait;
 use ou_app::database::{
-    model_hook_deps, register_model_hooks, workflow_hook_deps, AppDatabase, BillingProviderRelay,
+    model_hook_deps, register_model_hooks, register_telemetry_validation_hooks, workflow_hook_deps,
+    AppDatabase, BillingProviderRelay,
 };
 use ou_app::datastores::Datastores;
 use ou_billing::{
@@ -53,6 +54,8 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
     )?;
+    ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
+    register_telemetry_validation_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
     // The incidents', the on-call policies', the AI models', the chat links',
     // the files', projects' and saved views' and the workflow variables' hooks
@@ -77,6 +80,24 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "WorkflowVariable",
         "SecurityBlock",
         "SecurityAutomaticResponsePolicy",
+        "ProjectSSO",
+        "ProjectOIDC",
+        "GlobalSSO",
+        "GlobalOIDC",
+        "GlobalSSOProject",
+        "GlobalOIDCProject",
+        "StatusPageSSO",
+        "StatusPageOIDC",
+        "LogScrubRule",
+        "TraceScrubRule",
+        "LogDropFilter",
+        "TraceDropFilter",
+        "LogPipelineProcessor",
+        "MetricPipelineRule",
+        "MetricRecordingRule",
+        "Service",
+        "Host",
+        "KubernetesCluster",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }
@@ -944,5 +965,184 @@ async fn app_database_enforces_payg_crud_gates_and_project_billing_lifecycle() -
         let _ = cache.delete(&shared_verdict_key(&pid)).await;
         let _ = cache.delete(&shared_generation_key(&pid)).await;
     }
+    Ok(())
+}
+
+/// Verifies Wave 3 database wiring:
+/// - `PgService::with_access_changes` emits `AccessChange::ProjectUsageChanged`
+///   when the first record of a switchable product (`IoTFleet`) is created (`#14486` #8).
+/// - Telemetry validation hooks reject invalid scrub rules, drop filters,
+///   Grok processors, metric recording rule names, and retention overrides (`#14435`/`#14439`).
+#[tokio::test]
+async fn pg_service_with_access_changes_announces_project_usage_and_validates_telemetry_rules(
+) -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let told = Arc::new(Told::default());
+    database
+        .access_changes()
+        .relay_to(Arc::clone(&told) as Arc<dyn AccessChangeAnnouncer>);
+    let svc = database.service();
+
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Usage Project', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("usage-proj-{}", project_id.simple()))
+    .execute(&datastores.postgres)
+    .await?;
+
+    let props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        ..InteractionProps::root()
+    };
+
+    // 1. First IoTFleet row announces ProjectUsageChanged; second row does not.
+    let fleet_table = find_table("IoTFleet").ok_or("IoTFleet table")?;
+    svc.create(
+        fleet_table,
+        json!({
+            "projectId": project_id.to_string(),
+            "name": "First Fleet",
+            "slug": format!("first-fleet-{}", Uuid::new_v4().simple()),
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &props,
+        Vec::new(),
+    )
+    .await?;
+    let after_first: Vec<AccessChange> = told.0.lock().await.clone();
+    assert_eq!(
+        after_first
+            .iter()
+            .filter(|c| matches!(
+                c,
+                AccessChange::ProjectUsageChanged { project_id: pid } if pid == &project_id.to_string()
+            ))
+            .count(),
+        1,
+        "expected exactly one ProjectUsageChanged on first IoTFleet: {after_first:?}"
+    );
+
+    svc.create(
+        fleet_table,
+        json!({
+            "projectId": project_id.to_string(),
+            "name": "Second Fleet",
+            "slug": format!("second-fleet-{}", Uuid::new_v4().simple()),
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &props,
+        Vec::new(),
+    )
+    .await?;
+    let after_second: Vec<AccessChange> = told.0.lock().await.clone();
+    assert_eq!(
+        after_second
+            .iter()
+            .filter(|c| matches!(c, AccessChange::ProjectUsageChanged { .. }))
+            .count(),
+        1,
+        "second IoTFleet must not re-emit ProjectUsageChanged: {after_second:?}"
+    );
+
+    // 2. Invalid telemetry validation inputs are refused with DbError::BadData.
+    let log_scrub = find_table("LogScrubRule").ok_or("LogScrubRule table")?;
+    let bad_scrub = svc
+        .create(
+            log_scrub,
+            json!({
+                "projectId": project_id.to_string(),
+                "name": "Bad Regex",
+                "patternType": "custom",
+                "customRegex": "[unclosed",
+                "scrubAction": "mask",
+                "fieldsToScrub": "body",
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &props,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(bad_scrub, Err(DbError::BadData(_))),
+        "expected BadData for invalid LogScrubRule regex, got {bad_scrub:?}"
+    );
+
+    let log_drop = find_table("LogDropFilter").ok_or("LogDropFilter table")?;
+    let bad_drop = svc
+        .create(
+            log_drop,
+            json!({
+                "projectId": project_id.to_string(),
+                "name": "Bad Drop",
+                "filterQuery": "(severity == 'error'",
+                "action": "drop",
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &props,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(bad_drop, Err(DbError::BadData(_))),
+        "expected BadData for invalid LogDropFilter query, got {bad_drop:?}"
+    );
+
+    let recording = find_table("MetricRecordingRule").ok_or("MetricRecordingRule table")?;
+    let bad_recording = svc
+        .create(
+            recording,
+            json!({
+                "projectId": project_id.to_string(),
+                "name": "Bad Output",
+                "outputMetricName": "invalid metric name with spaces!",
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &props,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(bad_recording, Err(DbError::BadData(_))),
+        "expected BadData for invalid MetricRecordingRule outputMetricName, got {bad_recording:?}"
+    );
+
+    let service_table = find_table("Service").ok_or("Service table")?;
+    let bad_retention = svc
+        .create(
+            service_table,
+            json!({
+                "projectId": project_id.to_string(),
+                "name": "Bad Retention Service",
+                "retainTelemetryDataForDays": 0,
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &props,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(bad_retention, Err(DbError::BadData(_))),
+        "expected BadData for 0-day retention override, got {bad_retention:?}"
+    );
     Ok(())
 }

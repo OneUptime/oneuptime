@@ -739,7 +739,13 @@ impl PgInstallationHealthFindings {
             SELECT table_name
             FROM information_schema.tables
             WHERE table_schema = 'public'
-              AND table_name IN ('migrations', 'typeorm_migrations', '_sqlx_migrations')
+              AND table_name IN ('ou_schema_migrations', 'migrations', 'typeorm_migrations', '_sqlx_migrations')
+            ORDER BY CASE table_name
+                WHEN 'ou_schema_migrations' THEN 1
+                WHEN 'migrations' THEN 2
+                WHEN 'typeorm_migrations' THEN 3
+                ELSE 4
+            END
             LIMIT 1
             "#,
         )
@@ -749,6 +755,21 @@ impl PgInstallationHealthFindings {
         .flatten();
 
         let (table_present, applied_count, latest_migration) = match table_name.as_deref() {
+            Some("ou_schema_migrations") => {
+                let count =
+                    sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "ou_schema_migrations""#)
+                        .fetch_one(&self.pool)
+                        .await
+                        .unwrap_or(0);
+                let latest = sqlx::query_scalar::<_, String>(
+                    r#"SELECT "version"::text FROM "ou_schema_migrations" ORDER BY "applied_at" DESC, "version" DESC LIMIT 1"#,
+                )
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+                (true, u64::try_from(count.max(0)).unwrap_or(0), latest)
+            }
             Some("migrations") => {
                 let count = sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "migrations""#)
                     .fetch_one(&self.pool)
