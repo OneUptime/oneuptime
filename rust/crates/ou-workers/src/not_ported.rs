@@ -602,16 +602,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14509,
         "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
-    not_run(
-        "HardDelete:HardDeleteItemsInDatabase",
-        14508,
-        "Hard-deleted rows soft-deleted over 30 days ago: in every table with billing on, network endpoints only otherwise; the job here purged eight fixed tables on every server.",
-    ),
-    partial(
-        "HardDelete:HardDeleteOlderItemsInDatabase",
-        14508,
-        "Purges log retention, AI history, status history and the every-install windows; the 137 windows Node applied only with billing on are never purged.",
-    ),
     partial(
         "HostOwner:SendOwnerAddedNotification",
         14567,
