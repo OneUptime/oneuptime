@@ -19,8 +19,9 @@ use ou_domain_incidents::setup_health::{
     SetupHealthSettings, NOT_SERVED_CHAINS, NOT_SERVED_RESPONDERS, NOT_SERVED_SERVER_EMAIL,
 };
 use ou_domain_incidents::state::{
-    DomainClock, IncidentsDomainState, IncidentsStore, ManualClock, OnCallStore,
-    ReferenceAiDraftProvider, ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
+    DomainClock, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
+    OnCallStore, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
+    UndeliveredNotificationDispatcher,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -189,6 +190,7 @@ async fn project(pool: PgPool) -> TestResult<Project> {
         Arc::new(UndeliveredNotificationDispatcher),
         SECRET,
         clock.clone(),
+        IncidentsSharedParts::in_process(),
     );
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: true,
