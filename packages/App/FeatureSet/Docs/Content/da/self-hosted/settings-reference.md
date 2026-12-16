@@ -194,7 +194,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `DISABLE_INSTANCE_CHECK_IN` | Stops the daily message that tells oneuptime.com this server's address and version. | true or false | `false` | `instanceCheckIn.disabled` | npm start / helm upgrade |
 | `SELF_HEARTBEAT_URL` | An address OneUptime calls every minute while it is well, for a monitor outside it. | a secret |  | `selfMonitoring.heartbeatUrl` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_APP` | Keeps the app from sending its own traces, logs and metrics. | true or false |  | `app.disableTelemetryCollection`, `worker.disableTelemetryCollection`, `telemetryWriter.disableTelemetryCollection`, `ingest.disableTelemetryCollection` | npm start / helm upgrade |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | Keeps the test server from sending its own traces, logs and metrics. | true or false |  | `testServer.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_PROBE` | Keeps the probes from sending their own traces, logs and metrics. | true or false |  | `probes.one.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | Keeps the Runner from sending its own traces, logs and metrics. | true or false |  | `globalRunner.disableTelemetryCollection` | npm start / helm upgrade |
@@ -307,13 +306,11 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_CLUSTER_NAME` |  | text | `oneuptime` |  | npm start / helm upgrade |
-| `CLICKHOUSE_COMPRESSION_RESPONSE` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_CONNECT_NON_FATAL` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_EXPORT_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_INSERT_JSON_COMPACT` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
@@ -350,7 +347,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `2000` |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `900000` |  | npm start / helm upgrade |
 | `DATABASE_QUERY_TIMEOUT_MS` | How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
-| `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `30000` |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_HOST` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `DATABASE_READ_REPLICA_PORT` |  | text |  |  | npm start / helm upgrade |
@@ -358,7 +354,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_SERVER_MIN_CALLS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS` |  | a whole number of milliseconds, 0 or more | `1000` |  | npm start / helm upgrade |
 | `DATABASE_STATEMENT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
 | `REDIS_COMMAND_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
@@ -499,7 +494,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `PROBE_AUTOSCALER_MAX_REPLICAS` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_DEPLOYED_BY` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_HELM_VALUES_PATH` |  | text |  |  | npm start / helm upgrade |
-| `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
 | `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
 
@@ -563,12 +557,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `600` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `1800` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
@@ -588,7 +576,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
 | `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `45` |  | npm start / helm upgrade |
 | `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_STATUS_PAGE_PER_WINDOW` |  | a whole number, 1 or more | `15` |  | npm start / helm upgrade |
@@ -636,10 +623,8 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` | This is the timeout for the workflow script in milliseconds. | a whole number of milliseconds, 1 or more | `5000` | `script.workflowScriptTimeoutInMs` | npm start / helm upgrade |
 | `WORKFLOW_TIMEOUT_IN_MS` | How long do we wait for entire workflow to complete. | a whole number of milliseconds, 1 or more | `120000` | `script.workflowTimeoutInMs` | npm start / helm upgrade |
 | `CEPH_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
-| `CLOUD_APP_RETENTION_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_SWARM_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `FORM_CNAME_RECORD` |  | text |  |  | npm start / helm upgrade |
@@ -671,8 +656,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW` |  | a whole number, 1 or more | `1500` |  | npm start / helm upgrade |
 | `MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `900` |  | npm start / helm upgrade |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
-| `MESSAGE_QUEUE_MIN_SPANS` |  | text |  |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW` |  | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `150` |  | npm start / helm upgrade |
 | `NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_USER_PER_WINDOW` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
@@ -760,7 +743,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `GLOBAL_CALL_PROVIDER` | Override the server's voice call provider independently of SMS (mix-and-match). | text |  | `callProvider.provider` | npm start / helm upgrade |
 | `GLOBAL_CALL_PROVIDER_CONFIG_JSON` | Non-secret JSON configuration object for GLOBAL_CALL_PROVIDER (for example `{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}`). | text |  | `callProvider.configJson` | npm start / helm upgrade |
 | `GLOBAL_CALL_PROVIDER_SECRETS_JSON` | Secret JSON credentials object for GLOBAL_CALL_PROVIDER (for example `{"sharedSecret":"..."}`). | a secret |  | `callProvider.secretsJson` | npm start / helm upgrade |
-| `CALL_PROVIDER` |  | text | `twilio` |  | npm start / helm upgrade |
 | `GLOBAL_TWILIO_AUTH_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
 | `TWILIO_ACCOUNT_SID` |  | text |  |  | npm start / helm upgrade |
 | `TWILIO_AUTH_TOKEN` |  | a secret |  |  | npm start / helm upgrade |
@@ -810,7 +792,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `SMTP_FROM_NAME` |  | text |  |  | npm start / helm upgrade |
 | `SMTP_HOST` |  | text |  |  | npm start / helm upgrade |
 | `SMTP_IS_SECURE` |  | true or false | `false` |  | npm start / helm upgrade |
-| `SMTP_MAX_TRANSPORTER_POOLS` |  | text |  |  | npm start / helm upgrade |
 | `SMTP_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `SMTP_PORT` |  | text |  |  | npm start / helm upgrade |
 | `SMTP_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
@@ -822,11 +803,8 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `TELEMETRY_CONCURRENCY` | Concurrency settings Max number of telemetry jobs processed concurrently by OpenTelemetry Ingest worker | a whole number, 1 or more | `100` | `app.telemetryConcurrency`, `worker.telemetryConcurrency` | npm start / helm upgrade |
 | `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number |  | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | `app.telemetryFanInMaxBatchRowsSessionReplay`, `worker.telemetryFanInMaxBatchRowsSessionReplay`, `telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_WAIT_MS` | Longest a buffered row waits (in ms) before its table is flushed anyway. | a whole number of milliseconds, 1 or more | `5000` | `app.telemetryFanInMaxWaitMs`, `worker.telemetryFanInMaxWaitMs`, `telemetryWriter.telemetryFanInMaxWaitMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_PENDING_ROWS` | Backpressure cap. | a whole number, 1 or more | `200000` | `app.telemetryFanInMaxPendingRows`, `worker.telemetryFanInMaxPendingRows`, `telemetryWriter.telemetryFanInMaxPendingRows` | npm start / helm upgrade |
-| `TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS` | Retry budget for failed inserts. | a whole number, 1 or more | `6` | `app.telemetryFanInRetryMaxAttempts`, `worker.telemetryFanInRetryMaxAttempts`, `telemetryWriter.telemetryFanInRetryMaxAttempts` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_BASE_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `250` | `app.telemetryFanInRetryBaseDelayMs`, `worker.telemetryFanInRetryBaseDelayMs`, `telemetryWriter.telemetryFanInRetryBaseDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `10000` | `app.telemetryFanInRetryMaxDelayMs`, `worker.telemetryFanInRetryMaxDelayMs`, `telemetryWriter.telemetryFanInRetryMaxDelayMs` | npm start / helm upgrade |
 | `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | Ack mode for telemetry ClickHouse inserts, and for every other analytics row OneUptime creates (audit log entries, incident and alert metrics, API creates). | true or false | `true` | `telemetryWaitForAsyncInsert` | npm start / helm upgrade |
@@ -839,18 +817,13 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `SESSION_REPLAY_DEBUG` | Ask every browser recorder this deployment serves to print its decisions to the console. | true or false | `false` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE` | Per-project chunk ceiling per minute, counted in Valkey so it holds across every app pod. | a whole number, 1 or more | `20000` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` | Per-project daily byte budget (default 1 GiB). | a whole number, 1 or more | `1073741824` | extraEnv | npm start / helm upgrade |
-| `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | Chunks at or under this size ride inline in the queue job as base64 instead of being staged in Valkey. | a whole number, 1 or more | `65536` | extraEnv | npm start / helm upgrade |
-| `SESSION_REPLAY_WORKER_CONCURRENCY` | Replay's share of the shared telemetry worker's concurrency slots, per pod. | a whole number, 1 or more | `20` | extraEnv | npm start / helm upgrade |
 | `SESSION_REPLAY_TRUSTED_GEO_HEADER` | The ONE request header whose country code replay ingest is allowed to trust, lowercased (cf-ipcountry behind Cloudflare, x-vercel-ip-country behind Vercel). | text |  | extraEnv | npm start / helm upgrade |
 | `MQTT_INGEST_ENABLED` | MQTT ingest for IoT devices. | true or false | `true` | extraEnv | npm start / helm upgrade |
 | `MQTT_INGEST_PORT` |  | a whole number, 1 or more | `1883` |  | npm start / helm upgrade |
 | `WORKER_CONCURRENCY` | Max number of jobs processed concurrently by Worker service | a whole number, 1 or more | `100` | `app.workerConcurrency`, `worker.workerConcurrency` | npm start / helm upgrade |
 | `AI_INVESTIGATION_CONCURRENCY` | Max number of AI investigations one server runs at once. | a whole number, 1 or more | `10` | `app.aiInvestigationConcurrency`, `worker.aiInvestigationConcurrency` | npm start / helm upgrade |
 | `RECORD_CREATED_FOLLOW_UP_CONCURRENCY` | Max number of new incidents' and alerts' follow-up jobs one server runs at once. | a whole number, 1 or more | `20` | extraEnv | npm start / helm upgrade |
-| `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | Set to false to run every step of a new incident's or alert's create in the server that made it, with no follow-up job, as before. | text |  | extraEnv | npm start / helm upgrade |
 | `AUDIT_LOG_WRITE_CONCURRENCY` | Max number of audit log jobs one server stores at once (Enterprise Edition). | a whole number, 1 or more | `50` | extraEnv | npm start / helm upgrade |
-| `AUDIT_LOG_WRITE_IN_QUEUE` | Set to false to have each audited change write its audit log entries to ClickHouse itself, and wait for them to be stored, as before. | text |  | extraEnv | npm start / helm upgrade |
-| `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | Percent of completed incident and alert investigations that keep a recording of what they saw (the context they started from, and every tool result), so... | a whole number, 0 to 100 | `0` | extraEnv | npm start / helm upgrade |
 | `DISABLE_QUEUE_WORKERS` | Role split (advanced, mainly for Kubernetes). | true or false | `false` |  | npm start / helm upgrade |
 | `WORKER_QUEUES` | The queues the app and worker containers take jobs from, separated by commas (#12914). | text |  |  | npm start / helm upgrade |
 | `WORKER_REPLICAS` | The tiers of the scale overlay (docker-compose.scale.yml). | text |  |  | npm start / helm upgrade |
@@ -863,51 +836,20 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `CRITICAL_WORKER_PORT` |  | text |  |  | npm start / helm upgrade |
 | `RECEIVES_INGRESS_TRAFFIC` | Whether ingress traffic - agents, collectors, probes, heartbeat senders - reaches this process. | true or false | `true` |  | npm start / helm upgrade |
 | `CACHE_GENERATIONS_PUBSUB_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
-| `CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `CACHE_GENERATIONS_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
-| `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` |  | text |  |  | npm start / helm upgrade |
 | `GRPC_MAX_CONCURRENT_STREAMS` |  | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
-| `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
-| `INGEST_SNAPSHOT_THROTTLE_MS` |  | text |  |  | npm start / helm upgrade |
 | `MONITOR_INGEST_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
-| `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` |  | text |  |  | npm start / helm upgrade |
-| `MONITOR_SWEEP_INLINE_ONLY` |  | true or false | `false` |  | npm start / helm upgrade |
-| `MQTT_BATCH_MAX_PENDING_MIB` |  | text |  |  | npm start / helm upgrade |
-| `MQTT_BATCH_MAX_WAIT_MS` |  | text |  |  | npm start / helm upgrade |
 | `MQTT_MAX_CONNECTIONS` |  | a whole number, 1 or more | `5000` |  | npm start / helm upgrade |
-| `NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
-| `PUBSUB_BATCH_MAX_PENDING_MIB` |  | text |  |  | npm start / helm upgrade |
-| `RECORDING_RULE_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
 | `RUNBOOK_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
-| `SLO_EVALUATION_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
-| `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB` |  | a whole number, 1 or more | `4` |  | npm start / helm upgrade |
-| `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` |  | a whole number, 1 or more | `2` |  | npm start / helm upgrade |
 | `SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `1000` |  | npm start / helm upgrade |
 | `TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES` |  | a whole number, 1 or more | `104857600` |  | npm start / helm upgrade |
-| `TELEMETRY_BODY_STORE_COMPRESS` |  | true or false | `true` |  | npm start / helm upgrade |
-| `TELEMETRY_BODY_TTL_SECONDS` | How long a batch of telemetry waits in Valkey for a worker to write it to ClickHouse. | a whole number of seconds, 1 or more | `21600` |  | npm start / helm upgrade |
-| `TELEMETRY_COMPATIBLE_INGEST_THREADS` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_ERROR_CLASS_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
-| `TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `500` |  | npm start / helm upgrade |
-| `TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING` |  | text |  |  | npm start / helm upgrade |
-| `TELEMETRY_FANIN_HOLD_MAX_MS` |  | a whole number of milliseconds, 0 or more | `3600000` |  | npm start / helm upgrade |
-| `TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `60000` |  | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_BYTES` | Estimated byte ceiling per ClickHouse fan-in batch, paired with TELEMETRY_FANIN_MAX_BATCH_ROWS. | a whole number, 1 or more | `33554432` | `app.telemetryFanInMaxBatchBytes`, `worker.telemetryFanInMaxBatchBytes`, `telemetryWriter.telemetryFanInMaxBatchBytes` | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_PENDING_BYTES` | Estimated byte cap for buffered and in-flight fan-in rows per container, paired with TELEMETRY_FANIN_MAX_PENDING_ROWS. | a whole number, 1 or more | `134217728` | `app.telemetryFanInMaxPendingBytes`, `worker.telemetryFanInMaxPendingBytes`, `telemetryWriter.telemetryFanInMaxPendingBytes` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_PENDING_BYTES` | Estimated byte cap for buffered and in-flight fan-in rows per container: ingestion waits once it is reached. | a whole number, 1 or more | `134217728` | `app.telemetryFanInMaxPendingBytes`, `worker.telemetryFanInMaxPendingBytes`, `telemetryWriter.telemetryFanInMaxPendingBytes` | npm start / helm upgrade |
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
-| `TELEMETRY_LOG_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `1000` |  | npm start / helm upgrade |
 | `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` |  | true or false | `false` |  | npm start / helm upgrade |
-| `TELEMETRY_METRIC_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `750` |  | npm start / helm upgrade |
 | `TELEMETRY_MONITOR_EVALUATION_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
-| `TELEMETRY_PROFILE_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `500` |  | npm start / helm upgrade |
-| `TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `500` |  | npm start / helm upgrade |
-| `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `750` |  | npm start / helm upgrade |
-| `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` |  | true or false | `false` |  | npm start / helm upgrade |
-| `TELEMETRY_USAGE_TRACKER_FLUSH_MS` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_COMPRESS` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_NDJSON` |  | text |  |  | npm start / helm upgrade |
@@ -918,7 +860,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `WORKFLOW_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
 | `WORKFLOW_MAX_LOG_CHARS` |  | text |  |  | npm start / helm upgrade |
 | `WORKFLOW_MAX_RESUME_DATA_BYTES` |  | text |  |  | npm start / helm upgrade |
-| `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
 
 ## OneUptime's own logs, telemetry and debugging
 
@@ -945,17 +886,12 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` | Optional browser RUM exporter configuration. | text |  | `browserOpenTelemetryExporter.endpoint` | npm start / helm upgrade |
 | `PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY` |  | text |  | `browserOpenTelemetryExporter.browserIngestionKey` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_APP` | By default profiling is disabled for all services. | true or false |  | `app.enableProfiling`, `worker.enableProfiling`, `telemetryWriter.enableProfiling`, `ingest.enableProfiling` | npm start / helm upgrade |
-| `ENABLE_PROFILING_FOR_TEST_SERVER` |  | true or false |  | `testServer.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_PROBE` |  | true or false |  | `probes.one.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_PROFILING_FOR_RUNNER` |  | true or false |  | `globalRunner.enableProfiling` | npm start / helm upgrade |
 | `ENABLE_QUEUE_DASHBOARD` | BullMQ Queue Dashboard (Bull Board) When enabled, exposes the queue inspector UI at `/worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>`. | true or false | `false` | `queueDashboard.enabled` | npm start / helm upgrade |
 | `QUEUE_DASHBOARD_SECRET` |  | a secret |  | `queueDashboard.secret` | npm start / helm upgrade |
 | `DATASTORE_BOOT_WAIT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
-| `ERROR_STACK_TRACE_LIMIT` |  | text |  |  | npm start / helm upgrade |
-| `EXIT_ON_UNCAUGHT_EXCEPTION` |  | text |  |  | npm start / helm upgrade |
-| `EXIT_ON_UNHANDLED_REJECTION` |  | text |  |  | npm start / helm upgrade |
 | `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
-| `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` |  | text |  |  | npm start / helm upgrade |
 
 ## Integrations
 
@@ -984,7 +920,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `GITHUB_APP_CLIENT_SECRET` |  | a secret |  | `gitHubApp.clientSecret` | npm start / helm upgrade |
 | `GITHUB_APP_PRIVATE_KEY` |  | a secret |  | `gitHubApp.privateKey` | npm start / helm upgrade |
 | `GITHUB_APP_WEBHOOK_SECRET` |  | a secret |  | `gitHubApp.webhookSecret` | npm start / helm upgrade |
-| `INBOUND_EMAIL_PROVIDER` | Inbound Email Configuration Required for Incoming Email Monitor feature See documentation. | SendGrid | `SendGrid` | `inboundEmail.provider` | npm start / helm upgrade |
 | `INBOUND_EMAIL_DOMAIN` | The domain configured for inbound email (e.g., inbound.yourdomain.com) | text |  | `inboundEmail.domain` | npm start / helm upgrade |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | Required once INBOUND_EMAIL_DOMAIN is set. | a secret |  | `inboundEmail.webhookSecret` | npm start / helm upgrade |
 
@@ -1005,26 +940,12 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `SMS_HIGH_RISK_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.smsHighRiskValueInCents` | npm start / helm upgrade |
 | `WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.whatsAppTextDefaultValueInCents` | npm start / helm upgrade |
 | `CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE` |  | a whole number, 0 or more | `0` | `billing.callHighRiskValueInCentsPerMinute` | npm start / helm upgrade |
-| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | Average telemetry row sizes in bytes used to estimate usage when reporting to the billing provider. | a number, more than 0 | `1024` | `billing.telemetry.averageSpanRowSizeInBytes` | npm start / helm upgrade |
-| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageLogRowSizeInBytes` | npm start / helm upgrade |
-| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageMetricRowSizeInBytes` | npm start / helm upgrade |
-| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageExceptionRowSizeInBytes` | npm start / helm upgrade |
 | `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` | This is the number of active monitors allowed in the free plan. | a whole number, 0 or more | `10` | `billing.allowedActiveMonitorCountInFreePlan` | npm start / helm upgrade |
-| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | What Data Observability's watched tables cost. | a number, 0 or more |  | `billing.watchedTables.includedPerProject` | npm start / helm upgrade |
-| `WATCHED_TABLE_PRICE_IN_USD` | What each table past those costs a month, in USD. | a number, 0 or more |  | `billing.watchedTables.pricePerTableInUSD` | npm start / helm upgrade |
-| `WATCHED_TABLE_VOLUME_THRESHOLD` | Past this many tables, each further table costs WATCHED_TABLE_VOLUME_PRICE_IN_USD. | a number, 0 or more |  | `billing.watchedTables.volumeThreshold` | npm start / helm upgrade |
-| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` |  | a number, 0 or more |  | `billing.watchedTables.volumePricePerTableInUSD` | npm start / helm upgrade |
 | `WATCHED_TABLE_STRIPE_PRICE_ID` | The Stripe price watched tables bill against. | text |  | `billing.watchedTables.stripePriceId` | npm start / helm upgrade |
 | `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
 | `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
 | `GOOGLE_TAG_MANAGER_ENABLED` | Google Tag Manager. | true or false | `true` | `analytics.googleTagManager.enabled` | npm start / helm upgrade |
-| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | Google Analytics Measurement Protocol API secret (OneUptime Cloud only). | a secret |  | `analytics.googleAnalytics.measurementProtocolApiSecret` | npm start / helm upgrade |
-| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | Open Source Deployment Webhook This webhook is called when a new self-hosted open source deployment registers. | a secret |  | `openSourceDeployment.webhookUrl` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | Notifications Webhook (Slack) This webhook notifies slack when the new user signs up or is created. | a secret |  | `notifications.webhooks.slack.onCreateUser` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | This webhook notifies slack when the new project is created. | a secret |  | `notifications.webhooks.slack.onCreateProject` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it. | a secret |  | `notifications.webhooks.slack.onDeleteProject` | npm start / helm upgrade |
 | `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE` | This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin. | a secret |  | `notifications.webhooks.slack.onSubscriptionUpdate` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of... | a secret |  | `notifications.webhooks.slack.onAiFeedback` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_ACCESS_KEY_ID` | Cloud marketplaces (OneUptime Cloud only - billing must be enabled) Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google Cloud... | a secret |  | `cloudMarketplace.aws.accessKeyId` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_SECRET_ACCESS_KEY` |  | a secret |  | `cloudMarketplace.aws.secretAccessKey` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_PRODUCT_CODE` |  | text |  | `cloudMarketplace.aws.productCode` | npm start / helm upgrade |
@@ -1033,9 +954,6 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `AZURE_MARKETPLACE_CLIENT_ID` |  | text |  | `cloudMarketplace.azure.clientId` | npm start / helm upgrade |
 | `AZURE_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.azure.clientSecret` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID` | Google Cloud Marketplace (integrated SaaS). | text |  | `cloudMarketplace.googleCloud.providerId` | npm start / helm upgrade |
-| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` |  | a secret |  | `cloudMarketplace.googleCloud.serviceAccountKey` | npm start / helm upgrade |
-| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` |  | text |  | `cloudMarketplace.googleCloud.serviceName` | npm start / helm upgrade |
-| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` |  | text |  | `cloudMarketplace.googleCloud.usageMetric` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL` |  | text |  | `cloudMarketplace.googleCloud.pubSubServiceAccountEmail` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE` | Optional. | text |  | `cloudMarketplace.googleCloud.signupAudience` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE` |  | text |  | `cloudMarketplace.googleCloud.pubSubAudience` | npm start / helm upgrade |
@@ -1043,17 +961,9 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `VERCEL_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.vercel.clientSecret` | npm start / helm upgrade |
 | `MARKETING_WEBHOOK_URL` | Marketing conversion webhooks OneUptime does not store conversions. | a secret |  | `marketing.webhook.url` | npm start / helm upgrade |
 | `MARKETING_WEBHOOK_SECRET` |  | a secret |  | `marketing.webhook.secret` | npm start / helm upgrade |
-| `AIRTABLE_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
-| `AIRTABLE_BASE_ID` |  | text |  |  | npm start / helm upgrade |
 | `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
 | `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `100` |  | npm start / helm upgrade |
 | `ALLOW_BILLING_WITHOUT_ENTERPRISE` |  | true or false | `false` |  | npm start / helm upgrade |
-| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` |  | npm start / helm upgrade |
-| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `512` |  | npm start / helm upgrade |
-| `AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `2048` |  | npm start / helm upgrade |
-| `AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES` |  | a number, more than 0 | `49152` |  | npm start / helm upgrade |
-| `BILLING_METERED_REPORT_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
-| `BILLING_STRIPE_MIN_INTERVAL_MS` |  | text |  |  | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` |  | npm start / helm upgrade |
 
@@ -1191,7 +1101,97 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 
 | Setting | Why it does nothing | Helm value it had | Last in |
 | --- | --- | --- | --- |
+| `AIRTABLE_API_KEY` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
+| `AIRTABLE_BASE_ID` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
+| `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | OneUptime keeps no recordings of AI investigations, so there is nothing to sample. |  | 18.7.0 |
+| `AUDIT_LOG_WRITE_IN_QUEUE` | OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch. |  | 18.7.0 |
+| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` | OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set. | `billing.telemetry.averageExceptionRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` | OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set. | `billing.telemetry.averageLogRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` | OneUptime meters metric usage from ClickHouse's own size of each data point, so there is no average to set. | `billing.telemetry.averageMetricRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set. | `billing.telemetry.averageProfileRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set. | `billing.telemetry.averageProfileSampleRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES` | OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set. |  | 18.7.0 |
+| `AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES` | OneUptime meters session replay usage from each recording's size, so there is no average to set. |  | 18.7.0 |
+| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set. | `billing.telemetry.averageSpanRowSizeInBytes` | 18.7.0 |
+| `BILLING_METERED_REPORT_CONCURRENCY` | OneUptime reports each project's usage to Stripe one at a time, and does not report several at once yet (#14693). |  | 18.7.0 |
+| `BILLING_STRIPE_MIN_INTERVAL_MS` | OneUptime does not pace its calls to Stripe yet (#14693). |  | 18.7.0 |
+| `CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS` | OneUptime does not hear cache-generation announcements yet, so it reads the generations again each second (#14065). |  | 18.7.0 |
+| `CALL_PROVIDER` | OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard. |  | 18.7.0 |
+| `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
+| `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
+| `CLOUD_APP_RETENTION_DAYS` | OneUptime does not delete cloud apps that stopped reporting yet (#14468). |  | 18.7.0 |
+| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440). |  | 18.7.0 |
+| `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` | OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690). |  | 18.7.0 |
+| `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
+| `DATABASE_SERVER_MIN_CALLS` | OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440). |  | 18.7.0 |
+| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | The test server sends no telemetry of its own, so there is nothing to turn off. | `testServer.disableTelemetryCollection` | 18.7.0 |
+| `ENABLE_PROFILING_FOR_TEST_SERVER` | The test server has no profiler, so there is nothing to turn on. | `testServer.enableProfiling` | 18.7.0 |
+| `ERROR_STACK_TRACE_LIMIT` | OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set. |  | 18.7.0 |
+| `EXIT_ON_UNCAUGHT_EXCEPTION` | OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again. |  | 18.7.0 |
+| `EXIT_ON_UNHANDLED_REJECTION` | OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on. |  | 18.7.0 |
 | `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |
+| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` | OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512). | `cloudMarketplace.googleCloud.serviceAccountKey`, `cloudMarketplace.googleCloud.existingSecret.name` | 18.7.0 |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.serviceName` | 18.7.0 |
+| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.usageMetric` | 18.7.0 |
+| `INBOUND_EMAIL_PROVIDER` | SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose. | `inboundEmail.provider` | 18.7.0 |
+| `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` | OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207). |  | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
+| `INGEST_SNAPSHOT_THROTTLE_MS` | OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440). |  | 18.7.0 |
+| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
+| `MESSAGE_QUEUE_MIN_SPANS` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
+| `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |
+| `MONITOR_SWEEP_INLINE_ONLY` | OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off. |  | 18.7.0 |
+| `MQTT_BATCH_MAX_PENDING_MIB` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
+| `MQTT_BATCH_MAX_WAIT_MS` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
+| `NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS` | OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size. |  | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onAiFeedback` | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | OneUptime does not post new projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateProject` | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | OneUptime does not post new users to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateUser` | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | OneUptime does not post deleted projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onDeleteProject` | 18.7.0 |
+| `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` | OneUptime's server sends no traces of its own, so there are no trace headers to propagate. |  | 18.7.0 |
+| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695). | `openSourceDeployment.webhookUrl` | 18.7.0 |
+| `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` | OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
+| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689). |  | 18.7.0 |
+| `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
+| `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
+| `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch. |  | 18.7.0 |
+| `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | OneUptime stores each session replay chunk while it answers the request, so no replay body is staged. | `sessionReplay.inlineStagingMaxBytes` | 18.7.0 |
+| `SESSION_REPLAY_WORKER_CONCURRENCY` | OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size. | `sessionReplay.workerConcurrency` | 18.7.0 |
+| `SLO_EVALUATION_CONCURRENCY` | OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693). |  | 18.7.0 |
+| `SMTP_MAX_TRANSPORTER_POOLS` | OneUptime opens an SMTP session for each email and keeps none open between them, so there are no connection pools to cap. |  | 18.7.0 |
+| `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB` | OneUptime runs one run of each subscriber notification job at a time, so there are no overlapping runs to bound. |  | 18.7.0 |
+| `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` | OneUptime sends a run's notifications one at a time, each to SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY subscribers at once, and does not give each project a share yet (#14693). |  | 18.7.0 |
+| `TELEMETRY_BODY_STORE_COMPRESS` | OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey. |  | 18.7.0 |
+| `TELEMETRY_BODY_TTL_SECONDS` | OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey. |  | 18.7.0 |
+| `TELEMETRY_COMPATIBLE_INGEST_THREADS` | OneUptime translates requests to its compatible endpoints on all of its runtime's threads, so there is no pool of threads to size. |  | 18.7.0 |
+| `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES` | OneUptime does not bound the bytes of telemetry it decodes at once yet (#14693). |  | 18.7.0 |
+| `TELEMETRY_ERROR_CLASS_ENABLED` | OneUptime logs its own errors without the Node server's classes of fault, so there is nothing to switch off. |  | 18.7.0 |
+| `TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
+| `TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS` | OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush. |  | 18.7.0 |
+| `TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING` | OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush. |  | 18.7.0 |
+| `TELEMETRY_FANIN_HOLD_MAX_MS` | OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no time limit to hold it for. |  | 18.7.0 |
+| `TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS` | OneUptime has no separate held phase: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS paces every retry. |  | 18.7.0 |
+| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched. | `app.telemetryFanInMaxBatchRowsSessionReplay`, `worker.telemetryFanInMaxBatchRowsSessionReplay`, `telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` | 18.7.0 |
+| `TELEMETRY_FANIN_MAX_PENDING_ROWS` | OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows. | `app.telemetryFanInMaxPendingRows`, `worker.telemetryFanInMaxPendingRows`, `telemetryWriter.telemetryFanInMaxPendingRows` | 18.7.0 |
+| `TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS` | OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts. | `app.telemetryFanInRetryMaxAttempts`, `worker.telemetryFanInRetryMaxAttempts`, `telemetryWriter.telemetryFanInRetryMaxAttempts` | 18.7.0 |
+| `TELEMETRY_LOG_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
+| `TELEMETRY_METRIC_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
+| `TELEMETRY_PROFILE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
+| `TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
+| `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
+| `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead. |  | 18.7.0 |
+| `TELEMETRY_USAGE_TRACKER_FLUSH_MS` | OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517). |  | 18.7.0 |
+| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
+| `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
+| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |
+| `WATCHED_TABLE_VOLUME_THRESHOLD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumeThreshold` | 18.7.0 |
+| `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` | OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693). |  | 18.7.0 |

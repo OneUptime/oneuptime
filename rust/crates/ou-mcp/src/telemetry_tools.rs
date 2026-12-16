@@ -319,7 +319,9 @@ async fn run(
 
 /// The headers a request is sent as the caller with (`McpCredential.getApiHeaders`): an API
 /// key as it came, a client that signed in as its delegation token.
-fn credential_headers(ctx: &ToolExecutionContext) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn credential_headers(
+    ctx: &ToolExecutionContext,
+) -> Result<Vec<(String, String)>, String> {
     if ctx.is_oauth {
         if let Some(token) = ctx.delegation_token.as_deref().filter(|t| !t.is_empty()) {
             return Ok(vec![(

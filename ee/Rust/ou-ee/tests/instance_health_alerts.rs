@@ -13,7 +13,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::interfaces::KeysInterface;
 use fred::types::Expiration;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{
+    CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
@@ -889,5 +891,50 @@ async fn the_jobs_run_licensed_by_one_worker_at_a_time() -> TestResult {
     assert!(run_instance_health_job(&broken, POSTGRES_HEALTH_JOB, now)
         .await
         .is_err());
+    Ok(())
+}
+
+/// A lock whose backend does not answer: Valkey is down.
+struct UnreachableLock;
+
+#[async_trait]
+impl DistributedLock for UnreachableLock {
+    async fn acquire(
+        &self,
+        _key: &str,
+        _ttl: std::time::Duration,
+    ) -> Result<Option<LockLease>, CacheError> {
+        Err(CacheError::Backend("valkey down".to_string()))
+    }
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("valkey down".to_string()))
+    }
+}
+
+#[tokio::test]
+async fn a_job_that_cannot_take_its_lease_fails_and_evaluates_nothing() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    add_master_admins(&pool).await?;
+    // Set so that an evaluation would notify at once.
+    configure(
+        &pool,
+        r#""postgresWraparoundNotificationEnabled" = true, "postgresWraparoundNotificationThresholdPercent" = 0"#,
+    )
+    .await?;
+    let mailer = Arc::new(RecordingMailer::default());
+    let ctx = job_context(
+        &pool,
+        license_provider(true)?,
+        Arc::new(UnreachableLock),
+        mailer.clone(),
+        None,
+    )?;
+
+    let failed = run_instance_health_job(&ctx, POSTGRES_HEALTH_JOB, Utc::now()).await;
+    assert_eq!(failed, Err("cache backend error: valkey down".to_string()));
+    assert_eq!(rows_of(&pool, POSTGRES_WRAPAROUND_EVENT).await?, 0);
+    assert!(mailer.take().is_empty());
     Ok(())
 }

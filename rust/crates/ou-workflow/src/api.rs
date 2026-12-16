@@ -27,6 +27,7 @@ use hmac::{Hmac, Mac};
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
@@ -96,8 +97,12 @@ impl<T: DistributedLock + std::fmt::Debug> HuntressDeliveryStore for T {}
 pub struct WorkflowState {
     /// Expected internal cluster key secret (validated via `encode_cluster_key_header_value`).
     pub cluster_key: String,
-    /// Whether `ProductKey.Workflows` is enabled on this installation.
-    pub workflows_product_enabled: bool,
+    /// The server's product switches (Admin Dashboard > Settings > Products, or the
+    /// `SERVER_PRODUCTS` starting value until an admin saves), read for each request of the
+    /// routes Node refuses while Workflows is switched off
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.Workflows)`). `None` reads no
+    /// switches: every product is on, as for a state of tests, which has no database.
+    pub server_products: Option<ServerProducts>,
     /// Workflow & log persistence store.
     pub store: Arc<dyn WorkflowStore>,
     /// Workflow job queue.
@@ -123,7 +128,7 @@ pub struct WorkflowState {
 impl fmt::Debug for WorkflowState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkflowState")
-            .field("workflows_product_enabled", &self.workflows_product_enabled)
+            .field("server_products", &self.server_products)
             .field("store", &self.store)
             .field("queue", &self.queue)
             .field("model_store", &self.model_store)
@@ -150,7 +155,7 @@ impl WorkflowState {
         engine.model_store = Arc::clone(&model_dyn);
         Self {
             cluster_key: cluster_key.into(),
-            workflows_product_enabled: true,
+            server_products: None,
             store: store_dyn,
             queue: queue_dyn,
             model_store: model_dyn,
@@ -160,6 +165,13 @@ impl WorkflowState {
             member_tokens: Mutex::new(BTreeMap::new()),
             auth_resolver: None,
         }
+    }
+
+    /// Reads the server's product switches for each request of the routes Node refuses
+    /// while Workflows is switched off.
+    pub fn with_server_products(mut self, products: ServerProducts) -> Self {
+        self.server_products = Some(products);
+        self
     }
 
     /// Configures an [`ou_base_api::AuthResolver`] so member routes authenticate real sessions,
@@ -442,9 +454,6 @@ const WORKFLOW_STEP_RUN_REFUSED_MESSAGE: &str =
 const STEP_SAMPLES_READ_REFUSED_MESSAGE: &str =
     "You do not have permission to read this workflow's runs.";
 
-/// `getProductOffMessage` for Workflows (Common/Types/Product/ServerProducts.ts).
-const WORKFLOWS_SWITCHED_OFF_MESSAGE: &str = "Workflows is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
-
 /// A member route's request as its handler gets it: the body Node's parsers leave, and
 /// the member whose session it carries, if any.
 struct MemberRequest {
@@ -487,13 +496,26 @@ async fn member_request(
 ) -> Result<MemberRequest, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
     let session = read_session(state, raw_query, headers, Some(&body)).await?;
-    if refuses_while_off && !state.workflows_product_enabled {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            WORKFLOWS_SWITCHED_OFF_MESSAGE,
-        ));
+    if refuses_while_off {
+        refuse_while_workflows_off(state).await?;
     }
     Ok(MemberRequest { body, session })
+}
+
+/// `ServerProductRoutes.refuseWhileOff(ProductKey.Workflows)`: while the server has
+/// Workflows switched off, the route is refused before its handler reads anything, with
+/// what Express's error handler answers the `ProductSwitchedOffException` it is handed - a
+/// 403, `getProductOffMessage`'s words in `error`. The switch is read for every request
+/// (kept for `OFF_PRODUCTS_CACHE_TTL_MS`, as Node keeps it), so switching it takes effect
+/// without a restart.
+async fn refuse_while_workflows_off(state: &WorkflowState) -> Result<(), Response> {
+    let Some(products) = &state.server_products else {
+        return Ok(());
+    };
+    products
+        .assert_product_is_on(ProductKey::Workflows)
+        .await
+        .map_err(|refusal| next_err(&refusal))
 }
 
 fn db_error_to_workflow_response(err: DbError) -> Response {
@@ -818,12 +840,7 @@ async fn refresh_oauth_token(
     )
     .await
     .map_err(|refusal| db_error_to_workflow_response(refusal.error))?;
-    if !state.workflows_product_enabled {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            WORKFLOWS_SWITCHED_OFF_MESSAGE,
-        ));
-    }
+    refuse_while_workflows_off(state).await?;
     assert_project_principal(&props).map_err(|error| next_err(&error))?;
     // `ObjectID` takes any text: a malformed id would reach PostgreSQL as one.
     let id = Uuid::parse_str(variable_id)

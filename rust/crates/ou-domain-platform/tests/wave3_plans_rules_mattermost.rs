@@ -1,6 +1,6 @@
 //! Unit and live-PostgreSQL integration tests for:
 //! - #14170: `checkFeatureIsOnPlan` / `TestSendAccess` plan checks on
-//!   `MATTERMOST_TEST_SEND`, `TEST_EMAIL_REPORT`, On-Call calendar feeds, and
+//!   `MATTERMOST_TEST_SEND`, a status page's test report, On-Call calendar feeds, and
 //!   real project plan checks in `PgPlatformStore::calendar_feed_of`;
 //! - #14171: `POST /api/rule-run/{ruleType}/{ruleId}/run` `RuleRunType`
 //!   validation and `RuleRunPermission` permission matrix (label rules, owner
@@ -84,17 +84,42 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
     // 1. Free plan is refused with HTTP 402 Growth plan required on Mattermost test send,
     //    Status Page test email report, and On-Call calendar feed management.
     let expected_growth_msg = plan_required_message(PlanType::Growth);
-    for (method, path, body_field) in [
-        (Method::POST, "/api/mattermost/channels/test", "message"),
-        (Method::POST, "/api/status-page/test-email-report", "error"),
-        (Method::GET, "/api/on-call-calendar/feed/current", "message"),
-        (Method::POST, "/api/on-call-calendar/feed/rotate", "message"),
+    // A test report names its page and its address first: Node reads them before the plan.
+    let report_body = serde_json::to_vec(&json!({
+        "statusPageId": Uuid::new_v4().to_string(),
+        "email": "someone@example.com",
+    }))?;
+    for (method, path, body_field, body) in [
+        (
+            Method::POST,
+            "/api/mattermost/channels/test",
+            "message",
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/status-page/test-email-report",
+            "error",
+            Some(report_body),
+        ),
+        (
+            Method::GET,
+            "/api/on-call-calendar/feed/current",
+            "message",
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/on-call-calendar/feed/rotate",
+            "message",
+            None,
+        ),
     ] {
-        let free_resp = send(&router, method.clone(), path, &free_owner, None).await?;
+        let free_resp = send(&router, method.clone(), path, &free_owner, body.clone()).await?;
         assert_eq!(free_resp.status, StatusCode::PAYMENT_REQUIRED, "{path}");
         assert_eq!(free_resp.json()?[body_field], expected_growth_msg, "{path}");
 
-        let unpaid_resp = send(&router, method.clone(), path, &unpaid_owner, None).await?;
+        let unpaid_resp = send(&router, method.clone(), path, &unpaid_owner, body.clone()).await?;
         assert_eq!(unpaid_resp.status, StatusCode::PAYMENT_REQUIRED, "{path}");
         assert_eq!(
             unpaid_resp.json()?[body_field],
@@ -102,7 +127,8 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
             "{path}"
         );
 
-        let unknown_resp = send(&router, method.clone(), path, &unknown_owner, None).await?;
+        let unknown_resp =
+            send(&router, method.clone(), path, &unknown_owner, body.clone()).await?;
         assert_eq!(
             unknown_resp.status,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -114,7 +140,7 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
             "{path}"
         );
 
-        let growth_resp = send(&router, method.clone(), path, &growth_owner, None).await?;
+        let growth_resp = send(&router, method.clone(), path, &growth_owner, body).await?;
         assert_ne!(growth_resp.status, StatusCode::PAYMENT_REQUIRED, "{path}");
         assert_ne!(
             growth_resp.status,
