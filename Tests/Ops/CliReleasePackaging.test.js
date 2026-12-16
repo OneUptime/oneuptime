@@ -397,7 +397,9 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
     );
 
     await smokeTest({ tarball, assetsDir, version });
-  });
+    // npm pack and three global installs: seconds on an idle machine, more on
+    // a busy one, so not Jest's 5 s default.
+  }, 60_000);
 });
 
 describe("@oneuptime/cli finds its proxy as npm and curl do", () => {
