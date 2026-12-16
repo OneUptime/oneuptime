@@ -37,6 +37,7 @@ pub mod monitor_probe;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
 pub mod off_hours;
+pub mod owner_feeds;
 pub mod owner_picks;
 pub mod recommendation;
 pub mod report_schedule;
@@ -289,6 +290,7 @@ pub fn register_model_hooks(
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
+    owner_feeds::register_owner_feed_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -373,6 +375,7 @@ mod tests {
         );
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
+        tables.extend(owner_feeds::owner_hook_tables());
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
