@@ -307,11 +307,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
-    partial(
-        "CloudSavings:StepActions",
-        14468,
-        "Stops and starts instances and RDS databases; Node also changed volume types, resized instances and databases, deleted volumes, snapshots and images and released addresses, and a change of those kinds fails here.",
-    ),
     not_run(
         "CloudStream:ReadDueEventHubs",
         14468,
