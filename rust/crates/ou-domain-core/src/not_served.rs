@@ -135,8 +135,9 @@ impl AiQueryConverter for NotServed {
     async fn convert_query(
         &self,
         _project_id: &str,
-        _source_query: &str,
-        _source_format: &str,
+        _user_id: Option<&str>,
+        _body: &Value,
+        _is_for_monitor: bool,
     ) -> Result<Value, DomainError> {
         refused(AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE)
     }

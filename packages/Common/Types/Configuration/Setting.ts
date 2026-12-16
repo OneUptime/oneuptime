@@ -207,6 +207,40 @@ export interface SettingGroupDefinition {
 }
 
 /*
+ * A setting OneUptime read once and nothing reads now (#14400): the Node.js
+ * server read it, and the Rust server that took its place has nothing it
+ * would set. It is in no template, compose file or chart value; the server
+ * names it at start when it is set, and so do npm start, npm run doctor,
+ * oneuptime doctor and the Helm chart, with why.
+ */
+export interface SettingNoLongerReadDefinition {
+  // The environment variable: TELEMETRY_FANIN_MAX_PENDING_ROWS.
+  name: string;
+  /*
+   * Why it does nothing now, said to whoever set it: one sentence, which
+   * may say what to set instead.
+   */
+  why: string;
+  /*
+   * The last release that shipped it, in config.example.env or the chart:
+   * 18.7.0, the Node.js server's last, for a setting only Node.js read.
+   */
+  lastShippedIn: string;
+  /*
+   * The Helm chart's values that set it, which the chart no longer has: an
+   * install whose values still set one is told.
+   */
+  helm?: ReadonlyArray<string> | undefined;
+  /*
+   * Every value a release shipped for it, in config.example.env or the
+   * chart: a line of config.env still at one was set by nobody, so npm
+   * start and the doctors say nothing of it (npm run update names it once),
+   * and name a line set to anything else.
+   */
+  shipped?: ReadonlyArray<string> | undefined;
+}
+
+/*
  * A family of names read by their beginning, whose members are not listed
  * one by one: OpenTelemetry's OTEL_..., the AWS SDK's AWS_....
  */

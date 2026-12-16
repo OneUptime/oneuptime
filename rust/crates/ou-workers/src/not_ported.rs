@@ -274,8 +274,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:EvaluateCloudBudgets",
-        14468,
-        "Checks budgets of every account, one account and filter rules; a budget of a cost group, or a filter naming an app platform's environment or app, which Node counted, fails the run unchecked.",
+        14581,
+        "Checks budgets of every account, one account and filter rules, an app platform's environment and app included; a budget of a cost group, which Node counted, is left unchecked and named in the run's summary.",
     ),
     not_run(
         "Cloud:MakeCloudCostGroups",
@@ -287,10 +287,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
-    not_run(
+    partial(
         "Cloud:SendCloudCostReports",
-        14468,
-        "Emailed due cost reports with their spend to their recipients on each schedule; the job here marked them sent with no content.",
+        14597,
+        "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
     ),
     not_run(
         "Cloud:WatchCloudTags",
@@ -306,6 +306,11 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "CloudResourceOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
+    ),
+    partial(
+        "CloudSavings:StepActions",
+        14468,
+        "Stops and starts instances and RDS databases; Node also changed volume types, resized instances and databases, deleted volumes, snapshots and images and released addresses, and a change of those kinds fails here.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -1205,7 +1210,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Tells master admins what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups, and through alert destinations.",
+        "Tells master admins and each alert destination what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",

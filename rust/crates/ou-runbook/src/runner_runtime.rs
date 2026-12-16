@@ -40,6 +40,7 @@ use ou_http_kit::{
     node_tls_config_with, parse_retry_after, AllowlistEntry, CertificateCheck, SsrfPolicy,
     TrustRoots,
 };
+use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_sandbox::{SandboxOptions, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
@@ -1067,9 +1068,10 @@ pub struct RunnerHeartbeatReply {
     /// when the answer does not say, and the Runner keeps what it was told.
     #[serde(default)]
     pub is_global_runner: Option<bool>,
-    /// Optional raised diagnostic log level for Global Runners.
+    /// The log level a master admin raised for the global Runner, while it
+    /// holds (`readRaisedLogLevelFromAnswer`): `None` logs at `LOG_LEVEL`.
     #[serde(default)]
-    pub raised_log_level: Option<String>,
+    pub raised_log_level: Option<RaisedLogLevel>,
 }
 
 impl RunnerHeartbeatReply {
@@ -1089,10 +1091,7 @@ impl RunnerHeartbeatReply {
         Self {
             capabilities,
             is_global_runner: answer.get("isGlobalRunner").and_then(Value::as_bool),
-            raised_log_level: answer
-                .get("raisedLogLevel")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            raised_log_level: RaisedLogLevel::from_answer(answer),
         }
     }
 }
@@ -4085,6 +4084,9 @@ pub struct RunnerRuntime {
     executor: Arc<RunnerStepExecutor>,
     metrics: Arc<RunnerMetricsState>,
     otlp_exporter: Option<RunnerOtlpExporter>,
+    /// The logs a raise for the global Runner reaches: this process's (`None`),
+    /// or a test's.
+    raised_logs: Option<LogLevelSwitch>,
 }
 
 impl RunnerRuntime {
@@ -4140,7 +4142,30 @@ impl RunnerRuntime {
             executor,
             metrics,
             otlp_exporter,
+            raised_logs: None,
         })
+    }
+
+    /// Applies the raises its heartbeats are answered with to `switch`'s logs
+    /// rather than this process's (for tests).
+    pub fn with_raised_logs(mut self, switch: LogLevelSwitch) -> Self {
+        self.raised_logs = Some(switch);
+        self
+    }
+
+    /// Logs at the level a heartbeat's answer says now (Node's Heartbeat job,
+    /// #12835): one a master admin raised for the global Runner, until it ends,
+    /// or `LOG_LEVEL`; through `raised_logs` when a test gave them, else this
+    /// process's.
+    fn follow_raised_log_level(
+        raised_logs: Option<&LogLevelSwitch>,
+        reply: &RunnerHeartbeatReply,
+    ) -> RaiseApplied {
+        let raise = reply.raised_log_level.as_ref();
+        match raised_logs {
+            Some(switch) => switch.apply(raise),
+            None => apply_raised_log_level(raise),
+        }
     }
 
     /// Overrides the `PollCodeFixWork` polling interval (defaults to 60 seconds).
@@ -4387,6 +4412,7 @@ impl RunnerRuntime {
                             }
                             self.metrics.note_heartbeat_answered();
                             standing.note_heartbeat(&reply);
+                            Self::follow_raised_log_level(self.raised_logs.as_ref(), &reply);
                             *self.metrics.capabilities.write() = standing.capabilities();
                         }
                         Err(err) => {

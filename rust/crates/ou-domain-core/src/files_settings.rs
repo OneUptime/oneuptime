@@ -27,6 +27,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_auth::HttpProtocol;
+use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
@@ -35,13 +36,21 @@ use ou_db_pg::server_products::{
     server_products_off, switchable_products, ProductKey, ServerProductsPreset,
     ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR, TELEMETRY_INGESTION_PRODUCTS,
 };
-use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
+use ou_db_pg::table_permission::{
+    check_model_permissions, check_table_level_permissions, ModelPermissions,
+};
+use ou_db_pg::{
+    find_table, plan_required_message, DatabaseRequestType, InteractionProps, PlanType, UserType,
+};
+use ou_notifications::node_url::refused_value;
 use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
+use ou_workers::executors::server_alert_destinations::{mask_address, read_destinations};
+use ou_workers::executors::server_alert_test::test_answer;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -84,19 +93,26 @@ pub const CUSTOM_FIELD_RECORD_KINDS: &[&str] = &[
     "service",
 ];
 
-/// All 11 custom field definition tables mounted with `CustomFieldDefinitionAPI`.
-pub const CUSTOM_FIELD_DEFINITION_TABLES: &[&str] = &[
-    "/incident-custom-field",
-    "/alert-custom-field",
-    "/monitor-custom-field",
-    "/scheduled-maintenance-custom-field",
-    "/status-page-custom-field",
-    "/on-call-duty-policy-custom-field",
-    "/service-custom-field",
-    "/inventory-item-custom-field",
-    "/team-custom-field",
-    "/team-member-custom-field",
-    "/security-case-custom-field",
+/// All 11 custom field definition tables mounted with `CustomFieldDefinitionAPI`:
+/// each route's path, with the table of the fields it serves.
+pub const CUSTOM_FIELD_DEFINITION_TABLES: &[(&str, &str)] = &[
+    ("/incident-custom-field", "IncidentCustomField"),
+    ("/alert-custom-field", "AlertCustomField"),
+    ("/monitor-custom-field", "MonitorCustomField"),
+    (
+        "/scheduled-maintenance-custom-field",
+        "ScheduledMaintenanceCustomField",
+    ),
+    ("/status-page-custom-field", "StatusPageCustomField"),
+    (
+        "/on-call-duty-policy-custom-field",
+        "OnCallDutyPolicyCustomField",
+    ),
+    ("/service-custom-field", "ServiceCustomField"),
+    ("/inventory-item-custom-field", "InventoryItemCustomField"),
+    ("/team-custom-field", "TeamCustomField"),
+    ("/team-member-custom-field", "TeamMemberCustomField"),
+    ("/security-case-custom-field", "SecurityCaseCustomField"),
 ];
 
 /// The routes Node mounts on `/` as well as `/api`: `IPWhitelistAPI`'s.
@@ -248,8 +264,8 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
         );
 
     // Mount all 11 CustomFieldDefinitionAPI option-usage routes (GET & POST).
-    for &table_path in CUSTOM_FIELD_DEFINITION_TABLES {
-        let route_path = format!("{table_path}/{{id}}/option-usage");
+    for &fields in CUSTOM_FIELD_DEFINITION_TABLES {
+        let route_path = format!("{}/{{id}}/option-usage", fields.0);
         router = router.route(
             &route_path,
             get(
@@ -257,7 +273,7 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
                       Path(id): Path<String>,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>| async move {
-                    handle_option_usage(st, table_path, id, headers, qp).await
+                    handle_option_usage(st, fields, id, headers, qp).await
                 },
             )
             .post(
@@ -265,7 +281,7 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
                       Path(id): Path<String>,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>| async move {
-                    handle_option_usage(st, table_path, id, headers, qp).await
+                    handle_option_usage(st, fields, id, headers, qp).await
                 },
             ),
         );
@@ -1878,6 +1894,12 @@ async fn global_config_server_alerts(
     })))
 }
 
+/// The Outage Notifications card's Send Test (Node's `ServerAlertTest.send`):
+/// a test through every way master admins chose, answering for each whether
+/// it took it and what the provider or the server said
+/// (`ServerAlertTestAnswer`). The master admins' own email is tried on the
+/// admin who pressed it alone. The alert destinations are tested one by one
+/// (`.../destinations/test`), as Node tests them.
 async fn global_config_test_server_alerts(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1885,76 +1907,21 @@ async fn global_config_test_server_alerts(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "sent": true,
-        "deliveredCount": cfg.server_alert_destinations.len(),
-    })))
-}
-
-/// What stands for the part of an address a destination's row leaves out
-/// (Node's `WebhookAddressMask.MASK`).
-const ADDRESS_MASK: &str = "•••";
-
-/// A destination's address as Node's `WebhookAddressMask.mask` keeps it: its
-/// scheme, host and port, and "/•••" when anything else was left out - a
-/// user and password, a path, a query or a fragment, where a webhook's
-/// address carries its secret. An address that is not an http(s) address
-/// with a host read here (letters, digits and `-._~!$&'()*+,;=`; Node also
-/// reads an IPv6 literal or a name in another script) is the mask alone;
-/// nothing is nothing.
-fn mask_address(address: &str) -> String {
-    let text = address.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    let Some((scheme, rest)) = text.split_once(':') else {
-        return ADDRESS_MASK.to_string();
+    let requester_email = match props.user_id.as_deref() {
+        Some(user_id) => state
+            .store
+            .get_user(user_id)
+            .await?
+            .map(|user| user.email)
+            .filter(|email| !email.trim().is_empty()),
+        None => None,
     };
-    let scheme = scheme.to_ascii_lowercase();
-    let default_port: u16 = match scheme.as_str() {
-        "http" => 80,
-        "https" => 443,
-        _ => return ADDRESS_MASK.to_string(),
-    };
-    // The authority follows any slashes, and ends where the path, the query
-    // or the fragment starts.
-    let rest = rest.trim_start_matches(['/', '\\']);
-    let (authority, tail) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
-    let (user_info, host_and_port) = authority.rsplit_once('@').unwrap_or(("", authority));
-    let (host, port) = host_and_port.split_once(':').unwrap_or((host_and_port, ""));
-    let port = if port.is_empty() {
-        Some(default_port)
-    } else if port.bytes().all(|b| b.is_ascii_digit()) {
-        port.parse::<u16>().ok()
-    } else {
-        None
-    };
-    let is_readable_host = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b));
-    let (true, Some(port)) = (is_readable_host, port) else {
-        return ADDRESS_MASK.to_string();
-    };
-    let host = host.to_ascii_lowercase();
-    let origin = if port == default_port {
-        format!("{scheme}://{host}")
-    } else {
-        format!("{scheme}://{host}:{port}")
-    };
-    let (path, after_path) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
-    let (before_fragment, fragment) = after_path.split_once('#').unwrap_or((after_path, ""));
-    let query = before_fragment.strip_prefix('?').unwrap_or(before_fragment);
-    let has_more = !user_info.is_empty()
-        || !matches!(path, "" | "/" | "\\")
-        || !query.is_empty()
-        || !fragment.is_empty();
-    if has_more {
-        format!("{origin}/{ADDRESS_MASK}")
-    } else {
-        origin
-    }
+    let results = state
+        .server_alert_tests
+        .send_test(requester_email.as_deref())
+        .await
+        .map_err(DomainError::BadData)?;
+    Ok(Json(test_answer(&results)))
 }
 
 /// A destination as the Admin Dashboard is shown it (Node's
@@ -2108,10 +2075,7 @@ async fn global_config_remove_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let id = payload
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("id is required.".to_string()))?;
+    let id = read_destination_id(&payload)?;
     let mut cfg = state.store.get_global_config().await?;
     let before = cfg.server_alert_destinations.len();
     cfg.server_alert_destinations.retain(|d| d.id != id);
@@ -2129,6 +2093,21 @@ async fn global_config_remove_alert_destination(
     })))
 }
 
+/// The alert destination a remove or a test names, by its id (Node's
+/// `GlobalConfigAPI.readDestinationId`).
+fn read_destination_id(payload: &Map<String, Value>) -> Result<String, DomainError> {
+    payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| DomainError::BadData("Name the alert destination by its id.".to_string()))
+}
+
+/// Sends one alert destination a test (Node's `ServerAlertDestinationSender.sendTest`):
+/// the event it would be sent, resolved at once where it opens an incident,
+/// answering whether it took it and what it said when not (`{ took, said }`).
 async fn global_config_test_alert_destination(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2138,19 +2117,20 @@ async fn global_config_test_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let id = payload
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("id is required.".to_string()))?;
+    let id = read_destination_id(&payload)?;
     let cfg = state.store.get_global_config().await?;
-    if !cfg.server_alert_destinations.iter().any(|d| d.id == id) {
-        return Err(DomainError::NotFound(
-            "Server alert destination not found.".to_string(),
-        ));
-    }
-    Ok(Json(
-        json!({ "took": true, "said": Value::Null, "sent": true, "id": id }),
-    ))
+    // Read as the job reads what is kept (`ServerAlertDestinationStore.find`).
+    let stored = crate::pg_store::alert_destinations_to_stored_json(&cfg.server_alert_destinations)
+        .map(Value::String);
+    let destination = read_destinations(stored.as_ref())
+        .into_iter()
+        .find(|destination| destination.id == id)
+        .ok_or_else(|| DomainError::BadData("This alert destination was removed.".to_string()))?;
+    let result = state
+        .server_alert_tests
+        .send_destination_test(&destination)
+        .await;
+    Ok(Json(result.to_json()))
 }
 
 /// Builds Node's `ServerProductsAnswer` JSON (`toServerProductsAnswerJSON`).
@@ -2422,35 +2402,86 @@ async fn get_ip_whitelist(
     Ok(Json(json!({ "ipWhitelist": list })))
 }
 
-/// Asking how often a custom field's options are used: whoever may not ask
-/// is refused first, and the counts are not served yet.
+/// What the option editor asks while a dropdown field is edited (Node's
+/// `CustomFieldDefinitionAPI.getOptionUsage`, `GET` or `POST
+/// /<field route>/:id/option-usage`): how many of the project's records hold
+/// each value of the field, the most held first - its options and any value
+/// that is no longer one - and which fields of other resources copy its
+/// value, so the editor can say what renaming or removing an option
+/// touches.
+///
+/// Asked as Node's `getCustomFieldOptionUsage` asks it: the field is read
+/// with the caller's own permissions, in their project (`findOneById`), and
+/// only then is the caller held to what editing the field takes
+/// (`ModelPermission.checkTableWritePermission`): a field of another project,
+/// or one they may not read, tells them nothing.
 async fn handle_option_usage(
     state: Arc<CoreDomainState>,
-    table_path: &'static str,
+    (table_path, table_name): (&'static str, &'static str),
     id: String,
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Result<Response, DomainError> {
-    let field_id = parse_uuid(&id, "Invalid custom field definition ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    if !is_uuid_text(&id) {
+        return Err(DomainError::BadData(invalid_id_format(&id)));
+    }
     let project_id = assert_tenant_scoped(&props)?;
-    assert_reads_project_records(&props, &project_id)?;
-
-    state
+    let model = find_table(table_name)
+        .map(ModelPermissions::for_table)
+        .ok_or_else(|| DomainError::Internal(format!("No table is named {table_name}.")))?;
+    check_model_permissions(&model, &props, DatabaseRequestType::Read)?;
+    let found = state
         .store
-        .get_custom_field_definition(table_path, &field_id)
+        .get_custom_field_definition_project(table_path, &id)
+        .await?;
+    if !found.is_some_and(|project| project.eq_ignore_ascii_case(&project_id)) {
+        return Err(DomainError::NotFound(
+            CUSTOM_FIELD_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    // What editing the project's fields of this kind takes: a credential that
+    // may make changes and, but for a master admin, a grant to update them,
+    // on the plan an update needs.
+    assert_credential_can_write(&props)?;
+    if !props.is_root && !props.is_master_admin {
+        check_table_level_permissions(&model, &props, DatabaseRequestType::Update)?;
+    }
+    let usage = state
+        .store
+        .get_custom_field_definition(table_path, &id)
         .await?
-        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Custom field definition not found.".to_string()))?;
-    Err(DomainError::BadData(
-        OPTION_USAGE_NOT_SERVED_MESSAGE.to_string(),
-    ))
+        .filter(|definition| definition.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound(CUSTOM_FIELD_NOT_FOUND_MESSAGE.to_string()))?;
+    let values: Vec<Value> = usage
+        .values
+        .iter()
+        .map(|held| json!({ "value": held.value, "count": held.count }))
+        .collect();
+    let copied_by: Vec<Value> = usage
+        .copied_by
+        .iter()
+        .map(|copier| json!({ "resource": copier.resource, "fieldName": copier.field_name }))
+        .collect();
+    Ok(no_cache_json(json!({
+        "values": values,
+        "copiedBy": copied_by,
+    })))
 }
 
-/// What asking how often a custom field's options are used answers: this
-/// server does not count them yet.
-pub const OPTION_USAGE_NOT_SERVED_MESSAGE: &str =
-    "Counting how often a custom field's options are used is not served by this OneUptime server yet.";
+/// What asking about a custom field that is not there answers (Node's
+/// `getCustomFieldOptionUsage`): one of another project, deleted or with no
+/// name is not there either.
+pub const CUSTOM_FIELD_NOT_FOUND_MESSAGE: &str = "Custom field not found.";
+
+/// Node's `ObjectID.validateUUID` refusal: the value as `refusedValue` shows
+/// it, at most 80 characters and then a mark.
+fn invalid_id_format(id: &str) -> String {
+    format!(
+        "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+        refused_value(id)
+    )
+}
 
 // ============================================================================
 // NotificationAPI (Recharge bounds 20..=1000 & Auto-Recharge State)
