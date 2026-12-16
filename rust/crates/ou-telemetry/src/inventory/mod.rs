@@ -10,12 +10,17 @@
 //! writes it once the request's rows are stored. Writing an inventory never fails the
 //! ingest request: a failure is logged, and the next snapshot writes it again.
 
+pub mod container_host;
+pub mod docker_swarm;
+pub mod heartbeat;
 pub mod js;
 pub mod snapshot_throttle;
 
 use crate::otlp_codec::ResourceMetrics;
 use crate::service_resolution::NonServiceResourceKind;
 use chrono::{DateTime, Utc};
+use container_host::{ContainerHostInventory, ContainerRuntime, DOCKER, PODMAN};
+use docker_swarm::{SwarmInventory, SWARM_KIND_ATTRIBUTE};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 
@@ -59,7 +64,11 @@ pub fn long_text(value: &str) -> String {
 
 /// What one log request's records say of the inventories, written by [`Self::flush`].
 #[derive(Debug, Default)]
-pub struct LogInventoryBatch {}
+pub struct LogInventoryBatch {
+    docker: ContainerHostInventory,
+    podman: ContainerHostInventory,
+    swarm: SwarmInventory,
+}
 
 impl LogInventoryBatch {
     /// An empty batch.
@@ -78,23 +87,81 @@ impl LogInventoryBatch {
         body: &str,
         seen_at: DateTime<Utc>,
     ) {
-        let _ = (infra_ids, attributes, body, seen_at);
+        for (kind, runtime, inventory) in [
+            (NonServiceResourceKind::DockerHost, DOCKER, &mut self.docker),
+            (NonServiceResourceKind::PodmanHost, PODMAN, &mut self.podman),
+        ] {
+            observe_host_log(
+                inventory,
+                runtime,
+                infra_ids.get(&kind),
+                attributes,
+                body,
+                seen_at,
+            );
+        }
+        if let Some(cluster_id) = infra_ids.get(&NonServiceResourceKind::DockerSwarmCluster) {
+            if let Some(resource) = attributes
+                .get(SWARM_KIND_ATTRIBUTE)
+                .and_then(|kind| docker_swarm::extract_swarm_resource(kind, body, seen_at))
+            {
+                self.swarm
+                    .resources
+                    .entry(cluster_id.clone())
+                    .or_default()
+                    .push(resource);
+            }
+        }
     }
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        true
+        self.docker.is_empty() && self.podman.is_empty() && self.swarm.is_empty()
     }
 
     /// Writes what the batch holds. Never fails: each failure is logged.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
-        let _ = (pool, project_id);
+        self.docker.flush_resources(pool, project_id, DOCKER).await;
+        self.podman.flush_resources(pool, project_id, PODMAN).await;
+        self.swarm.flush_resources(pool, project_id).await;
+    }
+}
+
+/// A Docker or Podman host's snapshot record (`oneuptime.docker.kind`), read into
+/// its host's inventory.
+fn observe_host_log(
+    inventory: &mut ContainerHostInventory,
+    runtime: ContainerRuntime,
+    host_id: Option<&String>,
+    attributes: &BTreeMap<String, String>,
+    body: &str,
+    seen_at: DateTime<Utc>,
+) {
+    let Some(host_id) = host_id else {
+        return;
+    };
+    let Some(kind) = attributes
+        .get(runtime.kind_attribute)
+        .filter(|kind| container_host::is_inventoried_kind(kind))
+    else {
+        return;
+    };
+    if let Some(resource) = container_host::extract_host_resource(kind, body, seen_at) {
+        inventory
+            .resources
+            .entry(host_id.clone())
+            .or_default()
+            .push(resource);
     }
 }
 
 /// What one metrics request's readings say of the inventories, written by [`Self::flush`].
 #[derive(Debug, Default)]
-pub struct MetricInventoryBatch {}
+pub struct MetricInventoryBatch {
+    docker: ContainerHostInventory,
+    podman: ContainerHostInventory,
+    swarm: SwarmInventory,
+}
 
 impl MetricInventoryBatch {
     /// An empty batch.
@@ -110,17 +177,41 @@ impl MetricInventoryBatch {
         resource_metrics: &ResourceMetrics,
         received_at: DateTime<Utc>,
     ) {
-        let _ = (infra_ids, resource_metrics, received_at);
+        for (kind, inventory) in [
+            (NonServiceResourceKind::DockerHost, &mut self.docker),
+            (NonServiceResourceKind::PodmanHost, &mut self.podman),
+        ] {
+            if let Some(host_id) = infra_ids.get(&kind) {
+                container_host::observe_container_metrics(
+                    inventory.readings.entry(host_id.clone()).or_default(),
+                    resource_metrics,
+                    received_at,
+                );
+            }
+        }
+        if let Some(cluster_id) = infra_ids.get(&NonServiceResourceKind::DockerSwarmCluster) {
+            docker_swarm::observe_task_metrics(
+                self.swarm
+                    .task_readings
+                    .entry(cluster_id.clone())
+                    .or_default(),
+                resource_metrics,
+                received_at,
+            );
+        }
     }
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        true
+        self.docker.is_empty() && self.podman.is_empty() && self.swarm.is_empty()
     }
 
-    /// Writes what the batch holds. Never fails: each failure is logged.
+    /// Writes what the batch holds, in Node's order. Never fails: each failure is
+    /// logged.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
-        let _ = (pool, project_id);
+        self.docker.flush_readings(pool, project_id, DOCKER).await;
+        self.podman.flush_readings(pool, project_id, PODMAN).await;
+        self.swarm.flush_task_readings(pool, project_id).await;
     }
 }
 

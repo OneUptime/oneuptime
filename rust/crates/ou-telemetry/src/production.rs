@@ -284,6 +284,7 @@ pub fn build_production_otlp_router(
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
     snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
+    crate::inventory::heartbeat::configure(config.valkey.clone());
 
     let service = Arc::new(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),

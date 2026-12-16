@@ -3,6 +3,7 @@
 //! compared and stored as Node read, compared and stored it.
 
 use crate::pipelines::trim_js;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SubsecRound, Utc};
 use serde_json::Value;
 
 /// JavaScript's `Number(text)`: the text without its surrounding white space read as
@@ -177,6 +178,56 @@ pub fn js_number_value(value: f64) -> Value {
     serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
+/// A `Date` as JavaScript holds one: to the millisecond.
+pub fn js_date(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.trunc_subsecs(3)
+}
+
+/// `OneUptimeDate.fromString(text)` for the times the agents write: ISO 8601 with a
+/// `T` or a space, with or without seconds, a fraction and an offset (`Z`, `+02:00`,
+/// `+0000`), Docker's `2024-01-15 10:30:00 +0000 UTC`, and a date alone. A time
+/// without an offset is the server's: UTC. `None` for anything else (Node's
+/// invalid date).
+pub fn parse_js_date(text: &str) -> Option<DateTime<Utc>> {
+    let text = trim_js(text);
+    if text.is_empty() {
+        return None;
+    }
+    // Docker's `--format` times end in the zone's name after the offset.
+    let text = text
+        .strip_suffix(" UTC")
+        .or_else(|| text.strip_suffix(" GMT"))
+        .unwrap_or(text);
+    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
+        return Some(js_date(at.with_timezone(&Utc)));
+    }
+    for format in [
+        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%.f %z",
+        "%Y-%m-%dT%H:%M%z",
+        "%Y-%m-%d %H:%M%z",
+    ] {
+        if let Ok(at) = DateTime::parse_from_str(text, format) {
+            return Some(js_date(at.with_timezone(&Utc)));
+        }
+    }
+    for format in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(at) = NaiveDateTime::parse_from_str(text, format) {
+            return Some(js_date(at.and_utc()));
+        }
+    }
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .map(|at| at.and_utc())
+}
+
 /// JavaScript's default sort of strings: by their UTF-16 code units.
 pub fn js_string_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
@@ -242,6 +293,42 @@ mod tests {
         assert_eq!(js_number_value(4.0).to_string(), "4");
         assert_eq!(js_number_value(1.5).to_string(), "1.5");
         assert_eq!(js_number_value(f64::NAN), Value::Null);
+    }
+
+    #[test]
+    fn reads_the_times_agents_write() {
+        let at = |text: &str| parse_js_date(text).map(|at| at.to_rfc3339());
+        assert_eq!(
+            at("2024-01-15 10:30:00 +0000 UTC").as_deref(),
+            Some("2024-01-15T10:30:00+00:00")
+        );
+        assert_eq!(
+            at("2026-09-24 23:26:39.057123 +0000 UTC").as_deref(),
+            Some("2026-09-24T23:26:39.057+00:00")
+        );
+        assert_eq!(
+            at("2024-01-15T10:30:00.123456789Z").as_deref(),
+            Some("2024-01-15T10:30:00.123+00:00")
+        );
+        assert_eq!(
+            at("2024-01-15T10:30:00+02:00").as_deref(),
+            Some("2024-01-15T08:30:00+00:00")
+        );
+        assert_eq!(
+            at("2024-01-15 10:30:00").as_deref(),
+            Some("2024-01-15T10:30:00+00:00")
+        );
+        assert_eq!(
+            at("2024-01-15T10:30").as_deref(),
+            Some("2024-01-15T10:30:00+00:00")
+        );
+        assert_eq!(
+            at("2024-01-15").as_deref(),
+            Some("2024-01-15T00:00:00+00:00")
+        );
+        assert_eq!(at("garbage"), None);
+        assert_eq!(at("2024-02-30T10:00:00Z"), None);
+        assert_eq!(at(""), None);
     }
 
     #[test]

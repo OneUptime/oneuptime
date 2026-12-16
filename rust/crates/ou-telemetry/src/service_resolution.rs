@@ -1664,7 +1664,9 @@ impl TelemetryServiceResolver {
         }
 
         if !stamps.contains_key("oneuptime.docker.host.id") {
-            if let Some(docker_host) = string_attribute(attributes, "docker.host.name") {
+            if let Some(docker_host) = container_host_name(attributes)
+                .filter(|_| is_container_runtime(attributes, "docker"))
+            {
                 let spec = NonServiceResourceSpec {
                     kind: NonServiceResourceKind::DockerHost,
                     identifier: docker_host,
@@ -1687,7 +1689,9 @@ impl TelemetryServiceResolver {
         }
 
         if !stamps.contains_key("oneuptime.podman.host.id") {
-            if let Some(podman_host) = string_attribute(attributes, "podman.host.name") {
+            if let Some(podman_host) = container_host_name(attributes)
+                .filter(|_| is_container_runtime(attributes, "podman"))
+            {
                 let spec = NonServiceResourceSpec {
                     kind: NonServiceResourceKind::PodmanHost,
                     identifier: podman_host,
@@ -2025,12 +2029,12 @@ fn detect_all_infra_resources(attributes: &[KeyValue]) -> Vec<NonServiceResource
         });
     }
 
-    // 2. Docker / Podman host.
-    let runtime = string_attribute(attributes, "container.runtime");
-    if runtime == Some("docker") || string_attribute(attributes, "docker.host.name").is_some() {
-        if let Some(host_name) = string_attribute(attributes, "docker.host.name")
-            .or_else(|| string_attribute(attributes, "host.name"))
-        {
+    // 2. Docker / Podman host: a container runtime's (`container.runtime` exactly
+    // `docker` / `podman`) host by its `host.name`, else its `k8s.node.name`
+    // (`autoDiscoverDockerHost` / `autoDiscoverPodmanHost`).
+    let runtime_host_name = container_host_name(attributes);
+    if is_container_runtime(attributes, "docker") {
+        if let Some(host_name) = runtime_host_name {
             specs.push(NonServiceResourceSpec {
                 kind: NonServiceResourceKind::DockerHost,
                 identifier: host_name,
@@ -2044,10 +2048,8 @@ fn detect_all_infra_resources(attributes: &[KeyValue]) -> Vec<NonServiceResource
             });
         }
     }
-    if runtime == Some("podman") || string_attribute(attributes, "podman.host.name").is_some() {
-        if let Some(host_name) = string_attribute(attributes, "podman.host.name")
-            .or_else(|| string_attribute(attributes, "host.name"))
-        {
+    if is_container_runtime(attributes, "podman") {
+        if let Some(host_name) = runtime_host_name {
             specs.push(NonServiceResourceSpec {
                 kind: NonServiceResourceKind::PodmanHost,
                 identifier: host_name,
@@ -2305,6 +2307,22 @@ pub fn rum_client_kind_of_resource(attributes: &[KeyValue]) -> Option<RumClientK
         return Some(RumClientKind::Mobile);
     }
     None
+}
+
+/// Whether a resource names `runtime` as its `container.runtime`, exactly as sent
+/// (`isDockerRuntime` / `isPodmanRuntime`).
+fn is_container_runtime(attributes: &[KeyValue], runtime: &str) -> bool {
+    attributes.iter().any(|kv| {
+        kv.key == "container.runtime"
+            && matches!(&kv.value, AnyValue::String(text) if text == runtime)
+    })
+}
+
+/// The name a Docker or Podman host is known by: its `host.name`, else its
+/// `k8s.node.name` (`getHostNameFromAttributes`).
+fn container_host_name(attributes: &[KeyValue]) -> Option<&str> {
+    string_attribute(attributes, "host.name")
+        .or_else(|| string_attribute(attributes, "k8s.node.name"))
 }
 
 /// The first text value of `key` that is not white space alone, trimmed (Node's
