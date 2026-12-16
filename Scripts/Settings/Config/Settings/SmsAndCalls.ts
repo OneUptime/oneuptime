@@ -211,11 +211,6 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "CALL_PROVIDER",
-      type: SettingType.String,
-      defaultValue: "twilio",
-    },
-    {
       name: "GLOBAL_TWILIO_AUTH_TOKEN_FILE",
       type: SettingType.String,
       overridesPage: "/admin/settings/call-and-sms",

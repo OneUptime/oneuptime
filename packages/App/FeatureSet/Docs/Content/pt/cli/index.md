@@ -77,7 +77,7 @@ Ela responde `Logged in successfully. Context "default" is now active.` Em um On
 oneuptime whoami --check
 ```
 
-O `login` salva a chave sem consultá-la no OneUptime. O `--check` consulta: ele mostra o projeto da chave, a versão do seu OneUptime e a da CLI, e o que instalar quando as duas forem diferentes. Se o OneUptime recusar a chave, veja [Solução de problemas](/docs/cli/authentication#solução-de-problemas).
+O `login` verifica a chave no OneUptime antes de salvá-la. O `--check` consulta: ele mostra o projeto da chave, a versão do seu OneUptime e a da CLI, e o que instalar quando as duas forem diferentes. Se o OneUptime recusar a chave, veja [Solução de problemas](/docs/cli/authentication#solução-de-problemas).
 
 ### Listar seus incidentes
 

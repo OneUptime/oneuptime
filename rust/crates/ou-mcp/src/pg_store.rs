@@ -42,6 +42,7 @@ use crate::catalog::{
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
+use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{
     ClientAuthMethod, LiveAccessChecker, LiveUserAccess, McpOAuthScope, McpOAuthStore,
     McpOAuthTokenType, OAuthGrantRecord, RegisteredOAuthClient, StoredOAuthToken,
@@ -107,6 +108,7 @@ pub struct PgMcpBackend {
     auth_resolver: Option<Arc<dyn AuthResolver>>,
     api_client: Option<Arc<dyn McpApiClient>>,
     dashboard_base_url: Option<String>,
+    docs_reader: Option<Arc<dyn McpDocsReader>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -115,6 +117,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_api_client", &self.api_client.is_some())
             .field("dashboard_base_url", &self.dashboard_base_url)
+            .field("has_docs_reader", &self.docs_reader.is_some())
             .finish()
     }
 }
@@ -127,6 +130,7 @@ impl PgMcpBackend {
             auth_resolver: None,
             api_client: None,
             dashboard_base_url: None,
+            docs_reader: None,
         }
     }
 
@@ -142,6 +146,7 @@ impl PgMcpBackend {
             auth_resolver: Some(auth_resolver),
             api_client: None,
             dashboard_base_url: None,
+            docs_reader: None,
         }
     }
 
@@ -169,6 +174,14 @@ impl PgMcpBackend {
             api: self.api_client.as_deref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
         }
+    }
+
+    /// The docs `search_docs` and `read_docs` read: this server's own (the app hands it the
+    /// docs reader of `ou-frontend-host`). Without them, the two say this server has none.
+    #[must_use]
+    pub fn with_docs_reader(mut self, docs_reader: Arc<dyn McpDocsReader>) -> Self {
+        self.docs_reader = Some(docs_reader);
+        self
     }
 
     async fn build_interaction_props(
@@ -447,6 +460,13 @@ impl McpToolBackend for PgMcpBackend {
                 return Ok(res);
             }
             _ => {}
+        }
+
+        // This server's docs, searched and read without credentials (DocsTools).
+        if let Some(result) =
+            run_docs_tool(self.docs_reader.as_deref(), &tool.name, arguments).await
+        {
+            return result;
         }
 
         // What a public status page shows, from its own routes, without credentials.

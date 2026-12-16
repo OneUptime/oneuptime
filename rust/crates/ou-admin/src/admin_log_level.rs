@@ -5,6 +5,10 @@
 //! of the service raised and applied to this process's own logs through
 //! `ou_runtime`'s log level switch ([`DynamicLogLevelController`]). A raise the
 //! cache cannot keep is refused, not claimed.
+//!
+//! Every raise, and every raise ended early, is recorded in OneUptime Health > Instance
+//! Logs and in the server's log ([`crate::raised_log_level_audit`]), and so is every
+//! raise that ran out, once, by the process that claimed it first as it saw it go.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,17 +18,20 @@ use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
-use ou_cache::{CacheBackend, CacheError};
+use chrono::{DateTime, Utc};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_runtime::log_level;
 pub use ou_runtime::log_level::{LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_wire::ExceptionCode;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use tracing::level_filters::LevelFilter;
 
 use crate::answers::{exception_answer, express_body, request_id, unexplained_answer};
+use crate::instance_health_log::InstanceHealthLogEntry;
 use crate::master_admin_auth::MasterAdminPrincipal;
+use crate::raised_log_level_audit;
 use crate::AdminState;
 
 /// Maximum duration a raised log level may hold (4 hours, matching Node's `MAX_RAISED_LOG_LEVEL_MINUTES`).
@@ -36,6 +43,16 @@ pub const RAISED_LOG_LEVEL_SERVICES: &[&str] = &log_level::RAISED_LOG_LEVEL_SERV
 /// The levels a service may be raised to, as Node's `RAISED_LOG_LEVEL_NAMES` lists them:
 /// a raise to any other would be stored and then read by no process as one.
 pub const VALID_LOG_LEVELS: &[&str] = &log_level::RAISED_LOG_LEVEL_NAMES;
+
+/// Where the claim on how a raise went back is kept, after the raises' key prefix and
+/// before `<service>-<until>`: `log-level-ran-out-worker-2026-12-04T10:15:00.000Z`, as
+/// Node's `GlobalCache("log-level-ran-out", ...)` keeps it.
+pub const RAN_OUT_CLAIM_KEY: &str = "ran-out-";
+
+/// How long a claim on how a raise went back holds once the raise is over (Node's
+/// `RAN_OUT_CLAIM_SECONDS`): long enough for every process that saw the raise to have
+/// seen it go.
+pub const RAN_OUT_CLAIM: Duration = Duration::from_secs(60 * 60);
 
 /// Converts a canonical level string (`"DEBUG"`, `"INFO"`, etc.) into a [`LevelFilter`].
 pub fn parse_level_filter(level: &str) -> Option<LevelFilter> {
@@ -68,13 +85,16 @@ impl RaisedLogsOf {
 
 /// The raises of a process (Node's `RaisedLogLevelStore`): sets and ends them in the
 /// cache every replica reads (`log-level-<service>`), reads them back every 10 seconds
-/// ([`Self::refresh_every`]), and logs at the one for the process's own services.
+/// ([`Self::refresh_every`]), and logs at the one for the process's own services. A raise
+/// it read whose time is then up ran out: it records that in Instance Logs, where it was
+/// given them ([`Self::with_instance_logs`]), unless another process claimed it first.
 pub struct DynamicLogLevelController {
     base_level: String,
     services: Vec<&'static str>,
     logs: RaisedLogsOf,
     known: RwLock<BTreeMap<String, RaisedLogLevel>>,
     key_prefix: String,
+    instance_logs: Option<PgPool>,
 }
 
 impl std::fmt::Debug for DynamicLogLevelController {
@@ -84,6 +104,7 @@ impl std::fmt::Debug for DynamicLogLevelController {
             .field("services", &self.services)
             .field("logs", &self.logs)
             .field("key_prefix", &self.key_prefix)
+            .field("records_ran_out", &self.instance_logs.is_some())
             .finish()
     }
 }
@@ -109,12 +130,20 @@ impl DynamicLogLevelController {
             logs,
             known: RwLock::new(BTreeMap::new()),
             key_prefix: log_level::RAISED_LOG_LEVEL_KEY_PREFIX.to_string(),
+            instance_logs: None,
         }
     }
 
-    /// Sets a custom Valkey key prefix (useful for isolated tests on shared Valkey).
+    /// Sets a custom Valkey key prefix (useful for isolated tests on shared Valkey): the
+    /// raises are kept under it, and the claims on how they went back too.
     pub fn with_key_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.key_prefix = prefix.into();
+        self
+    }
+
+    /// Records the raises this process saw run out in the Instance Logs of `pool`.
+    pub fn with_instance_logs(mut self, pool: PgPool) -> Self {
+        self.instance_logs = Some(pool);
         self
     }
 
@@ -167,6 +196,69 @@ impl DynamicLogLevelController {
         format!("{}{service}", self.key_prefix)
     }
 
+    fn going_back_key(&self, raise: &RaisedLogLevel) -> String {
+        format!(
+            "{}{RAN_OUT_CLAIM_KEY}{}-{}",
+            self.key_prefix, raise.service, raise.until
+        )
+    }
+
+    /// Claims the one entry that says how `raise` went back (Node's `claimGoingBack`):
+    /// true for the first process to claim it. A raise ended early is claimed until an
+    /// hour after it would have run out, so that no process that still held it records it
+    /// as run out as well.
+    ///
+    /// # Errors
+    ///
+    /// When the cache cannot be reached, or there is none.
+    pub async fn claim_going_back(
+        &self,
+        raise: &RaisedLogLevel,
+        cache: Option<&Arc<dyn CacheBackend>>,
+    ) -> Result<bool, CacheError> {
+        let Some(cache) = cache else {
+            return Err(CacheError::Backend("Cache is not connected".to_string()));
+        };
+        let key = self.going_back_key(raise);
+        let lasts = RAN_OUT_CLAIM + left_of(raise, Utc::now());
+        match cache.as_valkey() {
+            Some(valkey) => valkey.set_if_absent(&key, "1".to_string(), lasts).await,
+            // The cache of a single process: no other takes its claims.
+            None => {
+                if cache.get(&key).await?.is_some() {
+                    return Ok(false);
+                }
+                cache.set(&key, "1".to_string(), lasts).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Records in Instance Logs that `raise` ran out (Node's `recordRanOut`), when this
+    /// process claims it first and keeps Instance Logs: one a master admin ended early is
+    /// recorded where it was ended.
+    async fn record_ran_out(&self, raise: &RaisedLogLevel, cache: Option<&Arc<dyn CacheBackend>>) {
+        let Some(pool) = self.instance_logs.as_ref() else {
+            return;
+        };
+        let recorded = match self.claim_going_back(raise, cache).await {
+            Ok(false) => return,
+            Ok(true) => {
+                raised_log_level_audit::record(Some(pool), &raised_log_level_audit::ran_out(raise))
+                    .await
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = recorded {
+            tracing::error!(
+                %error,
+                "Could not record in OneUptime Health > Instance Logs that the log level of the {} went back to LOG_LEVEL at {}.",
+                raise.service,
+                raise.until
+            );
+        }
+    }
+
     /// A stored raise of `service`, or `None`: one that is not, or another service's.
     fn parse(raw: &str, service: &str) -> Option<RaisedLogLevel> {
         let value = serde_json::from_str::<Value>(raw).ok()?;
@@ -207,20 +299,33 @@ impl DynamicLogLevelController {
     }
 
     /// Reads the raises again and logs at the one for this process's services (Node's
-    /// `refresh`): when the cache cannot be read, those read last stay, each to its end.
+    /// `refresh`): when the cache cannot be read, those read last stay, each to its end. A
+    /// raise read before whose time is now up ran out: Instance Logs says so, once
+    /// whichever processes saw it go.
     pub async fn refresh(&self, cache: Option<&Arc<dyn CacheBackend>>) -> RaiseApplied {
-        match self.read_all(cache).await {
+        let ran_out = match self.read_all(cache).await {
             Ok(raises) => {
-                *self.known.write() = raises
+                let read: BTreeMap<String, RaisedLogLevel> = raises
                     .into_iter()
                     .map(|raise| (raise.service.clone(), raise))
                     .collect();
+                let previous = std::mem::replace(&mut *self.known.write(), read);
+                let now = Utc::now();
+                previous
+                    .into_values()
+                    .filter(|raise| !raise.is_active(now))
+                    .collect()
             }
             Err(error) => {
                 tracing::debug!(%error, "Could not read the raised log levels from Valkey.");
+                Vec::new()
             }
+        };
+        let applied = self.apply();
+        for raise in &ran_out {
+            self.record_ran_out(raise, cache).await;
         }
-        self.apply()
+        applied
     }
 
     /// Refreshes the raises every [`log_level::RAISED_LOG_LEVEL_REFRESH`], from now on
@@ -281,7 +386,8 @@ impl DynamicLogLevelController {
     }
 
     /// Ends `service`'s raise now, before its time is up (Node's `end`): the raise that
-    /// held, or `None` when none did.
+    /// held, or `None` when none did. Taken from Valkey in one step, so that of master
+    /// admins ending it at once, one ended it.
     ///
     /// # Errors
     ///
@@ -294,12 +400,39 @@ impl DynamicLogLevelController {
         let mut ended = self.known.write().remove(service);
         if let Some(cache) = cache {
             let key = self.cache_key(service);
-            let stored = cache.get(&key).await?;
-            cache.delete(&key).await?;
+            let stored = match cache.as_valkey() {
+                Some(valkey) => valkey.take(&key).await?,
+                None => {
+                    let stored = cache.get(&key).await?;
+                    cache.delete(&key).await?;
+                    stored
+                }
+            };
             ended = stored.and_then(|raw| Self::parse(&raw, service));
         }
         self.apply();
         Ok(ended.filter(|raise| raise.is_active(Utc::now())))
+    }
+}
+
+/// How long `raise` still had to run at `now`, in whole seconds (Node's `leftSeconds`).
+fn left_of(raise: &RaisedLogLevel, now: DateTime<Utc>) -> Duration {
+    let until = DateTime::parse_from_rfc3339(raise.until.trim())
+        .map(|until| until.with_timezone(&Utc))
+        .unwrap_or(now);
+    let left_ms = u64::try_from((until - now).num_milliseconds()).unwrap_or(0);
+    Duration::from_secs(left_ms.div_ceil(1000))
+}
+
+/// Records `entry` in Instance Logs (Node's `recordInInstanceLogs`): the server's log says
+/// it first, and when PostgreSQL cannot take it - the time a raised level is most wanted
+/// - the raise or its end holds all the same.
+async fn record_in_instance_logs(state: &AdminState, what: &str, entry: &InstanceHealthLogEntry) {
+    if let Err(error) = raised_log_level_audit::record(state.postgres_pool(), entry).await {
+        tracing::error!(
+            %error,
+            "Could not record in OneUptime Health > Instance Logs that {what}: the server's log above says so."
+        );
     }
 }
 
@@ -417,12 +550,12 @@ pub(crate) async fn handle_post(
         }
     };
 
-    tracing::info!(
-        service = %raise.service,
-        level = %raise.level,
-        until = %raise.until,
-        "Admin raised diagnostic log level"
-    );
+    record_in_instance_logs(
+        &state,
+        &format!("the log level of the {} was raised", raise.service),
+        &raised_log_level_audit::raised(&raise),
+    )
+    .await;
 
     json_ok_no_store(json!({
         "raise": raise,
@@ -433,6 +566,7 @@ pub(crate) async fn handle_post(
 /// `POST /api/admin/log-level/end`.
 pub(crate) async fn handle_post_end(
     State(state): State<AdminState>,
+    Extension(principal): Extension<MasterAdminPrincipal>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
@@ -465,6 +599,25 @@ pub(crate) async fn handle_post_end(
             return unexplained_answer(&req_id);
         }
     };
+
+    if let Some(ended) = &ended {
+        // Claimed first, so that no process that still held it records it as run out too.
+        if let Err(error) = controller
+            .claim_going_back(ended, state.cache_backend())
+            .await
+        {
+            tracing::debug!(
+                %error,
+                "Could not claim the raised log level's end in Valkey, so it may be recorded as run out as well."
+            );
+        }
+        record_in_instance_logs(
+            &state,
+            &format!("the raised log level of the {} was ended", ended.service),
+            &raised_log_level_audit::ended(ended, principal.user_id.as_deref(), Utc::now()),
+        )
+        .await;
+    }
 
     json_ok_no_store(json!({
         "ended": ended,

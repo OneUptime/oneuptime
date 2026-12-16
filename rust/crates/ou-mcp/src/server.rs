@@ -2124,6 +2124,9 @@ async fn call_tool(
             } else if tool.is_analytics {
                 // A filter to write again, or what the status the API answered with means.
                 crate::telemetry_tools::suggestion_for_failure(&failure, ctx.is_oauth)
+            } else if crate::docs_tools::is_docs_tool(&tool.name) {
+                // The docs this server could not read are read where OneUptime publishes them.
+                Some(crate::docs_tools::NO_DOCS_SUGGESTION)
             } else {
                 // What a refusal's status code means (`buildErrorResult`'s
                 // `getSuggestionForStatusCode`, for every `OneUptimeApiError`).

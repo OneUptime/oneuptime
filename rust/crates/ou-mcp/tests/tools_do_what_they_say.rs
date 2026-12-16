@@ -145,6 +145,8 @@ const RUN_HERE: &[&str] = &[
     "get_public_status_page_scheduled_maintenance",
     "get_public_status_page_announcements",
     "record_deployment",
+    "search_docs",
+    "read_docs",
 ];
 
 fn every_listing(catalog: &McpCatalog, policy: WritePolicy) -> Vec<(String, Vec<String>)> {
