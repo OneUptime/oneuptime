@@ -321,8 +321,7 @@ pub fn count_statement(database: &str, filter: &ProductAnalyticsFilter) -> State
         USER_TABLE => "uniqExact(personKey, month)",
         _ => "count()",
     };
-    let mut statement =
-        Statement::from_sql(format!("SELECT toFloat64({counted}) AS paRows FROM "));
+    let mut statement = Statement::from_sql(format!("SELECT toFloat64({counted}) AS paRows FROM "));
     statement.push_identifier(database);
     statement.push_sql(".");
     statement.push_identifier(filter.table);

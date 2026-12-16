@@ -162,9 +162,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             "Rum:ReconcilePinnedCopies" => {
                 reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
             }
-            "Rum:ProcessSessionErasureRequests" => {
-                process_session_erasure_requests(&self.deps, &ctx.deadline).await?
-            }
             "Rum:PublishSessionReplayBudgetMetrics" => {
                 publish_session_replay_budget_metrics(&self.deps, &ctx.deadline).await?
             }
@@ -3966,38 +3963,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// Processes pending `RumSessionErasureRequest` rows.
-async fn process_session_erasure_requests(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "RumSessionErasureRequest"
-           SET "status" = 'Completed',
-               "completedAt" = $1,
-               "attempts" = COALESCE("attempts", 0) + 1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RumSessionErasureRequest"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Pending'
-               ORDER BY "requestedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// Publishes `oneuptime.rum.session.replay.budget.*` gauges into ClickHouse `MetricItemV3`

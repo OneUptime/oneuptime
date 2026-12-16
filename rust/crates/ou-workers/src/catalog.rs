@@ -521,9 +521,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// registering its own executor for each of them by name: `ou_domain_core`'s cloud budgets
 /// and commitments raise alerts from the costs read, its cloud cost reports read each
 /// reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
-/// (stops, resizes, clean-ups), and `ou_domain_incidents`' reminders follow the reminder
-/// rules it matches. The domain's executor here refuses them, and a registry without the
-/// domain crate's executors neither schedules nor takes them.
+/// (stops, resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder
+/// rules it matches, and `ou_telemetry_jobs` meters telemetry usage and erases the session
+/// recordings people ask to have erased. The domain's executor here refuses them, and a
+/// registry without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AlertOwner:SendUnresolvedReminderNotification",
     "Cloud:EvaluateCloudBudgets",
@@ -532,7 +533,9 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "Rum:ProcessSessionErasureRequests",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "TelemetryUsage:MeterTelemetryUsage",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].
