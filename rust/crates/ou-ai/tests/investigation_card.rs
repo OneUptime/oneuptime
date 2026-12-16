@@ -1242,8 +1242,29 @@ async fn try_again_and_investigate_now_queue_their_runs_on_the_investigation_que
         assert_eq!(answer, json!({ "message": message, "refusalCode": code }));
     }
 
-    // Investigate now: a rule makes OneUptime AI wait 30 minutes before it investigates.
+    // Investigate now: a rule makes OneUptime AI wait 30 minutes before it investigates the
+    // incident of a monitor.
     let waiting = seed_incident(&pool, f.project, "Waiting incident", false).await?;
+    let offline: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
+           VALUES (1, $1, 'Offline', 'offline-card', '#ef4444', FALSE, 2) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .fetch_one(&pool)
+    .await?;
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, 'Checkout API', 'checkout-api-card', 'API', $2) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(offline)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(waiting)
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
     let wait_until: DateTime<Utc> = sqlx::query_scalar(
         r#"UPDATE "Incident" SET "aiInvestigationWaitUntil" = "createdAt" + INTERVAL '30 minutes'
             WHERE "_id" = $1 RETURNING "aiInvestigationWaitUntil""#,
@@ -1297,15 +1318,21 @@ async fn try_again_and_investigate_now_queue_their_runs_on_the_investigation_que
     .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let started = Uuid::parse_str(answer["runId"].as_str().ok_or("runId")?)?;
-    let (status_of_run, wait_minutes): (String, Option<i32>) = sqlx::query_as(
-        r#"SELECT status, "ruleWaitMinutes" FROM "AIRun" WHERE "_id" = $1 AND "triggeredByIncidentId" = $2"#,
-    )
-    .bind(started)
-    .bind(waiting)
-    .fetch_one(&pool)
-    .await?;
+    let (status_of_run, wait_minutes, monitor_of_run): (String, Option<i32>, Option<Uuid>) =
+        sqlx::query_as(
+            r#"SELECT status, "ruleWaitMinutes", "monitorId" FROM "AIRun" WHERE "_id" = $1 AND "triggeredByIncidentId" = $2"#,
+        )
+        .bind(started)
+        .bind(waiting)
+        .fetch_one(&pool)
+        .await?;
     assert_eq!(status_of_run, "Queued");
     assert_eq!(wait_minutes, Some(30));
+    assert_eq!(
+        monitor_of_run,
+        Some(monitor),
+        "the incident's first monitor"
+    );
     let still_waits: Option<DateTime<Utc>> =
         sqlx::query_scalar(r#"SELECT "aiInvestigationWaitUntil" FROM "Incident" WHERE "_id" = $1"#)
             .bind(waiting)
