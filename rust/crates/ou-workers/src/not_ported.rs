@@ -962,20 +962,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
-    not_run(
-        "Probe:UpdateBehind",
-        14514,
-        "Wrote how late each connected probe is and re-checked Probe Status monitors when one fell behind or caught up; the job here only cleared the columns.",
-    ),
     partial(
         "ProbeOwner:SendOwnerAddedEmail",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "ProbeStatusMonitor:CheckProbeStatus",
-        14514,
-        "Judges the first criteria step only, never sees a probe behind, and judges a step naming no probes on all of them; Node judged each step on its own probes.",
     ),
     partial(
         "ProxmoxClusterOwner:SendOwnerAddedNotification",
