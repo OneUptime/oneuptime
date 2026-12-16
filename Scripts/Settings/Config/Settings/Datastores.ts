@@ -93,11 +93,10 @@ const DatastoresSettings: SettingGroupDefinition = {
       template: {
         value: "",
         comment: [
-          "How requests to ClickHouse are compressed. Empty: uncompressed, which suits",
-          "the bundled ClickHouse on this host. Set CLICKHOUSE_COMPRESSION_REQUEST=true",
-          "when CLICKHOUSE_HOST is another machine: telemetry inserts then go as zstd,",
-          "or as gzip with CLICKHOUSE_INSERT_COMPRESSION=gzip for a proxy in front of",
-          "ClickHouse that cannot read zstd.",
+          "How telemetry inserts go to ClickHouse. Empty: uncompressed, which suits the",
+          "bundled ClickHouse on this host. Set CLICKHOUSE_COMPRESSION_REQUEST=true when",
+          "CLICKHOUSE_HOST is another machine: inserts then go as gzip, or as zstd with",
+          "CLICKHOUSE_INSERT_COMPRESSION=zstd, which ClickHouse spends less CPU on.",
         ],
       },
     },
@@ -574,10 +573,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       defaultValue: "oneuptime",
     },
     {
-      name: "CLICKHOUSE_COMPRESSION_RESPONSE",
-      type: SettingType.String,
-    },
-    {
       name: "CLICKHOUSE_CONNECT_NON_FATAL",
       type: SettingType.String,
     },
@@ -595,10 +590,6 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "CLICKHOUSE_EXPORT_MAX_ROWS_TO_READ",
-      type: SettingType.String,
-    },
-    {
-      name: "CLICKHOUSE_INSERT_JSON_COMPACT",
       type: SettingType.String,
     },
     {
@@ -794,12 +785,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       min: 0,
     },
     {
-      name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
-      type: SettingType.Duration,
-      defaultValue: "30000",
-      min: 1,
-    },
-    {
       name: "DATABASE_READ_REPLICA_HOST",
       type: SettingType.String,
     },
@@ -826,10 +811,6 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
-      type: SettingType.String,
-    },
-    {
-      name: "DATABASE_SERVER_MIN_CALLS",
       type: SettingType.String,
     },
     {

@@ -18,7 +18,7 @@ use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
-    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_AGENT_STORES_PER_POLL,
+    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
 };
 use crate::variables::{
     get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
@@ -36,8 +36,10 @@ use axum::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flate2::read::MultiGzDecoder;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
+use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{InteractionProps, UserType};
+use ou_runtime::log_level::{RaisedLogLevel, RAISED_LOG_LEVEL_KEY_PREFIX};
 use ou_security::{
     seconds_until_window_end, window_index_for, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
@@ -391,18 +393,6 @@ impl std::fmt::Debug for TelemetryIngestKeyRecord {
     }
 }
 
-/// Due database collection work item returned by `/resource-ai-agent-ingest/data-observability/work`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DatabaseAgentWorkItem {
-    /// Data store ID.
-    pub store_id: Uuid,
-    /// Store display name.
-    pub store_name: String,
-    /// Engine kind (`"postgres"`, `"mysql"`, `"mongodb"`, etc.).
-    pub engine: String,
-}
-
 /// Rate-limit and brute-force settings on `RunbookServerState`.
 #[derive(Debug, Clone)]
 pub struct ServerSecurityConfig {
@@ -535,12 +525,10 @@ pub struct RunbookServerState {
     telemetry_ingest_keys: RwLock<Vec<TelemetryIngestKeyRecord>>,
     /// In-memory Cloud AI Agent (`ouca_`) keys for unit tests without PostgreSQL.
     cloud_ai_agent_keys: RwLock<Vec<(String, CloudAiAgentAuthResult)>>,
-    /// Raised diagnostic log level for Global Runners.
-    raised_log_level: RwLock<Option<String>>,
-    /// Pending DB-agent data-observability work items per agent ID.
-    db_agent_work: RwLock<HashMap<Uuid, Vec<DatabaseAgentWorkItem>>>,
-    /// Collected DB-agent data-observability results.
-    db_agent_results: RwLock<Vec<(Uuid, Value)>>,
+    /// Where the log level a master admin raised for the global Runner is
+    /// kept (`log-level-runner`, Node's `RaisedLogLevelStore`): the cache
+    /// every replica shares. `None` answers no raise.
+    raised_log_levels: Option<Arc<dyn CacheBackend>>,
     /// Legacy `/runbook-agent-ingest` agents observed (bounded to 1000).
     legacy_agents_seen: RwLock<HashSet<String>>,
     /// Webhook IP & per-runbook rate limiter.
@@ -565,6 +553,7 @@ impl std::fmt::Debug for RunbookServerState {
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_rate_limit_store", &self.rate_limit_store.is_some())
             .field("rate_limit_prefix", &self.rate_limit_prefix)
+            .field("has_raised_log_levels", &self.raised_log_levels.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -589,9 +578,7 @@ impl RunbookServerState {
             external_mcp_servers: RwLock::new(HashMap::new()),
             telemetry_ingest_keys: RwLock::new(Vec::new()),
             cloud_ai_agent_keys: RwLock::new(Vec::new()),
-            raised_log_level: RwLock::new(None),
-            db_agent_work: RwLock::new(HashMap::new()),
-            db_agent_results: RwLock::new(Vec::new()),
+            raised_log_levels: None,
             legacy_agents_seen: RwLock::new(HashSet::new()),
             webhook_limiter: SlidingMinuteLimiter::default(),
             key_lockout: WrongComponentKeyLimit::default(),
@@ -763,19 +750,32 @@ impl RunbookServerState {
         ));
     }
 
-    /// Sets the raised diagnostic log level returned to Global Runners.
-    pub fn set_raised_log_level(&self, level: Option<String>) {
-        *self.raised_log_level.write() = level;
+    /// Answers global Runners' heartbeats with the log level a master admin
+    /// raised for them, kept in `cache` (`log-level-runner`) while it holds.
+    pub fn with_raised_log_levels(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.raised_log_levels = Some(cache);
+        self
     }
 
-    /// Sets pending DB-agent work items for a Resource AI agent.
-    pub fn set_db_agent_work(&self, agent_id: Uuid, items: Vec<DatabaseAgentWorkItem>) {
-        self.db_agent_work.write().insert(agent_id, items);
+    /// Whether global Runners' heartbeats are answered with the raised log level.
+    pub fn has_raised_log_levels(&self) -> bool {
+        self.raised_log_levels.is_some()
     }
 
-    /// Reads collected DB-agent results.
-    pub fn db_agent_results(&self) -> Vec<(Uuid, Value)> {
-        self.db_agent_results.read().clone()
+    /// The log level a master admin raised for the global Runner, while it
+    /// holds (Node's `RaisedLogLevelStore.answerFor(Runner)`): none when the
+    /// cache does not answer within a quarter of a second, so a heartbeat is
+    /// never held up by it.
+    async fn raised_log_level_for_runners(&self, now: DateTime<Utc>) -> Option<RaisedLogLevel> {
+        let cache = self.raised_log_levels.as_ref()?;
+        let key = format!("{RAISED_LOG_LEVEL_KEY_PREFIX}runner");
+        let stored = tokio::time::timeout(Duration::from_millis(250), cache.get(&key))
+            .await
+            .ok()?
+            .ok()??;
+        let value = serde_json::from_str::<Value>(&stored).ok()?;
+        RaisedLogLevel::parse(&value)
+            .filter(|raise| raise.service == "runner" && raise.is_active(now))
     }
 
     /// Returns agents observed calling the legacy `/runbook-agent-ingest` alias.
@@ -2733,8 +2733,8 @@ async fn handle_runner_heartbeat(
                 ..caps
             },
         });
-        if let Some(level) = state.raised_log_level.read().clone() {
-            answer["raisedLogLevel"] = json!(level);
+        if let Some(raise) = state.raised_log_level_for_runners(now).await {
+            answer["raisedLogLevel"] = raise.answer();
         }
         answer
     } else {
@@ -4603,138 +4603,57 @@ async fn handle_resource_ai_disconnect(
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
+/// What a Database Agent asking for its databases' Data Observability work, or reporting
+/// what it read, is answered once it is who it says it is: Data Observability is not ported
+/// (#14516). Node handed out `DatabaseAgentWork` (version 2: the tables, columns, checks and
+/// freshness reads of each due database) and recorded the report into the database's assets
+/// and checks; claiming databases without their checks, and keeping reports nothing reads,
+/// would only say they were collected. 501 with `code: api_missing` is what a Rust agent
+/// reads as "this server has no Data Observability", and it asks again later.
+pub const DATA_OBSERVABILITY_NOT_SERVED_MESSAGE: &str =
+    "Data Observability is not served by this OneUptime server yet.";
+
+/// `POST /resource-ai-agent-ingest/data-observability/work` and the host agent's: see
+/// [`DATA_OBSERVABILITY_NOT_SERVED_MESSAGE`].
 async fn handle_db_agent_work(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    let body =
-        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-    let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let limit = body
-        .get("limit")
-        .and_then(Value::as_i64)
-        .filter(|&n| n >= 1)
-        .unwrap_or(DATABASE_AGENT_STORES_PER_POLL)
-        .min(DATABASE_AGENT_STORES_PER_POLL);
-
-    let mut stores: Vec<Value> = Vec::new();
-    if let Some(ref store) = state.pg_store {
-        let resource_id = match store.get_resource_ai_agent_resource_id(agent.id).await {
-            Ok(Some(rid)) => rid,
-            Ok(None) => deterministic_resource_uuid(
-                agent.project_id,
-                &agent.resource_type,
-                &agent.resource_identifier,
-            ),
-            Err(err) => {
-                tracing::error!(
-                    agent_id = %agent.id,
-                    error = %err,
-                    "failed to resolve Database Agent resourceId in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to claim Data Observability work.",
-                );
-            }
-        };
-        match store
-            .claim_due_data_observability_stores(agent.project_id, resource_id, limit, Utc::now())
-            .await
-        {
-            Ok(pg_stores) => stores.extend(pg_stores),
-            Err(err) => {
-                tracing::error!(
-                    agent_id = %agent.id,
-                    error = %err,
-                    "failed to claim due Data Observability stores from PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to claim Data Observability work.",
-                );
-            }
-        }
-    }
-    if stores.is_empty() {
-        if let Some(mem_items) = state.db_agent_work.read().get(&agent.id).cloned() {
-            for item in mem_items {
-                if let Ok(val) = serde_json::to_value(item) {
-                    stores.push(val);
-                }
-            }
-        }
-    }
-    (StatusCode::OK, Json(json!({ "stores": stores }))).into_response()
+    refuse_data_observability(&state, &headers, &raw_body).await
 }
 
+/// `POST /resource-ai-agent-ingest/data-observability/result` and the host agent's: see
+/// [`DATA_OBSERVABILITY_NOT_SERVED_MESSAGE`].
 async fn handle_db_agent_result(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    let body =
-        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-    let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
+    refuse_data_observability(&state, &headers, &raw_body).await
+}
 
-    if let Some(ref store) = state.pg_store {
-        let resource_id = match store.get_resource_ai_agent_resource_id(agent.id).await {
-            Ok(Some(rid)) => rid,
-            Ok(None) => deterministic_resource_uuid(
-                agent.project_id,
-                &agent.resource_type,
-                &agent.resource_identifier,
-            ),
-            Err(err) => {
-                tracing::error!(
-                    agent_id = %agent.id,
-                    error = %err,
-                    "failed to resolve Database Agent resourceId in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to persist Data Observability result.",
-                );
-            }
-        };
-        let now = Utc::now();
-        let reports: Vec<&Value> = body
-            .get("results")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().collect())
-            .unwrap_or_else(|| vec![&body]);
-        for report in reports {
-            if let Err(err) = store
-                .record_data_observability_report(agent.project_id, resource_id, report, now)
-                .await
-            {
-                tracing::error!(
-                    agent_id = %agent.id,
-                    error = %err,
-                    "failed to persist Data Observability report in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to persist Data Observability result.",
-                );
-            }
-        }
+async fn refuse_data_observability(
+    state: &RunbookServerState,
+    headers: &HeaderMap,
+    raw_body: &Bytes,
+) -> Response {
+    let body = match inflate_ingest_json_body(headers, raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
+    {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(refused) = authenticate_resource_ai_agent(state, headers, &body).await {
+        return refused;
     }
-    state.db_agent_results.write().push((agent.id, body));
-    (StatusCode::OK, Json(json!({ "accepted": true }))).into_response()
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "message": DATA_OBSERVABILITY_NOT_SERVED_MESSAGE,
+            "code": "api_missing",
+        })),
+    )
+        .into_response()
 }
 
 fn parse_job_result_payload(body: &Value) -> RunnerJobResult {

@@ -11,8 +11,9 @@
 //! on-call policies are paged. A new window resolves the last one's alerts.
 //!
 //! A budget whose costs cannot be read is not written: what it spent stays as the last check
-//! left it, and the run fails, naming it. So does a budget the Rust server cannot count yet -
-//! one of a cost group, or with a filter on an app platform's environments or apps (#14468).
+//! left it, and the run fails, naming it. A budget the Rust server cannot count yet - one of a
+//! cost group (#14581) - is not written either, and is named in the run's summary; it never
+//! fails the run, nor stops the other budgets being checked.
 
 use super::alerts::{create_alert, open_alert, resolve_alert, severity_id, NewAlert};
 use super::budget::{
@@ -35,7 +36,10 @@ use super::notices::{
     who_can_read, Delivery, NoticeFacts,
 };
 use super::rotation::{order_for_rotation, read_cursor, RotationRun};
-use super::rules::{load_facts, read_rules, unsupported_fields, Facts};
+use super::rules::{
+    apps_need_platform_rows, load_facts, read_apps, read_rules, rule_fields, rule_ids,
+    to_app_facts, Facts, Field,
+};
 use super::spend_reader::{history_window, CostReadError, ScopeRead};
 use super::summaries::{anomaly_days, compute_spend, AccountSummary, CostSummary};
 use super::words::{from_day, to_day, to_month};
@@ -62,6 +66,9 @@ const BUDGETS_PER_RUN: i64 = 10_000;
 
 /// At most this many accounts of a project are read (`LIMIT_PER_PROJECT`).
 const ACCOUNTS_PER_PROJECT: i64 = 10_000;
+
+/// The issue a budget of a cost group is tracked by, until the allocation is ported.
+pub const COST_GROUP_ISSUE: &str = "#14581";
 
 /// What the scope as a whole is called in an unusual day's words.
 const WHOLE_NAME: &str = "the budget's costs as a whole";
@@ -730,7 +737,7 @@ impl<'a> Evaluator<'a> {
         };
         if scope == BudgetScope::CostGroup {
             return Err(BudgetFailure::NotPorted(format!(
-                "A budget of a cost group is not counted by the Rust server yet: the cost groups' allocation (shared costs and their splits) is not ported ({ISSUE})."
+                "A budget of a cost group is not counted by this OneUptime server yet: the cost groups' allocation (shared costs and their splits) is not ported ({COST_GROUP_ISSUE})."
             )));
         }
         // Node reads rules it cannot read as none (`readFilterRules`).
@@ -739,13 +746,6 @@ impl<'a> Evaluator<'a> {
         } else {
             Vec::new()
         };
-        let unsupported = unsupported_fields(&rules);
-        if !unsupported.is_empty() {
-            return Err(BudgetFailure::NotPorted(format!(
-                "A budget whose filter names {} is not counted by the Rust server yet: the app platforms' environments and apps are not read ({ISSUE}).",
-                unsupported.join(" and ")
-            )));
-        }
         let client = self.clickhouse()?;
         let currency = budget.currency();
         let window = budget.check_window(today);
@@ -754,7 +754,7 @@ impl<'a> Evaluator<'a> {
         } else {
             Facts::default()
         };
-        let read = ScopeRead {
+        let mut read = ScopeRead {
             project_id: budget.project_id,
             scope,
             cloud_account_id: budget.cloud_account_id,
@@ -763,6 +763,9 @@ impl<'a> Evaluator<'a> {
             currency: currency.clone(),
             basis,
         };
+        if rule_fields(&read.rules).contains(&Field::App) {
+            read.facts.apps = self.app_facts(client, &read, &window, today).await?;
+        }
         let figures = read_figures(client, &read, &window, today).await?;
         let rule = budget.unusual_day_rule();
         let anomaly_days = if budget.alert_on_anomaly == Some(false) {
@@ -807,6 +810,45 @@ impl<'a> Evaluator<'a> {
             basis,
             window,
         }))
+    }
+
+    /// `CloudCostAllocationFacts.readApps`: the apps the budget's rules name, each with the
+    /// resources its platform bills it under. Node reads the platforms' billed resources over
+    /// each read's own days; they are read here once, over every day this check reads - an
+    /// app's resource billed outside one read's days adds nothing to that read, so the sums are
+    /// the same.
+    async fn app_facts(
+        &self,
+        client: &ClickHouseClient,
+        read: &ScopeRead,
+        window: &CheckWindow,
+        today: NaiveDate,
+    ) -> Result<Vec<super::rules::AppFact>, BudgetFailure> {
+        let apps = read_apps(
+            self.pool(),
+            read.project_id,
+            &rule_ids(&read.rules, Field::App),
+        )
+        .await?;
+        let rows = if apps_need_platform_rows(&apps, &read.facts.environments) {
+            let mut start = window
+                .period
+                .window
+                .start
+                .min(window.window.start)
+                .min(add_days(
+                    today,
+                    -(ANOMALY_DAYS_JUDGED + ANOMALY_BASELINE_DAYS),
+                ))
+                .min(days_window(today).0);
+            if let Some((history_start, _)) = history_window(today, CLOUD_COST_HISTORY_DAYS) {
+                start = start.min(history_start);
+            }
+            read.read_platform_rows(client, start, today).await?
+        } else {
+            Vec::new()
+        };
+        Ok(to_app_facts(&apps, &read.facts.environments, &rows))
     }
 
     /// `getPeople`: the people the budget names, the accepted members of the teams it names
@@ -1222,6 +1264,9 @@ pub struct RunReport {
     pub not_checked: u64,
     /// The budgets the run had no time left for.
     pub left_for_later: u64,
+    /// The budgets this server cannot count yet, each with why; none of them was written, and
+    /// none fails the run.
+    pub not_supported: Vec<(Uuid, String)>,
     /// The budgets that could not be checked, each with why; none of them was written.
     pub failed: Vec<(Uuid, BudgetFailure)>,
 }
@@ -1255,6 +1300,14 @@ pub async fn evaluate_all(
         match evaluator.evaluate(budget).await {
             Ok(true) => report.checked += 1,
             Ok(false) => report.not_checked += 1,
+            Err(BudgetFailure::NotPorted(reason)) => {
+                tracing::warn!(
+                    budget_id = %budget.id,
+                    "Cloud budget {} was not checked: {reason}",
+                    budget.id
+                );
+                report.not_supported.push((budget.id, reason));
+            }
             Err(failure) => {
                 tracing::error!(
                     budget_id = %budget.id,
@@ -1271,10 +1324,22 @@ pub async fn evaluate_all(
 
 /// The run's outcome: failed, naming each budget that could not be checked.
 pub fn run_result(report: &RunReport) -> Result<JobExecutionResult, HandlerError> {
-    let summary = format!(
+    let mut summary = format!(
         "Checked {} cloud budget(s); {} not checked as their account or cost group is gone; {} left for the next run.",
         report.checked, report.not_checked, report.left_for_later
     );
+    if !report.not_supported.is_empty() {
+        let unsupported: Vec<String> = report
+            .not_supported
+            .iter()
+            .map(|(id, reason)| format!("{id}: {reason}"))
+            .collect();
+        summary.push_str(&format!(
+            " {} not checked, as this server cannot count them yet: {}",
+            report.not_supported.len(),
+            unsupported.join(" ")
+        ));
+    }
     if report.failed.is_empty() {
         return Ok(JobExecutionResult {
             records_processed: report.checked,
@@ -1407,6 +1472,7 @@ mod tests {
             checked: 2,
             not_checked: 0,
             left_for_later: 0,
+            not_supported: Vec::new(),
             failed: vec![(
                 Uuid::nil(),
                 BudgetFailure::CostRead(
@@ -1420,6 +1486,25 @@ mod tests {
         assert!(message.contains("#14468"));
         assert!(message.contains("00000000-0000-0000-0000-000000000000: The budget's costs could not be read from ClickHouse: down"));
         assert!(run_result(&RunReport::default()).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_this_server_cannot_count_never_fails_the_run() -> TestResult {
+        let report = RunReport {
+            checked: 3,
+            not_supported: vec![(
+                Uuid::nil(),
+                "A budget of a cost group is not counted by this OneUptime server yet (#14581)."
+                    .to_string(),
+            )],
+            ..RunReport::default()
+        };
+        let result = run_result(&report).map_err(|err| format!("the run failed: {err:?}"))?;
+        assert_eq!(result.records_processed, 3);
+        assert!(result.summary.contains(
+            "1 not checked, as this server cannot count them yet: 00000000-0000-0000-0000-000000000000: A budget of a cost group"
+        ));
         Ok(())
     }
 }

@@ -5,14 +5,18 @@
 //!   until OneUptime answers (`registration`)
 //! - Control HTTP server (`/status/live`, `/status/ready`, `/metrics/queue-size`, `/metrics/network-device-poll`)
 //! - Optional `IncomingRequestIngress` HTTP listener (`PROBE_INGRESS_PORT`)
-//! - Separate concurrency semaphores for lightweight monitors vs. synthetic browser monitors
+//! - Separate concurrency limits for lightweight monitors and synthetic browser monitors, the
+//!   synthetic ones held to their slots and a bounded queue (`check_slots`)
 //! - Monitor polling (`/monitor/list`), interactive test polling (`/monitor-test/list`),
 //!   batched result delivery (`ProbeResponseBatcher`), periodic `/alive` heartbeats,
 //!   and optional passive receivers (SNMP Trap, Syslog, NetFlow/IPFIX/sFlow)
+//! - The log level a master admin raised for the global probes, as each `/alive` answer
+//!   says it (#12835)
 //! - Clean graceful drain via `ou_runtime::ShutdownSignal`.
 
 use crate::agentless::AgentlessCoordinator;
 use crate::batcher::{BatcherConfig, ProbeResponseBatcher};
+use crate::check_slots::{Reservation, SyntheticLane, SyntheticPlace, SyntheticRejection};
 use crate::client::{MonitorsDueHint, ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::ingress::{
@@ -49,9 +53,11 @@ use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
+use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
 use rand::Rng;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
@@ -95,6 +101,21 @@ impl DaemonWakeups {
     }
 }
 
+/// Where a claimed monitor's check runs: in a lightweight slot, or in the synthetic lane,
+/// with its place there and its slot, or its place in the queue until one comes free.
+enum CheckLane {
+    Lightweight,
+    Synthetic {
+        place: SyntheticPlace,
+        reservation: Reservation,
+    },
+}
+
+/// Whether `monitor` is checked in the synthetic lane (`laneForMonitorType`).
+fn is_synthetic_monitor(monitor: &Value) -> bool {
+    monitor.get("monitorType").and_then(Value::as_str) == Some("Synthetic Monitor")
+}
+
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
 const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
@@ -114,7 +135,13 @@ pub struct ProbeDaemon {
     network_device_batcher: NetworkDeviceResponseBatcher,
     executor: MonitorExecutor,
     lightweight_sem: Arc<Semaphore>,
-    synthetic_sem: Arc<Semaphore>,
+    /// The synthetic checks' slots and bounded queue, and the room claims hold in them.
+    synthetic_lane: Arc<SyntheticLane>,
+    /// Whether the server the last monitor list came from held its claim to the synthetic
+    /// room this probe sent (#12299). Until an answer says so, and whenever one does not
+    /// (a server from before #12299, which hands out synthetic monitors whatever room the
+    /// probe has), the probe asks for no monitors while its synthetic lane is full.
+    server_holds_synthetic_limit: Arc<AtomicBool>,
     network_device_sem: Arc<Semaphore>,
     network_device_poll: NetworkDevicePollTracker,
     pending_work: ProbePendingWorkGate,
@@ -136,6 +163,9 @@ pub struct ProbeDaemon {
     started_at: Instant,
     /// How long it waits before trying to register again (`registration::wait`).
     registration_wait: fn(u32, &ProbeClientError, DateTime<Utc>) -> Duration,
+    /// The logs a raise for the global probes reaches: this process's (`None`), or a
+    /// test's.
+    raised_logs: Option<LogLevelSwitch>,
 }
 
 impl ProbeDaemon {
@@ -154,7 +184,11 @@ impl ProbeDaemon {
             NetworkDeviceResponseBatcher::new(client.clone(), nd_batcher_cfg);
         let executor = MonitorExecutor::from_config(&config);
         let lightweight_sem = Arc::new(Semaphore::new(config.max_concurrent_monitor_checks()));
-        let synthetic_sem = Arc::new(Semaphore::new(config.synthetic_max_concurrency.max(1)));
+        let synthetic_lane = SyntheticLane::new(
+            config.synthetic_max_concurrency.max(1),
+            config.synthetic_max_queue_size,
+        );
+        synthetic_lane.observe_slots();
         let nd_conc = config.network_device_poll_concurrency.max(1);
         let network_device_sem = Arc::new(Semaphore::new(nd_conc));
         let network_device_poll = NetworkDevicePollTracker::new(nd_conc);
@@ -180,7 +214,8 @@ impl ProbeDaemon {
             network_device_batcher,
             executor,
             lightweight_sem,
-            synthetic_sem,
+            synthetic_lane,
+            server_holds_synthetic_limit: Arc::new(AtomicBool::new(false)),
             network_device_sem,
             network_device_poll,
             pending_work,
@@ -199,6 +234,7 @@ impl ProbeDaemon {
             instance_id: Uuid::new_v4().to_string(),
             started_at: Instant::now(),
             registration_wait: registration::wait,
+            raised_logs: None,
         })
     }
 
@@ -217,7 +253,7 @@ impl ProbeDaemon {
             0
         };
         let synthetic_used = if playwright_ready {
-            synthetic_total.saturating_sub(self.synthetic_sem.available_permits())
+            self.synthetic_lane.running()
         } else {
             0
         };
@@ -235,8 +271,8 @@ impl ProbeDaemon {
             "monitorSlotsTotal": monitor_total,
             "syntheticSlotsUsed": synthetic_used,
             "syntheticSlotsTotal": synthetic_total,
-            "syntheticWaiterCount": self.executor.synthetic_waiter_count(),
-            "syntheticRejectedCount": self.executor.synthetic_rejected_count(),
+            "syntheticWaiterCount": self.synthetic_lane.waiting(),
+            "syntheticRejectedCount": self.synthetic_lane.rejected_count(),
             "devicePollSlotsUsed": nd_snap.in_flight,
             "devicePollSlotsTotal": nd_snap.limit,
             "devicePollSaturated": nd_snap.saturated,
@@ -354,6 +390,23 @@ impl ProbeDaemon {
         self
     }
 
+    /// Applies the raises to `switch`'s logs rather than this process's (for tests).
+    #[cfg(test)]
+    fn with_raised_logs(mut self, switch: LogLevelSwitch) -> Self {
+        self.raised_logs = Some(switch);
+        self
+    }
+
+    /// Logs at the level an `/alive` answer says now (Node's `Alive.ts`, #12835): one a
+    /// master admin raised for the global probes, until it ends, or `LOG_LEVEL`.
+    fn follow_raised_log_level(&self, answer: &Value) -> RaiseApplied {
+        let raise = RaisedLogLevel::from_answer(answer);
+        match &self.raised_logs {
+            Some(switch) => switch.apply(raise.as_ref()),
+            None => apply_raised_log_level(raise.as_ref()),
+        }
+    }
+
     /// Registers the probe, or checks its ID in, until OneUptime answers, as the Node probe's
     /// `Register.registerProbe` does: a refusal stops the probe in OneUptime's words, and any
     /// other failure is tried again after the wait `registration::wait` gives, logged as
@@ -412,41 +465,43 @@ impl ProbeDaemon {
         &self.batcher
     }
 
-    /// Number of synthetic monitor slots this probe can advertise when claiming work:
-    /// `0` whenever Playwright / the browser runner is not ready so the probe never claims
-    /// synthetic monitors it cannot execute.
-    fn available_synthetic_slots(&self) -> usize {
+    /// The synthetic room this probe may claim now: none whenever Playwright / the browser
+    /// runner is not ready, so the probe never claims synthetic monitors it cannot execute;
+    /// otherwise the free slots and places of its synthetic lane.
+    fn synthetic_room(&self) -> usize {
         if self.executor.playwright_status().0 {
-            self.synthetic_sem.available_permits()
+            self.synthetic_lane.room()
         } else {
             0
         }
     }
 
-    /// Spawns one claimed monitor check onto `tasks`, acquiring its concurrency permit and
-    /// notifying `slot_freed` (when supplied) upon completion.
+    /// Spawns one claimed monitor check onto `tasks`, in its slot of `lane`, notifying
+    /// `slot_freed` (when supplied) upon completion.
     fn spawn_monitor_check(
         &self,
         tasks: &mut JoinSet<()>,
         monitor: Value,
         probe_id: String,
+        lane: CheckLane,
         slot_freed: Option<Arc<Notify>>,
     ) {
-        let is_synthetic =
-            monitor.get("monitorType").and_then(Value::as_str) == Some("Synthetic Monitor");
-        let sem = if is_synthetic {
-            Arc::clone(&self.synthetic_sem)
-        } else {
-            Arc::clone(&self.lightweight_sem)
-        };
+        let lightweight_sem = Arc::clone(&self.lightweight_sem);
         let exec = self.executor.clone();
         let batcher = self.batcher.clone();
         let deadline_ms = self.config.monitor_check_timeout_ms;
 
         tasks.spawn(
             async move {
-                // The semaphores are never closed, so this always holds a permit.
-                let _permit = sem.acquire_owned().await;
+                // Its slot: a lightweight one (the semaphore is never closed, so this always
+                // holds a permit), or a synthetic one once one comes free. A synthetic check
+                // keeps its place in the lane until it ends.
+                let (lightweight_permit, synthetic_slot) = match lane {
+                    CheckLane::Lightweight => (lightweight_sem.acquire_owned().await.ok(), None),
+                    CheckLane::Synthetic { place, reservation } => {
+                        (None, Some((place, reservation.slot().await)))
+                    }
+                };
                 // Within its time budget: 90% of its interval, at most the deadline. Every
                 // attempt, retry and traceroute of the check fits in it; the deadline stays,
                 // for a check that never settles.
@@ -484,7 +539,8 @@ impl ProbeDaemon {
                     );
                     tracing::error!("{message}");
                 }
-                drop(_permit);
+                drop(lightweight_permit);
+                drop(synthetic_slot);
                 if let Some(notify) = slot_freed {
                     notify.notify_one();
                 }
@@ -510,22 +566,43 @@ impl ProbeDaemon {
         if self.server_busy.is_backing_off(WORK_MONITORS) {
             return Ok((0, MonitorsDueHint::Unknown));
         }
+        // Back-pressure (#12027), against a server that does not hold its claim to the
+        // synthetic room this probe sends: with the synthetic lane full - no free slot and
+        // its queue full - every synthetic monitor it handed out would be skipped, so the
+        // probe asks for nothing, and leaves the work to replicas with room. A server that
+        // holds its claim to that room (#12299) is asked on with none: it hands out the
+        // probe's other monitors and leaves its synthetic ones due, so a full synthetic lane
+        // does not hold up the probe's Website, API, Ping and Port checks.
+        if self.synthetic_lane.is_saturated() {
+            if !self.server_holds_synthetic_limit.load(Ordering::Relaxed) {
+                self.synthetic_lane
+                    .note_rejected(SyntheticRejection::ClaimBackpressure);
+                return Ok((0, MonitorsDueHint::Unknown));
+            }
+            self.synthetic_lane.warn_lane_full();
+        }
         let probe_id = self
             .client
             .probe_id()
             .ok_or_else(|| ProbeClientError::Config("probe not registered".to_string()))?;
-        let synthetic_avail = self.available_synthetic_slots();
+        let synthetic_room = self.synthetic_room();
         let light_avail = self.lightweight_sem.available_permits();
-        if light_avail == 0 && synthetic_avail == 0 {
+        if light_avail == 0 && synthetic_room == 0 {
             return Ok((0, MonitorsDueHint::Unknown));
         }
         let limit = self.config.monitor_fetch_limit.min(light_avail.max(1));
+        // Room in the synthetic lane for this batch - free slots and free places in its
+        // queue - held while the claim is out, and sent as `syntheticLimit`, so claims made
+        // at once never take more than the lane has (#12299).
+        let mut synthetic_hold =
+            self.synthetic_lane
+                .hold_room(if synthetic_room == 0 { 0 } else { limit });
 
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::Monitors, now_ms);
         let resp = match self
             .client
-            .fetch_monitor_list(limit, Some(synthetic_avail))
+            .fetch_monitor_list(limit, Some(synthetic_hold.count()))
             .await
         {
             Ok(resp) => resp,
@@ -554,11 +631,42 @@ impl ProbeDaemon {
         };
         self.pending_work
             .note_answer(ProbePendingWorkFeature::Monitors, now_ms, answer_hint);
+        self.server_holds_synthetic_limit
+            .store(resp.synthetic_limit_applied.is_some(), Ordering::Relaxed);
         let count = resp.list.data.len();
 
         for monitor in resp.list.data {
-            self.spawn_monitor_check(in_flight, monitor, probe_id.clone(), slot_freed.clone());
+            let lane = if is_synthetic_monitor(&monitor) {
+                // Its place in the lane: one held for this batch, or, past those (a server
+                // that does not hold its claim to the room sent), one taken all the same.
+                let place = synthetic_hold.take_place();
+                match self.synthetic_lane.try_reserve() {
+                    Some(reservation) => CheckLane::Synthetic { place, reservation },
+                    None => {
+                        // No free slot and no place in the queue. Not while the server holds
+                        // its claim to the room the probe sends: each synthetic monitor then
+                        // comes with the place held for it. One past the lane's last place
+                        // is skipped and counted: the server has moved it on, so it goes
+                        // unchecked for this interval.
+                        drop(place);
+                        self.synthetic_lane
+                            .note_rejected(SyntheticRejection::WaiterQueueFull);
+                        continue;
+                    }
+                }
+            } else {
+                CheckLane::Lightweight
+            };
+            self.spawn_monitor_check(
+                in_flight,
+                monitor,
+                probe_id.clone(),
+                lane,
+                slot_freed.clone(),
+            );
         }
+        // The room held for synthetic monitors the server did not hand out goes back.
+        drop(synthetic_hold);
         Ok((count, resp.monitors_due_hint))
     }
 
@@ -1312,6 +1420,7 @@ impl ProbeDaemon {
                                             .pending_work
                                             .update_from_alive_response(&resp.json, now_epoch_ms());
                                         wakeups.notify_features(&woken);
+                                        daemon.follow_raised_log_level(&resp.json);
                                     }
                                     Err(err) => {
                                         let reason = alive_failure_reason(&err);
@@ -1767,6 +1876,7 @@ mod tests {
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tracing::level_filters::LevelFilter;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2044,6 +2154,60 @@ mod tests {
         let words = "ICMP ping binary (/bin/ping) was not found. Install iputils-ping or use the official OneUptime probe image.";
         let degraded = said(daemon.diagnostics(Utc::now()));
         assert_eq!(degraded, (json!(false), json!(words), json!(true)));
+        Ok(())
+    }
+
+    /// A heartbeat answered with a raise for the global probes logs at it, and one answered
+    /// without logs at `LOG_LEVEL` again, as Node's `Alive.ts` (#12835).
+    #[tokio::test]
+    async fn a_heartbeat_answered_with_a_raise_logs_at_it() -> TestResult {
+        let now = Utc::now();
+        let raise = RaisedLogLevel::new("probe", "DEBUG", now, 30, None);
+        let raised = Arc::new(AtomicBool::new(true));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/probe-ingest/alive",
+            post({
+                let raised = Arc::clone(&raised);
+                let answered = Arc::clone(&answered);
+                let answer = raise.answer();
+                move || async move {
+                    answered.fetch_add(1, Ordering::SeqCst);
+                    if raised.load(Ordering::SeqCst) {
+                        Json(json!({ "status": "ok", "raisedLogLevel": answer }))
+                    } else {
+                        Json(json!({ "status": "ok" }))
+                    }
+                }
+            }),
+        );
+        let base = format!("http://{}", serve(app).await?);
+        let cfg = daemon_config(&base, &[])?;
+        let exec = executor_asking(&cfg, Vec::new());
+        let (logs, _filter) = LogLevelSwitch::new("info");
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
+            .with_intervals(Duration::from_secs(60), Duration::from_millis(30))
+            .with_passive_receivers(false)
+            .with_raised_logs(logs.clone());
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+
+        wait_until(&|| logs.current_level() == LevelFilter::DEBUG).await?;
+        assert_eq!(
+            logs.applied().map(|held| held.service),
+            Some("probe".to_string())
+        );
+        raised.store(false, Ordering::SeqCst);
+        let seen = answered.load(Ordering::SeqCst);
+        wait_until(&|| answered.load(Ordering::SeqCst) > seen + 1).await?;
+        assert_eq!(logs.current_level(), LevelFilter::INFO);
+        assert_eq!(logs.applied(), None);
+
+        shutdown.trigger(&gate);
+        let stopped = joined(run).await??;
+        assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
         Ok(())
     }
 
@@ -3359,6 +3523,290 @@ mod tests {
             probe::NETWORK_DEVICE_INGEST_QUEUE_SIZE.read_now(),
             vec![(0.0, Vec::new())]
         );
+        Ok(())
+    }
+
+    /// A browser runner that holds each run until the test lets one end, and counts the
+    /// runs at once.
+    #[derive(Clone)]
+    struct HeldRunner {
+        running: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        ended: Arc<AtomicUsize>,
+        gate: Arc<Semaphore>,
+    }
+
+    impl Default for HeldRunner {
+        fn default() -> Self {
+            Self {
+                running: Arc::default(),
+                peak: Arc::default(),
+                ended: Arc::default(),
+                gate: Arc::new(Semaphore::new(0)),
+            }
+        }
+    }
+
+    impl HeldRunner {
+        async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            let app = Router::new()
+                .route(
+                    "/healthz",
+                    get(|| async { Json(json!({ "concurrency": 8 })) }),
+                )
+                .route(
+                    "/run",
+                    post(|State(runner): State<HeldRunner>| async move {
+                        let now = runner.running.fetch_add(1, Ordering::SeqCst) + 1;
+                        runner.peak.fetch_max(now, Ordering::SeqCst);
+                        if let Ok(permit) = runner.gate.acquire().await {
+                            permit.forget();
+                        }
+                        runner.running.fetch_sub(1, Ordering::SeqCst);
+                        runner.ended.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "result": "ok", "executionTimeInMS": 1.0 }))
+                    }),
+                )
+                .with_state(self.clone());
+            Ok(format!("http://{}", serve(app).await?))
+        }
+
+        /// Lets `runs` of the held runs end.
+        fn end(&self, runs: usize) {
+            self.gate.add_permits(runs);
+        }
+    }
+
+    /// A server with `due` synthetic monitors for the probe: one that holds its claim to the
+    /// synthetic room the probe sends (#12299), or one from before, which hands out a batch
+    /// of `limit` whatever that room is, and says nothing of it.
+    #[derive(Clone, Default)]
+    struct SyntheticMonitorServer {
+        due: Arc<Mutex<Vec<Value>>>,
+        holds_synthetic_limit: bool,
+        lists_asked: Arc<AtomicUsize>,
+        synthetic_limits_sent: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl SyntheticMonitorServer {
+        fn with_due(count: usize, holds_synthetic_limit: bool) -> Self {
+            let due = (0..count)
+                .map(|n| {
+                    json!({
+                        "_id": format!("mon-syn-{n:02}"),
+                        "projectId": "proj-1",
+                        "monitorType": "Synthetic Monitor",
+                        "monitorSteps": { "monitorStepsInstanceArray": [{
+                            "id": "step-s1",
+                            "customCode": "return 1;"
+                        }] }
+                    })
+                })
+                .collect();
+            Self {
+                due: Arc::new(Mutex::new(due)),
+                holds_synthetic_limit,
+                ..Self::default()
+            }
+        }
+
+        async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            let app =
+                Router::new()
+                    .route(
+                        "/probe-ingest/monitor/list",
+                        post(
+                            |State(server): State<SyntheticMonitorServer>,
+                             Json(body): Json<Value>| async move {
+                                server.lists_asked.fetch_add(1, Ordering::SeqCst);
+                                let limit = body["limit"].as_u64().unwrap_or(10) as usize;
+                                let synthetic_limit = body["syntheticLimit"].as_u64();
+                                server
+                                    .synthetic_limits_sent
+                                    .lock()
+                                    .push(synthetic_limit.unwrap_or(u64::MAX));
+                                let handed = if server.holds_synthetic_limit {
+                                    limit.min(synthetic_limit.unwrap_or(0) as usize)
+                                } else {
+                                    limit
+                                };
+                                let batch: Vec<Value> = {
+                                    let mut due = server.due.lock();
+                                    let handed = handed.min(due.len());
+                                    due.drain(..handed).collect()
+                                };
+                                let mut answer = Json(json!({ "data": batch })).into_response();
+                                if server.holds_synthetic_limit {
+                                    answer.headers_mut().insert(
+                                        crate::wire::PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
+                                        HeaderValue::from(synthetic_limit.unwrap_or(0)),
+                                    );
+                                }
+                                answer
+                            },
+                        ),
+                    )
+                    .route(
+                        "/probe-ingest/probe/response/ingest-batch",
+                        post(|| async { Json(json!({ "ok": true })) }),
+                    )
+                    .with_state(self.clone());
+            Ok(format!("http://{}", serve(app).await?))
+        }
+
+        fn lists_asked(&self) -> usize {
+            self.lists_asked.load(Ordering::SeqCst)
+        }
+
+        fn still_due(&self) -> usize {
+            self.due.lock().len()
+        }
+    }
+
+    fn rejected(reason: &str) -> f64 {
+        ou_runtime::app_metrics::probe::SYNTHETIC_REJECTED_COUNT.sum_of(&[("reason", reason)])
+    }
+
+    /// A daemon with two synthetic slots and a queue of three behind them, asking for ten
+    /// monitors at a time, that runs synthetic checks on `runner`.
+    fn synthetic_lane_daemon(
+        server: &str,
+        runner: &str,
+    ) -> Result<ProbeDaemon, Box<dyn std::error::Error>> {
+        let config = daemon_config(
+            server,
+            &[
+                ("PROBE_MONITOR_FETCH_LIMIT", "10"),
+                ("PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY", "2"),
+                ("PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE", "3"),
+                ("PROBE_BROWSER_RUNNER_URL", runner),
+            ],
+        )?;
+        Ok(ProbeDaemon::new(config)?)
+    }
+
+    #[tokio::test]
+    async fn synthetic_checks_are_held_to_their_slots_and_queue_and_a_full_lane_asks_for_nothing(
+    ) -> TestResult {
+        // A server from before #12299: twenty synthetic monitors due, handed out ten at a
+        // time whatever room the probe sends.
+        let server = SyntheticMonitorServer::with_due(20, false);
+        let runner = HeldRunner::default();
+        let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        let (queue_full, backpressure) = (
+            rejected("waiter_queue_full"),
+            rejected("claim_backpressure"),
+        );
+        let mut in_flight = JoinSet::new();
+
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 10);
+        // Its room went out with the claim: two slots and three places in the queue.
+        assert_eq!(*server.synthetic_limits_sent.lock(), [5]);
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 2).await?;
+        // Two run, three wait for a slot, and five found no place: skipped, and counted.
+        assert_eq!(
+            (
+                daemon.synthetic_lane.running(),
+                daemon.synthetic_lane.waiting()
+            ),
+            (2, 3)
+        );
+        assert_eq!(rejected("waiter_queue_full") - queue_full, 5.0);
+        assert_eq!(
+            ou_runtime::app_metrics::probe::SYNTHETIC_SLOTS_RUNNING.read_now(),
+            vec![(2.0, Vec::new())]
+        );
+        assert_eq!(
+            ou_runtime::app_metrics::probe::SYNTHETIC_SLOTS_WAITING.read_now(),
+            vec![(3.0, Vec::new())]
+        );
+
+        // The lane is full and the server does not hold its claim to the room: the probe
+        // asks for nothing, every time, and says why.
+        for _ in 0..2 {
+            let (claimed, _) = daemon
+                .claim_and_dispatch_monitors_once(&mut in_flight, None)
+                .await?;
+            assert_eq!(claimed, 0);
+        }
+        assert_eq!(server.lists_asked(), 1);
+        assert_eq!(server.still_due(), 10);
+        assert_eq!(rejected("claim_backpressure") - backpressure, 2.0);
+        let diagnostics = daemon.diagnostics(Utc::now());
+        assert_eq!(diagnostics["syntheticSlotsUsed"], json!(2));
+        assert_eq!(diagnostics["syntheticWaiterCount"], json!(3));
+        assert_eq!(diagnostics["syntheticRejectedCount"], json!(7));
+
+        // A check ends: the first waiting takes its slot, and with a place free in the queue
+        // the probe asks again.
+        runner.end(1);
+        wait_until(&|| {
+            runner.ended.load(Ordering::SeqCst) == 1 && daemon.synthetic_lane.waiting() == 2
+        })
+        .await?;
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 2).await?;
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 10);
+        assert_eq!(server.lists_asked(), 2);
+        assert_eq!(server.still_due(), 0);
+        assert_eq!(daemon.synthetic_lane.waiting(), 3);
+
+        // Every check let in runs - two at first, three queued, one more queued - never
+        // more than two at once.
+        runner.end(usize::from(u16::MAX));
+        while in_flight.join_next().await.is_some() {}
+        assert_eq!(runner.ended.load(Ordering::SeqCst), 6);
+        assert_eq!(runner.peak.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            (
+                daemon.synthetic_lane.running(),
+                daemon.synthetic_lane.held()
+            ),
+            (0, 0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_holds_its_claim_to_the_room_is_asked_on_while_the_lane_is_full(
+    ) -> TestResult {
+        let server = SyntheticMonitorServer::with_due(10, true);
+        let runner = HeldRunner::default();
+        let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        let (queue_full, backpressure) = (
+            rejected("waiter_queue_full"),
+            rejected("claim_backpressure"),
+        );
+        let mut in_flight = JoinSet::new();
+
+        // Handed as many synthetic monitors as the lane has room for: none is skipped.
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 5);
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 2).await?;
+        assert_eq!(daemon.synthetic_lane.waiting(), 3);
+
+        // Full, but the server leaves the synthetic monitors due: the probe asks on, with no
+        // synthetic room, so its other monitors are still handed out.
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 0);
+        assert_eq!(*server.synthetic_limits_sent.lock(), [5, 0]);
+        assert_eq!(server.still_due(), 5);
+        assert_eq!(rejected("waiter_queue_full") - queue_full, 0.0);
+        assert_eq!(rejected("claim_backpressure") - backpressure, 0.0);
+
+        runner.end(usize::from(u16::MAX));
+        while in_flight.join_next().await.is_some() {}
+        assert_eq!(runner.ended.load(Ordering::SeqCst), 5);
+        assert_eq!(daemon.synthetic_lane.held(), 0);
         Ok(())
     }
 

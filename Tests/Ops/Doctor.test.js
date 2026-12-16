@@ -8466,27 +8466,44 @@ describe("day2ConfigFindings", () => {
   test("warns on non-integer numeric timeouts and pool limits (for example 30s)", () => {
     const findings = day2ConfigFindings(
       settingsOf([
-        "DATABASE_STATEMENT_TIMEOUT_MS=30s",
-        "DATABASE_LOCK_TIMEOUT_MS=5000ms",
+        "DATABASE_CONNECTION_TIMEOUT_MS=30s",
+        "DATABASE_MIGRATION_WAIT_TIMEOUT_MS=5000ms",
         "DATABASE_MAX_OPEN_CONNECTIONS=abc",
         "WORKFLOW_TIMEOUT_IN_MS=2m",
         "GLOBAL_PROBE_1_MONITORING_WORKERS=five",
-        "CLICKHOUSE_REQUEST_TIMEOUT_MS=60000",
-        "VALKEY_CONNECT_TIMEOUT_MS=",
+        "VALKEY_PORT=6379",
       ]),
     );
 
     expect(findings.length).toBe(1);
     expect(findings[0].level).toBe("warn");
-    expect(findings[0].message).toContain("DATABASE_STATEMENT_TIMEOUT_MS=30s");
-    expect(findings[0].message).toContain("DATABASE_LOCK_TIMEOUT_MS=5000ms");
+    expect(findings[0].message).toContain("DATABASE_CONNECTION_TIMEOUT_MS=30s");
+    expect(findings[0].message).toContain(
+      "DATABASE_MIGRATION_WAIT_TIMEOUT_MS=5000ms",
+    );
     expect(findings[0].message).toContain("DATABASE_MAX_OPEN_CONNECTIONS=abc");
     expect(findings[0].message).toContain("WORKFLOW_TIMEOUT_IN_MS=2m");
     expect(findings[0].message).toContain(
       "GLOBAL_PROBE_1_MONITORING_WORKERS=five",
     );
-    expect(findings[0].message).not.toContain("CLICKHOUSE_REQUEST_TIMEOUT_MS");
-    expect(findings[0].message).not.toContain("VALKEY_CONNECT_TIMEOUT_MS");
+    expect(findings[0].message).not.toContain("VALKEY_PORT");
+  });
+
+  test("leaves a setting nothing reads to the finding that says so (#14400)", () => {
+    // FLUENT_LOGS_CONCURRENCY is no longer read: ConfigSettings.js names it, and its value is nothing to check.
+    const {
+      notReadSettingOf,
+    } = require("../../Scripts/Install/ConfigSettings");
+    const notRead = [
+      "DATABASE_STATEMENT_TIMEOUT_MS",
+      "VALKEY_CONNECT_TIMEOUT_MS",
+    ].filter((name) => {
+      return notReadSettingOf(name);
+    });
+
+    for (const name of notRead) {
+      expect(day2ConfigFindings(settingsOf([`${name}=30s`]))).toEqual([]);
+    }
   });
 
   test("configFindings surfaces day2ConfigFindings automatically", () => {
@@ -8495,7 +8512,7 @@ describe("day2ConfigFindings", () => {
         "HOST=oneuptime.example.com",
         "HTTP_PROTOCOL=https",
         "NODE_TLS_REJECT_UNAUTHORIZED=0",
-        "DATABASE_STATEMENT_TIMEOUT_MS=30s",
+        "DATABASE_CONNECTION_TIMEOUT_MS=30s",
       ]),
       {},
     );
@@ -8507,7 +8524,7 @@ describe("day2ConfigFindings", () => {
     ).toBe(true);
     expect(
       findings.some((entry) => {
-        return entry.message.includes("DATABASE_STATEMENT_TIMEOUT_MS=30s");
+        return entry.message.includes("DATABASE_CONNECTION_TIMEOUT_MS=30s");
       }),
     ).toBe(true);
   });

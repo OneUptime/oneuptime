@@ -1241,14 +1241,28 @@
     "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
-    "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running."
+    "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
+    "raisedLogLevelAudit.ended": "{{who}} ended the raise of the log level of {{service}} to {{level}} before {{until}}: back to LOG_LEVEL.",
+    "raisedLogLevelAudit.raised": "{{who}} raised the log level of {{service}} to {{level}} until {{until}}. It goes back to LOG_LEVEL by itself then.",
+    "raisedLogLevelAudit.ranOut": "The raise of the log level of {{service}} to {{level}} ran out at {{until}}: back to LOG_LEVEL.",
+    "raisedLogLevelAuditServices.app": "the app",
+    "raisedLogLevelAuditServices.probe": "the global probes",
+    "raisedLogLevelAuditServices.runner": "the global Runner",
+    "raisedLogLevelAuditServices.telemetry-writer": "the telemetry writer",
+    "raisedLogLevelAuditServices.worker": "the worker"
   },
   "sentences": {
     "databaseMigratedBy": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know, and OneUptime {{version}} ran on it from {{time}}.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
+    "trustedCaExpiring": "{{subject}}, a certificate authority OneUptime trusts as your own, expires in {{expiresIn}}, on {{expiresAt}}. From then on OneUptime refuses the servers it signed.",
+    "trustedCaNoCertificates": "The file of certificate authorities OneUptime was given to trust holds no certificate, so OneUptime refuses the servers your own certificate authority signed.",
     "unusedGlobalProbeFix": "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it."
   },
   "plurals": {
+    "days": {
+      "one": "{{count}} day",
+      "other": "{{count}} days"
+    },
     "migrations": {
       "one": "{{count}} migration",
       "other": "{{count}} migrations"

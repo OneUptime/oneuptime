@@ -46,9 +46,9 @@ async fn run_on_host(
 }
 
 /// Whether the process `pid` has ended (gone, or a zombie waiting to be reaped),
-/// waiting up to three seconds for it to.
+/// waiting up to ten seconds for it to.
 async fn ended(pid: &str) -> bool {
-    for _ in 0..30 {
+    for _ in 0..100 {
         let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
             return true;
         };
@@ -65,13 +65,18 @@ fn stop(pid: &str) {
     let _ = std::process::Command::new("kill").arg(pid).status();
 }
 
+/// The time limit of a command that runs out of it: long enough that what it
+/// does first (print, write a file) is done before its time is up however
+/// loaded the machine is, and far shorter than the `sleep` that outlives it.
+const OUT_OF_TIME: Duration = Duration::from_secs(5);
+
 #[tokio::test]
 async fn a_command_out_of_time_keeps_what_it_printed() -> TestResult {
     let dir = TempDir::new()?;
     let result = run_on_host(
         dir.path(),
-        "echo started; echo warming up >&2; sleep 5",
-        Duration::from_millis(500),
+        "echo started; echo warming up >&2; sleep 60",
+        OUT_OF_TIME,
     )
     .await?;
     assert!(result.timed_out);
@@ -85,8 +90,8 @@ async fn a_command_out_of_time_is_killed_with_everything_it_started() -> TestRes
     let dir = TempDir::new()?;
     let result = run_on_host(
         dir.path(),
-        "sleep 30 & echo $! > background.pid; sleep 30",
-        Duration::from_millis(500),
+        "sleep 60 & echo $! > background.pid; sleep 60",
+        OUT_OF_TIME,
     )
     .await?;
     assert!(result.timed_out);
@@ -104,8 +109,8 @@ async fn a_command_is_done_when_it_exits_though_a_program_it_started_runs_on() -
     let started = Instant::now();
     let result = run_on_host(
         dir.path(),
-        "sleep 30 & echo $! > background.pid; echo started",
-        Duration::from_secs(8),
+        "sleep 60 & echo $! > background.pid; echo started",
+        Duration::from_secs(30),
     )
     .await?;
     let pid = fs::read_to_string(dir.path().join("background.pid"))?;
@@ -113,8 +118,14 @@ async fn a_command_is_done_when_it_exits_though_a_program_it_started_runs_on() -
     assert!(!result.timed_out);
     assert_eq!(result.exit_code, Some(0));
     assert_eq!(result.output, "started\n");
-    // Node waits two seconds after the exit for the rest of the output, no more.
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Node waits two seconds after the exit for the rest of the output, no
+    // more: done with room for a loaded machine, long before the time limit
+    // or the program it started would have ended.
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
     Ok(())
 }
 
@@ -167,7 +178,7 @@ async fn a_container_out_of_time_is_removed() -> TestResult {
         ..RunnerSandboxConfig::default()
     });
 
-    let result = run(&driver, &workspace, "npm test", Duration::from_millis(500)).await?;
+    let result = run(&driver, &workspace, "npm test", OUT_OF_TIME).await?;
     assert!(result.timed_out);
     assert_eq!(result.output, "container up\n");
     let log = fs::read_to_string(&calls)?;
@@ -210,7 +221,7 @@ async fn the_container_engine_runs_without_the_runners_own_settings() -> TestRes
     });
 
     assert_eq!(driver.verify().await?, "engine 1.0 key= probe=visible");
-    let result = run(&driver, &workspace, "npm test", Duration::from_millis(500)).await?;
+    let result = run(&driver, &workspace, "npm test", OUT_OF_TIME).await?;
     assert_eq!(result.output, "key= probe=visible\n");
     assert_eq!(
         fs::read_to_string(&calls)?,

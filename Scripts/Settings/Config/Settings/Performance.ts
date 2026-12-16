@@ -27,43 +27,6 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR",
-      type: SettingType.Integer,
-      helm: "incomingRequests.maxPendingRequestsPerMonitor",
-      template: {
-        value: "",
-        isNewBlock: true,
-        comment: [
-          "Incoming Request monitors whose criteria group by a payload field evaluate",
-          "every request they receive, in order: each waits in Valkey until its turn.",
-          "How many requests one monitor keeps waiting (10 to 100000, default 1000),",
-          "how many megabytes of them (1 to 512, default 16) - past either, the oldest",
-          "waiting are skipped, and the monitor's next evaluation says how many and",
-          "which limit skipped them - and how many one job evaluates before the",
-          "monitor's job is queued again behind the others (1 to 1000, default 100).",
-          "Raise the first two for senders that burst harder; lower the second for a",
-          "small Valkey. Empty uses the default; a value that is not a whole number in",
-          "its range is not used: the default is, and the app logs a warning.",
-        ],
-      },
-    },
-    {
-      name: "INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR",
-      type: SettingType.Integer,
-      helm: "incomingRequests.maxPendingMegabytesPerMonitor",
-      template: {
-        value: "",
-      },
-    },
-    {
-      name: "INCOMING_REQUEST_MAX_REQUESTS_PER_JOB",
-      type: SettingType.Integer,
-      helm: "incomingRequests.maxRequestsPerJob",
-      template: {
-        value: "",
-      },
-    },
-    {
       name: "NETWORK_DEVICE_POLL_FETCH_LIMIT",
       type: SettingType.Integer,
       helm: "app.networkDevicePollFetchLimit",
@@ -102,25 +65,6 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
-      type: SettingType.Integer,
-      defaultValue: "2000",
-      min: 1,
-      helm: [
-        "app.telemetryFanInMaxBatchRowsSessionReplay",
-        "worker.telemetryFanInMaxBatchRowsSessionReplay",
-        "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
-      ],
-      template: {
-        value: "2000",
-        comment: [
-          "Per-table override for session replay chunks. The batcher counts rows, not",
-          "bytes, and a replay row carries the whole decompressed rrweb payload in one",
-          "column, so the global 100000 above would attempt a multi-hundred-MB insert.",
-        ],
-      },
-    },
-    {
       name: "TELEMETRY_FANIN_MAX_WAIT_MS",
       type: SettingType.Duration,
       defaultValue: "5000",
@@ -155,42 +99,6 @@ const PerformanceSettings: SettingGroupDefinition = {
           "Max simultaneous ClickHouse INSERTs per container. Total insert concurrency",
           "across all containers should stay under ~60% of ClickHouse",
           "max_concurrent_queries.",
-        ],
-      },
-    },
-    {
-      name: "TELEMETRY_FANIN_MAX_PENDING_ROWS",
-      type: SettingType.Integer,
-      defaultValue: "200000",
-      min: 1,
-      helm: [
-        "app.telemetryFanInMaxPendingRows",
-        "worker.telemetryFanInMaxPendingRows",
-        "telemetryWriter.telemetryFanInMaxPendingRows",
-      ],
-      template: {
-        value: "200000",
-        comment: [
-          "Backpressure cap: ingestion jobs block once this many rows are queued.",
-        ],
-      },
-    },
-    {
-      name: "TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS",
-      type: SettingType.Integer,
-      defaultValue: "6",
-      min: 1,
-      helm: [
-        "app.telemetryFanInRetryMaxAttempts",
-        "worker.telemetryFanInRetryMaxAttempts",
-        "telemetryWriter.telemetryFanInRetryMaxAttempts",
-      ],
-      template: {
-        value: "6",
-        comment: [
-          "Retry budget for failed inserts: attempts + exponential backoff bounds (ms).",
-          "An insert ClickHouse still refuses for overload after these is held and",
-          "retried (at most a minute apart) for up to an hour, rather than dropped.",
         ],
       },
     },
@@ -385,37 +293,6 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "SESSION_REPLAY_INLINE_STAGING_MAX_BYTES",
-      type: SettingType.Integer,
-      defaultValue: "65536",
-      min: 1,
-      helm: null,
-      template: {
-        value: "65536",
-        comment: [
-          "Chunks at or under this size ride inline in the queue job as base64 instead",
-          "of being staged in Valkey. A typical chunk is ~7 KB, so this keeps ~99% of",
-          "chunks out of Valkey entirely — which matters because compose runs Valkey",
-          "with a maxmemory (VALKEY_MAX_MEMORY: 2 GB, or less on a server with less",
-          "than 16 GB), and with persistence off unless VALKEY_APPEND_ONLY=yes.",
-        ],
-      },
-    },
-    {
-      name: "SESSION_REPLAY_WORKER_CONCURRENCY",
-      type: SettingType.Integer,
-      defaultValue: "20",
-      min: 1,
-      helm: null,
-      template: {
-        value: "20",
-        comment: [
-          "Replay's share of the shared telemetry worker's concurrency slots, per pod.",
-          "Caps a replay backlog so it cannot starve trace and log ingest.",
-        ],
-      },
-    },
-    {
       name: "SESSION_REPLAY_TRUSTED_GEO_HEADER",
       type: SettingType.String,
       helm: null,
@@ -513,21 +390,6 @@ const PerformanceSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "RECORD_CREATED_FOLLOW_UP_IN_QUEUE",
-      type: SettingType.String,
-      helm: null,
-      template: {
-        value: "true",
-        isNewBlock: true,
-        comment: [
-          "Set to false to run every step of a new incident's or alert's create in the",
-          "server that made it, with no follow-up job, as before. The Slack and",
-          "Microsoft Teams posts of the state changes a monitor's checks make to",
-          "incidents and alerts are then sent where they are made, too.",
-        ],
-      },
-    },
-    {
       name: "AUDIT_LOG_WRITE_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "50",
@@ -542,39 +404,6 @@ const PerformanceSettings: SettingGroupDefinition = {
           "servers that process queue jobs (see DISABLE_QUEUE_WORKERS below) store",
           "them in ClickHouse. A job ClickHouse refuses is tried again for about a",
           "day.",
-        ],
-      },
-    },
-    {
-      name: "AUDIT_LOG_WRITE_IN_QUEUE",
-      type: SettingType.String,
-      helm: null,
-      template: {
-        value: "true",
-        isNewBlock: true,
-        comment: [
-          "Set to false to have each audited change write its audit log entries to",
-          "ClickHouse itself, and wait for them to be stored, as before.",
-        ],
-      },
-    },
-    {
-      name: "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
-      type: SettingType.Integer,
-      defaultValue: "0",
-      min: 0,
-      max: 100,
-      helm: null,
-      template: {
-        value: "0",
-        isNewBlock: true,
-        comment: [
-          "Percent of completed incident and alert investigations that keep a",
-          "recording of what they saw (the context they started from, and every tool",
-          "result), so contributors can replay them after a prompt or model change:",
-          "npm run ai-eval -- --replay, see Docs/ai/evals.md. A whole number from 0 to",
-          "100. 0 keeps none: a recording is up to a megabyte of telemetry text that no",
-          "page or API reads. Kept compressed, for 30 days.",
         ],
       },
     },
@@ -734,15 +563,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       defaultValue: "true",
     },
     {
-      name: "CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS",
-      type: SettingType.String,
-    },
-    {
       name: "CACHE_GENERATIONS_SHARED_READ_TTL_MS",
-      type: SettingType.String,
-    },
-    {
-      name: "COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE",
       type: SettingType.String,
     },
     {
@@ -752,36 +573,10 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
-      name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
-      type: SettingType.Boolean,
-      defaultValue: "true",
-    },
-    {
-      name: "INGEST_SNAPSHOT_THROTTLE_MS",
-      type: SettingType.String,
-    },
-    {
       name: "MONITOR_INGEST_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "100",
       min: 1,
-    },
-    {
-      name: "MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS",
-      type: SettingType.String,
-    },
-    {
-      name: "MONITOR_SWEEP_INLINE_ONLY",
-      type: SettingType.Boolean,
-      defaultValue: "false",
-    },
-    {
-      name: "MQTT_BATCH_MAX_PENDING_MIB",
-      type: SettingType.String,
-    },
-    {
-      name: "MQTT_BATCH_MAX_WAIT_MS",
-      type: SettingType.String,
     },
     {
       name: "MQTT_MAX_CONNECTIONS",
@@ -790,41 +585,13 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
-      name: "NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS",
-      type: SettingType.String,
-    },
-    {
       name: "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
-      type: SettingType.String,
-    },
-    {
-      name: "PUBSUB_BATCH_MAX_PENDING_MIB",
-      type: SettingType.String,
-    },
-    {
-      name: "RECORDING_RULE_CONCURRENCY",
       type: SettingType.String,
     },
     {
       name: "RUNBOOK_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "25",
-      min: 1,
-    },
-    {
-      name: "SLO_EVALUATION_CONCURRENCY",
-      type: SettingType.String,
-    },
-    {
-      name: "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB",
-      type: SettingType.Integer,
-      defaultValue: "4",
-      min: 1,
-    },
-    {
-      name: "SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT",
-      type: SettingType.Integer,
-      defaultValue: "2",
       min: 1,
     },
     {
@@ -844,58 +611,6 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
-      name: "TELEMETRY_BODY_STORE_COMPRESS",
-      type: SettingType.Boolean,
-      defaultValue: "true",
-    },
-    {
-      name: "TELEMETRY_BODY_TTL_SECONDS",
-      type: SettingType.Duration,
-      description:
-        "How long a batch of telemetry waits in Valkey for a worker to write it to ClickHouse.",
-      defaultValue: "21600",
-      min: 1,
-    },
-    {
-      name: "TELEMETRY_COMPATIBLE_INGEST_THREADS",
-      type: SettingType.String,
-    },
-    {
-      name: "TELEMETRY_DECODE_MAX_INFLIGHT_BYTES",
-      type: SettingType.String,
-    },
-    {
-      name: "TELEMETRY_ERROR_CLASS_ENABLED",
-      type: SettingType.Boolean,
-      defaultValue: "true",
-    },
-    {
-      name: "TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE",
-      type: SettingType.Integer,
-      defaultValue: "500",
-      min: 1,
-    },
-    {
-      name: "TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS",
-      type: SettingType.String,
-    },
-    {
-      name: "TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING",
-      type: SettingType.String,
-    },
-    {
-      name: "TELEMETRY_FANIN_HOLD_MAX_MS",
-      type: SettingType.Duration,
-      defaultValue: "3600000",
-      min: 0,
-    },
-    {
-      name: "TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS",
-      type: SettingType.Duration,
-      defaultValue: "60000",
-      min: 1,
-    },
-    {
       name: "TELEMETRY_FANIN_MAX_BATCH_BYTES",
       type: SettingType.Integer,
       description:
@@ -912,7 +627,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       name: "TELEMETRY_FANIN_MAX_PENDING_BYTES",
       type: SettingType.Integer,
       description:
-        "Estimated byte cap for buffered and in-flight fan-in rows per container, paired with TELEMETRY_FANIN_MAX_PENDING_ROWS.",
+        "Estimated byte cap for buffered and in-flight fan-in rows per container: ingestion waits once it is reached.",
       defaultValue: "134217728",
       min: 1,
       helm: [
@@ -927,54 +642,15 @@ const PerformanceSettings: SettingGroupDefinition = {
       defaultValue: "true",
     },
     {
-      name: "TELEMETRY_LOG_FLUSH_BATCH_SIZE",
-      type: SettingType.Integer,
-      defaultValue: "1000",
-      min: 1,
-    },
-    {
       name: "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
       type: SettingType.Boolean,
       defaultValue: "false",
-    },
-    {
-      name: "TELEMETRY_METRIC_FLUSH_BATCH_SIZE",
-      type: SettingType.Integer,
-      defaultValue: "750",
-      min: 1,
     },
     {
       name: "TELEMETRY_MONITOR_EVALUATION_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "25",
       min: 1,
-    },
-    {
-      name: "TELEMETRY_PROFILE_FLUSH_BATCH_SIZE",
-      type: SettingType.Integer,
-      defaultValue: "500",
-      min: 1,
-    },
-    {
-      name: "TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE",
-      type: SettingType.Integer,
-      defaultValue: "500",
-      min: 1,
-    },
-    {
-      name: "TELEMETRY_TRACE_FLUSH_BATCH_SIZE",
-      type: SettingType.Integer,
-      defaultValue: "750",
-      min: 1,
-    },
-    {
-      name: "TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN",
-      type: SettingType.Boolean,
-      defaultValue: "false",
-    },
-    {
-      name: "TELEMETRY_USAGE_TRACKER_FLUSH_MS",
-      type: SettingType.String,
     },
     {
       name: "TELEMETRY_WRITER_COMPRESS",
@@ -1023,10 +699,6 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "WORKFLOW_MAX_RESUME_DATA_BYTES",
-      type: SettingType.String,
-    },
-    {
-      name: "WORKFLOW_QUOTA_CACHE_TTL_SECONDS",
       type: SettingType.String,
     },
   ] as Array<SettingDefinition>,

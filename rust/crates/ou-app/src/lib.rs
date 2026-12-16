@@ -43,6 +43,7 @@ pub mod ingest;
 pub mod keys;
 pub mod licensing;
 pub mod mail;
+pub mod mcp_docs;
 pub mod not_ported;
 pub mod not_served;
 pub mod platform;
@@ -66,7 +67,7 @@ use ou_runtime::{build_runtime_router, RuntimeState};
 pub use boot::{BootPolicy, BootStep};
 pub use datastores::Datastores;
 pub use edition::{Edition, EnterpriseModule};
-pub use features::{FeatureMounts, Mounted, NotMounted, Routes};
+pub use features::{FeatureMounts, Mounted, NotMounted, Routes, Wired};
 
 /// Why a server role could not be composed.
 #[derive(Debug, thiserror::Error)]

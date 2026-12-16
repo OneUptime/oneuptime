@@ -1,0 +1,143 @@
+# What the values set that OneUptime no longer reads (#14400): an extraEnv
+# entry naming a setting nothing reads, or a value the chart no longer has.
+# files/settings-not-read.txt lists each, with why (npm run generate-settings
+# makes it from Scripts/Settings/Config/NoLongerRead.ts and the code that
+# reads settings). NOTES.txt names each with why, and the chart-findings
+# ConfigMap gives them to OneUptime Health; the server names such a setting
+# as it starts too.
+suite: what the values set that OneUptime no longer reads
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: names an extraEnv entry that sets a setting nothing reads, with where it is set and why
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: FLUENT_LOGS_CONCURRENCY
+          value: "100"
+      probes:
+        one:
+          extraEnv:
+            - name: FLUENT_LOGS_CONCURRENCY
+              value: "100"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  FLUENT_LOGS_CONCURRENCY \(extraEnv\): Nothing in OneUptime read it\.\n  FLUENT_LOGS_CONCURRENCY \(probes\.one\.extraEnv\): Nothing in OneUptime read it\.\n\nDelete each from the values \(extraEnv included\), and run helm upgrade\.'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'extraEnv names a setting OneUptime does not read'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: FLUENT_LOGS_CONCURRENCY \(extraEnv\): Nothing in OneUptime read it\. FLUENT_LOGS_CONCURRENCY \(probes\.one\.extraEnv\): Nothing in OneUptime read it\.\|Delete each from the values'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'unknown-extra-env'
+
+  - it: says nothing when the values set only what OneUptime reads
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'
+
+  - it: names a value the chart no longer has, with why, and renders no setting from it
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+      - templates/app.yaml
+    set:
+      incomingRequests:
+        maxRequestsPerJob: 500
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  incomingRequests\.maxRequestsPerJob: OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound \(#14207\)\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: incomingRequests\.maxRequestsPerJob: OneUptime evaluates'
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INCOMING_REQUEST_MAX_REQUESTS_PER_JOB
+          any: true
+
+  # A value at what a release shipped was copied from that release's values.yaml, so it is not the install's own (#14400).
+  - it: names a value it no longer has when the install chose it, and not one at the value a release shipped
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      app:
+        telemetryFanInMaxPendingRows: 500000
+      worker:
+        telemetryFanInMaxPendingRows: 200000
+      testServer:
+        disableTelemetryCollection: false
+        enableProfiling: true
+      inboundEmail:
+        provider: SendGrid
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  app\.telemetryFanInMaxPendingRows: OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  testServer\.enableProfiling: The test server has no profiler, so there is nothing to turn on\.\n'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'worker\.telemetryFanInMaxPendingRows|testServer\.disableTelemetryCollection|inboundEmail\.provider'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: app\.telemetryFanInMaxPendingRows: '
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'worker\.telemetryFanInMaxPendingRows|testServer\.disableTelemetryCollection|inboundEmail\.provider'
+
+  - it: says nothing of values a release shipped, as a values file copied from 18.7.0 holds them
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      sessionReplay:
+        inlineStagingMaxBytes: 65536
+        workerConcurrency: 20
+      app:
+        telemetryFanInMaxBatchRowsSessionReplay: 2000
+        telemetryFanInMaxPendingRows: 200000
+        telemetryFanInRetryMaxAttempts: 6
+      testServer:
+        disableTelemetryCollection: false
+        enableProfiling: false
+      inboundEmail:
+        provider: SendGrid
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'

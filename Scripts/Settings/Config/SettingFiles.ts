@@ -1,6 +1,7 @@
 import {
   SettingDefinition,
   SettingGroupDefinition,
+  SettingNoLongerReadDefinition,
   SettingPrefixDefinition,
   SettingRestart,
   SettingTemplatePart,
@@ -28,14 +29,84 @@ export const SETTING_FILES: {
   cloudTemplate: string;
   registry: string;
   chartNames: string;
+  chartNotRead: string;
+  read: string;
+  notRead: string;
   reference: string;
 } = {
   template: "config.example.env",
   cloudTemplate: "config.cloud.example.env",
   registry: "Scripts/Install/SettingRegistry.json",
   chartNames: "HelmChart/Public/oneuptime/files/setting-names.txt",
+  chartNotRead: "HelmChart/Public/oneuptime/files/settings-not-read.txt",
+  read: "rust/crates/ou-config/src/settings_read.txt",
+  notRead: "rust/crates/ou-config/src/settings_not_read.txt",
   reference:
     "packages/App/FeatureSet/Docs/Content/en/self-hosted/settings-reference.md",
+};
+
+/*
+ * A setting OneUptime knows that nothing reads (#14400): one of
+ * NoLongerRead.ts's, or one the list still holds that the code no longer
+ * reads, until it is read again or moved there.
+ */
+export interface SettingNotRead {
+  name: string;
+  // Why it does nothing, said to whoever set it.
+  why: string;
+  // The last release that shipped it; none while the list still holds it.
+  lastShippedIn?: string | undefined;
+  // The chart's values that set it, which the chart no longer has.
+  helm: ReadonlyArray<string>;
+  // The values releases shipped for it, which nobody chose.
+  shipped: ReadonlyArray<string>;
+  // Still in the list, its template and its chart value: only named, never commented out.
+  isListed: boolean;
+}
+
+// What a setting the list holds and nothing reads is said to be.
+export const LISTED_NOT_READ_WHY: string =
+  "Nothing in this release of OneUptime reads it.";
+
+export const notReadOfNoLongerRead: (
+  setting: SettingNoLongerReadDefinition,
+) => SettingNotRead = (
+  setting: SettingNoLongerReadDefinition,
+): SettingNotRead => {
+  return {
+    name: setting.name,
+    // One line, as the server, the scripts and the chart say it.
+    why: setting.why.replace(/\s+/g, " ").trim(),
+    lastShippedIn: setting.lastShippedIn,
+    helm: setting.helm || [],
+    shipped: setting.shipped || [],
+    isListed: false,
+  };
+};
+
+export const notReadOfListed: (setting: SettingDefinition) => SettingNotRead = (
+  setting: SettingDefinition,
+): SettingNotRead => {
+  const shipped: Array<string> = [];
+
+  if (setting.template && !setting.template.isCommentedOut) {
+    shipped.push(setting.template.value);
+  }
+
+  if (
+    setting.defaultValue !== undefined &&
+    shipped.indexOf(setting.defaultValue) === -1
+  ) {
+    shipped.push(setting.defaultValue);
+  }
+
+  return {
+    name: setting.name,
+    why: LISTED_NOT_READ_WHY,
+    helm: [],
+    shipped: shipped,
+    isListed: true,
+  };
 };
 
 export const GENERATE_SETTINGS_COMMAND: string = "npm run generate-settings";
@@ -250,9 +321,11 @@ export const getTemplateSettings: (
 export const renderSettingRegistry: (data: {
   groups: ReadonlyArray<SettingGroupDefinition>;
   prefixes: ReadonlyArray<SettingPrefixDefinition>;
+  notRead?: ReadonlyArray<SettingNotRead> | undefined;
 }) => string = (data: {
   groups: ReadonlyArray<SettingGroupDefinition>;
   prefixes: ReadonlyArray<SettingPrefixDefinition>;
+  notRead?: ReadonlyArray<SettingNotRead> | undefined;
 }): string => {
   const settingLine: (
     setting: SettingDefinition,
@@ -343,6 +416,35 @@ export const renderSettingRegistry: (data: {
     "  ],",
     `  "settings": [`,
     settings.join(",\n"),
+    "  ],",
+    // What nothing reads, for npm start, npm run doctor and npm run update (#14400).
+    `  "notRead": [`,
+    (data.notRead || [])
+      .map((setting: SettingNotRead): string => {
+        const entry: Record<string, unknown> = {
+          name: setting.name,
+          why: setting.why,
+        };
+
+        if (setting.lastShippedIn !== undefined) {
+          entry["lastShippedIn"] = setting.lastShippedIn;
+        }
+
+        if (setting.helm.length > 0) {
+          entry["helm"] = setting.helm;
+        }
+
+        if (setting.shipped.length > 0) {
+          entry["shipped"] = setting.shipped;
+        }
+
+        if (setting.isListed) {
+          entry["listed"] = true;
+        }
+
+        return `    ${JSON.stringify(entry)}`;
+      })
+      .join(",\n"),
     "  ]",
     "}",
     "",
@@ -358,27 +460,131 @@ export const renderSettingRegistry: (data: {
 export const renderChartSettingNames: (data: {
   groups: ReadonlyArray<SettingGroupDefinition>;
   prefixes: ReadonlyArray<SettingPrefixDefinition>;
+  notRead?: ReadonlyArray<SettingNotRead> | undefined;
 }) => string = (data: {
   groups: ReadonlyArray<SettingGroupDefinition>;
   prefixes: ReadonlyArray<SettingPrefixDefinition>;
+  notRead?: ReadonlyArray<SettingNotRead> | undefined;
 }): string => {
   const names: Array<string> = [];
+  const notRead: ReadonlySet<string> = new Set(
+    (data.notRead || []).map((setting: SettingNotRead): string => {
+      return setting.name;
+    }),
+  );
 
   for (const group of data.groups) {
     for (const setting of group.settings) {
-      names.push(setting.name);
+      if (!notRead.has(setting.name)) {
+        names.push(setting.name);
+      }
     }
   }
 
   return (
     [
       `# Every setting OneUptime reads, made by ${GENERATE_SETTINGS_COMMAND} from`,
-      "# packages/Common/Server/Config/Settings.ts: change it there. A name ending",
-      "# with * is a family of names that begin so.",
+      "# Scripts/Settings/Config/Settings.ts and the code that reads them: change",
+      "# them there. A name ending with * is a family of names that begin so.",
       ...names.sort(),
       ...data.prefixes.map((family: SettingPrefixDefinition): string => {
         return `${family.prefix}*`;
       }),
+    ].join("\n") + "\n"
+  );
+};
+
+/*
+ * rust/crates/ou-config/src/settings_read.txt: every setting the Rust
+ * services' code reads (ReadByCode.ts), a name a line. ou-config holds it,
+ * so the server and oneuptime doctor know what they read.
+ */
+export const renderSettingsRead: (names: ReadonlyArray<string>) => string = (
+  names: ReadonlyArray<string>,
+): string => {
+  return (
+    [
+      `# Every setting OneUptime's Rust services read, made by ${GENERATE_SETTINGS_COMMAND}`,
+      "# from their code (Scripts/Settings/Config/ReadByCode.ts): never edit it.",
+      ...Array.from(new Set(names)).sort(),
+    ].join("\n") + "\n"
+  );
+};
+
+// A value a line of a tab-separated file cannot hold.
+const LINE_BREAK_OR_TAB: RegExp = /[\t\r\n]/;
+
+/*
+ * rust/crates/ou-config/src/settings_not_read.txt: every setting OneUptime
+ * knows that nothing reads, a setting a line: its name, the last release
+ * that shipped it (empty while the list still holds it), why it does
+ * nothing, and the values a release ships for it, each after a tab. The
+ * server names each one set when it starts, and oneuptime doctor each one
+ * config.env sets: one the list still holds only at a value of its own,
+ * not at one a release ships, which nobody chose.
+ */
+export const renderSettingsNotRead: (
+  notRead: ReadonlyArray<SettingNotRead>,
+) => string = (notRead: ReadonlyArray<SettingNotRead>): string => {
+  return (
+    [
+      `# Every setting OneUptime knows that nothing reads, made by ${GENERATE_SETTINGS_COMMAND}`,
+      "# from Scripts/Settings/Config/NoLongerRead.ts and the code: never edit it.",
+      "# NAME, the last release that shipped it (empty while one still does), why it",
+      "# does nothing, then each value a release ships for it: a tab between each.",
+      ...notRead
+        .slice()
+        .sort((a: SettingNotRead, b: SettingNotRead): number => {
+          return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+        })
+        .map((setting: SettingNotRead): string => {
+          return [
+            setting.name,
+            setting.lastShippedIn || "",
+            setting.why.replace(/\s+/g, " "),
+            ...setting.shipped.filter((value: string): boolean => {
+              return value.trim() !== "" && !LINE_BREAK_OR_TAB.test(value);
+            }),
+          ].join("\t");
+        }),
+    ].join("\n") + "\n"
+  );
+};
+
+/*
+ * HelmChart/Public/oneuptime/files/settings-not-read.txt: what the chart
+ * names when an install sets it (oneuptime.settingsNotRead in
+ * _setting-names.tpl): a setting an extraEnv entry may set, and a value of
+ * the chart's that no longer sets anything, each with why: the name or the
+ * value's path, a tab, why, and for a value each value a release shipped
+ * for the setting, after a tab each - a values file that copied a release's
+ * defaults set it to one of them, so it is not named.
+ */
+export const renderChartSettingsNotRead: (
+  notRead: ReadonlyArray<SettingNotRead>,
+) => string = (notRead: ReadonlyArray<SettingNotRead>): string => {
+  const lines: Array<string> = [];
+
+  for (const setting of notRead) {
+    const why: string = setting.why.replace(/\s+/g, " ");
+
+    lines.push(`${setting.name}\t${why}`);
+
+    // A value the chart still has is set by its default: only a value it no longer has is the install's own.
+    if (!setting.isListed) {
+      for (const value of setting.helm) {
+        lines.push([value, why, ...setting.shipped].join("\t"));
+      }
+    }
+  }
+
+  return (
+    [
+      `# What OneUptime no longer reads, made by ${GENERATE_SETTINGS_COMMAND} from`,
+      "# Scripts/Settings/Config/NoLongerRead.ts and the code: never edit it.",
+      "# A setting's name or a value's path, a tab, why it does nothing; for a",
+      "# value, then each value a release shipped for it, a tab before each.",
+      ...lines.sort(),
     ].join("\n") + "\n"
   );
 };
@@ -591,10 +797,12 @@ export const renderSettingsReference: (data: {
   current: string;
   groups: ReadonlyArray<SettingGroupDefinition>;
   prefixes: ReadonlyArray<SettingPrefixDefinition>;
+  notRead?: ReadonlyArray<SettingNotRead> | undefined;
 }) => string = (data: {
   current: string;
   groups: ReadonlyArray<SettingGroupDefinition>;
   prefixes: ReadonlyArray<SettingPrefixDefinition>;
+  notRead?: ReadonlyArray<SettingNotRead> | undefined;
 }): string => {
   const at: number = data.current.indexOf(REFERENCE_MARKER);
   const opening: string = (
@@ -624,6 +832,38 @@ export const renderSettingsReference: (data: {
 
   for (const family of data.prefixes) {
     lines.push(`| \`${family.prefix}...\` | ${cell(family.description)} |`);
+  }
+
+  const gone: Array<SettingNotRead> = (data.notRead || [])
+    .filter((setting: SettingNotRead): boolean => {
+      return !setting.isListed;
+    })
+    .sort((a: SettingNotRead, b: SettingNotRead): number => {
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+
+  if (gone.length > 0) {
+    lines.push(
+      "",
+      "## Settings OneUptime no longer reads",
+      "",
+      "Nothing reads these any more, so they do nothing: delete them where you set them. OneUptime names each one it finds set when it starts, and so do `npm start`, `npm run doctor`, `oneuptime doctor` and the Helm chart; `npm run update` names each line of one `config.env` still has.",
+      "",
+      "| Setting | Why it does nothing | Helm value it had | Last in |",
+      "| --- | --- | --- | --- |",
+    );
+
+    for (const setting of gone) {
+      const helm: string = setting.helm
+        .map((value: string): string => {
+          return `\`${value}\``;
+        })
+        .join(", ");
+
+      lines.push(
+        `| \`${setting.name}\` | ${cell(setting.why)} | ${helm} | ${setting.lastShippedIn || ""} |`,
+      );
+    }
   }
 
   return lines.join("\n") + "\n";

@@ -521,10 +521,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// registering its own executor for each of them by name: `ou_ai`'s minted token sweep
 /// revokes the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s
 /// cloud budgets and commitments raise alerts from the costs read, its cloud cost reports
-/// read each reader's costs from ClickHouse, its cloud savings stop and start machines in
-/// customers' clouds, and `ou_domain_incidents`' reminders follow the reminder rules it
-/// matches. The domain's executor here refuses them, and a registry without the domain
-/// crate's executors neither schedules nor takes them.
+/// read each reader's costs from ClickHouse, its cloud savings make changes in customers'
+/// clouds (stops, resizes, clean-ups), and `ou_domain_incidents`' reminders follow the
+/// reminder rules it matches. The domain's executor here refuses them, and a registry
+/// without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:RevokeMintedRepositoryTokens",
     "AlertOwner:SendUnresolvedReminderNotification",

@@ -187,7 +187,8 @@ pub struct ResolvedCredentials {
     pub api_url: String,
     /// Resolved API key.
     pub api_key: String,
-    /// Matched saved context name if credentials came directly from a saved context.
+    /// The context `--context` names, else the current one, when the URL and the key are that
+    /// context's own (`contextName` of `whoami` and `doctor`), whichever source gave them.
     pub context_name: Option<String>,
 }
 
@@ -357,18 +358,22 @@ impl ConfigManager {
             .map(|u| strip_trailing_slashes(&u));
 
         if let (Some(api_key), Some(api_url)) = (flag_key.clone(), flag_url.clone()) {
+            let context_name = self.context_of(flags, &api_url, &api_key);
             return Ok(ResolvedCredentials {
                 api_url,
                 api_key,
-                context_name: None,
+                context_name,
             });
         }
 
         if let (Some(ek), Some(eu)) = (env_key.clone(), env_url.clone()) {
+            let api_url = flag_url.unwrap_or(eu);
+            let api_key = flag_key.unwrap_or(ek);
+            let context_name = self.context_of(flags, &api_url, &api_key);
             return Ok(ResolvedCredentials {
-                api_url: flag_url.unwrap_or(eu),
-                api_key: flag_key.unwrap_or(ek),
-                context_name: None,
+                api_url,
+                api_key,
+                context_name,
             });
         }
 
@@ -420,6 +425,18 @@ impl ConfigManager {
             "No credentials found. Run `oneuptime login` or set ONEUPTIME_API_KEY and ONEUPTIME_URL environment variables."
                 .to_string(),
         )
+    }
+
+    /// The context `--context` names, else the current one, when `api_url` and `api_key` are
+    /// its own: `ctx && ctx.apiKey === creds.apiKey && ctx.apiUrl === creds.apiUrl`.
+    fn context_of(&self, flags: &CredentialFlags, api_url: &str, api_key: &str) -> Option<String> {
+        let config = self.load();
+        let name = non_empty_opt(flags.context.as_deref()).unwrap_or(config.current_context);
+        config
+            .contexts
+            .get(&name)
+            .filter(|ctx| ctx.api_key == api_key && strip_trailing_slashes(&ctx.api_url) == api_url)
+            .map(|ctx| ctx.name.clone())
     }
 
     /// Resolves only the OneUptime instance URL for telemetry/ingest commands
@@ -1004,6 +1021,33 @@ mod tests {
         // 4. Current context fallback
         let r4 = mgr.resolve_credentials(&CredentialFlags::default(), &empty_env)?;
         assert_eq!(r4.context_name.as_deref(), Some("default"));
+
+        // Flags or variables that give a context's own URL and key name it, as whoami's
+        // `contextName` does: the current context's, or the one --context names.
+        let same_as_default = EnvSource::from_pairs([
+            ("ONEUPTIME_API_KEY", "def-key-12345"),
+            ("ONEUPTIME_URL", "https://default.example/"),
+        ]);
+        let r5 = mgr.resolve_credentials(&CredentialFlags::default(), &same_as_default)?;
+        assert_eq!(r5.context_name.as_deref(), Some("default"));
+        let r6 = mgr.resolve_credentials(
+            &CredentialFlags {
+                api_key: Some("prod-key-12345".into()),
+                url: Some("https://prod.example".into()),
+                context: Some("prod".into()),
+            },
+            &empty_env,
+        )?;
+        assert_eq!(r6.context_name.as_deref(), Some("prod"));
+        let r7 = mgr.resolve_credentials(
+            &CredentialFlags {
+                api_key: Some("prod-key-12345".into()),
+                url: Some("https://prod.example".into()),
+                context: None,
+            },
+            &empty_env,
+        )?;
+        assert_eq!(r7.context_name, None, "the current context is another");
         assert_eq!(
             mgr.resolve_instance_url(&CredentialFlags::default(), &empty_env)?,
             "https://default.example"

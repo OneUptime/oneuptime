@@ -206,10 +206,6 @@ pub struct FirstAdminSettings {
     pub password: String,
     /// `ONEUPTIME_FIRST_ADMIN_NAME`, trimmed (default `Admin`).
     pub name: String,
-    /// The server's setup token is known to this process: `ONEUPTIME_SETUP_TOKEN`
-    /// is usable, or ENCRYPTION_SECRET, which it is made from, is not the
-    /// repository's (`FirstAdminSetupToken.isKnown`).
-    pub setup_token_known: bool,
 }
 
 impl fmt::Debug for FirstAdminSettings {
@@ -219,7 +215,6 @@ impl fmt::Debug for FirstAdminSettings {
             .field("email", &self.email)
             .field("password", &(!self.password.is_empty()).then_some(REDACTED))
             .field("name", &self.name)
-            .field("setup_token_known", &self.setup_token_known)
             .finish()
     }
 }
@@ -248,9 +243,6 @@ pub struct SetupConfig {
     /// the Node release's words.
     pub warnings: Vec<ConfigWarning>,
 }
-
-/// The setup token's longest (`SETUP_TOKEN_MAX_LENGTH`).
-const SETUP_TOKEN_MAX_LENGTH: usize = 512;
 
 impl SetupConfig {
     /// Reads them from `env`, after `EnvSource::expand_secret_files`.
@@ -322,10 +314,6 @@ impl SetupConfig {
             replicas: trimmed("GLOBAL_RUNNER_REPLICAS").to_lowercase(),
         };
 
-        let setup_token_configured = env.get("ONEUPTIME_SETUP_TOKEN").is_some_and(|token| {
-            !is_shipped_secret_value(Some(token))
-                && js::utf16_len(js::trim(token)) <= SETUP_TOKEN_MAX_LENGTH
-        });
         let first_admin = FirstAdminSettings {
             billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, &mut warnings),
             email: js::trim(env.get("ONEUPTIME_FIRST_ADMIN_EMAIL").unwrap_or_default())
@@ -337,7 +325,6 @@ impl SetupConfig {
             .filter(|name| !name.is_empty())
             .unwrap_or("Admin")
             .to_string(),
-            setup_token_known: setup_token_configured || !encryption.is_insecure,
         };
 
         let protocol = env.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut warnings);
@@ -371,9 +358,55 @@ pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
     })
 }
 
+/// The placeholders the inbound email guide prints, whatever their case
+/// (`PublishedInboundEmailWebhookSecrets`).
+pub const PUBLISHED_INBOUND_EMAIL_WEBHOOK_SECRETS: [&str; 3] = [
+    "your_secret",
+    "your-secret",
+    "replace-with-a-strong-random-secret",
+];
+
+/// The inbound email webhook secret OneUptime may use, trimmed, or `None`
+/// for one that is unset, a value the repository ships, or a placeholder
+/// the guide prints (`getUsableInboundEmailWebhookSecret`): without one,
+/// every delivery is refused, as nothing could tell the provider's from
+/// anybody else's.
+pub fn usable_inbound_email_webhook_secret(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if is_shipped_secret_value(Some(value)) {
+        return None;
+    }
+    let trimmed = js::trim(value);
+    if PUBLISHED_INBOUND_EMAIL_WEBHOOK_SECRETS.contains(&trimmed.to_lowercase().as_str()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inbound_email_secret_from_the_guide_is_none_of_your_own() {
+        for placeholder in [
+            None,
+            Some(" "),
+            Some("secret"),
+            Some(" Your_Secret "),
+            Some("REPLACE-WITH-A-STRONG-RANDOM-SECRET"),
+        ] {
+            assert_eq!(
+                usable_inbound_email_webhook_secret(placeholder),
+                None,
+                "{placeholder:?}"
+            );
+        }
+        assert_eq!(
+            usable_inbound_email_webhook_secret(Some(" a-long-random-value ")).as_deref(),
+            Some("a-long-random-value")
+        );
+    }
 
     fn env(pairs: &[(&str, &str)]) -> EnvSource {
         EnvSource::from_pairs(pairs.iter().copied())
@@ -399,7 +432,6 @@ mod tests {
         assert_eq!(config.global_runner.key, "");
         assert!(!config.first_admin.billing_enabled);
         assert_eq!(config.first_admin.name, "Admin");
-        assert!(!config.first_admin.setup_token_known);
         assert_eq!(config.accounts_url, "http://localhost/accounts");
         assert!(config.warnings.is_empty());
     }
@@ -453,7 +485,6 @@ mod tests {
         assert_eq!(config.first_admin.email, "admin@example.com");
         assert_eq!(config.first_admin.password, " kept as written ");
         assert_eq!(config.first_admin.name, "Ada");
-        assert!(config.first_admin.setup_token_known);
         assert_eq!(
             config.accounts_url,
             "https://status.example.com:8443/accounts"
@@ -497,24 +528,6 @@ mod tests {
                 "Invalid environment variable HTTP_PROTOCOL=\"HTTPS\" (expected http or https, exactly as written). Falling back to default http.",
             ]
         );
-    }
-
-    #[test]
-    fn the_setup_token_is_known_from_a_usable_token_or_key() {
-        let known = |pairs: &[(&str, &str)]| {
-            SetupConfig::from_env(&env(pairs))
-                .first_admin
-                .setup_token_known
-        };
-        assert!(known(&[("ONEUPTIME_SETUP_TOKEN", "a-token")]));
-        assert!(!known(&[("ONEUPTIME_SETUP_TOKEN", "please-change-this")]));
-        assert!(!known(&[("ONEUPTIME_SETUP_TOKEN", &"t".repeat(513))]));
-        assert!(!known(&[(
-            "ENCRYPTION_SECRET",
-            "please-change-this-to-random-value"
-        )]));
-        assert!(!known(&[("ENCRYPTION_SECRET", " ")]));
-        assert!(known(&[("ENCRYPTION_SECRET", "a-real-key")]));
     }
 
     #[test]

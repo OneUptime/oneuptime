@@ -39,21 +39,7 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// How long a migration took, as the Node release's progress lines say it
 /// (`formatMigrationDuration`): `47ms`, `21s`, `3m05s`, `1h02m`.
-pub fn format_migration_duration(duration: Duration) -> String {
-    let millis = duration.as_secs_f64() * 1000.0;
-    if millis < 1000.0 {
-        return format!("{}ms", millis.round());
-    }
-    let seconds = (millis / 1000.0).round() as u64;
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let minutes = seconds / 60;
-    if minutes < 60 {
-        return format!("{minutes}m{:02}s", seconds % 60);
-    }
-    format!("{}h{:02}m", minutes / 60, minutes % 60)
-}
+pub use ou_db_pg::migration_progress::format_migration_duration;
 
 /// Whether `version` names a release (`isRecordedVersion`).
 fn is_recorded_version(version: &str) -> bool {

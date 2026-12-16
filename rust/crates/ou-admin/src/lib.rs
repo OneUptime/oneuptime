@@ -18,7 +18,8 @@
 //!   workers, probes, and process system metrics (`App/API/AdminHealth.ts`);
 //! - `GET`/`POST /api/admin/log-level` and `POST /api/admin/log-level/end`:
 //!   master-admin dynamic tracing log level inspection & temporary raises
-//!   (`App/API/AdminLogLevel.ts`);
+//!   (`App/API/AdminLogLevel.ts`), each recorded in Instance Logs
+//!   ([`raised_log_level_audit`]);
 //! - `GET /api/admin/configuration`: master-admin redacted server
 //!   configuration inspection (`App/API/AdminConfiguration.ts`);
 //! - `GET`/`POST /api/admin/self-monitoring`: master-admin self-monitoring
@@ -42,9 +43,12 @@ pub mod health_findings;
 pub mod health_history;
 pub mod ingress_certificates;
 pub mod instance_changes;
+pub mod instance_health_log;
 pub mod master_admin_auth;
 pub mod migration_status;
 pub mod probe_scheduling;
+pub mod raised_log_level_audit;
+pub mod runtime_config;
 pub mod status_health;
 pub mod text;
 pub mod version_util;
@@ -143,6 +147,9 @@ pub struct HealthSettings {
     pub app_role: String,
     /// `GIT_SHA`: the commit this process's image was built from.
     pub git_sha: Option<String>,
+    /// What this process read of its own settings as it started: the
+    /// Environment configuration check reads it.
+    pub runtime_config: runtime_config::RuntimeConfigFacts,
 }
 
 impl Default for HealthSettings {
@@ -156,6 +163,7 @@ impl Default for HealthSettings {
             migrate_job: None,
             app_role: String::new(),
             git_sha: None,
+            runtime_config: runtime_config::RuntimeConfigFacts::default(),
         }
     }
 }
@@ -183,6 +191,7 @@ impl HealthSettings {
             migrate_job: health_findings::MigrateJob::from_env(env),
             app_role: env.get("APP_ROLE").unwrap_or_default().to_string(),
             git_sha: env.get_non_empty("GIT_SHA"),
+            runtime_config: runtime_config::RuntimeConfigFacts::from_env(env),
         }
     }
 }
@@ -215,7 +224,11 @@ pub fn server_health_evaluator(
             settings.install_kind,
             settings.migrate_job.as_ref(),
             &app_version,
-        ));
+        ))
+        .with_runtime_config(
+            settings.runtime_config.clone(),
+            runtime_config::encryption_settings(env),
+        );
     if let Some(clickhouse) = clickhouse {
         evaluator = evaluator.with_clickhouse(clickhouse);
     }
@@ -595,7 +608,19 @@ impl AdminState {
                 self.health_settings.migrate_job.as_ref(),
                 &self.app_version,
             ))
-            .with_applies_migrations(self.applies_migrations());
+            .with_applies_migrations(self.applies_migrations())
+            .with_runtime_config(
+                self.health_settings.runtime_config.clone(),
+                ou_config::setup::EncryptionSettings {
+                    secret: self.encryption.current().to_string(),
+                    previous: self.encryption.previous().map(str::to_string),
+                    allow_mismatch: false,
+                    is_insecure: self
+                        .health_settings
+                        .runtime_config
+                        .is_encryption_secret_shipped,
+                },
+            );
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

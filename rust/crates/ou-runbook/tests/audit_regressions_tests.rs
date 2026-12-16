@@ -550,16 +550,16 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         db_obs_gz,
     )
     .await?;
+    // Read and authenticated, and then refused: Data Observability is not ported (#14516).
     assert_eq!(
         status,
-        StatusCode::OK,
-        "gzipped DB obs result failed: {resp}"
+        StatusCode::NOT_IMPLEMENTED,
+        "gzipped DB obs result was not read: {resp}"
     );
-    assert_eq!(resp["accepted"], true);
-    let stored = state.db_agent_results();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].0, resource_agent_id);
-    assert_eq!(stored[0].1["tables"][0]["rowCount"], 12345);
+    assert_eq!(
+        resp["message"],
+        ou_runbook::DATA_OBSERVABILITY_NOT_SERVED_MESSAGE
+    );
 
     // Gzipped runner heartbeat with `x-gzip` encoding.
     let hb_gz = gzip_bytes(&serde_json::to_vec(&json!({
@@ -638,8 +638,8 @@ async fn runner_concurrency_claims_multiple_jobs_per_tick_and_poll_backoff() -> 
     let idle = compute_next_poll_delay_ms(5_000, 0, 10, None, 0.5);
     assert_eq!(idle, Duration::from_millis(MAX_IDLE_POLL_INTERVAL_MS));
 
-    // 2. Live loop test: with CONCURRENCY=4 and POLL_INTERVAL_MS=10000 (10s), ALL 4 jobs
-    //    must be claimed in the FIRST poll tick (not 1 per 10s!).
+    // 2. Live loop test: with CONCURRENCY=4 and POLL_INTERVAL_MS=60000 (60s), ALL 4 jobs
+    //    must be claimed in the FIRST poll tick (not 1 per 60s!).
     let remaining_jobs = Arc::new(AtomicUsize::new(4));
     let results_received = Arc::new(AtomicUsize::new(0));
     let rem_clone = remaining_jobs.clone();
@@ -687,8 +687,9 @@ async fn runner_concurrency_claims_multiple_jobs_per_tick_and_poll_backoff() -> 
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
     env.set("ONEUPTIME_RUNNER_KEY", "concurrent-runner-key");
     env.set("ONEUPTIME_RUNNER_CONCURRENCY", "4");
-    // 10s poll interval proves all 4 jobs were claimed on tick 1!
-    env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "10000");
+    // 60s poll interval proves all 4 jobs were claimed on tick 1, with room
+    // for a loaded machine to run them!
+    env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "60000");
     env.set("PORT", port.to_string());
     env.set("TMPDIR", temp.path().display().to_string());
 
@@ -697,7 +698,7 @@ async fn runner_concurrency_claims_multiple_jobs_per_tick_and_poll_backoff() -> 
     let handle = tokio::spawn(runtime.run_until(stop_rx));
 
     let start = Instant::now();
-    let deadline = start + Duration::from_secs(5);
+    let deadline = start + Duration::from_secs(30);
     while results_received.load(Ordering::SeqCst) < 4 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -711,8 +712,8 @@ async fn runner_concurrency_claims_multiple_jobs_per_tick_and_poll_backoff() -> 
         "expected all 4 jobs claimed & completed on tick 1 (elapsed {elapsed:?})"
     );
     assert!(
-        elapsed < Duration::from_secs(5),
-        "all 4 jobs should finish well inside the 10s poll interval (took {elapsed:?})"
+        elapsed < Duration::from_secs(30),
+        "all 4 jobs should finish well inside the 60s poll interval (took {elapsed:?})"
     );
     Ok(())
 }

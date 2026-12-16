@@ -77,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` کلید را بدون پرسیدن از OneUptime ذخیره می‌کند. `--check` می‌پرسد: پروژهٔ کلید، نسخهٔ OneUptime شما و نسخهٔ CLI را نشان می‌دهد، و این‌که وقتی این دو با هم فرق دارند چه چیزی را نصب کنید. اگر OneUptime کلید را رد کرد، [عیب‌یابی](/docs/cli/authentication#عیبیابی) را ببینید.
+`login` پیش از ذخیرهٔ کلید، آن را با OneUptime بررسی می‌کند. `--check` می‌پرسد: پروژهٔ کلید، نسخهٔ OneUptime شما و نسخهٔ CLI را نشان می‌دهد، و این‌که وقتی این دو با هم فرق دارند چه چیزی را نصب کنید. اگر OneUptime کلید را رد کرد، [عیب‌یابی](/docs/cli/authentication#عیبیابی) را ببینید.
 
 ### حادثه‌هایتان را فهرست کنید
 

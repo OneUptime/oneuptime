@@ -160,6 +160,31 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Checking whether the people on your on-call policies can be paged is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/setup-health",
+            "GET /api/setup-health/summary",
+        ],
+        issue: 14672,
+    },
+    NotPortedRoute {
+        answer: "Checking whether this server can send email is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/setup-health",
+            "GET /api/setup-health/summary",
+        ],
+        issue: 14672,
+    },
+    NotPortedRoute {
+        answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/setup-health",
+            "GET /api/setup-health/record",
+            "GET /api/setup-health/summary",
+        ],
+        issue: 14672,
+    },
+    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -218,6 +243,10 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/tables/lineage/answer",
             "POST /api/data-observability/tables/sensitivity",
             "POST /api/data-observability/watched-tables",
+            "POST /host-ai-agent-ingest/data-observability/result",
+            "POST /host-ai-agent-ingest/data-observability/work",
+            "POST /resource-ai-agent-ingest/data-observability/result",
+            "POST /resource-ai-agent-ingest/data-observability/work",
         ],
         issue: 14516,
     },
@@ -303,13 +332,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/status-page/listing-monitors",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",
@@ -329,15 +351,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Making a change of this kind from OneUptime is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-savings/action/:actionId/approve",
-            "POST /api/cloud-savings/action/:actionId/undo",
-            "POST /api/cloud-savings/apply",
-        ],
-        issue: 14468,
     },
     NotPortedRoute {
         answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",
@@ -694,25 +707,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote added-as-owner and removed-as-owner entries on the data asset's timeline.",
     },
     NotPortedHook {
-        table: "DataBiConnection",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the BI tool, required and cleaned an http or https base URL, required credentials as a JSON object, and removed the failed-refresh monitor on delete.",
-    },
-    NotPortedHook {
         table: "DataIssueReport",
         when: &[When::Create],
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Marked a report caught first when an alert was already open on the table or on a table directly upstream.",
-    },
-    NotPortedHook {
-        table: "DataObservabilitySetting",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the per-check scan cap is a whole number of GB from 1 to 10000, and deleted the kept failing rows when failing-row capture was turned off.",
     },
     NotPortedHook {
         table: "DataPipeline",
@@ -727,13 +726,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the freshness promise, filled defaults, made a badge token, and deleted the product's monitor and SLO with it.",
-    },
-    NotPortedHook {
-        table: "DataSecurityCheckSetting",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Refused unknown check IDs and invalid severities, and queued a fresh Data Security evaluation of the project after each change.",
     },
     NotPortedHook {
         table: "DataSecurityComplianceSetting",
@@ -755,27 +747,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
-    },
-    NotPortedHook {
-        table: "DataSecurityResidencyRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Validated the name, regions, data categories and countries, and queued an evaluation of the rule.",
-    },
-    NotPortedHook {
-        table: "DataSecuritySetting",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Refused scan limits outside their ranges, and made the project's probe-scanned stores due at once when content scanning was turned on.",
-    },
-    NotPortedHook {
-        table: "DataSource",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Refused data sources of unknown type, web-based ones without a URL and database ones without a host.",
     },
     NotPortedHook {
         table: "DataStoreFinding",

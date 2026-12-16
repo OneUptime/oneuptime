@@ -34,8 +34,8 @@ use ou_billing::{
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, AccessChangeRelay, CreateBy, DbError, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay, PgExecutor,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
+    InteractionProps, ModelEventEmitters, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay,
+    PgExecutor, PgHookRegistry, PgRow, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
     RealtimeEventEmitter, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter,
     WorkspaceMessagingRelay,
 };
@@ -1240,11 +1240,15 @@ fn register_model_hooks_inner(
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
     )?;
     ou_workflow::hooks::register_model_hooks(registry, workflow)?;
+    // The app's Valkey too, where Node's `GlobalCache` keeps what the other processes read: a
+    // blocklist's request for a whole pass, a probe told its Data Security work is due.
     ou_domain_platform::security_data_hooks::register_model_hooks(
         registry,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
             deps.postgres.clone(),
-            None,
+            deps.cache
+                .clone()
+                .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
         ),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
@@ -1267,6 +1271,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_postgres(datastores.postgres.clone())
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
+        .with_app_version(env.app_version())
 }
 
 /// What the workflow models' hooks need: the app's database, and notices
@@ -1307,6 +1312,7 @@ pub fn workflow_hook_deps(env: &EnvSource, postgres: &PgPool) -> WorkflowHookDep
 pub struct AppDatabase {
     config: PgServiceConfig,
     service: Arc<PgService>,
+    emitters: ModelEventEmitters,
     realtime_bus: Option<RealtimeBus>,
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
@@ -1394,11 +1400,10 @@ impl AppDatabase {
             hooks.register_additional("Monitor", Arc::new(MonitorPaygHooks::new(admission)))?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
-        let realtime_bus = Some(RealtimeBus::with_pubsub(datastores.pubsub_backend()));
-        let realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>> =
-            realtime_bus.as_ref().map(|bus| {
-                Arc::new(RealtimeModelEventEmitter::new(bus)) as Arc<dyn RealtimeEventEmitter>
-            });
+        let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
+        let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
+            Arc::new(RealtimeModelEventEmitter::new(&bus));
+        let realtime_bus = Some(bus);
         let licensing = LicensingRelay::new();
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
@@ -1413,7 +1418,7 @@ impl AppDatabase {
             replica_router: Arc::new(ReadReplicaRouter::new(false)),
             audit_emitter: enterprise::audit_log_recorder(module, datastores),
             workflow_emitter: None,
-            realtime_emitter,
+            realtime_emitter: Some(Arc::clone(&realtime_emitter)),
             hooks,
         };
         let executor: Arc<dyn PgExecutor> =
@@ -1448,11 +1453,16 @@ impl AppDatabase {
             standing,
             jobs,
         ));
-        let workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>> = Some(Arc::new(
+        let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = Arc::new(
             PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
-        ));
+        );
+        let emitters = ModelEventEmitters {
+            audit: base_config.audit_emitter.clone(),
+            workflow: Arc::clone(&workflow_emitter),
+            realtime: realtime_emitter,
+        };
         let config = PgServiceConfig {
-            workflow_emitter,
+            workflow_emitter: Some(workflow_emitter),
             ..base_config
         };
         let service = Arc::new(
@@ -1476,6 +1486,7 @@ impl AppDatabase {
         Ok(Self {
             config,
             service,
+            emitters,
             realtime_bus,
             access_changes: deps.access_changes,
             permissions: deps.permissions,
@@ -1493,6 +1504,14 @@ impl AppDatabase {
     /// The `PgService` the app's stores share, on the app's PostgreSQL pool.
     pub fn service(&self) -> Arc<PgService> {
         Arc::clone(&self.service)
+    }
+
+    /// What the app's writes tell beyond their own table - the audit log
+    /// (Enterprise Edition), the workflows listening for them, the pages
+    /// open on the record - for a store that writes without the shared
+    /// service and must tell the same.
+    pub fn emitters(&self) -> ModelEventEmitters {
+        self.emitters.clone()
     }
 
     /// The bus the model events go out on, and the `/realtime` socket

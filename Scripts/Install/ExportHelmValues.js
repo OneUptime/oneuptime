@@ -8,6 +8,7 @@ const {
   isConfigValueUnused,
 } = require("./ReplacePlaceholderSecrets");
 const { KEEP_SETTING, oldDefaultsIn } = require("./ChangedDefaults");
+const { readSettingRegistry } = require("./SettingValues");
 
 /*
  * WHY
@@ -153,6 +154,19 @@ const secretOfFileSetting = (key) => {
   return match && SECRETS_READ_FROM_FILES.indexOf(match[1]) !== -1
     ? match[1]
     : null;
+};
+
+/*
+ * A setting OneUptime read once and nothing reads now (SettingRegistry.json's
+ * notRead, from Scripts/Settings/Config/NoLongerRead.ts, #14400), or null: a
+ * config.env that still sets one is told why it is not carried.
+ */
+const noLongerReadSetting = (key) => {
+  const registry = readSettingRegistry();
+  const setting =
+    registry && registry.notReadByName ? registry.notReadByName.get(key) : null;
+
+  return setting && setting.lastShippedIn ? setting : null;
 };
 
 /*
@@ -400,10 +414,6 @@ const SETTINGS = {
       "telemetryWriter.disableTelemetryCollection",
       "ingest.disableTelemetryCollection",
     ],
-    as: asBoolean,
-  },
-  DISABLE_TELEMETRY_FOR_TEST_SERVER: {
-    path: "testServer.disableTelemetryCollection",
     as: asBoolean,
   },
   DISABLE_TELEMETRY_FOR_PROBE: {
@@ -1070,18 +1080,6 @@ const SETTINGS = {
     path: ["app.telemetryConcurrency", "worker.telemetryConcurrency"],
     as: asInteger,
   },
-  INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR: {
-    path: "incomingRequests.maxPendingRequestsPerMonitor",
-    as: asInteger,
-  },
-  INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR: {
-    path: "incomingRequests.maxPendingMegabytesPerMonitor",
-    as: asInteger,
-  },
-  INCOMING_REQUEST_MAX_REQUESTS_PER_JOB: {
-    path: "incomingRequests.maxRequestsPerJob",
-    as: asInteger,
-  },
   NETWORK_DEVICE_POLL_FETCH_LIMIT: {
     path: "app.networkDevicePollFetchLimit",
     as: asInteger,
@@ -1091,14 +1089,6 @@ const SETTINGS = {
       "app.telemetryFanInMaxBatchRows",
       "worker.telemetryFanInMaxBatchRows",
       "telemetryWriter.telemetryFanInMaxBatchRows",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: {
-    path: [
-      "app.telemetryFanInMaxBatchRowsSessionReplay",
-      "worker.telemetryFanInMaxBatchRowsSessionReplay",
-      "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
     ],
     as: asInteger,
   },
@@ -1115,22 +1105,6 @@ const SETTINGS = {
       "app.telemetryFanInMaxConcurrentInserts",
       "worker.telemetryFanInMaxConcurrentInserts",
       "telemetryWriter.telemetryFanInMaxConcurrentInserts",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_MAX_PENDING_ROWS: {
-    path: [
-      "app.telemetryFanInMaxPendingRows",
-      "worker.telemetryFanInMaxPendingRows",
-      "telemetryWriter.telemetryFanInMaxPendingRows",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: {
-    path: [
-      "app.telemetryFanInRetryMaxAttempts",
-      "worker.telemetryFanInRetryMaxAttempts",
-      "telemetryWriter.telemetryFanInRetryMaxAttempts",
     ],
     as: asInteger,
   },
@@ -1166,8 +1140,6 @@ const SETTINGS = {
   SESSION_REPLAY_DEBUG: { extraEnv: true },
   SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE: { extraEnv: true },
   SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: { extraEnv: true },
-  SESSION_REPLAY_INLINE_STAGING_MAX_BYTES: { extraEnv: true },
-  SESSION_REPLAY_WORKER_CONCURRENCY: { extraEnv: true },
   SESSION_REPLAY_TRUSTED_GEO_HEADER: { extraEnv: true },
   MQTT_INGEST_ENABLED: { extraEnv: true },
   MQTT_INGEST_PORT: {
@@ -1186,10 +1158,7 @@ const SETTINGS = {
     as: asInteger,
   },
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: { extraEnv: true },
-  RECORD_CREATED_FOLLOW_UP_IN_QUEUE: { extraEnv: true },
   AUDIT_LOG_WRITE_CONCURRENCY: { extraEnv: true },
-  AUDIT_LOG_WRITE_IN_QUEUE: { extraEnv: true },
-  AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: { extraEnv: true },
   DISABLE_QUEUE_WORKERS: {
     reason:
       "the chart sets it itself, on the app, while worker.enabled runs the queues in pods of their own",
@@ -1258,10 +1227,6 @@ const SETTINGS = {
     ],
     as: asBoolean,
   },
-  ENABLE_PROFILING_FOR_TEST_SERVER: {
-    path: "testServer.enableProfiling",
-    as: asBoolean,
-  },
   ENABLE_PROFILING_FOR_PROBE: {
     path: "probes.one.enableProfiling",
     as: asBoolean,
@@ -1303,7 +1268,6 @@ const SETTINGS = {
   GITHUB_APP_CLIENT_SECRET: { path: "gitHubApp.clientSecret" },
   GITHUB_APP_PRIVATE_KEY: { path: "gitHubApp.privateKey" },
   GITHUB_APP_WEBHOOK_SECRET: { path: "gitHubApp.webhookSecret" },
-  INBOUND_EMAIL_PROVIDER: { path: "inboundEmail.provider" },
   INBOUND_EMAIL_DOMAIN: { path: "inboundEmail.domain" },
   INBOUND_EMAIL_WEBHOOK_SECRET: { path: "inboundEmail.webhookSecret" },
   SUBSCRIPTION_PLAN_BASIC: { path: "subscriptionPlan.basic" },
@@ -1554,8 +1518,6 @@ const OTHER_SETTINGS = {
     reason:
       "the Docker Compose files this server runs: on the chart, worker.enabled and telemetryWriter.enabled run the scale overlay's services",
   },
-  // config.example.env had it until nothing read it any more.
-  FLUENT_LOGS_CONCURRENCY: { reason: "nothing in OneUptime reads it any more" },
   // ChangedDefaults.js: the old defaults it names are carried as yours (#13082).
   [KEEP_SETTING]: {
     reason:
@@ -1778,13 +1740,16 @@ const exportHelmValues = (settings, defaults, contents) => {
 
     if (!spec) {
       const secret = secretOfFileSetting(key);
+      const noLongerRead = noLongerReadSetting(key);
 
       if (text) {
         notCarried.push({
           key: key,
           reason: secret
             ? `OneUptime reads ${secret} from this file, at a path inside Docker Compose's containers that the chart's pods do not have: give the chart what the file holds as ${secret}'s value, or give the pods the file as ${SECRETS_ON_KUBERNETES} says`
-            : "config.example.env has no such setting",
+            : noLongerRead
+              ? `nothing in OneUptime reads it any more: ${noLongerRead.why}`
+              : "config.example.env has no such setting",
         });
       }
 

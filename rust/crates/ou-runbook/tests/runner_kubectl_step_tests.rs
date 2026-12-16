@@ -171,12 +171,19 @@ async fn a_failing_kubectl_step_gives_kubectls_reason() -> TestResult {
 
 #[tokio::test]
 async fn a_kubectl_step_is_killed_at_its_timeout() -> TestResult {
+    // Five seconds, so that what kubectl prints first is printed before its
+    // time is up however loaded the machine is.
     let started = Instant::now();
     assert_eq!(
-        run("echo partial; sleep 30", 1_000).await?,
-        failed("[stdout]\npartial\n", None, "Killed (timeout 1000ms)")
+        run("echo partial; sleep 60", 5_000).await?,
+        failed("[stdout]\npartial\n", None, "Killed (timeout 5000ms)")
     );
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Killed at its timeout, long before its sleep would have ended.
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
     // Killed without a word: the API server is likely out of reach.
     assert_eq!(
         run("sleep 30", 1_000).await?,
