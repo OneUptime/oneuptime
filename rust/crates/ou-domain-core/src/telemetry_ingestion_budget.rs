@@ -1341,11 +1341,7 @@ async fn project_status(
             BUDGET_TOTAL_SIGNAL_SLUG,
         ));
     }
-    let valkey = state
-        .cache
-        .as_ref()
-        .and_then(|cache| cache.as_valkey())
-        .or(state.valkey.as_deref());
+    let valkey = state.cache.as_ref().and_then(|cache| cache.as_valkey());
     let counters = read_day_counters(valkey, &day_keys).await;
     let queue_refusals = read_queue_refusals(pool, project_id, now_ms).await;
 

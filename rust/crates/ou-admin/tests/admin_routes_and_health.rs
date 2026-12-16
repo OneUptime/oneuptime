@@ -16,7 +16,9 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_admin::admin_configuration::AdminConfigSnapshot;
-use ou_admin::admin_log_level::DynamicLogLevelController;
+use ou_admin::admin_log_level::{
+    DynamicLogLevelController, LogLevelSwitch, RaisedLogLevel, RaisedLogsOf,
+};
 use ou_admin::admin_self_monitoring::SELF_MONITORING_ENABLED_REQUIRED_MESSAGE;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
@@ -823,15 +825,12 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
         "https://oteluser:otelpass123@otel.acme.io/v1",
     );
 
-    let reloaded_levels = Arc::new(Mutex::new(Vec::<LevelFilter>::new()));
+    // The logs of an app process configured at INFO, which the raises reach.
+    let (logs, _filter) = LogLevelSwitch::new("info");
     let log_prefix = format!("test-log-lvl-{}-", Uuid::new_v4().simple());
     let controller = Arc::new(
-        DynamicLogLevelController::new("INFO")
-            .with_key_prefix(log_prefix.clone())
-            .with_reload_callback({
-                let rec = Arc::clone(&reloaded_levels);
-                Arc::new(move |filter| rec.lock().push(filter))
-            }),
+        DynamicLogLevelController::new("INFO", vec!["app"], RaisedLogsOf::Switch(logs.clone()))
+            .with_key_prefix(log_prefix.clone()),
     );
 
     let state = base_admin_state(pool.clone())
@@ -854,16 +853,21 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert_eq!(body["currentLevel"], "INFO");
     assert_eq!(body["raises"], json!([]));
 
-    // Invalid minutes rejected with 400.
-    let (st, _, _) = send(
-        &router,
-        Method::POST,
-        "/api/admin/log-level",
-        &[("authorization", auth_hdr.as_str())],
-        Some(json!({ "service": "app", "level": "DEBUG", "minutes": 500 })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Invalid minutes rejected with 400, and a level no process would read as a raise.
+    for refused in [
+        json!({ "service": "app", "level": "DEBUG", "minutes": 500 }),
+        json!({ "service": "app", "level": "TRACE", "minutes": 15 }),
+    ] {
+        let (st, _, _) = send(
+            &router,
+            Method::POST,
+            "/api/admin/log-level",
+            &[("authorization", auth_hdr.as_str())],
+            Some(refused.clone()),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    }
 
     // Raise app log level to DEBUG for 15 minutes.
     let (st, _, body) = send(
@@ -879,7 +883,63 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert_eq!(body["raise"]["service"], "app");
     assert_eq!(body["raise"]["level"], "DEBUG");
     assert_eq!(controller.current_filter(), LevelFilter::DEBUG);
-    assert_eq!(reloaded_levels.lock().as_slice(), &[LevelFilter::DEBUG]);
+    // This process logs at DEBUG now, and every other one reads the raise as Node keeps it.
+    assert_eq!(logs.current_level(), LevelFilter::DEBUG);
+    let stored = valkey
+        .get(&format!("{log_prefix}app"))
+        .await?
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| RaisedLogLevel::parse(&value));
+    assert_eq!(
+        stored
+            .as_ref()
+            .map(|raise| (raise.service.as_str(), raise.level.as_str())),
+        Some(("app", "DEBUG"))
+    );
+    assert_eq!(
+        stored.and_then(|raise| raise.raised_by_user_id),
+        Some(master_id.to_string())
+    );
+
+    // A raise for the workers is kept for them, and this app process logs as it did.
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/log-level",
+        &[("authorization", auth_hdr.as_str())],
+        Some(json!({ "service": "worker", "level": "WARN", "minutes": 5 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "raise failed: {body}");
+    assert_eq!(body["currentLevel"], "DEBUG");
+    let (st, _, body) = send(
+        &router,
+        Method::GET,
+        "/api/admin/log-level",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let services: Vec<&str> = body["raises"]
+        .as_array()
+        .map(|raises| {
+            raises
+                .iter()
+                .filter_map(|raise| raise["service"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(services, vec!["app", "worker"]);
+    let (st, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/log-level/end",
+        &[("authorization", auth_hdr.as_str())],
+        Some(json!({ "service": "worker" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
 
     // End the raise -> reverts to INFO and cleans up Valkey key!
     let (st, _, body) = send(
@@ -894,11 +954,10 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert_eq!(body["currentLevel"], "INFO");
     assert_eq!(body["ended"]["service"], "app");
     assert_eq!(controller.current_filter(), LevelFilter::INFO);
-    assert_eq!(
-        reloaded_levels.lock().as_slice(),
-        &[LevelFilter::DEBUG, LevelFilter::INFO]
-    );
+    assert_eq!(logs.current_level(), LevelFilter::INFO);
+    assert_eq!(valkey.get(&format!("{log_prefix}app")).await?, None);
     let _ = valkey.delete(&format!("{log_prefix}app")).await;
+    let _ = valkey.delete(&format!("{log_prefix}worker")).await;
 
     // --- 2. /api/admin/configuration ---
     let (st, raw_text, cfg_body) = send(
@@ -2886,6 +2945,26 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     ))
     .execute(&pool)
     .await?;
+    // OneUptime Health says so, and offers to adopt the key it runs with
+    // (`runtimeConfigFindings`, `InstallationHealthFindingActions`).
+    let mismatch_of = |body: &Value| -> Option<Value> {
+        body["findings"]
+            .as_array()
+            .and_then(|findings| {
+                findings
+                    .iter()
+                    .find(|found| found["id"] == "encryption-secret-mismatch")
+            })
+            .cloned()
+    };
+    let (st, _, health) = send(&router, Method::GET, "/api/admin/health", &as_master, None).await?;
+    assert_eq!(st, StatusCode::OK, "{health}");
+    assert!(health["checked"]
+        .as_array()
+        .is_some_and(|checked| checked.iter().any(|check| check == "runtime-config")));
+    let mismatch = mismatch_of(&health).ok_or("expected encryption-secret-mismatch")?;
+    assert_eq!(mismatch["level"], "fix");
+    assert_eq!(mismatch["action"]["kind"], "adopt-encryption-secret");
     let (st, _, body) = send(
         &router,
         Method::POST,
@@ -2897,6 +2976,8 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["isDone"], true);
     assert_eq!(body["values"], json!({ "seconds": "20" }));
+    let (_, _, health) = send(&router, Method::GET, "/api/admin/health", &as_master, None).await?;
+    assert_eq!(mismatch_of(&health), None, "{health}");
     assert_eq!(body["adoption"]["isWritten"], true);
     assert_eq!(body["adoption"]["isComplete"], true);
     assert!(body["adoption"]["undecryptable"].is_array());

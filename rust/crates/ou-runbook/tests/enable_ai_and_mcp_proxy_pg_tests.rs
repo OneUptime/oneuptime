@@ -10,6 +10,7 @@ use axum::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
+use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::props::InteractionProps;
@@ -108,6 +109,7 @@ async fn server_on(
         None,
         None,
         format!("w5b-runbook-{}:", Uuid::new_v4().simple()),
+        Arc::new(LocalCacheBackend::new(64)),
     );
     let runner_id = Uuid::new_v4();
     store

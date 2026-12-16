@@ -1949,6 +1949,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "chrono-tz",
@@ -1963,6 +1964,7 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-ops",
+ "ou-runtime",
  "ou-security",
  "ou-setup",
  "ou-wire",
@@ -1976,6 +1978,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2308,6 +2311,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rustls",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2904,6 +2908,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "object_store",
+ "ou-config",
  "ou-crypto",
  "ou-http-kit",
  "ou-schema-ir",
@@ -3019,6 +3024,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-runtime",
  "ou-sandbox",
  "ou-security",
  "ou-workers",
@@ -3042,6 +3048,7 @@ name = "ou-runtime"
 version = "18.8.0"
 dependencies = [
  "axum",
+ "chrono",
  "http",
  "parking_lot",
  "serde",
@@ -3230,6 +3237,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "ou-admin",
+ "ou-auth",
  "ou-cache",
  "ou-config",
  "ou-crypto",

@@ -250,6 +250,11 @@ impl Datastores {
                 settings.postgres.connect_timeout_ms.max(1),
             ))
             .connect_lazy_with(postgres_options(&settings.postgres));
+        // The limits of each read tier, for every query of the process: its
+        // statements carry them (#14400).
+        for warning in ou_db_ch::configure_query_guardrail_tiers(env) {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
         let clickhouse = clickhouse_client_with_env(&settings.clickhouse, env)?;
         let (cache, local_cache) = match CacheMode::from_env(env)
             .map_err(|error| AppError::Datastore(format!("Valkey: {error}")))?
@@ -589,6 +594,11 @@ pub fn clickhouse_client_with_env(
     config.tls_ca_pem = settings.tls.as_ref().map(|tls| tls.ca_pem.clone());
     config.tls_client_pem = settings.tls.as_ref().and_then(|tls| tls.client_pem.clone());
     config.insert_settings = ClickHouseInsertSettings::from_env(env);
+    // How inserts are compressed, the requests open at once, how long an
+    // idle connection is kept and the ceilings of reads (#14400).
+    for warning in config.apply_env(env) {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     ClickHouseClient::new(config)
         .map_err(|error| AppError::Datastore(format!("ClickHouse: {error}")))
 }

@@ -28,6 +28,8 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 rcgen = { workspace = true, optional = true }
 reqwest.workspace = true
+# zstd for insert bodies (CLICKHOUSE_INSERT_COMPRESSION=zstd).
+ruzstd.workspace = true
 rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
