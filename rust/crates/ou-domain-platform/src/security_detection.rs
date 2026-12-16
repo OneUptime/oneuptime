@@ -1210,7 +1210,7 @@ pub async fn poll_threat_intel_feeds(
             .unwrap_or(Some(80))
             .unwrap_or(80);
 
-        let prev_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let prev_secret = deps.env.previous_encryption_secret();
         let token = raw_token.as_deref().map(|t| {
             decrypt_with_rotation(t, deps.service.encryption_secret(), prev_secret.as_deref())
                 .unwrap_or_else(|_| t.to_string())
@@ -2931,7 +2931,7 @@ fn merge_connection_config_and_secrets(deps: &ExecutorDeps, row: &sqlx::postgres
         }
     }
     if let Ok(Some(raw_sec)) = row.try_get::<Option<String>, _>("secrets") {
-        let prev_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let prev_secret = deps.env.previous_encryption_secret();
         let dec = decrypt_with_rotation(
             &raw_sec,
             deps.service.encryption_secret(),

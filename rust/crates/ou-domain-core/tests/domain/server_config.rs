@@ -336,3 +336,23 @@ fn a_servers_settings_print_no_secret() {
         "{printed}"
     );
 }
+
+/// The update status says whether the update check is off and which release
+/// channel the server follows, as Node reads `DISABLE_UPDATE_CHECK` (`true`
+/// or `false`, any case) and `UPDATE_CHANNEL`.
+#[test]
+fn a_server_reads_whether_it_checks_for_updates_and_on_which_channel() {
+    use ou_workers::update_check::ReleaseChannel;
+    let mut warnings = Vec::new();
+    let config = CoreDomainConfig::for_server(server(), &env_of(&[]), &mut warnings);
+    assert!(!config.update_check_disabled);
+    assert_eq!(config.update_channel, ReleaseChannel::Release);
+    let env = env_of(&[
+        ("DISABLE_UPDATE_CHECK", " True "),
+        ("UPDATE_CHANNEL", "enterprise-stable"),
+    ]);
+    let config = CoreDomainConfig::for_server(server(), &env, &mut warnings);
+    assert!(config.update_check_disabled);
+    assert_eq!(config.update_channel, ReleaseChannel::Stable);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

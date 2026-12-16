@@ -26,7 +26,7 @@ use chrono::{DateTime, Datelike, TimeZone, Utc};
 use ou_workers::execution::JobDeadline;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -362,189 +362,7 @@ impl Engine {
 
     /// What a schedule's tag picks now, and what it does with each.
     pub async fn pick(&self, schedule: &Schedule) -> Result<Picks, sqlx::Error> {
-        let accounts = sqlx::query(
-            r#"SELECT "_id", "provider", "accountId", "environment", "cloudConnectionId"
-               FROM "CloudAccount"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ($2::uuid IS NULL OR "_id" = $2)
-               LIMIT 1000"#,
-        )
-        .bind(schedule.project_id)
-        .bind(schedule.cloud_account_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut account_by_key: HashMap<String, (Uuid, String, Option<Uuid>)> = HashMap::new();
-        for row in &accounts {
-            let id: Uuid = row.try_get("_id")?;
-            let provider: String = row.try_get("provider")?;
-            let account_id: String = row.try_get("accountId")?;
-            let environment: String = row.try_get("environment")?;
-            let connection: Option<Uuid> = row.try_get("cloudConnectionId")?;
-            account_by_key.insert(
-                format!("{provider}|{}", account_id.to_lowercase()),
-                (id, environment, connection),
-            );
-        }
-        let types: Vec<&str> = RESOURCE_TYPES
-            .iter()
-            .filter(|(_, _, kind)| {
-                if *kind == "StopDatabase" {
-                    schedule.stops_databases
-                } else {
-                    schedule.stops_instances
-                }
-            })
-            .map(|(_, resource_type, _)| *resource_type)
-            .collect();
-        if types.is_empty() || accounts.is_empty() {
-            return Ok(Picks::default());
-        }
-        let tag_key = schedule.tag_key.trim().to_lowercase();
-        let tag_value = schedule.tag_value.trim().to_string();
-        // The tag is matched in the database first (so a project with many instances is
-        // read past its first few thousand), then exactly as Node matches it.
-        let resources = sqlx::query(
-            r#"SELECT "_id", "name", "cloudProvider", "cloudResourceType", "cloudAccountId",
-                      "cloudRegion", "providerResourceId", "cloudTags"
-               FROM "CloudResource"
-               WHERE "projectId" = $1 AND "isArchived" = FALSE AND "deletedAt" IS NULL
-                 AND "cloudResourceType" = ANY($2)
-                 AND jsonb_typeof("cloudTags") = 'object'
-                 AND EXISTS (
-                     SELECT 1 FROM jsonb_each("cloudTags") t
-                     WHERE lower(regexp_replace(t.key, '^\s+|\s+$', '', 'g')) = $3
-                       AND jsonb_typeof(t.value) = 'string'
-                       AND regexp_replace(t.value #>> '{}', '^\s+|\s+$', '', 'g') = $4
-                 )
-               ORDER BY "_id" ASC
-               LIMIT $5"#,
-        )
-        .bind(schedule.project_id)
-        .bind(&types)
-        .bind(&tag_key)
-        .bind(&tag_value)
-        .bind((MAX_RESOURCES * 4) as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let ids: Vec<Uuid> = resources
-            .iter()
-            .filter_map(|row| row.try_get::<Uuid, _>("_id").ok())
-            .collect();
-        let label_rows = sqlx::query(
-            r#"SELECT crl."cloudResourceId", l."name" FROM "CloudResourceLabel" crl
-               INNER JOIN "Label" l ON l."_id" = crl."labelId"
-               WHERE crl."cloudResourceId" = ANY($1) AND l."deletedAt" IS NULL"#,
-        )
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut labels: HashMap<Uuid, Vec<String>> = HashMap::new();
-        for row in label_rows {
-            let resource: Uuid = row.try_get("cloudResourceId")?;
-            let name: Option<String> = row.try_get("name")?;
-            labels.entry(resource).or_default().extend(name);
-        }
-        // The accounts' connections, as they read now: (settings, whether on).
-        let connection_ids: Vec<Uuid> = account_by_key
-            .values()
-            .filter_map(|(_, _, connection)| *connection)
-            .collect();
-        let mut connections: HashMap<Uuid, (Option<Value>, bool)> = HashMap::new();
-        for row in sqlx::query(
-            r#"SELECT "_id", "config", "isEnabled" FROM "CloudConnection"
-               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(&connection_ids)
-        .bind(schedule.project_id)
-        .fetch_all(&self.pool)
-        .await?
-        {
-            connections.insert(
-                row.try_get("_id")?,
-                (row.try_get("config")?, row.try_get("isEnabled")?),
-            );
-        }
-        let mut picks = Picks::default();
-        for row in resources {
-            let tags: Map<String, Value> = row
-                .try_get::<Option<Value>, _>("cloudTags")?
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            let value = tags
-                .iter()
-                .find(|(key, _)| key.trim().to_lowercase() == tag_key)
-                .and_then(|(_, value)| value.as_str());
-            if value.map(str::trim) != Some(tag_value.as_str()) {
-                continue;
-            }
-            let provider: String = row
-                .try_get::<Option<String>, _>("cloudProvider")?
-                .unwrap_or_default();
-            let cloud_account: String = row
-                .try_get::<Option<String>, _>("cloudAccountId")?
-                .unwrap_or_default();
-            let Some((account_id, account_environment, connection_id)) = account_by_key
-                .get(&format!("{provider}|{}", cloud_account.to_lowercase()))
-                .cloned()
-            else {
-                // A resource of another account than the schedule's.
-                continue;
-            };
-            if picks.picked.len() >= MAX_RESOURCES {
-                picks.is_capped = true;
-                return Ok(picks);
-            }
-            let resource_id: Uuid = row.try_get("_id")?;
-            let resource_type: String = row
-                .try_get::<Option<String>, _>("cloudResourceType")?
-                .unwrap_or_default();
-            let kind = RESOURCE_TYPES
-                .iter()
-                .find(|(_, t, _)| *t == resource_type)
-                .map(|(_, _, kind)| *kind)
-                .unwrap_or("StopInstance");
-            let names = labels.get(&resource_id).cloned().unwrap_or_default();
-            let readings =
-                environment::readings(Some(&tags), Some(account_environment.as_str()), &names);
-            let allowed = connection_id
-                .and_then(|id| connections.get(&id))
-                .is_some_and(|(config, enabled)| {
-                    *enabled && is_kind_allowed(savings_access(config.as_ref()), kind)
-                });
-            let region: String = row
-                .try_get::<Option<String>, _>("cloudRegion")?
-                .unwrap_or_default();
-            let provider_resource_id: String = row
-                .try_get::<Option<String>, _>("providerResourceId")?
-                .unwrap_or_default();
-            let target =
-                read_resource_target(&provider, &provider_resource_id, &region, &cloud_account);
-            let skip_reason = environment_skip(&readings).or(if !allowed || target.is_none() {
-                Some(SkipReason::SavingsActionsOff)
-            } else {
-                None
-            });
-            let name: String = row.try_get("name")?;
-            picks.picked.push(Picked {
-                resource_id,
-                name: if name.is_empty() {
-                    provider_resource_id.clone()
-                } else {
-                    name
-                },
-                provider,
-                resource_type,
-                region,
-                provider_resource_id,
-                kind,
-                target,
-                environment: readings.reading.environment,
-                account_id,
-                connection_id,
-                skip_reason,
-            });
-        }
-        Ok(picks)
+        pick(&self.pool, schedule).await
     }
 
     /// Runs one schedule: stops when its working hours end, starts when they begin.
@@ -735,6 +553,211 @@ impl Engine {
         }
         Ok((hours * 10.0_f64).round() / 10.0)
     }
+}
+
+/// What a schedule's tag picks now, and what it does with each: what it stops when its
+/// working hours end, and what it leaves running and why (its preview).
+pub async fn pick(pool: &PgPool, schedule: &Schedule) -> Result<Picks, sqlx::Error> {
+    let accounts = sqlx::query(
+        r#"SELECT "_id", "provider", "accountId", "environment", "cloudConnectionId"
+           FROM "CloudAccount"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+             AND ($2::uuid IS NULL OR "_id" = $2)
+           LIMIT 1000"#,
+    )
+    .bind(schedule.project_id)
+    .bind(schedule.cloud_account_id)
+    .fetch_all(pool)
+    .await?;
+    let mut account_by_key: HashMap<String, (Uuid, String, Option<Uuid>)> = HashMap::new();
+    for row in &accounts {
+        let id: Uuid = row.try_get("_id")?;
+        let provider: String = row.try_get("provider")?;
+        let account_id: String = row.try_get("accountId")?;
+        let environment: String = row.try_get("environment")?;
+        let connection: Option<Uuid> = row.try_get("cloudConnectionId")?;
+        account_by_key.insert(
+            format!("{provider}|{}", account_id.to_lowercase()),
+            (id, environment, connection),
+        );
+    }
+    let types: Vec<&str> = RESOURCE_TYPES
+        .iter()
+        .filter(|(_, _, kind)| {
+            if *kind == "StopDatabase" {
+                schedule.stops_databases
+            } else {
+                schedule.stops_instances
+            }
+        })
+        .map(|(_, resource_type, _)| *resource_type)
+        .collect();
+    if types.is_empty() || accounts.is_empty() {
+        return Ok(Picks::default());
+    }
+    let tag_key = schedule.tag_key.trim().to_lowercase();
+    let tag_value = schedule.tag_value.trim().to_string();
+    // The tag is matched in the database first (so a project with many instances is
+    // read past its first few thousand), then exactly as Node matches it.
+    let resources = sqlx::query(
+        r#"SELECT "_id", "name", "cloudProvider", "cloudResourceType", "cloudAccountId",
+                  "cloudRegion", "providerResourceId", "cloudTags"
+           FROM "CloudResource"
+           WHERE "projectId" = $1 AND "isArchived" = FALSE AND "deletedAt" IS NULL
+             AND "cloudResourceType" = ANY($2)
+             AND jsonb_typeof("cloudTags") = 'object'
+             AND EXISTS (
+                 SELECT 1 FROM jsonb_each("cloudTags") t
+                 WHERE lower(regexp_replace(t.key, '^\s+|\s+$', '', 'g')) = $3
+                   AND jsonb_typeof(t.value) = 'string'
+                   AND regexp_replace(t.value #>> '{}', '^\s+|\s+$', '', 'g') = $4
+             )
+           ORDER BY "_id" ASC
+           LIMIT $5"#,
+    )
+    .bind(schedule.project_id)
+    .bind(&types)
+    .bind(&tag_key)
+    .bind(&tag_value)
+    .bind((MAX_RESOURCES * 4) as i64)
+    .fetch_all(pool)
+    .await?;
+    let ids: Vec<Uuid> = resources
+        .iter()
+        .filter_map(|row| row.try_get::<Uuid, _>("_id").ok())
+        .collect();
+    let label_rows = sqlx::query(
+        r#"SELECT crl."cloudResourceId", l."name" FROM "CloudResourceLabel" crl
+           INNER JOIN "Label" l ON l."_id" = crl."labelId"
+           WHERE crl."cloudResourceId" = ANY($1) AND l."deletedAt" IS NULL"#,
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let mut labels: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for row in label_rows {
+        let resource: Uuid = row.try_get("cloudResourceId")?;
+        let name: Option<String> = row.try_get("name")?;
+        labels.entry(resource).or_default().extend(name);
+    }
+    // The accounts' connections, as they read now: (settings, whether on).
+    let connection_ids: Vec<Uuid> = account_by_key
+        .values()
+        .filter_map(|(_, _, connection)| *connection)
+        .collect();
+    let mut connections: HashMap<Uuid, (Option<Value>, bool)> = HashMap::new();
+    for row in sqlx::query(
+        r#"SELECT "_id", "config", "isEnabled" FROM "CloudConnection"
+           WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(&connection_ids)
+    .bind(schedule.project_id)
+    .fetch_all(pool)
+    .await?
+    {
+        connections.insert(
+            row.try_get("_id")?,
+            (row.try_get("config")?, row.try_get("isEnabled")?),
+        );
+    }
+    let mut picks = Picks::default();
+    for row in resources {
+        let tags: Map<String, Value> = row
+            .try_get::<Option<Value>, _>("cloudTags")?
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let value = tags
+            .iter()
+            .find(|(key, _)| key.trim().to_lowercase() == tag_key)
+            .and_then(|(_, value)| value.as_str());
+        if value.map(str::trim) != Some(tag_value.as_str()) {
+            continue;
+        }
+        let provider: String = row
+            .try_get::<Option<String>, _>("cloudProvider")?
+            .unwrap_or_default();
+        let cloud_account: String = row
+            .try_get::<Option<String>, _>("cloudAccountId")?
+            .unwrap_or_default();
+        let Some((account_id, account_environment, connection_id)) = account_by_key
+            .get(&format!("{provider}|{}", cloud_account.to_lowercase()))
+            .cloned()
+        else {
+            // A resource of another account than the schedule's.
+            continue;
+        };
+        if picks.picked.len() >= MAX_RESOURCES {
+            picks.is_capped = true;
+            return Ok(picks);
+        }
+        let resource_id: Uuid = row.try_get("_id")?;
+        let resource_type: String = row
+            .try_get::<Option<String>, _>("cloudResourceType")?
+            .unwrap_or_default();
+        let kind = RESOURCE_TYPES
+            .iter()
+            .find(|(_, t, _)| *t == resource_type)
+            .map(|(_, _, kind)| *kind)
+            .unwrap_or("StopInstance");
+        let names = labels.get(&resource_id).cloned().unwrap_or_default();
+        let readings =
+            environment::readings(Some(&tags), Some(account_environment.as_str()), &names);
+        let allowed = connection_id
+            .and_then(|id| connections.get(&id))
+            .is_some_and(|(config, enabled)| {
+                *enabled && is_kind_allowed(savings_access(config.as_ref()), kind)
+            });
+        let region: String = row
+            .try_get::<Option<String>, _>("cloudRegion")?
+            .unwrap_or_default();
+        let provider_resource_id: String = row
+            .try_get::<Option<String>, _>("providerResourceId")?
+            .unwrap_or_default();
+        let target =
+            read_resource_target(&provider, &provider_resource_id, &region, &cloud_account);
+        let skip_reason = environment_skip(&readings).or(if !allowed || target.is_none() {
+            Some(SkipReason::SavingsActionsOff)
+        } else {
+            None
+        });
+        let name: String = row.try_get("name")?;
+        picks.picked.push(Picked {
+            resource_id,
+            name: if name.is_empty() {
+                provider_resource_id.clone()
+            } else {
+                name
+            },
+            provider,
+            resource_type,
+            region,
+            provider_resource_id,
+            kind,
+            target,
+            environment: readings.reading.environment,
+            account_id,
+            connection_id,
+            skip_reason,
+        });
+    }
+    Ok(picks)
+}
+
+/// The schedule `id` of `project_id`, unless it was deleted.
+pub async fn load_schedule(
+    pool: &PgPool,
+    id: Uuid,
+    project_id: Uuid,
+) -> Result<Option<Schedule>, sqlx::Error> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {SCHEDULE_COLUMNS} FROM "CloudOffHoursSchedule"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    row.as_ref().map(Schedule::from_row).transpose()
 }
 
 #[cfg(test)]

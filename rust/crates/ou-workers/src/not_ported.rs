@@ -703,16 +703,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
     ),
     not_run(
-        "InstanceHealth:EvaluatePostgresHealth",
-        14399,
-        "Checked PostgreSQL storage, connections, transaction-ID wraparound and replication slots, recorded health and emailed master admins; the job here recorded nothing.",
-    ),
-    not_run(
-        "InstanceHealth:EvaluateRedisHealth",
-        14399,
-        "Checked Valkey memory, connections, evictions and persistence, recorded health and emailed admins; the job here recorded nothing.",
-    ),
-    not_run(
         "InstanceHealth:EvaluateServedCertificate",
         14399,
         "Opened a TLS connection to the host, read the served certificate and failed orders, and emailed master admins; the job here only read the stored expiry.",
@@ -726,11 +716,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "InstanceHealth:WeeklyHealthDigest",
         14399,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
-    ),
-    not_run(
-        "InstanceUpdate:CheckForNewVersion",
-        14399,
-        "Fetched GitHub releases and security advisories, stored them for the update notice and emailed owners about advisories; the job here only stamped a time.",
     ),
     partial(
         "IoTFleetOwner:SendOwnerAddedNotification",

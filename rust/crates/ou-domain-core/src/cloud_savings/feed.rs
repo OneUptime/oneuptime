@@ -148,13 +148,27 @@ pub fn markdown(event: FeedEvent, action: &ActionRow, detail: Option<&str>) -> S
             .lit(" failed: ")
             .text(&detail)
             .build(),
-        FeedEvent::Dismissed => FeedMarkdown::builder()
-            .lit("**")
-            .text(title)
-            .lit("** for ")
-            .text(resource)
-            .lit(" was dismissed.")
-            .build(),
+        FeedEvent::Dismissed => match action
+            .dismiss_reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+        {
+            Some(reason) => FeedMarkdown::builder()
+                .lit("**")
+                .text(title)
+                .lit("** for ")
+                .text(resource)
+                .lit(" was dismissed: ")
+                .text(reason)
+                .build(),
+            None => FeedMarkdown::builder()
+                .lit("**")
+                .text(title)
+                .lit("** for ")
+                .text(resource)
+                .lit(" was dismissed.")
+                .build(),
+        },
         FeedEvent::Undone => FeedMarkdown::builder()
             .lit("**")
             .text(title)

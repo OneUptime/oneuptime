@@ -107,7 +107,7 @@ pub async fn encrypt_credentials_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.get_non_empty("ENCRYPTION_SECRET") else {
+    let Some(secret) = deps.env.encryption_secret() else {
         return Ok(0);
     };
 
@@ -695,11 +695,8 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let encryption_secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
+    let previous_secret = deps.env.previous_encryption_secret();
     let cfg = load_server_telephony_config_with_pool(
         &deps.pool,
         &|k| deps.env.get(k).map(str::to_owned),
@@ -821,69 +818,52 @@ pub async fn send_sign_in_settings_cleared_email(
     }
 }
 
-/// `InstanceUpdate:CheckForNewVersion` (`run_on_startup: true`) &
-/// `InstanceCheckIn:CheckIn`: respects `DISABLE_UPDATE_CHECK`,
 /// Where every self-hosted install checks in once a day (Node's
 /// `Common/Server/Utils/InstanceCheckIn.ts::INSTANCE_CHECK_IN_URL`).
 const INSTANCE_CHECK_IN_URL: &str = "https://oneuptime.com/api/open-source-deployment/check-in";
 
-/// `InstanceUpdate:CheckForUpdates` / `InstanceCheckIn:CheckIn`: honors `DISABLE_UPDATE_CHECK`,
-/// `DISABLE_INSTANCE_CHECK_IN`, and `billing_enabled`, recording state in cache
-/// and sending the daily check-in payload to `INSTANCE_CHECK_IN_URL`.
-pub async fn check_instance_update_or_checkin(
+/// `InstanceCheckIn:CheckIn`: honors `DISABLE_INSTANCE_CHECK_IN` and
+/// `billing_enabled`, recording state in cache and sending the daily
+/// check-in payload to `INSTANCE_CHECK_IN_URL`. (The update check,
+/// `InstanceUpdate:CheckForNewVersion`, is [`crate::update_check`].)
+pub async fn instance_check_in(
     deps: &ExecutorDeps,
-    is_checkin: bool,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
     let now = Utc::now();
-    if is_checkin {
-        let disabled = deps.billing_enabled
-            || deps
-                .env
-                .get_non_empty("DISABLE_INSTANCE_CHECK_IN")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-        if disabled {
-            return Ok(0);
-        }
-        let version = deps
+    let disabled = deps.billing_enabled
+        || deps
             .env
-            .get_non_empty("APP_VERSION")
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .timeout(Duration::from_secs(15))
-            .build();
-        if let Ok(c) = client {
-            let _ = c
-                .post(INSTANCE_CHECK_IN_URL)
-                .json(&json!({
-                    "instanceUrl": deps.public_base_url(),
-                    "oneuptimeVersion": version,
-                }))
-                .send()
-                .await;
-            let _ = deps
-                .cache
-                .set("instance-check-in-last-run", now.to_rfc3339(), DAY_TTL)
-                .await;
-            return Ok(1);
-        }
-        return Ok(0);
-    }
-
-    let disabled = deps
-        .env
-        .get_non_empty("DISABLE_UPDATE_CHECK")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            .get_non_empty("DISABLE_INSTANCE_CHECK_IN")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
     if disabled {
         return Ok(0);
     }
-    let _ = deps
-        .cache
-        .set("instance-update-last-checked", now.to_rfc3339(), DAY_TTL)
-        .await;
+    let version = deps
+        .env
+        .get_non_empty("APP_VERSION")
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .timeout(Duration::from_secs(15))
+        .build();
+    if let Ok(c) = client {
+        let _ = c
+            .post(INSTANCE_CHECK_IN_URL)
+            .json(&json!({
+                "instanceUrl": deps.public_base_url(),
+                "oneuptimeVersion": version,
+            }))
+            .send()
+            .await;
+        let _ = deps
+            .cache
+            .set("instance-check-in-last-run", now.to_rfc3339(), DAY_TTL)
+            .await;
+        return Ok(1);
+    }
     Ok(0)
 }
 
@@ -2801,11 +2781,8 @@ pub async fn poll_telegram_updates(
     let Some((Some(true), Some(raw_token))) = cfg else {
         return Ok(0);
     };
-    let secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let prev = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let prev = deps.env.previous_encryption_secret();
     let token = if raw_token.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
         ou_crypto::decrypt_with_rotation(&raw_token, &secret, prev.as_deref()).unwrap_or(raw_token)
     } else {

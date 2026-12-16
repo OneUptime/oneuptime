@@ -163,13 +163,9 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/cloud-cost-view/{}/make-groups", "#14468"),
     ("POST", "/api/cloud-required-tag/coverage", "#14468"),
     ("POST", "/api/cloud-savings/action/{}/approve", "#14468"),
-    ("POST", "/api/cloud-savings/action/{}/dismiss", "#14468"),
     ("POST", "/api/cloud-savings/action/{}/undo", "#14468"),
     ("POST", "/api/cloud-savings/apply", "#14468"),
     ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
-    ("POST", "/api/cloud-savings/offer", "#14468"),
-    ("POST", "/api/cloud-savings/schedule/{}/preview", "#14468"),
-    ("POST", "/api/cloud-savings/summary", "#14468"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/late-arrivals", "#14511"),
@@ -314,14 +310,9 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
     // #14518: other routes that refuse (ou_app::not_ported).
-    ("POST", "/api/receiving-gaps", "#14518"),
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
     ("POST", "/api/status-page/listing-monitors", "#14518"),
-    ("POST", "/api/telemetry/service-dependency-timeseries", "#14518"),
-    ("POST", "/api/telemetry/service-operational-status", "#14518"),
     ("POST", "/status-page-api/test-email-report", "#14518"),
-    // #14399: OneUptime Health.
-    ("GET", "/api/global-config/update-status", "#14399"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
     ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
