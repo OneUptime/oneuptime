@@ -2,8 +2,10 @@
 //! on Node's queues and schedules in PostgreSQL (#14114), as the Node app's
 //! Workers feature set runs them on BullMQ.
 //!
-//! They start once the boot's steps are done, with all 351 core job executors,
-//! all 6 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
+//! They start once the boot's steps are done, with the executors of the 351
+//! core jobs but those `ou_workers::not_ported` says are not run (which are
+//! neither scheduled nor taken, and are named in the start-up log and
+//! `/api/runtime-info`), all 6 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
 //! `RecordCreatedFollowUp`, `AIInvestigation`, `Telemetry`, `SessionReplay`),
 //! `ou-monitor`'s `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 //! `IncomingRequestMonitor:CheckHeartbeat` sweep, `Workflow` / `Runbook` job
@@ -193,7 +195,8 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 
 /// Starts the background jobs of `composition`'s server on its PostgreSQL job
 /// queue (its tables made: [`ensure_queue`]) and active cache/lock backend:
-/// all 351 core executors, all 6 background queue consumers, `ou-monitor`'s
+/// the core executors but those of the jobs `ou_workers::not_ported` says are
+/// not run, all 6 background queue consumers, `ou-monitor`'s
 /// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
 /// `ValkeyRunRecorder` (or `InMemoryRunRecorder` in single-node mode), the
@@ -499,8 +502,9 @@ pub async fn start_with_auth(
 /// What the ported jobs' executors read and write through: `composition`'s
 /// PostgreSQL, records' service, ClickHouse, active cache backend (plus the
 /// concrete Valkey handle when running in HA mode), the name the product goes
-/// by, the server's environment and whether it bills its projects. Cache
-/// generations are announced through the active pub/sub backend where `announces`.
+/// by, the server's environment, whether it bills its projects, and the
+/// workspace engine that posts to records' channels. Cache generations are
+/// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
@@ -525,7 +529,8 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
-    )));
+    )))
+    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }

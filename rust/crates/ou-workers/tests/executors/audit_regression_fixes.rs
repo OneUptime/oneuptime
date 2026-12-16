@@ -501,8 +501,72 @@ async fn inventory_cleanup_spares_disconnected_parents_and_honors_anchors() -> T
     .bind(now - ChronoDuration::hours(2))
     .fetch_one(&pool)
     .await?;
+    // The fleet still reports a device: the others went quiet on their own.
+    let reporting_dev: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IoTDevice"
+           (version, "projectId", "iotFleetId", kind, "externalId", "isUp", "lastSeenAt")
+           VALUES (1, $1, $2, 'Sensor', 'dev-reporting', TRUE, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(fleet_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+
+    // A connected fleet none of whose devices reports any more keeps them all,
+    // as they were (Node's "never the whole inventory at once", #7439).
+    let quiet_fleet: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IoTFleet" (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Quiet', 'quiet', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let mut quiet_devices = Vec::new();
+    for external_id in ["quiet-registered", "quiet-unregistered"] {
+        quiet_devices.push(
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "IoTDevice"
+                   (version, "projectId", "iotFleetId", kind, "externalId", "isUp", "lastSeenAt")
+                   VALUES (1, $1, $2, 'Sensor', $3, TRUE, $4) RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(quiet_fleet)
+            .bind(external_id)
+            .bind(now - ChronoDuration::hours(2))
+            .fetch_one(&pool)
+            .await?,
+        );
+    }
+    sqlx::query(
+        r#"INSERT INTO "IoTDeviceCredential" (version, "projectId", "iotFleetId", "externalId", "secretKey")
+           VALUES (1, $1, $2, 'quiet-registered', 'secret-quiet')"#,
+    )
+    .bind(project_id)
+    .bind(quiet_fleet)
+    .execute(&pool)
+    .await?;
 
     run_job(&deps, "IoT:CleanupStaleResources", JobDeadline::none()).await?;
+    for device in &quiet_devices {
+        let is_up: Option<bool> =
+            sqlx::query_scalar(r#"SELECT "isUp" FROM "IoTDevice" WHERE "_id" = $1"#)
+                .bind(device)
+                .fetch_optional(&pool)
+                .await?;
+        assert_eq!(
+            is_up,
+            Some(true),
+            "a fleet none of whose devices reports keeps them as they were"
+        );
+    }
+    let reporting_is_up: Option<bool> =
+        sqlx::query_scalar(r#"SELECT "isUp" FROM "IoTDevice" WHERE "_id" = $1"#)
+            .bind(reporting_dev)
+            .fetch_optional(&pool)
+            .await?;
+    assert_eq!(reporting_is_up, Some(true));
     let reg_is_up: Option<bool> =
         sqlx::query_scalar(r#"SELECT "isUp" FROM "IoTDevice" WHERE "_id" = $1"#)
             .bind(reg_dev)
@@ -635,6 +699,200 @@ async fn inventory_cleanup_spares_disconnected_parents_and_honors_anchors() -> T
         "Proxmox whole-inventory guard must preserve resources when no fresh snapshot exists"
     );
 
+    Ok(())
+}
+
+/// Every inventory prune keeps a connected parent's inventory whole while none
+/// of its rows is fresh (Node's "never the whole inventory at once", #7439):
+/// this server does not write the inventories from telemetry yet (#14502), and
+/// what was there before the upgrade must not go 15 minutes after it (#14440).
+/// A stale row still goes while another row of the same parent is fresh.
+#[tokio::test]
+async fn an_inventory_none_of_whose_rows_is_fresh_is_never_pruned_whole() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let project_id = create_project(&pool, "WholeInventory").await?;
+    let now = Utc::now();
+    let an_hour_ago = now - ChronoDuration::minutes(60);
+    let exists = |table: &'static str, id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                r#"SELECT EXISTS(SELECT 1 FROM "{table}" WHERE "_id" = $1)"#
+            )))
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    // Kubernetes: a connected cluster whose objects and containers all went
+    // quiet keeps them; one with a fresh pod loses only its stale ones.
+    let mut clusters = Vec::new();
+    for (slug, identifier) in [("quiet-k8s", "k8s-quiet"), ("busy-k8s", "k8s-busy")] {
+        clusters.push(
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "KubernetesCluster"
+                   (version, "projectId", name, slug, "clusterIdentifier", "otelCollectorStatus", "lastSeenAt")
+                   VALUES (1, $1, $2, $2, $3, 'connected', $4) RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(slug)
+            .bind(identifier)
+            .bind(now)
+            .fetch_one(&pool)
+            .await?,
+        );
+    }
+    let (quiet_cluster, busy_cluster) = (clusters[0], clusters[1]);
+    let add_pod = |cluster: Uuid, name: &'static str, seen: chrono::DateTime<Utc>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "KubernetesResource"
+                   (version, "projectId", "kubernetesClusterId", kind, name, "lastSeenAt")
+                   VALUES (1, $1, $2, 'Pod', $3, $4) RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(cluster)
+            .bind(name)
+            .bind(seen)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let add_container = |cluster: Uuid, pod: &'static str, seen: chrono::DateTime<Utc>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "KubernetesContainer"
+                   (version, "projectId", "kubernetesClusterId", "podName", name, "lastSeenAt")
+                   VALUES (1, $1, $2, $3, 'app', $4) RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(cluster)
+            .bind(pod)
+            .bind(seen)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let quiet_pod = add_pod(quiet_cluster, "quiet-pod", an_hour_ago).await?;
+    let quiet_container = add_container(quiet_cluster, "quiet-pod", an_hour_ago).await?;
+    let gone_pod = add_pod(busy_cluster, "gone-pod", an_hour_ago).await?;
+    let gone_container = add_container(busy_cluster, "gone-pod", an_hour_ago).await?;
+    let live_pod = add_pod(busy_cluster, "live-pod", now).await?;
+    let live_container = add_container(busy_cluster, "live-pod", now).await?;
+
+    run_job(
+        &deps,
+        "Kubernetes:CleanupStaleResources",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(exists("KubernetesResource", quiet_pod).await?);
+    assert!(exists("KubernetesContainer", quiet_container).await?);
+    assert!(!exists("KubernetesResource", gone_pod).await?);
+    assert!(!exists("KubernetesContainer", gone_container).await?);
+    assert!(exists("KubernetesResource", live_pod).await?);
+    assert!(exists("KubernetesContainer", live_container).await?);
+
+    // Docker (as Podman, Docker Swarm, Ceph, VMware and Serverless): a
+    // connected host whose containers all went quiet keeps them.
+    let docker_host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost"
+           (version, "projectId", name, slug, "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Quiet Docker', 'quiet-docker', 'dh-quiet', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let quiet_ctr: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerResource" (version, "projectId", "dockerHostId", kind, name, "lastSeenAt")
+           VALUES (1, $1, $2, 'Container', 'quiet-ctr', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(docker_host)
+    .bind(an_hour_ago)
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "Docker:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(exists("DockerResource", quiet_ctr).await?);
+
+    // Storage arrays: a connected array whose volumes all went quiet keeps them.
+    let array_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "StorageArray"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Quiet Array', 'quiet-array', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let quiet_volume: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "StorageArrayResource"
+           (version, "projectId", "storageArrayId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Volume', 'vol-quiet', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(array_id)
+    .bind(an_hour_ago)
+    .fetch_one(&pool)
+    .await?;
+    run_job(
+        &deps,
+        "StorageArray:CleanupStaleResources",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(exists("StorageArrayResource", quiet_volume).await?);
+    Ok(())
+}
+
+/// `Kubernetes:RefreshComplianceSummaries` does not claim a refresh it did
+/// not do: no cluster is scored yet (#14503), so none is stamped refreshed,
+/// and the run says why.
+#[tokio::test]
+async fn compliance_summaries_are_not_stamped_refreshed_without_scoring() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let project_id = create_project(&pool, "ComplianceSummary").await?;
+    let due = Utc::now() - ChronoDuration::hours(1);
+    let cluster: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "KubernetesCluster"
+           (version, "projectId", name, slug, "clusterIdentifier", "otelCollectorStatus",
+            "lastSeenAt", "complianceSummaryDueAt")
+           VALUES (1, $1, 'Due', 'due', 'k8s-due', 'connected', NOW(), $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(due)
+    .fetch_one(&pool)
+    .await?;
+
+    let ran = run_job(
+        &deps,
+        "Kubernetes:RefreshComplianceSummaries",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert_eq!(ran.records_processed, 0);
+    assert!(ran.summary.contains("not ported"), "{}", ran.summary);
+    let row = sqlx::query(
+        r#"SELECT "complianceSummaryRefreshedAt", "complianceSummaryDueAt"
+           FROM "KubernetesCluster" WHERE "_id" = $1"#,
+    )
+    .bind(cluster)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        row.try_get::<Option<chrono::DateTime<Utc>>, _>("complianceSummaryRefreshedAt")?,
+        None
+    );
+    let still_due: chrono::DateTime<Utc> = row.try_get("complianceSummaryDueAt")?;
+    assert!((still_due - due).num_seconds().abs() < 1);
     Ok(())
 }
 
@@ -2724,6 +2982,17 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now - ChronoDuration::minutes(120))
     .fetch_one(&pool)
     .await?;
+    // The array still reports a volume: the others went on their own.
+    sqlx::query(
+        r#"INSERT INTO "StorageArrayResource"
+           (version, "projectId", "storageArrayId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Volume', 'vol-live', $3)"#,
+    )
+    .bind(project_id)
+    .bind(array_id)
+    .bind(now)
+    .execute(&pool)
+    .await?;
     run_job(
         &deps,
         "StorageArray:CleanupStaleResources",
@@ -3055,6 +3324,37 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
     .bind(now - ChronoDuration::hours(3))
     .fetch_one(&pool)
     .await?;
+    // The active function still reports an instance: its old one went on its own.
+    sqlx::query(
+        r#"INSERT INTO "ServerlessFunctionInstance"
+           (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
+           VALUES (1, $1, $2, 'env-new', $3)"#,
+    )
+    .bind(project_id)
+    .bind(fn_conn)
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    // A connected function none of whose instances is fresh keeps them all.
+    let fn_quiet: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ServerlessFunction"
+           (version, "projectId", name, slug, "functionIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Fn Quiet', 'fn-quiet', 'fn:quiet', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let fn_inst_quiet_kept: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ServerlessFunctionInstance"
+           (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
+           VALUES (1, $1, $2, 'env-quiet', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(fn_quiet)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
     run_job(
         &deps,
         "Serverless:CleanupStaleResources",
@@ -3077,6 +3377,15 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
         .fetch_one(&pool)
         .await?,
         "Idle ServerlessFunction must preserve its last-known instances"
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunctionInstance" WHERE _id = $1)"#
+        )
+        .bind(fn_inst_quiet_kept)
+        .fetch_one(&pool)
+        .await?,
+        "a function none of whose instances is fresh keeps them all"
     );
 
     Ok(())

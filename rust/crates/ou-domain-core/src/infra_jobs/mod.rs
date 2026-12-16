@@ -26,7 +26,6 @@ use ou_workers::{BrandingSource, ExecutorDeps};
 /// Puts the jobs of this module on the worker's executors, reading and writing through
 /// `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    crate::cloud_budgets::register_executors(registry, deps);
     connection_reads::register_executors(registry, deps);
     connection_tests::register_executors(registry, deps);
     discovered_device_age_out::register_executors(registry, deps);

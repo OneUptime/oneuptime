@@ -271,6 +271,7 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
             base_branch: "main".to_string(),
             title: "Fix".to_string(),
             body: "Body".to_string(),
+            ..OpenPullRequestRequest::default()
         },
     )
     .await?;
@@ -952,10 +953,13 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         outcome.reproduction_status,
         FixReproductionStatus::VerifiedRedToGreen
     );
-    assert!(outcome
-        .build_verification
-        .as_ref()
-        .is_some_and(|bv| bv.passed));
+    // The run itself builds nothing: the change is verified before it is pushed.
+    assert!(outcome.build_verification.is_none());
+    let verification = agent.verify_with_repairs(&ctx, ws.path(), "Fix it").await;
+    assert_eq!(verification.status.as_str(), "Passed", "{verification:?}");
+    assert!(verification.summary.starts_with(
+        "Verified on the Runner before this pull request opened: setup → build → test all passed"
+    ));
     assert_eq!(
         outcome.pull_request_url.as_deref(),
         Some("https://github.com/acme/repo/pull/99")

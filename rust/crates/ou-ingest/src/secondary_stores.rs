@@ -1031,20 +1031,19 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             .filter(|s| !s.is_empty())
             .or_else(|| project_name.map(str::trim).filter(|s| !s.is_empty()));
 
-        let models_count = manifest
-            .and_then(|m| m.get("nodes"))
-            .and_then(Value::as_object)
-            .map_or(0, Map::len);
-        let sources_count = manifest
-            .and_then(|m| m.get("sources"))
-            .and_then(Value::as_object)
-            .map_or(0, Map::len);
+        // `DbtIngest.ingest`: an upload names its project, by its manifest or by itself.
+        let Some(pipeline_name) = resolved_project_name else {
+            return Err(FeedStoreError::BadData(
+                "Name the dbt project: send its manifest, or the project's name.".to_string(),
+            ));
+        };
+        // `readDbtManifest`'s tables (models, seeds, snapshots and sources) and tests, by
+        // their unique ids, of the first `MAX_DBT_NODES` nodes.
+        let (dbt_tables, dbt_tests) = manifest.map(read_dbt_tables_and_tests).unwrap_or_default();
         let results_arr = run_results
             .and_then(|r| r.get("results"))
             .and_then(Value::as_array);
-        let results_count = results_arr.map_or(0, Vec::len);
-
-        let pipeline_name = resolved_project_name.unwrap_or("dbt");
+        let mut run_state: Option<&str> = None;
         let pipeline_id = self
             .upsert_pipeline(project_id, "dbt", pipeline_name, &[], &[], now)
             .await?;
@@ -1066,6 +1065,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                     })
                 });
                 let state = if has_failure { "FAIL" } else { "COMPLETE" };
+                run_state = Some(state);
                 let generated_at = rr
                     .get("metadata")
                     .and_then(|m| m.get("generated_at"))
@@ -1110,10 +1110,10 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         }
 
         // Match manifest nodes/sources to watched DataAsset rows and write dbtNode + lineage.
+        let mut matched_by_uid: HashMap<String, Uuid> = HashMap::new();
         if let Some(manifest_obj) = manifest {
             let assets = self.load_project_data_assets(project_id).await?;
             if !assets.is_empty() {
-                let mut matched_by_uid: HashMap<String, Uuid> = HashMap::new();
                 let mut deps_by_uid: Vec<(String, Vec<String>)> = Vec::new();
 
                 for section in ["nodes", "sources"] {
@@ -1121,6 +1121,9 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                         continue;
                     };
                     for (uid, node) in entries {
+                        if !dbt_tables.contains(uid.as_str()) {
+                            continue;
+                        }
                         let table_name = node
                             .get("alias")
                             .or_else(|| node.get("identifier"))
@@ -1197,11 +1200,24 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             }
         }
 
+        // `DbtIngestSummary`. A dbt test is not made a check here yet, so no test result is
+        // recorded: `matchedTests` counts the tests on watched tables, `testResults` none.
+        let matched_tests = dbt_tests
+            .iter()
+            .filter(|attached| {
+                attached
+                    .as_deref()
+                    .is_some_and(|node| matched_by_uid.contains_key(node))
+            })
+            .count();
         Ok(json!({
-            "project": project_name.map(|s| s.trim().chars().take(200).collect::<String>()),
-            "modelsMatched": models_count,
-            "sourcesMatched": sources_count,
-            "resultsRecorded": results_count,
+            "projectName": pipeline_name,
+            "tables": dbt_tables.len(),
+            "matchedTables": matched_by_uid.len(),
+            "tests": dbt_tests.len(),
+            "matchedTests": matched_tests,
+            "testResults": 0,
+            "run": run_state,
         }))
     }
 
@@ -2271,6 +2287,59 @@ fn android_session_transition(
         ends_at,
         ended_at: None,
     })
+}
+
+/// The most nodes of a manifest Data Observability reads (`MAX_DBT_NODES`).
+const MAX_DBT_NODES: usize = 20_000;
+
+/// `readDbtManifest`: the unique ids of a manifest's tables (models, seeds, snapshots and
+/// sources), and the node each test is on (`attached_node`, else the first it depends on),
+/// of the first [`MAX_DBT_NODES`] nodes.
+pub(crate) fn read_dbt_tables_and_tests(
+    manifest: &Map<String, Value>,
+) -> (HashSet<String>, Vec<Option<String>>) {
+    let text = |node: &Map<String, Value>, key: &str| {
+        node.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let mut tables = HashSet::new();
+    let mut tests = Vec::new();
+    let mut read = 0;
+    for group in ["nodes", "sources"] {
+        let Some(nodes) = manifest.get(group).and_then(Value::as_object) else {
+            continue;
+        };
+        for node in nodes.values().filter_map(Value::as_object) {
+            if read >= MAX_DBT_NODES {
+                break;
+            }
+            read += 1;
+            let (Some(unique_id), Some(_name)) = (text(node, "unique_id"), text(node, "name"))
+            else {
+                continue;
+            };
+            match node.get("resource_type").and_then(Value::as_str) {
+                Some("model" | "seed" | "snapshot" | "source") => {
+                    tables.insert(unique_id);
+                }
+                Some("test") => {
+                    let first_dependency = node
+                        .get("depends_on")
+                        .and_then(|depends| depends.get("nodes"))
+                        .and_then(Value::as_array)
+                        .and_then(|nodes| nodes.first())
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    tests.push(text(node, "attached_node").or(first_dependency));
+                }
+                _ => {}
+            }
+        }
+    }
+    (tables, tests)
 }
 
 #[cfg(test)]

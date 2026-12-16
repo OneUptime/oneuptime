@@ -1,14 +1,17 @@
-//! Production PostgreSQL executor for ALL 65 `JobKind::OwnerDispatched` jobs
-//! (and fallback probe execution for `OwnerNotifications:Dispatch`).
+//! PostgreSQL executor for the `JobKind::OwnerDispatched` jobs (and fallback
+//! probe execution for `OwnerNotifications:Dispatch`), but the three unresolved
+//! reminders, which `ou_domain_incidents` sends following the reminder rules it
+//! matches, with this module's requests and delivery rows
+//! ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
 //!
-//! Registering [`JobDomain::OwnerNotifications`] activates all 65 owner
-//! notification jobs in [`DomainExecutorRegistry`], which in turn activates
-//! `OwnerNotifications:Dispatch` automatically during `WorkerRuntime::init_catalog`.
+//! Registering [`JobDomain::OwnerNotifications`] activates the owner
+//! notification jobs in [`DomainExecutorRegistry`] but those
+//! `crate::not_ported` says are not run, which in turn activates
+//! `OwnerNotifications:Dispatch` during `WorkerRuntime::init_catalog`.
 //!
-//! Every single one of the 65 owner notification jobs resolves its real
-//! recipients (explicit user/team owners with `ProjectOwner` fallback where
+//! Each owner notification job it runs resolves its recipients (explicit user/team owners with `ProjectOwner` fallback where
 //! applicable, honoring `isBlockPermission` and label-scoped blocks, plus
-//! `OwnersReachedByAPage` dedup on incident/alert creation), records
+//! `OwnersReachedByAPage` dedup on incident, alert and episode creation), records
 //! `"OwnerNotificationDelivery"`, renders user-authored text safely via
 //! `ou_markdown::email::render_email_markdown`, formats timestamps in each
 //! recipient's timezone and 12/24-hour preference, attaches Meta-approved
@@ -55,7 +58,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::telephony_config::format_time_in_user_preference;
+use ou_notifications::telephony_config::{build_notification_sms, format_time_in_user_preference};
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_from_map, WhatsAppTemplateId};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -300,18 +303,30 @@ async fn owners_reached_by_on_call_page(
         .collect()
 }
 
-fn format_open_duration(secs: i64) -> String {
-    let s = secs.max(0) as u64;
-    let days = s / 86_400;
-    let hours = (s % 86_400) / 3_600;
-    let mins = (s % 3_600) / 60;
-    if days > 0 {
-        format!("{days}d {hours}h {mins}m")
-    } else if hours > 0 {
-        format!("{hours}h {mins}m")
-    } else {
-        format!("{}m", mins.max(1))
-    }
+/// What a reminder call says (Node's `sayMessage`): `sentence`, as OneUptime's, and how to
+/// stop such calls.
+fn reminder_call_message(sentence: &str) -> String {
+    format!(
+        "This is a message from OneUptime. {sentence} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+    )
+}
+
+/// How long `secs` seconds is, as Node's `OneUptimeDate.convertSecondsToDaysHoursMinutesAndSeconds`
+/// writes it in English: "2 days, 3 hours, 4 minutes, 5 seconds", each number kept on its
+/// unit's line by a no-break space, and the parts that are 0 left out.
+pub fn format_open_duration(secs: i64) -> String {
+    let s = secs.max(0);
+    [
+        (s / 86_400, "days"),
+        ((s % 86_400) / 3_600, "hours"),
+        ((s % 3_600) / 60, "minutes"),
+        (s % 60, "seconds"),
+    ]
+    .iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, unit)| format!("{count}\u{a0}{unit}"))
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 fn format_number_label(with_prefix: Option<String>, raw_num: Option<i32>) -> String {
@@ -677,22 +692,38 @@ fn feed_target_for_kind(kind: &str) -> Option<FeedTarget> {
 // OwnerNotificationDelivery lifecycle (never mark Sent on failure; retry safely)
 // ============================================================================
 
-struct DeliveryRowParams<'a> {
-    project_id: Uuid,
-    kind: &'a str,
-    resource_id: Uuid,
-    event_id: Uuid,
-    occurrence: i32,
-    user_id: Uuid,
-    is_project_owner: bool,
-    writes_feed: bool,
-    now: DateTime<Utc>,
+/// Which owner notification [`deliver_to_owner`] sends, and to whom: its
+/// `OwnerNotificationDelivery` row.
+#[derive(Debug, Clone, Copy)]
+pub struct DeliveryRowParams<'a> {
+    /// The project.
+    pub project_id: Uuid,
+    /// The notification's kind ([`OwnerNotificationKind::as_str`]).
+    pub kind: &'a str,
+    /// The record the owner is told of.
+    pub resource_id: Uuid,
+    /// The record whose notification it is.
+    pub event_id: Uuid,
+    /// A reminder's number; 1 for every other notification.
+    pub occurrence: i32,
+    /// The owner.
+    pub user_id: Uuid,
+    /// Whether they are told as one of the project's owners.
+    pub is_project_owner: bool,
+    /// Whether a feed item says whom it told (`feedStatus` starts `Pending`).
+    pub writes_feed: bool,
+    /// Now.
+    pub now: DateTime<Utc>,
 }
 
+/// How [`deliver_to_owner`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OwnerDeliveryOutcome {
+pub enum OwnerDeliveryOutcome {
     /// Already marked `'Sent'` in a prior attempt — do not re-send.
     AlreadySent,
+    /// Left `'Sending'` by a run that stopped while telling them: whether they were told
+    /// nobody knows, and, as in Node (`OwnerNotificationDeliveries`), they are not told again.
+    LeftByAStoppedRun,
     /// Exhausted prior attempts — do not spin forever.
     AlreadyFailed,
     /// At least one channel succeeded (or deferred to email rollup).
@@ -706,11 +737,13 @@ enum OwnerDeliveryOutcome {
 }
 
 impl OwnerDeliveryOutcome {
-    fn is_transport_failure(self) -> bool {
+    /// Whether sending failed and is to be tried again.
+    pub fn is_transport_failure(self) -> bool {
         matches!(self, Self::TransportFailed(_))
     }
 
-    fn delivered_id(self) -> Option<Uuid> {
+    /// The row of a notification this call sent.
+    pub fn delivered_id(self) -> Option<Uuid> {
         match self {
             Self::Delivered(id) => id,
             _ => None,
@@ -776,15 +809,16 @@ async fn mark_delivery_feed_status(
 /// - NEVER marks `'Sent'` when all attempted channels failed or an error occurred.
 /// - Reuses existing `'Pending'` rows on retry (up to [`MAX_DELIVERY_ATTEMPTS`]).
 /// - Skips users whose delivery for `(projectId, kind, resourceId, eventId, occurrence, userId)`
-///   is already `'Sent'`.
-async fn deliver_to_owner(
+///   is already `'Sent'`, or was left `'Sending'` by a run that stopped
+///   ([`OwnerDeliveryOutcome::LeftByAStoppedRun`]).
+pub async fn deliver_to_owner(
     pool: &PgPool,
     notif_service: &UserNotificationService,
     params: &DeliveryRowParams<'_>,
     req: &SendUserNotificationRequest,
 ) -> OwnerDeliveryOutcome {
     let existing = sqlx::query(
-        r#"SELECT "_id", "status", COALESCE("attempts", 0) AS "attempts"
+        r#"SELECT "_id", "status", COALESCE("attempts", 0) AS "attempts", "attemptedAt"
            FROM "OwnerNotificationDelivery"
            WHERE "projectId" = $1
              AND "kind" = $2
@@ -821,7 +855,11 @@ async fn deliver_to_owner(
             return OwnerDeliveryOutcome::AlreadyFailed;
         }
         if status == "Sending" {
-            // Another run is actively sending this row.
+            let attempted_at: Option<DateTime<Utc>> = row.try_get("attemptedAt").ok().flatten();
+            if attempted_at.is_none_or(|at| at <= owner_delivery_left_alone_since(params.now)) {
+                return OwnerDeliveryOutcome::LeftByAStoppedRun;
+            }
+            // Another run is sending this row now.
             return OwnerDeliveryOutcome::TransportFailed(Some(id));
         }
         let next_attempts = prev_attempts.saturating_add(1);
@@ -1002,7 +1040,9 @@ async fn mark_bool_column_true(
 // Top-level job dispatcher (ALL 65 jobs — ZERO generic settlement fallback)
 // ============================================================================
 
-/// Returns `true` if `job_name` has a real delivery handler in this executor.
+/// Returns `true` if `job_name` has a real delivery handler in this executor. The unresolved
+/// reminders have none here: `ou_domain_incidents` sends them, following the reminder rules it
+/// matches ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
 pub fn is_supported_owner_job(job_name: &str) -> bool {
     matches!(
         job_name,
@@ -1024,9 +1064,6 @@ pub fn is_supported_owner_job(job_name: &str) -> bool {
             | "IncidentEpisodeOwner:SendsNotePostedEmail"
             | "AlertEpisodeOwner:SendsNotePostedEmail"
             | "ScheduledMaintenanceOwner:SendsNotePostedEmail"
-            | "IncidentOwner:SendUnresolvedReminderNotification"
-            | "AlertOwner:SendUnresolvedReminderNotification"
-            | "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification"
             | "IncidentEpisodeOwner:SendIncidentAddedEmail"
             | "AlertEpisodeOwner:SendAlertAddedEmail"
             | "StatusPageOwner:SendAnnouncementCreatedEmail"
@@ -1034,8 +1071,8 @@ pub fn is_supported_owner_job(job_name: &str) -> bool {
     ) || find_owner_added_spec_by_job(job_name).is_some()
 }
 
-/// Runs real multi-channel notification delivery for EVERY one of the 65
-/// owner-dispatched jobs. There is NO generic settlement fallback.
+/// Runs multi-channel notification delivery for an owner-dispatched job. There
+/// is no generic settlement fallback: a job it has no delivery for fails.
 async fn execute_owner_job(
     deps: &ExecutorDeps,
     job: &DispatchedOwnerNotificationJob,
@@ -1055,7 +1092,7 @@ async fn execute_owner_job(
         total = total.saturating_add(resumed);
     }
 
-    // 2. Dispatch to the real notification handler for every single one of the 65 jobs.
+    // 2. Run the job's delivery; a job without one fails.
     let sent = match job.job_name.as_str() {
         // --- Created resource jobs (7) ---
         "IncidentOwner:SendCreatedResourceEmail" => {
@@ -1114,15 +1151,14 @@ async fn execute_owner_job(
         "ScheduledMaintenanceOwner:SendsNotePostedEmail" => {
             send_scheduled_maintenance_note_posted_owner_emails(deps, deadline, now).await?
         }
-        // --- Unresolved reminder jobs (3) ---
-        "IncidentOwner:SendUnresolvedReminderNotification" => {
-            send_incident_unresolved_reminders(deps, deadline, now).await?
-        }
-        "AlertOwner:SendUnresolvedReminderNotification" => {
-            send_alert_unresolved_reminders(deps, deadline, now).await?
-        }
-        "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification" => {
-            send_scheduled_maintenance_unresolved_reminders(deps, deadline, now).await?
+        // --- Unresolved reminder jobs (3): `ou_domain_incidents`' ---
+        "IncidentOwner:SendUnresolvedReminderNotification"
+        | "AlertOwner:SendUnresolvedReminderNotification"
+        | "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification" => {
+            return Err(HandlerError::Failed(format!(
+                "{} is run by ou_domain_incidents' executor, which follows the reminder rules; this process did not register it.",
+                job.job_name
+            )));
         }
         // --- Episode member added, announcement created, incident member added (4) ---
         "IncidentEpisodeOwner:SendIncidentAddedEmail" => {
@@ -1316,9 +1352,11 @@ async fn resume_pending_owner_deliveries(
             }
         } else if feed_status.as_deref() == Some("Pending") {
             let claimed = sqlx::query(
+                // A row left 'Sending' keeps when it was set out on: the job that runs next
+                // reads that as a stopped run's, and does not hold the record back for it.
                 r#"UPDATE "OwnerNotificationDelivery"
                    SET "attempts" = COALESCE("attempts", 0) + 1,
-                       "attemptedAt" = $2,
+                       "attemptedAt" = CASE WHEN "status" = 'Sending' THEN "attemptedAt" ELSE $2 END,
                        "updatedAt" = $2,
                        "version" = "version" + 1
                    WHERE "_id" = $1
@@ -2645,6 +2683,16 @@ async fn send_incident_episode_created_owner_emails(
         )
         .await
         .map_err(failed)?;
+        // The owners the episode's on-call page reached already are not told again
+        // (`OwnersReachedByAPage`).
+        let paged = owners_reached_by_on_call_page(
+            &deps.pool,
+            project_id,
+            "triggeredByIncidentEpisodeId",
+            episode_id,
+        )
+        .await;
+        let owners: Vec<Uuid> = owners.into_iter().filter(|u| !paged.contains(u)).collect();
 
         let mut delivered_ids = Vec::with_capacity(owners.len());
         let mut any_failed = false;
@@ -2932,6 +2980,16 @@ async fn send_alert_episode_created_owner_emails(
         )
         .await
         .map_err(failed)?;
+        // The owners the episode's on-call page reached already are not told again
+        // (`OwnersReachedByAPage`).
+        let paged = owners_reached_by_on_call_page(
+            &deps.pool,
+            project_id,
+            "triggeredByAlertEpisodeId",
+            episode_id,
+        )
+        .await;
+        let owners: Vec<Uuid> = owners.into_iter().filter(|u| !paged.contains(u)).collect();
 
         let mut delivered_ids = Vec::with_capacity(owners.len());
         let mut any_failed = false;
@@ -7034,11 +7092,17 @@ async fn send_scheduled_maintenance_note_posted_owner_emails(
 }
 
 // ============================================================================
-// GROUP D: Unresolved Reminder Notifications (3 jobs)
+// GROUP D: what an unresolved reminder tells an owner. `ou_domain_incidents` sends the
+// reminders, following the reminder rules it matches, through `deliver_to_owner`.
 // ============================================================================
 
+/// What reminding owner `user_id` that incident `incident_id` is still open sends them, by
+/// email (`IncidentOwnerUnresolvedReminder`), SMS, call, push and WhatsApp, as Node's
+/// `IncidentOwner:SendUnresolvedReminderNotification` words it; `None` when the incident is
+/// gone. `is_project_owner`: they are told as one of the project's owners, the incident
+/// having none of its own.
 #[allow(clippy::too_many_arguments)]
-async fn build_incident_reminder_request_by_id(
+pub async fn build_incident_reminder_request_by_id(
     pool: &PgPool,
     base_url: &str,
     project_id: Uuid,
@@ -7114,7 +7178,11 @@ async fn build_incident_reminder_request_by_id(
     let affected = load_incident_affected_monitors(pool, incident_id).await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
-    let subject = format!("[Reminder] Incident {number_label} ({title}) is still open");
+    let subject = format!("[Reminder] Incident {number_label} is still {state_name} - {title}");
+    let reminder_sentence = format!(
+        "Reminder: Incident {number_label} ({title}) is still {state_name} and has been open for {open_duration}."
+    );
+    let push_body = format!("{title} is still {state_name}. Open for {open_duration}.");
 
     let mut vars = Map::new();
     vars.insert("incidentTitle".to_string(), Value::String(title.clone()));
@@ -7168,7 +7236,7 @@ async fn build_incident_reminder_request_by_id(
             ("incident_number", strip_leading_hash(&number_label)),
             ("incident_title", title.clone()),
             ("incident_state", state_name),
-            ("elapsed_time", open_duration.clone()),
+            ("elapsed_time", open_duration),
             ("incident_link", view_link.clone()),
         ],
     );
@@ -7179,21 +7247,17 @@ async fn build_incident_reminder_request_by_id(
         event_type: EVENT_INCIDENT_REMINDER.to_string(),
         channels: NotificationChannelsScope::All,
         email_envelope: EmailEnvelope {
-            subject: subject.clone(),
+            subject,
             is_subject_literal: true,
             template_type: Some("IncidentOwnerUnresolvedReminder.hbs".to_string()),
             vars,
             body: None,
             language: prefs.language,
         },
-        sms_message: format!(
-            "OneUptime Reminder: Incident {number_label} ({title}) has been open for {open_duration}. View: {view_link}"
-        ),
-        call_message: format!(
-            "Reminder from OneUptime. Incident {number_label}, {title}, is still open."
-        ),
-        push_title: subject,
-        push_body: format!("Open for {open_duration}"),
+        sms_message: build_notification_sms(&reminder_sentence),
+        call_message: reminder_call_message(&reminder_sentence),
+        push_title: format!("Reminder: Incident {number_label} is still open"),
+        push_body,
         push_url: Some(view_link),
         whatsapp: Some(whatsapp),
         telegram_html: None,
@@ -7207,182 +7271,11 @@ async fn build_incident_reminder_request_by_id(
     })
 }
 
-async fn send_incident_unresolved_reminders(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    let rows = sqlx::query(
-        r#"SELECT i."_id", i."projectId",
-                  i."incidentNumber", i."incidentNumberWithPrefix",
-                  COALESCE(i."enableReminders", TRUE) AS "enableReminders",
-                  COALESCE(i."reminderNotificationSentCount", 0) AS "sentCount",
-                  COALESCE(st."isResolvedState", FALSE) AS "isResolved",
-                  COALESCE(st."isAcknowledgedState", FALSE) AS "isAcknowledged"
-           FROM "Incident" i
-           LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
-           WHERE i."deletedAt" IS NULL
-             AND i."nextReminderNotificationAt" IS NOT NULL
-             AND i."nextReminderNotificationAt" < $1
-           ORDER BY i."nextReminderNotificationAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-    let base_url = deps.public_base_url();
-    let mut processed = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let incident_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let enable_reminders: bool = row.try_get("enableReminders").unwrap_or(true);
-        let sent_count: i32 = row.try_get("sentCount").unwrap_or(0);
-        let is_resolved: bool = row.try_get("isResolved").unwrap_or(false);
-        let is_acknowledged: bool = row.try_get("isAcknowledged").unwrap_or(false);
-        let number_label = format_number_label(
-            row.try_get::<Option<String>, _>("incidentNumberWithPrefix")
-                .ok()
-                .flatten(),
-            row.try_get::<Option<i32>, _>("incidentNumber")
-                .ok()
-                .flatten(),
-        );
-
-        let rule_row: Option<(i32, String)> = sqlx::query_as(
-            r#"SELECT "reminderIntervalInMinutes", "stopRemindersOnState"
-               FROM "IncidentReminderRule"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
-               ORDER BY "order" ASC, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .ok()
-        .flatten();
-
-        let should_stop = !enable_reminders
-            || is_resolved
-            || rule_row.as_ref().is_some_and(|(_, stop)| {
-                stop.eq_ignore_ascii_case("Acknowledged") && is_acknowledged
-            });
-
-        let next_reminder_at = if should_stop {
-            None
-        } else {
-            rule_row
-                .map(|(mins, _)| mins)
-                .filter(|&m| m > 0)
-                .map(|m| now + ChronoDuration::minutes(i64::from(m)))
-        };
-
-        processed = processed.saturating_add(1);
-        let mut any_failed = false;
-
-        if !should_stop {
-            let (owners, is_project_owners) = resolve_resource_owners(
-                &deps.pool,
-                project_id,
-                "IncidentOwnerUser",
-                "IncidentOwnerTeam",
-                "incidentId",
-                incident_id,
-                true,
-            )
-            .await
-            .map_err(failed)?;
-
-            let occurrence = sent_count.saturating_add(1);
-            let mut delivered_ids = Vec::with_capacity(owners.len());
-
-            for &uid in &owners {
-                let Some(req) = build_incident_reminder_request_by_id(
-                    &deps.pool,
-                    &base_url,
-                    project_id,
-                    incident_id,
-                    uid,
-                    is_project_owners,
-                    now,
-                )
-                .await
-                else {
-                    continue;
-                };
-                let outcome = deliver_to_owner(
-                    &deps.pool,
-                    &notif_service,
-                    &DeliveryRowParams {
-                        project_id,
-                        kind: OwnerNotificationKind::IncidentReminder.as_str(),
-                        resource_id: incident_id,
-                        event_id: incident_id,
-                        occurrence,
-                        user_id: uid,
-                        is_project_owner: is_project_owners,
-                        writes_feed: true,
-                        now,
-                    },
-                    &req,
-                )
-                .await;
-                if outcome.is_transport_failure() {
-                    any_failed = true;
-                }
-                if let Some(did) = outcome.delivered_id() {
-                    delivered_ids.push(did);
-                }
-            }
-
-            if !delivered_ids.is_empty() {
-                let feed_msg = format!(
-                    "Unresolved reminder sent to {} owner(s) for incident {number_label}.",
-                    delivered_ids.len()
-                );
-                finish_owner_feed(
-                    &deps.pool,
-                    Some(FeedTarget::Incident),
-                    project_id,
-                    incident_id,
-                    &delivered_ids,
-                    &feed_msg,
-                    now,
-                )
-                .await;
-            }
-        }
-
-        let inc_count = !should_stop && !any_failed;
-        sqlx::query(
-            r#"UPDATE "Incident"
-               SET "nextReminderNotificationAt" = $2,
-                   "reminderNotificationSentCount" = CASE WHEN $3 THEN COALESCE("reminderNotificationSentCount", 0) + 1 ELSE COALESCE("reminderNotificationSentCount", 0) END,
-                   "updatedAt" = $4,
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(incident_id)
-        .bind(next_reminder_at)
-        .bind(inc_count)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(processed)
-}
-
+/// What reminding owner `user_id` that alert `alert_id` is still open sends them
+/// (`AlertOwnerUnresolvedReminder`), as [`build_incident_reminder_request_by_id`] does for an
+/// incident.
 #[allow(clippy::too_many_arguments)]
-async fn build_alert_reminder_request_by_id(
+pub async fn build_alert_reminder_request_by_id(
     pool: &PgPool,
     base_url: &str,
     project_id: Uuid,
@@ -7456,7 +7349,11 @@ async fn build_alert_reminder_request_by_id(
     let open_duration = format_open_duration((now - created_at).num_seconds());
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let view_link = format!("{base_url}/dashboard/{project_id}/alerts/{alert_id}");
-    let subject = format!("[Reminder] Alert {number_label} ({title}) is still open");
+    let subject = format!("[Reminder] Alert {number_label} is still {state_name} - {title}");
+    let reminder_sentence = format!(
+        "Reminder: Alert {number_label} ({title}) is still {state_name} and has been open for {open_duration}."
+    );
+    let push_body = format!("{title} is still {state_name}. Open for {open_duration}.");
 
     let mut vars = Map::new();
     vars.insert("alertTitle".to_string(), Value::String(title.clone()));
@@ -7518,21 +7415,17 @@ async fn build_alert_reminder_request_by_id(
         event_type: EVENT_ALERT_REMINDER.to_string(),
         channels: NotificationChannelsScope::All,
         email_envelope: EmailEnvelope {
-            subject: subject.clone(),
+            subject,
             is_subject_literal: true,
             template_type: Some("AlertOwnerUnresolvedReminder.hbs".to_string()),
             vars,
             body: None,
             language: prefs.language,
         },
-        sms_message: format!(
-            "OneUptime Reminder: Alert {number_label} ({title}) has been open for {open_duration}. View: {view_link}"
-        ),
-        call_message: format!(
-            "Reminder from OneUptime. Alert {number_label}, {title}, is still open."
-        ),
-        push_title: subject,
-        push_body: format!("Open for {open_duration}"),
+        sms_message: build_notification_sms(&reminder_sentence),
+        call_message: reminder_call_message(&reminder_sentence),
+        push_title: format!("Reminder: Alert {number_label} is still open"),
+        push_body,
         push_url: Some(view_link),
         whatsapp: Some(whatsapp),
         telegram_html: None,
@@ -7546,180 +7439,11 @@ async fn build_alert_reminder_request_by_id(
     })
 }
 
-async fn send_alert_unresolved_reminders(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    let rows = sqlx::query(
-        r#"SELECT a."_id", a."projectId",
-                  a."alertNumber", a."alertNumberWithPrefix",
-                  COALESCE(a."enableReminders", TRUE) AS "enableReminders",
-                  COALESCE(a."reminderNotificationSentCount", 0) AS "sentCount",
-                  COALESCE(st."isResolvedState", FALSE) AS "isResolved",
-                  COALESCE(st."isAcknowledgedState", FALSE) AS "isAcknowledged"
-           FROM "Alert" a
-           LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
-           WHERE a."deletedAt" IS NULL
-             AND a."nextReminderNotificationAt" IS NOT NULL
-             AND a."nextReminderNotificationAt" < $1
-           ORDER BY a."nextReminderNotificationAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-    let base_url = deps.public_base_url();
-    let mut processed = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let alert_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let enable_reminders: bool = row.try_get("enableReminders").unwrap_or(true);
-        let sent_count: i32 = row.try_get("sentCount").unwrap_or(0);
-        let is_resolved: bool = row.try_get("isResolved").unwrap_or(false);
-        let is_acknowledged: bool = row.try_get("isAcknowledged").unwrap_or(false);
-        let number_label = format_number_label(
-            row.try_get::<Option<String>, _>("alertNumberWithPrefix")
-                .ok()
-                .flatten(),
-            row.try_get::<Option<i32>, _>("alertNumber").ok().flatten(),
-        );
-
-        let rule_row: Option<(i32, String)> = sqlx::query_as(
-            r#"SELECT "reminderIntervalInMinutes", "stopRemindersOnState"
-               FROM "AlertReminderRule"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
-               ORDER BY "order" ASC, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .ok()
-        .flatten();
-
-        let should_stop = !enable_reminders
-            || is_resolved
-            || rule_row.as_ref().is_some_and(|(_, stop)| {
-                stop.eq_ignore_ascii_case("Acknowledged") && is_acknowledged
-            });
-
-        let next_reminder_at = if should_stop {
-            None
-        } else {
-            rule_row
-                .map(|(mins, _)| mins)
-                .filter(|&m| m > 0)
-                .map(|m| now + ChronoDuration::minutes(i64::from(m)))
-        };
-
-        processed = processed.saturating_add(1);
-        let mut any_failed = false;
-
-        if !should_stop {
-            let (owners, is_project_owners) = resolve_resource_owners(
-                &deps.pool,
-                project_id,
-                "AlertOwnerUser",
-                "AlertOwnerTeam",
-                "alertId",
-                alert_id,
-                true,
-            )
-            .await
-            .map_err(failed)?;
-
-            let occurrence = sent_count.saturating_add(1);
-            let mut delivered_ids = Vec::with_capacity(owners.len());
-
-            for &uid in &owners {
-                let Some(req) = build_alert_reminder_request_by_id(
-                    &deps.pool,
-                    &base_url,
-                    project_id,
-                    alert_id,
-                    uid,
-                    is_project_owners,
-                    now,
-                )
-                .await
-                else {
-                    continue;
-                };
-                let outcome = deliver_to_owner(
-                    &deps.pool,
-                    &notif_service,
-                    &DeliveryRowParams {
-                        project_id,
-                        kind: OwnerNotificationKind::AlertReminder.as_str(),
-                        resource_id: alert_id,
-                        event_id: alert_id,
-                        occurrence,
-                        user_id: uid,
-                        is_project_owner: is_project_owners,
-                        writes_feed: true,
-                        now,
-                    },
-                    &req,
-                )
-                .await;
-                if outcome.is_transport_failure() {
-                    any_failed = true;
-                }
-                if let Some(did) = outcome.delivered_id() {
-                    delivered_ids.push(did);
-                }
-            }
-
-            if !delivered_ids.is_empty() {
-                let feed_msg = format!(
-                    "Unresolved reminder sent to {} owner(s) for alert {number_label}.",
-                    delivered_ids.len()
-                );
-                finish_owner_feed(
-                    &deps.pool,
-                    Some(FeedTarget::Alert),
-                    project_id,
-                    alert_id,
-                    &delivered_ids,
-                    &feed_msg,
-                    now,
-                )
-                .await;
-            }
-        }
-
-        let inc_count = !should_stop && !any_failed;
-        sqlx::query(
-            r#"UPDATE "Alert"
-               SET "nextReminderNotificationAt" = $2,
-                   "reminderNotificationSentCount" = CASE WHEN $3 THEN COALESCE("reminderNotificationSentCount", 0) + 1 ELSE COALESCE("reminderNotificationSentCount", 0) END,
-                   "updatedAt" = $4,
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(alert_id)
-        .bind(next_reminder_at)
-        .bind(inc_count)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(processed)
-}
-
+/// What reminding owner `user_id` that scheduled maintenance event `sm_id` is still open sends
+/// them (`ScheduledMaintenanceOwnerUnresolvedReminder`), as
+/// [`build_incident_reminder_request_by_id`] does for an incident.
 #[allow(clippy::too_many_arguments)]
-async fn build_scheduled_maintenance_reminder_request_by_id(
+pub async fn build_scheduled_maintenance_reminder_request_by_id(
     pool: &PgPool,
     base_url: &str,
     project_id: Uuid,
@@ -7763,16 +7487,18 @@ async fn build_scheduled_maintenance_reminder_request_by_id(
         .try_get::<Option<String>, _>("stateName")
         .ok()
         .flatten()
-        .unwrap_or_else(|| "Ongoing".to_string());
+        .unwrap_or_else(|| "Scheduled".to_string());
     let state_color = row
         .try_get::<Option<String>, _>("stateColor")
         .ok()
         .flatten()
         .unwrap_or_else(|| "#3b82f6".to_string());
+    // Open since it started, when it has; since it was created, before.
     let opened_at = row
         .try_get::<Option<DateTime<Utc>>, _>("startsAt")
         .ok()
         .flatten()
+        .filter(|starts_at| *starts_at < now)
         .or_else(|| {
             row.try_get::<Option<DateTime<Utc>>, _>("createdAt")
                 .ok()
@@ -7786,7 +7512,11 @@ async fn build_scheduled_maintenance_reminder_request_by_id(
     let view_link =
         format!("{base_url}/dashboard/{project_id}/scheduled-maintenance-events/{sm_id}");
     let subject =
-        format!("[Reminder] Scheduled Maintenance {number_label} ({title}) is still open");
+        format!("[Reminder] Scheduled Maintenance {number_label} is still {state_name} - {title}");
+    let reminder_sentence = format!(
+        "Reminder: Scheduled maintenance {number_label} ({title}) is still {state_name} and has been open for {open_duration}."
+    );
+    let push_body = format!("{title} is still {state_name}. Open for {open_duration}.");
 
     let mut vars = Map::new();
     vars.insert(
@@ -7845,21 +7575,17 @@ async fn build_scheduled_maintenance_reminder_request_by_id(
         event_type: EVENT_SCHEDULED_MAINTENANCE_REMINDER.to_string(),
         channels: NotificationChannelsScope::All,
         email_envelope: EmailEnvelope {
-            subject: subject.clone(),
+            subject,
             is_subject_literal: true,
             template_type: Some("ScheduledMaintenanceOwnerUnresolvedReminder.hbs".to_string()),
             vars,
             body: None,
             language: prefs.language,
         },
-        sms_message: format!(
-            "OneUptime Reminder: Scheduled Maintenance {number_label} ({title}) is still open. View: {view_link}"
-        ),
-        call_message: format!(
-            "Reminder from OneUptime. Scheduled Maintenance {number_label}, {title}, is still open."
-        ),
-        push_title: subject,
-        push_body: format!("Open for {open_duration}"),
+        sms_message: build_notification_sms(&reminder_sentence),
+        call_message: reminder_call_message(&reminder_sentence),
+        push_title: format!("Reminder: Scheduled Maintenance {number_label} is still open"),
+        push_body,
         push_url: Some(view_link),
         whatsapp: Some(whatsapp),
         telegram_html: None,
@@ -7871,175 +7597,6 @@ async fn build_scheduled_maintenance_reminder_request_by_id(
             ..NotificationAbout::default()
         },
     })
-}
-
-async fn send_scheduled_maintenance_unresolved_reminders(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    let rows = sqlx::query(
-        r#"SELECT sm."_id", sm."projectId",
-                  sm."scheduledMaintenanceNumber", sm."scheduledMaintenanceNumberWithPrefix",
-                  COALESCE(sm."enableReminders", TRUE) AS "enableReminders",
-                  COALESCE(sm."reminderNotificationSentCount", 0) AS "sentCount",
-                  COALESCE(st."isEndedState", FALSE) AS "isEnded",
-                  COALESCE(st."isResolvedState", FALSE) AS "isResolved"
-           FROM "ScheduledMaintenance" sm
-           LEFT JOIN "ScheduledMaintenanceState" st
-             ON st."_id" = sm."currentScheduledMaintenanceStateId" AND st."deletedAt" IS NULL
-           WHERE sm."deletedAt" IS NULL
-             AND sm."nextReminderNotificationAt" IS NOT NULL
-             AND sm."nextReminderNotificationAt" < $1
-           ORDER BY sm."nextReminderNotificationAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-    let base_url = deps.public_base_url();
-    let mut processed = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let sm_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let enable_reminders: bool = row.try_get("enableReminders").unwrap_or(true);
-        let sent_count: i32 = row.try_get("sentCount").unwrap_or(0);
-        let is_ended: bool = row.try_get("isEnded").unwrap_or(false);
-        let is_resolved: bool = row.try_get("isResolved").unwrap_or(false);
-        let should_stop = !enable_reminders || is_ended || is_resolved;
-        let number_label = format_number_label(
-            row.try_get::<Option<String>, _>("scheduledMaintenanceNumberWithPrefix")
-                .ok()
-                .flatten(),
-            row.try_get::<Option<i32>, _>("scheduledMaintenanceNumber")
-                .ok()
-                .flatten(),
-        );
-
-        let interval_mins: Option<i32> = sqlx::query_scalar(
-            r#"SELECT "reminderIntervalInMinutes"
-               FROM "ScheduledMaintenanceReminderRule"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
-               ORDER BY "order" ASC, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .ok()
-        .flatten();
-
-        let next_reminder_at = if should_stop {
-            None
-        } else {
-            interval_mins
-                .filter(|&m| m > 0)
-                .map(|m| now + ChronoDuration::minutes(i64::from(m)))
-        };
-
-        processed = processed.saturating_add(1);
-        let mut any_failed = false;
-
-        if !should_stop {
-            let (owners, is_project_owners) = resolve_resource_owners(
-                &deps.pool,
-                project_id,
-                "ScheduledMaintenanceOwnerUser",
-                "ScheduledMaintenanceOwnerTeam",
-                "scheduledMaintenanceId",
-                sm_id,
-                true,
-            )
-            .await
-            .map_err(failed)?;
-
-            let occurrence = sent_count.saturating_add(1);
-            let mut delivered_ids = Vec::with_capacity(owners.len());
-
-            for &uid in &owners {
-                let Some(req) = build_scheduled_maintenance_reminder_request_by_id(
-                    &deps.pool,
-                    &base_url,
-                    project_id,
-                    sm_id,
-                    uid,
-                    is_project_owners,
-                    now,
-                )
-                .await
-                else {
-                    continue;
-                };
-                let outcome = deliver_to_owner(
-                    &deps.pool,
-                    &notif_service,
-                    &DeliveryRowParams {
-                        project_id,
-                        kind: OwnerNotificationKind::ScheduledMaintenanceReminder.as_str(),
-                        resource_id: sm_id,
-                        event_id: sm_id,
-                        occurrence,
-                        user_id: uid,
-                        is_project_owner: is_project_owners,
-                        writes_feed: true,
-                        now,
-                    },
-                    &req,
-                )
-                .await;
-                if outcome.is_transport_failure() {
-                    any_failed = true;
-                }
-                if let Some(did) = outcome.delivered_id() {
-                    delivered_ids.push(did);
-                }
-            }
-
-            if !delivered_ids.is_empty() {
-                let feed_msg = format!(
-                    "Unresolved reminder sent to {} owner(s) for scheduled maintenance {number_label}.",
-                    delivered_ids.len()
-                );
-                finish_owner_feed(
-                    &deps.pool,
-                    Some(FeedTarget::ScheduledMaintenance),
-                    project_id,
-                    sm_id,
-                    &delivered_ids,
-                    &feed_msg,
-                    now,
-                )
-                .await;
-            }
-        }
-
-        let inc_count = !should_stop && !any_failed;
-        sqlx::query(
-            r#"UPDATE "ScheduledMaintenance"
-               SET "nextReminderNotificationAt" = $2,
-                   "reminderNotificationSentCount" = CASE WHEN $3 THEN COALESCE("reminderNotificationSentCount", 0) + 1 ELSE COALESCE("reminderNotificationSentCount", 0) END,
-                   "updatedAt" = $4,
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(sm_id)
-        .bind(next_reminder_at)
-        .bind(inc_count)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-    }
-
-    Ok(processed)
 }
 
 // ============================================================================
@@ -11394,14 +10951,31 @@ mod tests {
     fn all_65_owner_notification_jobs_have_real_delivery_handlers() {
         let jobs = all_owner_notification_jobs();
         assert_eq!(jobs.len(), 65, "expected 65 owner notification jobs");
+        // The unresolved reminders are sent by `ou_domain_incidents`, and only by it.
         let missing: Vec<String> = jobs
             .iter()
-            .filter(|j| !is_supported_owner_job(&j.job_name))
+            .filter(|j| {
+                !is_supported_owner_job(&j.job_name)
+                    && !crate::catalog::is_run_by_a_domain_crate(&j.job_name)
+            })
             .map(|j| j.job_name.clone())
             .collect();
         assert!(
             missing.is_empty(),
             "jobs missing real delivery handlers: {missing:?}"
+        );
+        let elsewhere: Vec<&str> = jobs
+            .iter()
+            .map(|j| j.job_name.as_str())
+            .filter(|name| !is_supported_owner_job(name))
+            .collect();
+        assert_eq!(
+            elsewhere,
+            [
+                "IncidentOwner:SendUnresolvedReminderNotification",
+                "AlertOwner:SendUnresolvedReminderNotification",
+                "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+            ]
         );
     }
 

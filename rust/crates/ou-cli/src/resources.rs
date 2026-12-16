@@ -132,6 +132,52 @@ impl ActionSpecKind {
         }
     }
 
+    /// The relation that reads the record's current state (`currentStateRelation` of
+    /// `getCliStateMachine` in `Common/Utils/DeveloperDocs/CliCommands.ts`).
+    pub fn current_state_relation(self) -> &'static str {
+        match self {
+            Self::Incident | Self::IncidentEpisode => "currentIncidentState",
+            Self::Alert | Self::AlertEpisode => "currentAlertState",
+            Self::ScheduledMaintenance => "currentScheduledMaintenanceState",
+        }
+    }
+
+    /// The flag of the state an action moves the record into (`CliStateChange.stateFlag`):
+    /// `None` for an action that is no state change (`add-note`) or that the record lacks.
+    pub fn state_flag(self, action: &str) -> Option<&'static str> {
+        match (self, action) {
+            (Self::ScheduledMaintenance, "start") => Some("isOngoingState"),
+            (Self::ScheduledMaintenance, "end") => Some("isEndedState"),
+            (Self::ScheduledMaintenance, _) => None,
+            (_, "acknowledge") => Some("isAcknowledgedState"),
+            (_, "resolve") => Some("isResolvedState"),
+            _ => None,
+        }
+    }
+
+    /// The flags a state of this record's list has, as `stateFlagsOf` in
+    /// `packages/CLI/Commands/ActionCommands.ts` names them: `isResolvedState`, each change's
+    /// own flag, and `isAcknowledgedState` except on scheduled maintenance, whose states have
+    /// none. Asking for a flag the state table lacks is refused by the server.
+    pub fn state_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::ScheduledMaintenance => &["isResolvedState", "isOngoingState", "isEndedState"],
+            _ => &["isResolvedState", "isAcknowledgedState"],
+        }
+    }
+
+    /// `stateSelect`: the state's `_id`, `name` and `order`, and its flags.
+    pub fn state_select(self) -> Value {
+        let mut select = Map::new();
+        for column in ["_id", "name", "order"] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        for flag in self.state_flags() {
+            select.insert((*flag).to_string(), Value::Bool(true));
+        }
+        Value::Object(select)
+    }
+
     /// State foreign key field name on the parent record and state-timeline table.
     pub fn state_id_field(self) -> (&'static str, &'static str) {
         match self {
@@ -678,7 +724,10 @@ pub fn find_resource<'a>(
     })
 }
 
-/// Generates default `select` object for `list` and `get`.
+/// Generates default `select` object for `list` and `get`: as `generateAllFieldsSelect`,
+/// every column and relation an API key may read, a relation as `true` (its records' IDs).
+/// Secret columns (a key's `secretKey`, a probe's `key`) are left out, unlike Node's CLI:
+/// they are printed only when `--fields` names them.
 pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
     let columns: Vec<&str> = match (resource.pg_table, resource.ch_table) {
         (Some(pg), _) => ALWAYS_SELECTABLE_COLUMNS
@@ -690,14 +739,34 @@ pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
                     .filter(|c| has_api_key_perm(c.read_permissions()) && !c.secret)
                     .map(|c| c.name),
             )
+            .chain(
+                pg.relations()
+                    .iter()
+                    .filter(|r| {
+                        r.has_declared_access_control() && has_api_key_perm(r.read_permissions())
+                    })
+                    .map(|r| r.property_name),
+            )
             .collect(),
-        // Analytics models never request `updatedAt`.
-        (None, Some(ch)) => ch
-            .columns()
-            .iter()
-            .map(|c| c.key)
-            .filter(|key| *key != "updatedAt")
-            .collect(),
+        // `getAnalyticsSelect`: a column whose read rule names someone other than a signed-in
+        // user alone, or, without a rule, one every select may name. Not `retentionDate`, which
+        // OneUptime refused, so every telemetry list asked twice and warned.
+        (None, Some(ch)) => {
+            let readable: Vec<&str> = ch
+                .columns()
+                .iter()
+                .filter(|c| match c.declared_read_permissions() {
+                    Some(read) => !read.is_empty() && read != ["CurrentUser"],
+                    None => ALWAYS_SELECTABLE_COLUMNS.contains(&c.key),
+                })
+                .map(|c| c.key)
+                .collect();
+            if readable.is_empty() {
+                vec!["_id"]
+            } else {
+                readable
+            }
+        }
         (None, None) => Vec::new(),
     };
     Value::Object(
@@ -790,11 +859,13 @@ fn relation_name_column(relation: &PgRelationDescriptor) -> Option<&'static str>
         .find(|column| target.find_column(column).is_some())
 }
 
-/// How many refused columns a read leaves out before giving up.
+/// How many times a read leaves out a field the key may not read and asks again.
 const MAX_SELECT_RETRIES: usize = 25;
 
-/// Calls a read/list closure using `default_select`, automatically stripping any column
-/// rejected with `"permissions to select on - <col>"` up to 25 retries.
+/// `readWithSelect`: runs a read with the default select and, when OneUptime refuses a field
+/// the key may not read ("You do not have permissions to select on - <field>"), asks again
+/// without it, up to [`MAX_SELECT_RETRIES`] times; then, or for a refusal of a field chosen
+/// with `--fields`, the refusal is the answer. Gives the answer and the fields left out.
 pub async fn read_with_auto_strip<F, Fut>(
     mut select: Value,
     explicit_fields: bool,
@@ -804,44 +875,61 @@ where
     F: FnMut(Value) -> Fut,
     Fut: std::future::Future<Output = Result<Value, CliError>>,
 {
-    let mut stripped = Vec::new();
-    loop {
+    let mut left_out = Vec::new();
+    for attempt in 0.. {
         let err = match f(select.clone()).await {
-            Ok(v) => return Ok((v, stripped)),
+            Ok(v) => return Ok((v, left_out)),
             Err(err) => err,
         };
-        strip_refused_column(&mut select, explicit_fields, err, &mut stripped)?;
+        let refused = if explicit_fields {
+            None
+        } else {
+            extract_disallowed_select_column(&err.message)
+        };
+        let Some(column) = refused.filter(|column| {
+            attempt < MAX_SELECT_RETRIES
+                && select
+                    .as_object_mut()
+                    .is_some_and(|map| map.remove(column).is_some())
+        }) else {
+            return Err(err);
+        };
+        left_out.push(column);
     }
+    Err(CliError::new(
+        "A read was asked again more times than there are.",
+    ))
 }
 
-/// After a failed read, leaves the column the error refused out of `select` and records it.
-/// Gives the error back when it refuses no column still selected or the fields were chosen
-/// with `--fields`, and gives up once [`MAX_SELECT_RETRIES`] columns have been left out.
-fn strip_refused_column(
-    select: &mut Value,
-    explicit_fields: bool,
-    err: CliError,
-    stripped: &mut Vec<String>,
-) -> Result<(), CliError> {
-    let refused = if explicit_fields {
-        None
-    } else {
-        extract_disallowed_select_column(&err.message)
-    };
-    let Some(column) = refused.filter(|column| {
-        select
-            .as_object_mut()
-            .is_some_and(|map| map.remove(column).is_some())
-    }) else {
-        return Err(err);
-    };
-    stripped.push(column);
-    if stripped.len() >= MAX_SELECT_RETRIES {
-        return Err(CliError::new(
-            "Exceeded maximum retries stripping restricted select columns.",
-        ));
+/// `readWithSelect`'s warning about the fields it left out, or `None` when it left out none.
+pub fn left_out_fields_warning(left_out: &[String]) -> Option<String> {
+    (!left_out.is_empty()).then(|| {
+        format!(
+            "Left out fields this API key may not read: {}.",
+            left_out.join(", ")
+        )
+    })
+}
+
+/// `FieldsLeftOut.getNote`: what a create's `X-OneUptime-Fields-Left-Out` header names, each
+/// field once, said to the person who made it; `None` when it names none.
+pub fn fields_left_out_note(header_value: &str) -> Option<String> {
+    let mut named: Vec<&str> = Vec::new();
+    for field in header_value.split(',').map(ou_config::js::trim) {
+        if !field.is_empty() && !named.contains(&field) {
+            named.push(field);
+        }
     }
-    Ok(())
+    match named.split_last() {
+        None => None,
+        Some((only, [])) => Some(format!(
+            "OneUptime left out {only}: only OneUptime writes it, so the new record has OneUptime's value."
+        )),
+        Some((last, rest)) => Some(format!(
+            "OneUptime left out {} and {last}: only OneUptime writes them, so the new record has OneUptime's values.",
+            rest.join(", ")
+        )),
+    }
 }
 
 /// Extracts `<col>` from `"permissions to select on - <col>"` API error messages.
@@ -1065,30 +1153,10 @@ fn assert_cli_ids(
     Ok(())
 }
 
+/// `new Date(raw.trim()).toISOString()`, or `None` for an empty or invalid date.
 fn parse_js_iso_date(raw: &str) -> Option<String> {
-    let trimmed = ou_config::js::trim(raw);
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
-        return Some(
-            dt.with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        );
-    }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        let dt = date.and_hms_opt(0, 0, 0)?.and_utc();
-        return Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-    }
-    for fmt in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"] {
-        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Some(
-                ndt.and_utc()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            );
-        }
-    }
-    None
+    crate::js_date::parse(ou_config::js::trim(raw))
+        .map(|instant| crate::js_date::to_iso_string(&instant))
 }
 
 /// Parses a CLI field flag value using Node's exact `parseCliFieldValue` rules and error messages.
@@ -2232,9 +2300,10 @@ mod tests {
         Ok(())
     }
 
+    /// `readWithSelect`: asked again 25 times, the 26th refusal is the answer.
     #[tokio::test]
     async fn auto_strip_gives_up_after_twenty_five_refused_columns() -> TestResult {
-        let columns: Vec<String> = (0..26).map(|i| format!("c{i}")).collect();
+        let columns: Vec<String> = (0..27).map(|i| format!("c{i}")).collect();
         let select = Value::Object(
             columns
                 .iter()
@@ -2245,12 +2314,40 @@ mod tests {
         let err = read_with_auto_strip(select, false, reader)
             .await
             .err()
-            .ok_or("twenty-five refusals are too many")?;
+            .ok_or("twenty-six refusals are too many")?;
+        assert_eq!(Some(err), refusal("c25").err());
+        assert_eq!(asked.borrow().len(), 26);
+        Ok(())
+    }
+
+    #[test]
+    fn the_warnings_say_what_was_left_out_as_node_said_it() {
+        assert_eq!(left_out_fields_warning(&[]), None);
         assert_eq!(
-            err.message,
-            "Exceeded maximum retries stripping restricted select columns."
+            left_out_fields_warning(&["rootCause".into(), "postmortemNote".into()]).as_deref(),
+            Some("Left out fields this API key may not read: rootCause, postmortemNote.")
         );
-        assert_eq!(asked.borrow().len(), 25);
+        assert_eq!(fields_left_out_note(" , "), None);
+        assert_eq!(
+            fields_left_out_note("slug").as_deref(),
+            Some("OneUptime left out slug: only OneUptime writes it, so the new record has OneUptime's value.")
+        );
+        assert_eq!(
+            fields_left_out_note("slug, lastRollupAt,slug, order").as_deref(),
+            Some("OneUptime left out slug, lastRollupAt and order: only OneUptime writes them, so the new record has OneUptime's values.")
+        );
+    }
+
+    /// REGRESSION (#14472, finding 12): a telemetry list asked for `retentionDate`, which
+    /// OneUptime refused, so every one asked twice and warned.
+    #[test]
+    fn a_telemetry_list_asks_only_for_what_a_key_may_read() -> TestResult {
+        let catalog = build_resource_catalog();
+        let logs = find_resource(&catalog, "log").ok_or("logs are a resource")?;
+        let select = default_select_for(logs);
+        assert_eq!(select.get("retentionDate"), None, "{select}");
+        assert_eq!(select.get("_id"), Some(&Value::Bool(true)), "{select}");
+        assert_eq!(select.get("body"), Some(&Value::Bool(true)), "{select}");
         Ok(())
     }
 

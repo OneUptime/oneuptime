@@ -42,6 +42,7 @@ use std::time::Instant;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
@@ -51,6 +52,7 @@ use uuid::Uuid;
 
 use crate::admin_health::{build_admin_health_summary, collect_system_metrics};
 use crate::answers::{exception_answer, request_id};
+use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::AdminState;
 
 const ALLOWED_HOST_CHECKS_INTERVALS: &[i64] = &[5, 10, 15, 30, 60, 120, 360, 720, 1440];
@@ -78,6 +80,11 @@ fn server_error(headers: &HeaderMap, message: &str) -> Response {
 }
 
 fn install_kind_from_state(state: &AdminState) -> &'static str {
+    // How the app says this server was installed, as OneUptime Health's answer names it.
+    let install_kind = state.health_settings().install_kind;
+    if install_kind != ou_config::setup::InstallKind::Unknown {
+        return crate::health_catalogue::install_kind_name(install_kind);
+    }
     let snap = state.config_snapshot();
     if snap
         .rows
@@ -1316,7 +1323,7 @@ async fn collect_job_failures(state: &AdminState) -> Value {
     let rows = sqlx::query(
         r#"
         SELECT "queue",
-               COALESCE("payload"->>'type', "queue") AS job_name,
+               COALESCE("payload"->>'jobName', "payload"->>'type', "queue") AS job_name,
                COALESCE("last_error", 'Unknown error') AS reason,
                COUNT(*) AS last_hour,
                COUNT(*) FILTER (WHERE "failed_at" >= NOW() - INTERVAL '15 minutes') AS last_fifteen,
@@ -2643,9 +2650,18 @@ pub(crate) async fn handle_post_address_check(
 // 18. Health Actions (`POST /api/admin/health/actions/{kind}`)
 // ---------------------------------------------------------------------------
 
+/// The fixes OneUptime Health runs itself, when a master admin presses them
+/// (`App/API/AdminHealthActions.ts`): `POST /api/admin/health/actions/<kind>`
+/// with the fields the page sends (`INSTALLATION_HEALTH_ACTION_FIELDS`),
+/// answering `InstallationHealthActionAnswer` - `{kind, isDone, words,
+/// values}` and what the fix did. Each fix that ran is recorded in OneUptime
+/// Health > Instance Logs. The kill and end fixes are the Enterprise
+/// Edition's. A fix this release cannot run is refused, saying what to do
+/// instead, and OneUptime Health never offers it (#14399).
 pub(crate) async fn handle_post_health_action(
     State(state): State<AdminState>,
     Path(kind): Path<String>,
+    Extension(principal): Extension<MasterAdminPrincipal>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -2657,154 +2673,495 @@ pub(crate) async fn handle_post_health_action(
             Err(_) => return bad_data(&headers, "Request body must be valid JSON."),
         }
     };
+    let user_id = principal.user_id.as_deref();
 
-    match kind.as_str() {
+    if !HEALTH_ACTION_KINDS.contains(&kind.as_str()) {
+        return bad_data(
+            &headers,
+            &format!(
+                "OneUptime Health runs no fix named {kind}. Name one of: {}.",
+                HEALTH_ACTION_KINDS.join(", ")
+            ),
+        );
+    }
+    if matches!(
+        kind.as_str(),
+        "kill-clickhouse-mutation" | "terminate-postgres-backend"
+    ) && state.health_settings().is_enterprise_edition == Some(false)
+    {
+        return exception_answer(
+            ExceptionCode::PaymentRequiredException,
+            COMMUNITY_EDITION_REFUSAL,
+            &request_id(&headers),
+        );
+    }
+
+    let answer = match kind.as_str() {
         "enable-clickhouse-pruning" => {
-            let Some(pool) = state.postgres_pool() else {
-                return server_error(
-                    &headers,
-                    "PostgreSQL is not attached; cannot enable automatic ClickHouse data pruning.",
-                );
+            let trigger = match read_percent(payload.get("triggerPercent"), "pruning trigger") {
+                Ok(percent) => percent,
+                Err(message) => return bad_data(&headers, &message),
             };
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = true, "updatedAt" = NOW() WHERE "deletedAt" IS NULL"#,
-            )
-            .execute(pool)
-            .await
-            {
-                tracing::error!(error = %err, "failed to enable automatic ClickHouse data pruning");
-                return server_error(
-                    &headers,
-                    "Failed to enable automatic ClickHouse data pruning.",
-                );
-            }
-            json_ok(json!({
-                "ok": true,
-                "kind": kind,
-                "message": "Automatic ClickHouse data pruning has been enabled.",
-            }))
-        }
-        "retry-failed-jobs" => {
-            let queue_name = payload
-                .get("queueName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let affected = match state.postgres_pool() {
-                Some(pool) => match retry_queue_dead_letters(pool, queue_name).await {
-                    Ok(n) => n,
-                    Err(err) => {
-                        tracing::error!(error = %err, "failed to retry dead-letter jobs");
-                        return server_error(&headers, "Failed to re-queue failed jobs.");
-                    }
-                },
-                None => 0,
+            let target = match read_percent(payload.get("targetPercent"), "pruning target") {
+                Ok(percent) => percent,
+                Err(message) => return bad_data(&headers, &message),
             };
-            json_ok(json!({
-                "ok": true,
-                "kind": kind,
-                "affected": affected,
-                "message": format!("Re-queued {affected} failed job(s)."),
-            }))
-        }
-        "send-test-email" => json_ok(json!({
-            "ok": true,
-            "kind": kind,
-            "message": "Test email check accepted.",
-        })),
-        "rerun-pending-migrations" => {
-            let migrations = collect_migrations(&state).await;
-            json_ok(json!({
-                "ok": true,
-                "kind": kind,
-                "migrations": migrations,
-                "message": "Migration status verified.",
-            }))
-        }
-        "adopt-encryption-secret" => json_ok(json!({
-            "ok": true,
-            "kind": kind,
-            "message": "Encryption secret adoption check completed.",
-        })),
-        "kill-clickhouse-mutation" => {
-            let db = payload
-                .get("database")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| {
-                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                });
-            let table = payload
-                .get("table")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| {
-                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                });
-            let mutation_id = payload
-                .get("mutationId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| {
-                    !s.is_empty()
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                });
-
-            let (Some(db), Some(table), Some(mutation_id)) = (db, table, mutation_id) else {
+            if target >= trigger {
                 return bad_data(
                     &headers,
-                    "database, table, and mutationId are required and must be valid identifiers.",
+                    "The pruning target must be lower than the pruning trigger.",
+                );
+            }
+            turn_on_clickhouse_pruning(&state, trigger, target, user_id).await
+        }
+        "retry-failed-jobs" => {
+            let Some(queue) = payload
+                .get("queue")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|queue| is_queue_name(queue))
+            else {
+                return bad_data(
+                    &headers,
+                    "Name the queue whose failed jobs to retry, as the Background Queues page lists it.",
                 );
             };
-            let Some(ch) = state.clickhouse_client() else {
-                return bad_data(&headers, "ClickHouse is not configured on this server.");
-            };
-            let sql = format!(
-                "KILL MUTATION WHERE database = '{db}' AND table = '{table}' AND mutation_id = '{mutation_id}'"
+            retry_failed_jobs(&state, queue).await
+        }
+        "kill-clickhouse-mutation" => {
+            let names = (
+                read_clickhouse_name(payload.get("database"), "database"),
+                read_clickhouse_name(payload.get("table"), "table"),
+                read_clickhouse_name(payload.get("mutation"), "mutation"),
             );
-            match ch.execute(&sql).await {
-                Ok(_) => json_ok(json!({
-                    "ok": true,
-                    "kind": kind,
-                    "message": format!("Requested cancellation of mutation {mutation_id} on {db}.{table}."),
-                })),
-                Err(e) => bad_data(
-                    &headers,
-                    &format!("Failed to kill ClickHouse mutation: {e}"),
-                ),
-            }
+            let (database, table, mutation) = match names {
+                (Ok(database), Ok(table), Ok(mutation)) => (database, table, mutation),
+                (Err(message), _, _) | (_, Err(message), _) | (_, _, Err(message)) => {
+                    return bad_data(&headers, &message)
+                }
+            };
+            kill_clickhouse_mutation(&state, &database, &table, &mutation, user_id).await
         }
         "terminate-postgres-backend" => {
-            let Some(pid) = payload
-                .get("pid")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-                .filter(|&p| p > 0)
-            else {
-                return bad_data(&headers, "A positive integer pid is required.");
+            let Some(pid) = read_pid(payload.get("pid")) else {
+                return bad_data(
+                    &headers,
+                    "Name the PostgreSQL process to end by its process ID, as the PostgreSQL page lists it.",
+                );
             };
-            let Some(pool) = state.postgres_pool() else {
-                return bad_data(&headers, "PostgreSQL is not attached.");
-            };
-            let terminated: bool = sqlx::query_scalar(
-                "SELECT CASE WHEN $1 = pg_backend_pid() THEN false ELSE pg_terminate_backend($1) END",
-            )
+            terminate_postgres_backend(&state, pid, user_id).await
+        }
+        "send-test-email" => Err(ActionRefusal::BadData(SEND_TEST_EMAIL_REFUSAL.to_string())),
+        "rerun-pending-migrations" => {
+            Err(ActionRefusal::BadData(RERUN_MIGRATIONS_REFUSAL.to_string()))
+        }
+        _ => Err(ActionRefusal::BadData(
+            ADOPT_ENCRYPTION_SECRET_REFUSAL.to_string(),
+        )),
+    };
+
+    match answer {
+        Ok(answer) => json_ok(answer),
+        Err(ActionRefusal::BadData(message)) => bad_data(&headers, &message),
+        Err(ActionRefusal::Failed(message)) => {
+            if kind != "retry-failed-jobs" {
+                let label = crate::health_catalogue::catalogue()
+                    .action_words
+                    .get(kind.as_str())
+                    .map(|words| words.label.clone())
+                    .unwrap_or_else(|| kind.clone());
+                record_health_action(
+                    &state,
+                    &kind,
+                    false,
+                    "failed",
+                    &[("action", label.as_str()), ("reason", message.as_str())],
+                    user_id,
+                )
+                .await;
+            }
+            server_error(&headers, &message)
+        }
+    }
+}
+
+/// Every fix OneUptime Health names (`InstallationHealthActionKind`).
+const HEALTH_ACTION_KINDS: &[&str] = &[
+    "enable-clickhouse-pruning",
+    "send-test-email",
+    "retry-failed-jobs",
+    "rerun-pending-migrations",
+    "adopt-encryption-secret",
+    "kill-clickhouse-mutation",
+    "terminate-postgres-backend",
+];
+
+/// What the Community Edition answers an Enterprise fix (`EnterpriseEdition.ts`).
+const COMMUNITY_EDITION_REFUSAL: &str =
+    "This is a OneUptime Enterprise Edition feature and is not available in the Community Edition.";
+
+/// The fixes this release does not run from OneUptime Health, and what to do instead.
+const SEND_TEST_EMAIL_REFUSAL: &str = "This OneUptime release does not send the test email from OneUptime Health yet. Send one from Settings > Emails in the Admin Dashboard.";
+const RERUN_MIGRATIONS_REFUSAL: &str = "This OneUptime release does not run the migrations from OneUptime Health: they run as the server starts. Restart OneUptime (on Kubernetes, run its migrate Job again), and read its log for the migration that stops.";
+const ADOPT_ENCRYPTION_SECRET_REFUSAL: &str = "This OneUptime release does not adopt the encryption secret from OneUptime Health yet. Run it in the app's container instead: on Docker Compose, docker compose run --rm app adopt-encryption-secret --database-only --apply from the folder OneUptime was installed in (with -f compose.quickstart.yml on the standalone quickstart); on Kubernetes, kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only --apply.";
+
+/// Why a fix did not run.
+#[derive(Debug)]
+enum ActionRefusal {
+    /// The request, or this server, cannot run it.
+    BadData(String),
+    /// It ran, and failed.
+    Failed(String),
+}
+
+/// A whole number of percent from 1 to 100, as a number or as text (`readPercent`).
+fn read_percent(value: Option<&Value>, what: &str) -> Result<u8, String> {
+    let percent = match value {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(text)) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    percent
+        .filter(|percent| percent.fract() == 0.0 && (1.0..=100.0).contains(percent))
+        .and_then(|percent| u8::try_from(percent as i64).ok())
+        .ok_or_else(|| format!("The {what} must be a whole number of percent from 1 to 100."))
+}
+
+/// A name as the ClickHouse page lists it: text of at most 200 characters (`readName`).
+fn read_clickhouse_name(value: Option<&Value>, what: &str) -> Result<String, String> {
+    match value.and_then(Value::as_str) {
+        Some(name) if !name.trim().is_empty() && name.chars().count() <= 200 => {
+            Ok(name.to_string())
+        }
+        _ => Err(format!(
+            "Name the {what}, as the ClickHouse page lists it, in text of at most 200 characters."
+        )),
+    }
+}
+
+/// A PostgreSQL process ID, as a number or as text.
+fn read_pid(value: Option<&Value>) -> Option<i32> {
+    let pid = match value? {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    (pid.fract() == 0.0 && pid > 0.0 && pid <= f64::from(i32::MAX))
+        .then(|| i32::try_from(pid as i64).ok())
+        .flatten()
+}
+
+/// A queue's name, as the queues name themselves.
+fn is_queue_name(queue: &str) -> bool {
+    !queue.is_empty()
+        && queue.len() <= 100
+        && queue
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+}
+
+/// Text quoted for ClickHouse (`quoteClickhouseString`).
+fn quote_clickhouse_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The answer of a fix that ran.
+fn action_answer(kind: &str, is_done: bool, words: Option<&str>, values: &[(&str, &str)]) -> Value {
+    let values: serde_json::Map<String, Value> = values
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), Value::String((*value).to_string())))
+        .collect();
+    json!({
+        "kind": kind,
+        "isDone": is_done,
+        "words": words
+            .map(|key| crate::health_catalogue::catalogue().action_done(key))
+            .filter(|words| !words.is_empty()),
+        "values": values,
+    })
+}
+
+async fn turn_on_clickhouse_pruning(
+    state: &AdminState,
+    trigger: u8,
+    target: u8,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
+    let Some(pool) = state.postgres_pool() else {
+        return Err(ActionRefusal::BadData(
+            "PostgreSQL is not connected: automatic pruning was not turned on.".to_string(),
+        ));
+    };
+    let saved: Option<bool> = sqlx::query_scalar(
+        r#"UPDATE "GlobalConfig"
+           SET "clickhouseDataPruningEnabled" = true,
+               "clickhouseDataPruningThresholdPercent" = $1,
+               "clickhouseDataPruningTargetPercent" = $2,
+               "updatedAt" = NOW()
+           WHERE "deletedAt" IS NULL
+           RETURNING "clickhouseDataPruningEnabled""#,
+    )
+    .bind(i32::from(trigger))
+    .bind(i32::from(target))
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| {
+        tracing::error!(error = %err, "could not turn on automatic ClickHouse pruning");
+        ActionRefusal::Failed(
+            "Automatic pruning could not be turned on: the server's settings were not saved."
+                .to_string(),
+        )
+    })?;
+    if saved != Some(true) {
+        return Err(ActionRefusal::Failed("Automatic pruning could not be turned on: the server's settings were not saved. Turn it on under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.".to_string()));
+    }
+    let (trigger, target) = (trigger.to_string(), target.to_string());
+    let values = [("trigger", trigger.as_str()), ("target", target.as_str())];
+    record_health_action(
+        state,
+        "enable-clickhouse-pruning",
+        true,
+        "pruningOn",
+        &values,
+        user_id,
+    )
+    .await;
+    Ok(action_answer(
+        "enable-clickhouse-pruning",
+        true,
+        Some("pruningOn"),
+        &values,
+    ))
+}
+
+async fn retry_failed_jobs(state: &AdminState, queue: &str) -> Result<Value, ActionRefusal> {
+    let Some(pool) = state.postgres_pool() else {
+        return Err(ActionRefusal::BadData(
+            "PostgreSQL is not connected: no failed job was retried.".to_string(),
+        ));
+    };
+    let count = retry_queue_dead_letters(pool, Some(queue))
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, queue, "could not retry the queue's failed jobs");
+            ActionRefusal::Failed(format!(
+                "The failed jobs of the {queue} queue could not be retried."
+            ))
+        })?;
+    let mut answer = action_answer("retry-failed-jobs", true, None, &[("queue", queue)]);
+    answer["failedJobs"] = json!({
+        "queue": queue,
+        "job": Value::Null,
+        "action": "retry",
+        "count": count,
+    });
+    Ok(answer)
+}
+
+async fn kill_clickhouse_mutation(
+    state: &AdminState,
+    database: &str,
+    table: &str,
+    mutation: &str,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
+    let Some(ch) = state.clickhouse_client() else {
+        return Err(ActionRefusal::BadData(
+            "ClickHouse is not connected, so no mutation could be killed.".to_string(),
+        ));
+    };
+    let filter = format!(
+        "database = {} AND table = {} AND mutation_id = {}",
+        quote_clickhouse_string(database),
+        quote_clickhouse_string(table),
+        quote_clickhouse_string(mutation)
+    );
+    let values = [
+        ("mutation", mutation),
+        ("database", database),
+        ("table", table),
+    ];
+    #[derive(Deserialize)]
+    struct Failing {
+        #[serde(default)]
+        failing: Value,
+    }
+    let failing = ch
+        .query_json_rows::<Failing>(&format!(
+            "SELECT count() AS failing FROM system.mutations WHERE {filter} AND is_done = 0 AND latest_fail_reason != ''"
+        ))
+        .await
+        .map_err(|err| ActionRefusal::Failed(format!("ClickHouse did not say whether the mutation is failing: {err}")))?
+        .first()
+        .map(|row| parse_u64_json(&row.failing))
+        .unwrap_or(0);
+    if failing == 0 {
+        return Ok(action_answer(
+            "kill-clickhouse-mutation",
+            false,
+            Some("mutationNotFailing"),
+            &values,
+        ));
+    }
+    ch.execute(&format!("KILL MUTATION WHERE {filter}"))
+        .await
+        .map_err(|err| {
+            ActionRefusal::Failed(format!("ClickHouse did not kill the mutation: {err}"))
+        })?;
+    record_health_action(
+        state,
+        "kill-clickhouse-mutation",
+        true,
+        "mutationKilled",
+        &values,
+        user_id,
+    )
+    .await;
+    Ok(action_answer(
+        "kill-clickhouse-mutation",
+        true,
+        Some("mutationKilled"),
+        &values,
+    ))
+}
+
+async fn terminate_postgres_backend(
+    state: &AdminState,
+    pid: i32,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
+    let Some(pool) = state.postgres_pool() else {
+        return Err(ActionRefusal::BadData(
+            "PostgreSQL is not connected, so no process could be ended.".to_string(),
+        ));
+    };
+    let pid_text = pid.to_string();
+    let values = [("pid", pid_text.as_str())];
+    let blocking: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity w
+             WHERE w.pid <> pg_backend_pid() AND $1::int = ANY(pg_blocking_pids(w.pid))
+           ) AND $1::int <> pg_backend_pid()"#,
+    )
+    .bind(pid)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| {
+        ActionRefusal::Failed(format!(
+            "PostgreSQL did not say whether the process blocks others: {err}"
+        ))
+    })?;
+    let ended = blocking
+        && sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1::int)")
             .bind(pid)
             .fetch_one(pool)
             .await
-            .unwrap_or(false);
-            json_ok(json!({
-                "ok": true,
-                "kind": kind,
-                "pid": pid,
-                "terminated": terminated,
-            }))
-        }
-        other => bad_data(
-            &headers,
-            &format!("Unknown installation health action \"{other}\"."),
+            .map_err(|err| {
+                ActionRefusal::Failed(format!("PostgreSQL did not end the process: {err}"))
+            })?;
+    if !ended {
+        return Ok(action_answer(
+            "terminate-postgres-backend",
+            false,
+            Some("processNotBlocking"),
+            &values,
+        ));
+    }
+    record_health_action(
+        state,
+        "terminate-postgres-backend",
+        true,
+        "processEnded",
+        &values,
+        user_id,
+    )
+    .await;
+    Ok(action_answer(
+        "terminate-postgres-backend",
+        true,
+        Some("processEnded"),
+        &values,
+    ))
+}
+
+/// Records a fix in OneUptime Health > Instance Logs and the server's log
+/// (`InstallationHealthActionAudit.record`). A record that fails is said in
+/// the server's log, and the fix's answer stands.
+async fn record_health_action(
+    state: &AdminState,
+    kind: &str,
+    is_succeeded: bool,
+    words: &str,
+    values: &[(&str, &str)],
+    user_id: Option<&str>,
+) {
+    let catalogue = crate::health_catalogue::catalogue();
+    let template = catalogue.action_audit(words);
+    let who = match user_id {
+        Some(user_id) => json!({
+            "template": catalogue.word("instanceHealthLogWho.masterAdmin"),
+            "values": { "userId": user_id },
+        }),
+        None => json!({ "template": catalogue.word("instanceHealthLogWho.aMasterAdmin") }),
+    };
+    let who_english = match user_id {
+        Some(user_id) => crate::health_catalogue::fill_template(
+            catalogue.word("instanceHealthLogWho.masterAdmin"),
+            &std::collections::BTreeMap::from([("userId".to_string(), user_id.to_string())]),
         ),
+        None => catalogue
+            .word("instanceHealthLogWho.aMasterAdmin")
+            .to_string(),
+    };
+    let mut english_values: std::collections::BTreeMap<String, String> = values
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    english_values.insert("who".to_string(), who_english);
+    let message = crate::health_catalogue::fill_template(template, &english_values);
+    tracing::info!(action = kind, "{message}");
+
+    let event_type = match kind {
+        "enable-clickhouse-pruning" => "ClickHousePruningTurnedOn",
+        "send-test-email" => "TestEmailSent",
+        "rerun-pending-migrations" => "PendingMigrationsRun",
+        "kill-clickhouse-mutation" => "ClickHouseMutationKilled",
+        "terminate-postgres-backend" => "PostgresProcessEnded",
+        "adopt-encryption-secret" => "EncryptionSecretAdopted",
+        _ => return,
+    };
+    let Some(pool) = state.postgres_pool() else {
+        return;
+    };
+    let mut message_values = serde_json::Map::new();
+    let mut metadata = serde_json::Map::new();
+    for (key, value) in values {
+        message_values.insert((*key).to_string(), Value::String((*value).to_string()));
+        metadata.insert((*key).to_string(), Value::String((*value).to_string()));
+    }
+    message_values.insert("who".to_string(), who);
+    metadata.insert("action".to_string(), Value::String(kind.to_string()));
+    metadata.insert(
+        "byUserId".to_string(),
+        user_id.map_or(Value::Null, |id| Value::String(id.to_string())),
+    );
+    if let Err(err) = sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog"
+           ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
+            "messageTemplate", "messageValues", "metadata", "completedAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(event_type)
+    .bind(if is_succeeded { "Succeeded" } else { "Failed" })
+    .bind(&message)
+    .bind(template)
+    .bind(Value::Object(message_values))
+    .bind(Value::Object(metadata))
+    .execute(pool)
+    .await
+    {
+        tracing::error!(error = %err, "Could not record in OneUptime Health > Instance Logs that a master admin ran {kind}: the server's log above says so.");
     }
 }
 

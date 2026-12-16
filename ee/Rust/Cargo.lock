@@ -1941,6 +1941,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
+ "ou-db-pg",
  "ou-jobs",
  "ou-security",
  "ou-wire",
@@ -1969,6 +1970,7 @@ dependencies = [
  "http",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
@@ -2192,6 +2194,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-code-host"
+version = "18.8.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "chrono",
+ "ou-db-pg",
+ "ou-http-kit",
+ "ou-schema-ir",
+ "ou-wire",
+ "percent-encoding",
+ "reqwest",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-codegen"
 version = "18.8.0"
 dependencies = [
@@ -2319,6 +2339,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-markdown",
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",
@@ -2361,6 +2382,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
  "ou-schema-ir",
@@ -2405,6 +2427,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",

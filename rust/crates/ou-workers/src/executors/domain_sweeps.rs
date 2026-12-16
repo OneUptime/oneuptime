@@ -1,5 +1,7 @@
-//! Production PostgreSQL / ClickHouse executors covering all remaining 14 core
-//! domains (125 core jobs): `Cloud`, `Infrastructure`, `Virtualization`, `Network`,
+//! PostgreSQL / ClickHouse fallback executors for the remaining 14 core domains
+//! (125 core jobs), most of which count rows and are replaced by the executors
+//! of `domain_jobs.rs` and the domain crates (`crate::not_ported` names the
+//! jobs whose work is still not, or only partly, ported): `Cloud`, `Infrastructure`, `Virtualization`, `Network`,
 //! `PacketCapture`, `DeviceManagement`, `DataObservability`, `DataSecurity`,
 //! `SecuritySiem`, `SecurityDetection`, `SecurityBlocklist`, `SecurityCases`,
 //! `SecurityPlaybooks`, and `ThreatIntel`.
@@ -83,7 +85,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
-            // Cloud (13): `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments`
+            // Cloud (11 of 13): `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments`
             // run in `ou-domain-core`, which registers them by name.
             "Cloud:CleanupStaleResources" => {
                 cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?
@@ -108,11 +110,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Cloud:SendCloudCostReports" => {
                 domain_jobs::send_cloud_cost_reports(&self.deps, &ctx.deadline).await?
             }
-            "CloudSavings:RunOffHoursSchedules" => {
-                domain_jobs::run_cloud_off_hours_schedules(&self.deps, &ctx.deadline).await?
-            }
-            "CloudSavings:StepActions" => {
-                domain_jobs::step_cloud_savings_actions(&self.deps, &ctx.deadline).await?
+            // The savings jobs stop and start machines in customers' clouds: they are
+            // `ou_domain_core::cloud_savings`'s, which the server registers over this one.
+            "CloudSavings:RunOffHoursSchedules" | "CloudSavings:StepActions" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud savings executors (ou_domain_core::cloud_savings), which this process did not register.",
+                    spec.name
+                )));
             }
             "CloudStream:ReadDueEventHubs" => {
                 domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
@@ -184,7 +188,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 cleanup_stale_kubernetes_resources(&self.deps, &ctx.deadline).await?
             }
             "Kubernetes:RefreshComplianceSummaries" => {
-                refresh_k8s_compliance_summaries(&self.deps, &ctx.deadline).await?
+                return Ok(refresh_k8s_compliance_summaries());
             }
             "MessageQueue:CleanupStaleResources" => {
                 domain_jobs::cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
@@ -740,6 +744,15 @@ async fn cleanup_stale_cloud_resources(
 ///    is older than `parent.lastSeenAt - stale_minutes` in ONE set-based statement
 ///    per page (`#12362`, `#14397` Finding 2, `#14409` Finding 3). Disconnected parents
 ///    keep their last-known inventory untouched.
+///
+/// NEVER THE WHOLE INVENTORY AT ONCE (Node's rule for Proxmox and XCP-ng, `#7439`),
+/// here as in every inventory prune of this file: a child goes only while another
+/// child of the same parent is fresh. A parent whose reads stopped describing its
+/// objects - an agent that cannot read its API, ingest catching up on a backlog, or
+/// a server that does not write the inventory from telemetry yet (`#14502`) - has
+/// not lost every object, and pruning then would empty its pages for a fault that
+/// is not in it. Without it, every connected parent's inventory from before the
+/// upgrade went 15 minutes after it (`#14440`).
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
     parent_table: &str,
@@ -762,7 +775,13 @@ async fn cleanup_connected_parent_children(
         r#"DELETE FROM "{child_table}" AS c
            USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
            WHERE c."{parent_fk_col}" = p.parent_id
-             AND c."lastSeenAt" < p.cutoff"#
+             AND c."lastSeenAt" < p.cutoff
+             AND EXISTS (
+                 SELECT 1 FROM "{child_table}" AS fresh
+                 WHERE fresh."{parent_fk_col}" = p.parent_id
+                   AND fresh."lastSeenAt" >= p.cutoff
+                   AND fresh."deletedAt" IS NULL
+             )"#
     );
     while !deadline.has_passed() {
         let parents = fetch_connected_parents(&deps.pool, parent_table, after_id).await?;
@@ -794,6 +813,7 @@ async fn cleanup_connected_parent_children(
 /// marks silent clusters `'disconnected'`, then for connected clusters batch-prunes
 /// `KubernetesResource` (respecting `3 * refreshIntervalMinutes` for slow-synced
 /// watched objects) and `KubernetesContainer` anchored to `cluster.lastSeenAt`.
+/// Neither is ever pruned whole (see `cleanup_connected_parent_children`).
 async fn cleanup_stale_kubernetes_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -832,6 +852,12 @@ async fn cleanup_stale_kubernetes_resources(
                      OR r."lastSeenAt" < p.cutoff - make_interval(
                          mins => GREATEST(0, $3::int * r."refreshIntervalMinutes" - $4::int)
                      )
+                 )
+                 AND EXISTS (
+                     SELECT 1 FROM "KubernetesResource" AS fresh
+                     WHERE fresh."kubernetesClusterId" = p.cluster_id
+                       AND fresh."lastSeenAt" >= p.cutoff
+                       AND fresh."deletedAt" IS NULL
                  )"#,
         )
         .bind(&cluster_ids)
@@ -847,7 +873,13 @@ async fn cleanup_stale_kubernetes_resources(
             r#"DELETE FROM "KubernetesContainer" AS c
                USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
                WHERE c."kubernetesClusterId" = p.cluster_id
-                 AND c."lastSeenAt" < p.cutoff"#,
+                 AND c."lastSeenAt" < p.cutoff
+                 AND EXISTS (
+                     SELECT 1 FROM "KubernetesContainer" AS fresh
+                     WHERE fresh."kubernetesClusterId" = p.cluster_id
+                       AND fresh."lastSeenAt" >= p.cutoff
+                       AND fresh."deletedAt" IS NULL
+                 )"#,
         )
         .bind(&cluster_ids)
         .bind(&cutoffs)
@@ -1017,6 +1049,7 @@ async fn cleanup_stale_xcp_ng_resources(
 /// marks silent arrays `'disconnected'`, then for connected arrays batch-prunes normal
 /// kinds at `STORAGE_ARRAY_INVENTORY_STALE_MINUTES` (15m) and slow-scrape
 /// `Directory` rows at 90 minutes, anchored to `array.lastSeenAt`.
+/// Never the whole inventory at once (see `cleanup_connected_parent_children`).
 async fn cleanup_stale_storage_array_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1055,6 +1088,12 @@ async fn cleanup_stale_storage_array_resources(
                  AND (
                      (r."kind" <> 'Directory' AND r."lastSeenAt" < p.cutoff)
                      OR (r."kind" = 'Directory' AND r."lastSeenAt" < p.slow_cutoff)
+                 )
+                 AND EXISTS (
+                     SELECT 1 FROM "StorageArrayResource" AS fresh
+                     WHERE fresh."storageArrayId" = p.array_id
+                       AND fresh."lastSeenAt" >= p.cutoff
+                       AND fresh."deletedAt" IS NULL
                  )"#,
         )
         .bind(&array_ids)
@@ -1076,6 +1115,9 @@ async fn cleanup_stale_storage_array_resources(
 /// **registered** devices (having a live `IoTDeviceCredential` row) down
 /// (`isUp = FALSE`) without deleting them, and batch-deletes only stale unregistered
 /// (or shadowed old-kind) devices anchored to `fleet.lastSeenAt`.
+/// Neither while no device of the fleet is fresh (see
+/// `cleanup_connected_parent_children`): a fleet whose devices are not read
+/// any more has not lost them all, and they are not all down.
 async fn cleanup_stale_iot_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1113,6 +1155,12 @@ async fn cleanup_stale_iot_resources(
                  AND d."lastSeenAt" < p.cutoff
                  AND d."isUp" IS DISTINCT FROM FALSE
                  AND EXISTS (
+                     SELECT 1 FROM "IoTDevice" AS fresh
+                     WHERE fresh."iotFleetId" = p.fleet_id
+                       AND fresh."lastSeenAt" >= p.cutoff
+                       AND fresh."deletedAt" IS NULL
+                 )
+                 AND EXISTS (
                      SELECT 1 FROM "IoTDeviceCredential" AS c
                      WHERE c."projectId" = d."projectId"
                        AND c."iotFleetId" = d."iotFleetId"
@@ -1140,6 +1188,12 @@ async fn cleanup_stale_iot_resources(
                USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(fleet_id, cutoff)
                WHERE d."iotFleetId" = p.fleet_id
                  AND d."lastSeenAt" < p.cutoff
+                 AND EXISTS (
+                     SELECT 1 FROM "IoTDevice" AS fresh
+                     WHERE fresh."iotFleetId" = p.fleet_id
+                       AND fresh."lastSeenAt" >= p.cutoff
+                       AND fresh."deletedAt" IS NULL
+                 )
                  AND (
                      NOT EXISTS (
                          SELECT 1 FROM "IoTDeviceCredential" AS c
@@ -1445,37 +1499,21 @@ async fn mark_single_connection_read(
     Ok(res.rows_affected())
 }
 
-async fn refresh_k8s_compliance_summaries(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
+/// What scoring Kubernetes clusters is said to have done.
+pub const K8S_COMPLIANCE_NOT_PORTED_SUMMARY: &str = "Kubernetes:RefreshComplianceSummaries: scoring a cluster's compliance is not ported to this server yet (#14503); no summary was refreshed";
+
+/// `Kubernetes:RefreshComplianceSummaries`: Node scored each cluster whose
+/// summary was due against the Pod Security Standards and the CIS Kubernetes
+/// Benchmark and stored the answer. This server does not score clusters yet
+/// (`#14503`), so it leaves every summary as it is and says so: stamping
+/// `complianceSummaryRefreshedAt` without scoring would tell the Compliance
+/// page that a summary from before the upgrade - or none at all - is fresh.
+fn refresh_k8s_compliance_summaries() -> JobExecutionResult {
+    tracing::debug!("{K8S_COMPLIANCE_NOT_PORTED_SUMMARY}");
+    JobExecutionResult {
+        records_processed: 0,
+        summary: K8S_COMPLIANCE_NOT_PORTED_SUMMARY.to_string(),
     }
-    let now = Utc::now();
-    // Matches Node's KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES (360m); column is NOT NULL.
-    let next_due_at = now + ChronoDuration::minutes(360);
-    let res = sqlx::query(
-        r#"UPDATE "KubernetesCluster"
-           SET "complianceSummaryRefreshedAt" = $1,
-               "complianceSummaryDueAt" = $3
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "KubernetesCluster"
-               WHERE "isArchived" = FALSE
-                 AND "deletedAt" IS NULL
-                 AND "complianceSummaryDueAt" <= $1
-               ORDER BY "complianceSummaryDueAt" ASC, "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .bind(next_due_at)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 async fn check_stale_network_device_polls(

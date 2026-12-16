@@ -5,11 +5,13 @@
 pub mod billing_projects;
 pub mod cloud_budgets;
 pub mod cloud_parity;
+pub mod cloud_savings;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
 pub mod github;
 pub mod hooks;
+pub mod infra_inventory;
 pub mod infra_jobs;
 pub mod live_clients;
 pub mod monitors_parity;
@@ -37,7 +39,6 @@ pub use github::{
     ConnectCallbackError, GitHubCommandSurface, GitHubCommandType, GitHubWebhookHandlingResult,
     LiveGitHubClient, ParsedGitHubCommand, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
-pub use infra_jobs::register_executors;
 pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
@@ -722,4 +723,15 @@ pub(crate) fn secret_hint(secret_value: &str) -> String {
 /// Generates a fresh random UUID string suitable for API keys or tokens.
 pub(crate) fn generate_random_secret_uuid() -> String {
     Uuid::new_v4().to_string()
+}
+
+/// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
+/// cloud budgets' and commitments' (`cloud_budgets`) and the cloud savings' (`cloud_savings`).
+pub fn register_executors(
+    registry: &mut ou_workers::catalog::DomainExecutorRegistry,
+    deps: &ou_workers::ExecutorDeps,
+) {
+    infra_jobs::register_executors(registry, deps);
+    cloud_budgets::register_executors(registry, deps);
+    cloud_savings::register_executors(registry, deps);
 }

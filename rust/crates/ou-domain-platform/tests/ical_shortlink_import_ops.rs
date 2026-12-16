@@ -3,8 +3,8 @@
 //!   wire invariants, 30d rotation grace, kill switch 503, render cap 4 + Warning 110,
 //!   MAX_EVENTS = 5000 auto-shrink, constant fallback, session management)
 //! - `ShortLinkAPI` (`"status"`, 8-char `shortId`, redirect, 3-day billing TTL)
-//! - `ToolImportAPI` (human-only API key rejection, all 11 sources, API key purge,
-//!   state machine, single active run, creator-only start/cancel)
+//! - `ToolImportAPI`'s refusals made before anything is kept (the runs
+//!   themselves are tested against PostgreSQL in `ou-app`)
 //! - `StatusAPI` & `VersionAPI` (dual mount `/<appName>` & `/`, 5s cache for success &
 //!   failure, single-flight dedup, 3500ms `/status/ready` timeout, ClickHouse omitted from
 //!   readiness, process-only `/status/live`, graceful shutdown).
@@ -14,10 +14,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use axum::response::IntoResponse as _;
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use common::{
-    api_key_headers, labelled_member_headers, member_headers, send, send_json, user_headers,
-    TestResult,
-};
+use common::{labelled_member_headers, member_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::ical_shortlink_import_ops::{
     hash_calendar_feed_token, ics_escape_text, ics_fold_line, ics_unfold,
     is_valid_calendar_token_shape, mint_calendar_feed_token, new_short_link_record,
@@ -26,8 +23,8 @@ use ou_domain_platform::ical_shortlink_import_ops::{
 };
 use ou_domain_platform::state::{
     CalendarFeedKind, CalendarShiftEvent, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryImporterClient, InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig,
-    PlatformDomainState, ScheduledMaintenanceRecord, ToolImportSource,
+    InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig, PlatformDomainState,
+    ScheduledMaintenanceRecord,
 };
 use ou_domain_platform::PlatformError;
 use serde_json::json;
@@ -710,192 +707,6 @@ async fn shortlink_status_redirect_and_3_day_billing_ttl() -> TestResult {
 }
 
 #[tokio::test]
-async fn tool_import_human_only_11_sources_key_purge_state_machine_and_creator_guards() -> TestResult
-{
-    let (state, _) = common::platform();
-    let project_id = Uuid::new_v4().to_string();
-    let router = common::router(Arc::clone(&state));
-
-    let alice = user_headers("alice", &project_id);
-    let bob_admin = user_headers("bob-admin", &project_id);
-    let apikey = api_key_headers(&project_id);
-
-    // 1. API keys MUST be rejected with 422 on all ToolImport routes!
-    assert_eq!(
-        send(&router, Method::GET, "/api/tool-import/runs", &apikey, None)
-            .await?
-            .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &apikey,
-            &json!({ "source": "PagerDuty", "apiKey": "k" })
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-
-    // 2. Member with zero creatable kinds refused with 422
-    let no_create = member_headers("charlie", &project_id, "ReadProjectMonitor");
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &no_create,
-            &json!({ "source": "PagerDuty", "apiKey": "k" })
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-
-    // 3. Verify all 11 supported ToolImport sources parse cleanly
-    for src in [
-        "OpsGenie",
-        "PagerDuty",
-        "IncidentIo",
-        "SplunkOnCall",
-        "GrafanaOnCall",
-        "UptimeRobot",
-        "AtlassianStatuspage",
-        "BetterStack",
-        "Pingdom",
-        "StatusCake",
-        "UptimeKuma",
-    ] {
-        assert!(
-            ToolImportSource::parse(src).is_some(),
-            "missing source {src}"
-        );
-    }
-    assert!(ToolImportSource::parse("UnknownTool").is_none());
-
-    // 4. Read from PagerDuty -> ReadyToReview; API key MUST be purged & absent from response!
-    let secret_key = "pd-write-only-secret-token";
-    let read_resp = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/read",
-        &alice,
-        &json!({ "source": "PagerDuty", "region": "US", "apiKey": secret_key }),
-    )
-    .await?;
-    assert_eq!(read_resp.status, StatusCode::OK);
-    let read_text = read_resp.text()?;
-    assert!(
-        !read_text.contains(secret_key),
-        "write-only apiKey must never appear in response"
-    );
-    let read_json = read_resp.json()?;
-    assert_eq!(read_json["status"], "ReadyToReview");
-    let run_id = read_json["id"]
-        .as_str()
-        .ok_or("run id missing")?
-        .to_string();
-    let stored_run = state
-        .store
-        .get_tool_import_run(&project_id, &run_id)
-        .await?
-        .ok_or("run missing")?;
-    assert!(
-        stored_run.transient_api_key.is_none(),
-        "apiKey must be purged after read"
-    );
-
-    // 5. Creator-only guard: Bob (even as ProjectOwner) CANNOT start or cancel Alice's run!
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/tool-import/run/{run_id}/start"),
-            &bob_admin,
-            &json!({ "selectedKeys": ["team:1"] })
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/tool-import/run/{run_id}/cancel"),
-            &bob_admin,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    // Bob (Owner) CAN view status in GET /runs and GET /run/:runId (without preview!)
-    let bob_view = send(
-        &router,
-        Method::GET,
-        &format!("/api/tool-import/run/{run_id}"),
-        &bob_admin,
-        None,
-    )
-    .await?;
-    assert_eq!(bob_view.status, StatusCode::OK);
-    assert!(
-        bob_view.json()?.get("preview").is_none(),
-        "preview is creator-only"
-    );
-
-    // 6. Alice starts import -> Completed with counts & report
-    let start_resp = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/tool-import/run/{run_id}/start"),
-        &alice,
-        &json!({ "selectedKeys": ["team:1", "onCallPolicy:2"], "inviteTeamId": "t-1" }),
-    )
-    .await?;
-    assert_eq!(start_resp.status, StatusCode::OK);
-    let start_json = start_resp.json()?;
-    assert_eq!(start_json["status"], "Completed");
-    assert_eq!(start_json["counts"]["created"], 2);
-
-    // 7. File upload (UptimeKuma) + cancel flow
-    let up = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/upload",
-        &alice,
-        &json!({ "source": "UptimeKuma", "fileName": "export.json", "content": "{\"monitors\":[1,2]}" }),
-    )
-    .await?;
-    assert_eq!(up.status, StatusCode::OK);
-    let up_id = up.json()?["id"]
-        .as_str()
-        .ok_or("upload run id missing")?
-        .to_string();
-    let cancelled = send(
-        &router,
-        Method::POST,
-        &format!("/api/tool-import/run/{up_id}/cancel"),
-        &alice,
-        None,
-    )
-    .await?;
-    assert_eq!(cancelled.status, StatusCode::OK);
-    assert_eq!(cancelled.json()?["status"], "Cancelled");
-
-    // 8. GET /tool-import/runs lists runs
-    let list_runs = send(&router, Method::GET, "/api/tool-import/runs", &alice, None).await?;
-    assert_eq!(list_runs.status, StatusCode::OK);
-    assert_eq!(list_runs.json()?["runs"].as_array().map(Vec::len), Some(2));
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn status_api_and_version_api_dual_mount_5s_cache_single_flight_3500ms_timeout_and_live_isolation(
 ) -> TestResult {
     let probe = Arc::new(InMemoryHealthProbe::default());
@@ -917,7 +728,6 @@ async fn status_api_and_version_api_dual_mount_5s_cache_single_flight_3500ms_tim
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::clone(&probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
-        Arc::new(InMemoryImporterClient::default()),
     ));
 
     let router = common::router(Arc::clone(&state));
@@ -1100,7 +910,6 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     }
 
     // 2. Calendar empty-VCALENDAR 200 cases: disabled, below plan, removed member + encryption key rotation needsRegeneration
-    let importer = Arc::new(InMemoryImporterClient::default());
     let probe = Arc::new(InMemoryHealthProbe::default());
     let state = Arc::new(PlatformDomainState::with_components(
         PlatformConfig::default(), // app_name = "api"
@@ -1108,7 +917,6 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::clone(&probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
-        Arc::clone(&importer) as Arc<dyn ou_domain_platform::state::ImporterClient>,
     ));
     let project_id = Uuid::new_v4().to_string();
     let user_id = "u-alice";
@@ -1310,247 +1118,6 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
         StatusCode::OK
     );
 
-    // 3. ToolImport edge & failure branches
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &auth,
-            &json!({})
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &auth,
-            &json!({ "source": "Nope", "apiKey": "k" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &auth,
-            &json!({ "source": "UptimeKuma", "apiKey": "k" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &auth,
-            &json!({ "source": "OpsGenie", "apiKey": " " })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/upload",
-            &auth,
-            &json!({ "source": "PagerDuty", "fileName": "a.json", "content": "{}" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/upload",
-            &auth,
-            &json!({ "source": "UptimeKuma", "fileName": "", "content": "{}" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/upload",
-            &auth,
-            &json!({ "source": "UptimeKuma", "fileName": "a.json", "content": "" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/api/tool-import/run/not-a-uuid",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/tool-import/run/{}", Uuid::new_v4()),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Simulated API read failure -> Failed run
-    *importer.fail_read_message.write() = Some("upstream 502".to_string());
-    let failed_read = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/read",
-        &auth,
-        &json!({ "source": "OpsGenie", "apiKey": "k" }),
-    )
-    .await?;
-    assert_eq!(failed_read.status, StatusCode::OK);
-    assert_eq!(failed_read.json()?["status"], "Failed");
-    *importer.fail_read_message.write() = None;
-
-    // Invalid JSON upload -> Failed run
-    let bad_upload = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/upload",
-        &auth,
-        &json!({ "source": "UptimeKuma", "fileName": "bad.json", "content": "not-json" }),
-    )
-    .await?;
-    assert_eq!(bad_upload.status, StatusCode::OK);
-    assert_eq!(bad_upload.json()?["status"], "Failed");
-
-    // Non-admin member cannot view Alice's run
-    let alice_run = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/read",
-        &auth,
-        &json!({ "source": "BetterStack", "apiKey": "k" }),
-    )
-    .await?;
-    let alice_run_id = alice_run.json()?["id"]
-        .as_str()
-        .ok_or("id missing")?
-        .to_string();
-    let dave = member_headers("dave", &project_id, "ReadMonitor");
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/tool-import/run/{alice_run_id}"),
-            &dave,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(&router, Method::GET, "/api/tool-import/runs", &dave, None)
-            .await?
-            .json()?["runs"]
-            .as_array()
-            .map(Vec::len),
-        Some(0)
-    );
-
-    // Empty selectedKeys rejected, simulated import failure -> Failed, cancel on Failed rejected
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/tool-import/run/{alice_run_id}/start"),
-            &auth,
-            &json!({ "selectedKeys": [] })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    *importer.fail_import_message.write() = Some("quota hit".to_string());
-    let fail_imp = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/tool-import/run/{alice_run_id}/start"),
-        &auth,
-        &json!({ "selectedKeys": ["monitor:1"] }),
-    )
-    .await?;
-    assert_eq!(fail_imp.json()?["status"], "Failed");
-    *importer.fail_import_message.write() = None;
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/tool-import/run/{alice_run_id}/start"),
-            &auth,
-            &json!({ "selectedKeys": ["monitor:1"] })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/tool-import/run/{alice_run_id}/cancel"),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Single active run enforcement: insert a Reading run -> new read refused 400!
-    let mut active_run = state
-        .store
-        .get_tool_import_run(&project_id, &alice_run_id)
-        .await?
-        .ok_or("missing run")?;
-    active_run.status = ou_domain_platform::state::ToolImportRunStatus::Reading;
-    state.store.upsert_tool_import_run(active_run).await?;
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/tool-import/read",
-            &auth,
-            &json!({ "source": "Pingdom", "apiKey": "k" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-
     // 4. StatusAPI error paths for database, global-cache, live probe
     *probe.postgres_error.write() = Some("pg failed".to_string());
     *probe.valkey_error.write() = Some("valkey failed".to_string());
@@ -1602,7 +1169,6 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let project_id = Uuid::new_v4().to_string();
     let auth = user_headers("u-rot", &project_id);
@@ -1632,7 +1198,6 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let r2 = common::router(state2);
 
@@ -1790,7 +1355,6 @@ fn state_with_probe(probe: &Arc<InMemoryHealthProbe>) -> Arc<PlatformDomainState
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::clone(probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
-        Arc::new(InMemoryImporterClient::default()),
     ))
 }
 
@@ -1996,137 +1560,6 @@ async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words()
             resp.json()?["message"],
             "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import.",
             "{path}"
-        );
-    }
-    Ok(())
-}
-
-/// A member who may create one kind of what a tool brings over may read it
-/// (assertCanImportAnything), and a run's view leaves out what it does not
-/// have: no creator name, no progress, no preview (toToolImportRunView).
-#[tokio::test]
-async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -> TestResult {
-    let (state, _) = common::platform();
-    let project_id = Uuid::new_v4().to_string();
-    let router = common::router(Arc::clone(&state));
-    // Anyone may create a status page's subscribers (`Public`), so a reader
-    // of status pages may import from Atlassian Statuspage. Their name is not
-    // known here: the run has no creator name.
-    let dana = member_headers("dana", &project_id, "ReadProjectStatusPage");
-    let read = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/read",
-        &dana,
-        &json!({ "source": "AtlassianStatuspage", "apiKey": "atl-key" }),
-    )
-    .await?;
-    assert_eq!(read.status, StatusCode::OK, "{}", read.text()?);
-    let view = read.json()?;
-    assert_eq!(view["status"], "ReadyToReview");
-    assert_eq!(view["isMine"], true);
-    assert!(view.get("createdByUserName").is_none());
-    assert!(view.get("progress").is_some());
-
-    // Someone who may create only what on-call tools bring over may not
-    // import monitors and status pages.
-    let on_call_only = member_headers("erin", &project_id, "OnCallMember");
-    let refused = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/read",
-        &on_call_only,
-        &json!({ "source": "UptimeRobot", "apiKey": "ur-key" }),
-    )
-    .await?;
-    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    let run_id = Uuid::new_v4().to_string();
-    state
-        .store
-        .upsert_tool_import_run(ou_domain_platform::state::ToolImportRunRecord {
-            id: run_id.clone(),
-            project_id: project_id.clone(),
-            created_by_user_id: "dana".to_string(),
-            created_by_user_name: None,
-            source: ToolImportSource::AtlassianStatuspage,
-            region: None,
-            transient_api_key: None,
-            status: ou_domain_platform::state::ToolImportRunStatus::ReadyToReview,
-            account_name: None,
-            progress: None,
-            preview: None,
-            report: None,
-            counts: None,
-            error: None,
-            created_at: Utc::now(),
-            completed_at: None,
-        })
-        .await?;
-    let bare = send(
-        &router,
-        Method::GET,
-        &format!("/api/tool-import/run/{run_id}"),
-        &dana,
-        None,
-    )
-    .await?
-    .json()?;
-    assert_eq!(bare["id"], run_id.as_str());
-    for absent in ["progress", "preview", "createdByUserName", "accountName"] {
-        assert!(bare.get(absent).is_none(), "{absent}");
-    }
-    // A run whose creator has a name shows it (Node: their name, else their
-    // email).
-    let named_id = Uuid::new_v4().to_string();
-    state
-        .store
-        .upsert_tool_import_run(ou_domain_platform::state::ToolImportRunRecord {
-            id: named_id.clone(),
-            project_id: project_id.clone(),
-            created_by_user_id: "dana".to_string(),
-            created_by_user_name: Some("Dana Scully".to_string()),
-            source: ToolImportSource::AtlassianStatuspage,
-            region: None,
-            transient_api_key: None,
-            status: ou_domain_platform::state::ToolImportRunStatus::ReadyToReview,
-            account_name: None,
-            progress: None,
-            preview: None,
-            report: None,
-            counts: None,
-            error: None,
-            created_at: Utc::now(),
-            completed_at: None,
-        })
-        .await?;
-    let named = send(
-        &router,
-        Method::GET,
-        &format!("/api/tool-import/run/{named_id}"),
-        &dana,
-        None,
-    )
-    .await?
-    .json()?;
-    assert_eq!(named["createdByUserName"], "Dana Scully");
-
-    // A run that is not there, to start or to cancel.
-    let nobody = Uuid::new_v4();
-    for action in ["start", "cancel"] {
-        let resp = send_json(
-            &router,
-            Method::POST,
-            &format!("/api/tool-import/run/{nobody}/{action}"),
-            &dana,
-            &json!({ "selectedKeys": ["statusPage:1"] }),
-        )
-        .await?;
-        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{action}");
-        assert_eq!(
-            resp.json()?["message"],
-            "This import was not found.",
-            "{action}"
         );
     }
     Ok(())
@@ -2681,12 +2114,17 @@ async fn tool_import_validation_error_messages_match_node() -> TestResult {
         (
             "/api/tool-import/read",
             json!({ "source": "SplunkOnCall", "apiKey": "k" }),
-            "Paste your Splunk On-Call API ID.",
+            "OneUptime cannot import from Splunk On-Call yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
         ),
         (
             "/api/tool-import/read",
             json!({ "source": "GrafanaOnCall", "apiKey": "k" }),
-            "Paste your Grafana OnCall API URL.",
+            "OneUptime cannot import from Grafana OnCall yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
+        ),
+        (
+            "/api/tool-import/upload",
+            json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
+            "OneUptime cannot import from Uptime Kuma yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
         ),
         (
             "/api/tool-import/upload",

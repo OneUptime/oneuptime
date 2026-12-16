@@ -3,8 +3,7 @@
 //! Node connects to data sources through its connectors
 //! (`ConnectorRegistry`) and queries a project's metrics with its PromQL
 //! engine (`runProjectMetricsQuery`), signs in to video call providers
-//! (`VideoCallOAuthAPI`) and reads other tools with its importers
-//! (`ToolImportAPI`). A server built on PostgreSQL mounts the platform's
+//! (`VideoCallOAuthAPI`). A server built on PostgreSQL mounts the platform's
 //! routes with [`NotServed`] in their place: each refuses, in Node's words
 //! where Node refuses too (signing in to a video call provider, or taking
 //! Zoom's events, where the installation has not set its app up), and
@@ -15,8 +14,7 @@
 
 use crate::state::{
     DataSourceExecutor, DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord,
-    HealthProbe, ImporterClient, OAuthProvider, ToolImportOutcomeCounts, ToolImportReadOutput,
-    ToolImportSource,
+    HealthProbe, OAuthProvider,
 };
 use async_trait::async_trait;
 use ou_config::{js, EnvSource};
@@ -148,43 +146,6 @@ impl OAuthProvider for NotServed {
         } else {
             ZOOM_EVENTS_NOT_SET_UP.to_string()
         })
-    }
-}
-
-/// Reading or importing another tool's records, refused.
-fn importing_refused() -> String {
-    "Importing from other tools is not served by this OneUptime server yet.".to_string()
-}
-
-#[async_trait]
-impl ImporterClient for NotServed {
-    async fn read_from_api(
-        &self,
-        _source: ToolImportSource,
-        _region: Option<&str>,
-        _api_key: &str,
-        _api_key_id: Option<&str>,
-        _api_url: Option<&str>,
-    ) -> Result<ToolImportReadOutput, String> {
-        Err(importing_refused())
-    }
-
-    async fn read_from_upload(
-        &self,
-        _source: ToolImportSource,
-        _file_name: &str,
-        _content: &str,
-    ) -> Result<ToolImportReadOutput, String> {
-        Err(importing_refused())
-    }
-
-    async fn import_selected(
-        &self,
-        _source: ToolImportSource,
-        _selected_keys: &[String],
-        _invite_team_id: Option<&str>,
-    ) -> Result<(Value, ToolImportOutcomeCounts), String> {
-        Err(importing_refused())
     }
 }
 
