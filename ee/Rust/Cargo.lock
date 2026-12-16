@@ -1969,6 +1969,7 @@ dependencies = [
  "http",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
@@ -2187,6 +2188,19 @@ dependencies = [
  "rustls",
  "thiserror",
  "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ou-code-host"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-db-pg",
+ "ou-schema-ir",
+ "ou-wire",
+ "serde_json",
  "tracing",
  "uuid",
 ]

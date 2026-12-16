@@ -154,6 +154,7 @@ ou-billing = { version = "18.8.0", path = "crates/ou-billing" }
 ou-blob = { version = "18.8.0", path = "crates/ou-blob" }
 ou-cache = { version = "18.8.0", path = "crates/ou-cache" }
 ou-cli = { version = "18.8.0", path = "crates/ou-cli" }
+ou-code-host = { version = "18.8.0", path = "crates/ou-code-host" }
 ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.8.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
