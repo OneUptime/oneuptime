@@ -1,0 +1,599 @@
+//! A Forgejo or Gitea server - Codeberg among them - read with an access token through
+//! its v1 API (Node's `ForgejoApi`): Forgejo keeps Gitea's API, so one client reads both.
+//! Who the token is, what the server is, the repositories it can push to, a repository, a
+//! pull request opened or found open, its state, and the CI on a ref.
+
+use std::sync::Arc;
+
+use serde_json::{json, Map, Value};
+
+use super::address::encode_path;
+use super::api::{BackOff, CodeHostApiClient};
+use super::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
+use super::types::{
+    is_commit_sha, js_number, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
+    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
+    CodeHostRepositoryPage, CodeHostServerInfo,
+};
+use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
+use crate::pull_request_state::PullRequestState;
+
+/// What a Forgejo or Gitea token needs, said when the server refuses it a request
+/// (`FORGEJO_TOKEN_SCOPE_HINT`).
+pub const FORGEJO_TOKEN_SCOPE_HINT: &str = "The token needs read and write access to repositories (write:repository) and issues (write:issue), and read access to the user (read:user).";
+
+/// Forgejo's and Gitea's largest page (`FORGEJO_PAGE_SIZE`).
+pub const FORGEJO_PAGE_SIZE: i64 = 50;
+
+/// The pages of open pull requests looked through for one (`MAX_OPEN_PULL_REQUEST_PAGES`).
+const MAX_OPEN_PULL_REQUEST_PAGES: i64 = 5;
+
+/// A server that writes this into its version is Forgejo (`readForgejoServerProduct`).
+const FORGEJO_VERSION_MARK: &str = "+gitea";
+
+/// A Forgejo or Gitea server's API, as one token reads it.
+#[derive(Debug, Clone)]
+pub struct ForgejoApi {
+    client: CodeHostApiClient,
+    host_url: String,
+}
+
+impl ForgejoApi {
+    /// The API of the server at `host_url`, read with `token` through `transport`;
+    /// messages name it `provider_name`: `Forgejo`, `Gitea` or `Codeberg`.
+    pub fn new(
+        host_url: &str,
+        token: &str,
+        transport: Arc<dyn CodeHostTransport>,
+        provider_name: Option<&str>,
+    ) -> Self {
+        Self {
+            client: CodeHostApiClient::new(
+                provider_name
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Forgejo"),
+                format!("{host_url}/api/v1"),
+                vec![("Authorization".to_string(), format!("token {token}"))],
+                vec![token.to_string()],
+                transport,
+            )
+            .with_scope_hint(FORGEJO_TOKEN_SCOPE_HINT),
+            host_url: host_url.to_string(),
+        }
+    }
+
+    /// The API, waiting between retries as `back_off` says.
+    pub fn with_back_off(mut self, back_off: BackOff) -> Self {
+        self.client = self.client.with_back_off(back_off);
+        self
+    }
+
+    /// The client every request goes through.
+    pub fn client(&self) -> &CodeHostApiClient {
+        &self.client
+    }
+
+    /// Who the token acts as - and that the server takes it at all (`getAccount`).
+    pub async fn get_account(&self) -> Result<CodeHostAccount, CodeHostHttpError> {
+        let answer = self.client.get_json("/user", Vec::new()).await?;
+        let user = as_object(answer.json.as_ref(), "/user")?;
+        let login = read_string(user.get("login"));
+        if login.is_empty() {
+            return Err(bad_answer("who the access token is"));
+        }
+        let name = Some(read_string(user.get("full_name")))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| login.clone());
+        Ok(CodeHostAccount {
+            id: read_id(user.get("id")),
+            login,
+            name,
+        })
+    }
+
+    /// What the server says it is: Forgejo writes `+gitea-` into its version
+    /// (`getServerInfo`). Nothing when it does not say.
+    pub async fn get_server_info(&self) -> CodeHostServerInfo {
+        let Ok(answer) = self.client.get_json("/version", Vec::new()).await else {
+            return CodeHostServerInfo::default();
+        };
+        let version = read_string(answer.json.as_ref().and_then(|json| json.get("version")));
+        CodeHostServerInfo {
+            product: Some(server_product(&version).to_string()),
+            version: Some(version).filter(|version| !version.is_empty()),
+        }
+    }
+
+    /// The repositories the token's account owns or works in, most recently updated
+    /// first - or those whose names hold `search` (`listRepositories`).
+    pub async fn list_repositories(
+        &self,
+        account_id: &str,
+        search: &str,
+        page: i64,
+    ) -> Result<CodeHostRepositoryPage, CodeHostHttpError> {
+        let page = page.max(1);
+        let answer = self
+            .client
+            .get_json(
+                "/repos/search",
+                vec![
+                    ("uid", Some(account_id.into())),
+                    ("q", Some(search).filter(|q| !q.is_empty()).map(Into::into)),
+                    ("limit", Some(FORGEJO_PAGE_SIZE.into())),
+                    ("page", Some(page.into())),
+                    ("sort", Some("updated".into())),
+                    ("order", Some("desc".into())),
+                ],
+            )
+            .await?;
+        let body = as_object(answer.json.as_ref(), "/repos/search")?;
+        let entries = match body.get("data") {
+            Some(Value::Array(entries)) => entries.as_slice(),
+            _ => &[],
+        };
+        let repositories = entries
+            .iter()
+            .filter_map(|entry| self.read_repository(entry))
+            .collect();
+        let total = answer
+            .headers
+            .get("x-total-count")
+            .and_then(|total| js_number(Some(&Value::String(total.clone()))));
+        let has_more = match total {
+            Some(total) => ((page * FORGEJO_PAGE_SIZE) as f64) < total,
+            None => entries.len() as i64 == FORGEJO_PAGE_SIZE,
+        };
+        Ok(CodeHostRepositoryPage {
+            repositories,
+            has_more,
+        })
+    }
+
+    /// A repository by the server's own id for it (`getRepositoryById`).
+    pub async fn get_repository_by_id(
+        &self,
+        id: &str,
+    ) -> Result<CodeHostRepository, CodeHostHttpError> {
+        let Some(id) = positive_integer(Some(&Value::String(id.to_string()))) else {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::NotFound,
+                "That is not a repository of this server.",
+            ));
+        };
+        let answer = self
+            .client
+            .get_json(&format!("/repositories/{id}"), Vec::new())
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(|json| self.read_repository(json))
+            .ok_or_else(|| bad_answer("the repository"))
+    }
+
+    /// Opens a pull request of `head_branch` into `base_branch` (`createPullRequest`).
+    pub async fn create_pull_request(
+        &self,
+        owner: &str,
+        name: &str,
+        head_branch: &str,
+        base_branch: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<CodeHostOpenedPullRequest, CodeHostHttpError> {
+        let answer = self
+            .client
+            .post_json(
+                &format!("{}/pulls", repository_path(owner, name)),
+                &json!({
+                    "head": head_branch,
+                    "base": base_branch,
+                    "title": title,
+                    "body": body,
+                }),
+            )
+            .await?;
+        let pull_request = as_object(answer.json.as_ref(), "the pull request it opened")?;
+        let number = positive_integer(pull_request.get("number"))
+            .ok_or_else(|| bad_answer("the pull request it opened"))?;
+        let state = if pull_request.get("merged") == Some(&Value::Bool(true)) {
+            PullRequestState::Merged
+        } else if read_string(pull_request.get("state")) == "closed" {
+            PullRequestState::Closed
+        } else {
+            PullRequestState::Open
+        };
+        Ok(CodeHostOpenedPullRequest {
+            id: positive_integer(pull_request.get("id")).unwrap_or(number),
+            number,
+            html_url: read_string(pull_request.get("html_url")),
+            state,
+        })
+    }
+
+    /// The open pull request of `head_branch` into `base_branch` from the repository
+    /// itself - never a fork's - if there is one, looked for over the first pages
+    /// (`findOpenPullRequest`).
+    pub async fn find_open_pull_request(
+        &self,
+        owner: &str,
+        name: &str,
+        head_branch: &str,
+        base_branch: &str,
+    ) -> Result<Option<CodeHostOpenedPullRequest>, CodeHostHttpError> {
+        for page in 1..=MAX_OPEN_PULL_REQUEST_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!("{}/pulls", repository_path(owner, name)),
+                    vec![
+                        ("state", Some("open".into())),
+                        ("sort", Some("newest".into())),
+                        ("page", Some(page.into())),
+                        ("limit", Some(FORGEJO_PAGE_SIZE.into())),
+                    ],
+                )
+                .await?;
+            let entries = match &answer.json {
+                Some(Value::Array(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            for raw in entries {
+                let Some(found) = read_open_pull_request(raw, head_branch, base_branch) else {
+                    continue;
+                };
+                return Ok(Some(found));
+            }
+            if (entries.len() as i64) < FORGEJO_PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    /// A pull request's state, with its merge commit once merged (`getPullRequestState`).
+    pub async fn get_pull_request_state(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+    ) -> Result<CodeHostPullRequestStatus, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/pulls/{number}", repository_path(owner, name)),
+                Vec::new(),
+            )
+            .await?;
+        let pull_request = as_object(answer.json.as_ref(), "the pull request")?;
+        if pull_request.get("merged") == Some(&Value::Bool(true)) {
+            let merge_commit_sha = Some(read_string(pull_request.get("merge_commit_sha")))
+                .filter(|sha| is_commit_sha(sha));
+            return Ok(CodeHostPullRequestStatus {
+                state: PullRequestState::Merged,
+                merge_commit_sha,
+                merged_at: read_moment(pull_request.get("merged_at")),
+                ci: None,
+            });
+        }
+        Ok(CodeHostPullRequestStatus {
+            state: if pull_request.get("state") == Some(&Value::String("open".to_string())) {
+                PullRequestState::Open
+            } else {
+                PullRequestState::Closed
+            },
+            merge_commit_sha: None,
+            merged_at: None,
+            ci: None,
+        })
+    }
+
+    /// The CI on a ref, from its commit statuses (what Forgejo Actions, Woodpecker or
+    /// Drone report) (`getCiSummary`).
+    pub async fn get_ci_summary(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+    ) -> Result<CodeHostCiSummary, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/commits/{}/status",
+                    repository_path(owner, name),
+                    encode_path(reference)
+                ),
+                Vec::new(),
+            )
+            .await?;
+        let combined = as_object(answer.json.as_ref(), "the commit's status")?;
+        let statuses = match combined.get("statuses") {
+            Some(Value::Array(statuses)) => statuses.as_slice(),
+            _ => &[],
+        };
+        Ok(summarize_statuses(statuses))
+    }
+
+    /// A repository as the API answers it, or `None` for an entry that is not one
+    /// (`readRepository`).
+    pub fn read_repository(&self, raw: &Value) -> Option<CodeHostRepository> {
+        let repository = raw.as_object()?;
+        let owner = repository.get("owner").and_then(Value::as_object);
+        let name = read_string(repository.get("name"));
+        let owner_path = read_string(owner.and_then(|owner| owner.get("login")));
+        if name.is_empty() || owner_path.is_empty() {
+            return None;
+        }
+        let permissions = repository.get("permissions").and_then(Value::as_object);
+        let is_true = |value: Option<&Value>| value == Some(&Value::Bool(true));
+        let page = format!(
+            "{}/{}",
+            self.host_url,
+            encode_path(&format!("{owner_path}/{name}"))
+        );
+        Some(CodeHostRepository {
+            id: read_id(repository.get("id")),
+            full_name: Some(read_string(repository.get("full_name")))
+                .filter(|full| !full.is_empty())
+                .unwrap_or_else(|| format!("{owner_path}/{name}")),
+            description: Some(read_string(repository.get("description")))
+                .filter(|description| !description.is_empty()),
+            default_branch: Some(read_string(repository.get("default_branch")))
+                .filter(|branch| !branch.is_empty())
+                .unwrap_or_else(|| "main".to_string()),
+            web_url: Some(read_string(repository.get("html_url")))
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| page.clone()),
+            clone_url: Some(read_string(repository.get("clone_url")))
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| format!("{page}.git")),
+            is_private: is_true(repository.get("private")),
+            can_push: is_true(permissions.and_then(|p| p.get("push")))
+                && !is_true(repository.get("archived"))
+                && !is_true(repository.get("mirror")),
+            name,
+            owner_path,
+        })
+    }
+}
+
+/// A pull request the server listed, when it is the open one of `head_branch` into
+/// `base_branch` from the repository itself (`readPullRequest`, as
+/// `findOpenPullRequest` reads it).
+fn read_open_pull_request(
+    raw: &Value,
+    head_branch: &str,
+    base_branch: &str,
+) -> Option<CodeHostOpenedPullRequest> {
+    let pull_request = raw.as_object()?;
+    let number = positive_integer(pull_request.get("number"))?;
+    let head = pull_request.get("head").and_then(Value::as_object);
+    let base = pull_request.get("base").and_then(Value::as_object);
+    let repository_id = |side: Option<&Map<String, Value>>| {
+        read_id(
+            side.and_then(|side| side.get("repo"))
+                .and_then(Value::as_object)
+                .and_then(|repo| repo.get("id")),
+        )
+    };
+    let head_repository = repository_id(head);
+    let base_repository = repository_id(base);
+    let head_ref = read_string(head.and_then(|head| head.get("ref")));
+    let is_merged = pull_request.get("merged") == Some(&Value::Bool(true));
+    let is_open =
+        pull_request.get("state") == Some(&Value::String("open".to_string())) && !is_merged;
+    // One opened with AGit has the server's own ref as its head, which anyone who may read
+    // the repository can push: like a fork's, it is not the branch's.
+    let is_from_fork = head_repository.is_empty()
+        || base_repository.is_empty()
+        || head_repository != base_repository
+        || head_ref.is_empty()
+        || head_ref.starts_with("refs/");
+    let matches = is_open
+        && !is_from_fork
+        && head_ref == head_branch
+        && read_string(base.and_then(|base| base.get("ref"))) == base_branch;
+    matches.then(|| CodeHostOpenedPullRequest {
+        id: positive_integer(pull_request.get("id")).unwrap_or(number),
+        number,
+        html_url: read_string(pull_request.get("html_url")),
+        state: PullRequestState::Open,
+    })
+}
+
+/// A ref's commit statuses rolled up: none is NoCiConfigured, any pending Pending, any
+/// error or failure Red, else Green (`summarizeStatuses`).
+pub fn summarize_statuses(statuses: &[Value]) -> CodeHostCiSummary {
+    let mut pending = 0u32;
+    let mut failed = 0u32;
+    for status in statuses {
+        let entry = status.as_object();
+        let state = entry
+            .and_then(|entry| {
+                entry
+                    .get("status")
+                    .filter(|value| !value.is_null())
+                    .or_else(|| entry.get("state"))
+            })
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        if state == "pending" {
+            pending += 1;
+        } else if state == "error" || state == "failure" {
+            failed += 1;
+        }
+    }
+    let total = u32::try_from(statuses.len()).unwrap_or(u32::MAX);
+    CodeHostCiSummary::of(FixPullRequestCiCheckRunCounts {
+        total,
+        completed: total.saturating_sub(pending),
+        failed,
+        pending,
+    })
+}
+
+/// Forgejo or Gitea, by the version the server says (`readForgejoServerProduct`).
+pub fn server_product(version: &str) -> &'static str {
+    if version.is_empty() || version.to_lowercase().contains(FORGEJO_VERSION_MARK) {
+        "Forgejo"
+    } else {
+        "Gitea"
+    }
+}
+
+/// A repository's API path (`repositoryPath`).
+pub fn repository_path(owner: &str, name: &str) -> String {
+    format!(
+        "/repos/{}/{}",
+        crate::js::encode_uri_component(owner),
+        crate::js::encode_uri_component(name)
+    )
+}
+
+fn as_object<'a>(
+    raw: Option<&'a Value>,
+    what: &str,
+) -> Result<&'a Map<String, Value>, CodeHostHttpError> {
+    raw.and_then(Value::as_object)
+        .ok_or_else(|| bad_answer(what))
+}
+
+fn bad_answer(what: &str) -> CodeHostHttpError {
+    CodeHostHttpError::new(
+        CodeHostHttpErrorKind::BadResponse,
+        format!("The server did not say {what} as Forgejo's and Gitea's API do. Check the server's address."),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci_status::FixPullRequestCiStatus;
+
+    fn api() -> ForgejoApi {
+        #[derive(Debug)]
+        struct Nowhere;
+        #[async_trait::async_trait]
+        impl CodeHostTransport for Nowhere {
+            async fn send(
+                &self,
+                _request: super::super::http::CodeHostHttpRequest,
+            ) -> Result<super::super::http::CodeHostHttpResponse, CodeHostHttpError> {
+                Err(CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::NotAllowed,
+                    "no",
+                ))
+            }
+        }
+        ForgejoApi::new("https://codeberg.org", "token-x", Arc::new(Nowhere), None)
+    }
+
+    #[test]
+    fn a_repository_is_read_as_the_server_answers_it() {
+        let read = api().read_repository(&json!({
+            "id": 12,
+            "name": "app",
+            "full_name": "acme/app",
+            "owner": {"login": "acme"},
+            "html_url": "https://codeberg.org/acme/app",
+            "clone_url": "https://codeberg.org/acme/app.git",
+            "private": true,
+            "default_branch": "trunk",
+            "permissions": {"push": true},
+        }));
+        assert_eq!(
+            read.map(|r| (
+                r.id,
+                r.full_name,
+                r.default_branch,
+                r.is_private,
+                r.can_push
+            )),
+            Some((
+                "12".to_string(),
+                "acme/app".to_string(),
+                "trunk".to_string(),
+                true,
+                true
+            ))
+        );
+        let mirror = api().read_repository(&json!({"name": "m", "owner": {"login": "o"}, "permissions": {"push": true}, "mirror": true}));
+        assert_eq!(
+            mirror.map(|r| (r.can_push, r.web_url, r.clone_url, r.full_name)),
+            Some((
+                false,
+                "https://codeberg.org/o/m".to_string(),
+                "https://codeberg.org/o/m.git".to_string(),
+                "o/m".to_string()
+            ))
+        );
+        assert_eq!(api().read_repository(&json!({"name": "m"})), None);
+    }
+
+    #[test]
+    fn only_the_repositorys_own_open_pull_request_of_the_branch_is_found() {
+        let entry = |state: &str, head_repo: i64, head_ref: &str| {
+            json!({
+                "number": 4, "id": 40, "state": state, "html_url": "https://codeberg.org/acme/app/pulls/4",
+                "head": {"ref": head_ref, "repo": {"id": head_repo}},
+                "base": {"ref": "main", "repo": {"id": 1}},
+            })
+        };
+        assert_eq!(
+            read_open_pull_request(&entry("open", 1, "fix"), "fix", "main")
+                .map(|pr| (pr.id, pr.number)),
+            Some((40, 4))
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("closed", 1, "fix"), "fix", "main"),
+            None
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("open", 2, "fix"), "fix", "main"),
+            None
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("open", 1, "refs/for/main"), "refs/for/main", "main"),
+            None
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("open", 1, "other"), "fix", "main"),
+            None
+        );
+    }
+
+    #[test]
+    fn statuses_roll_up_as_githubs_check_runs_do() {
+        let conclusion = |raw: Value| match raw {
+            Value::Array(statuses) => summarize_statuses(&statuses).conclusion,
+            _ => FixPullRequestCiStatus::NoCiConfigured,
+        };
+        assert_eq!(
+            conclusion(json!([])),
+            FixPullRequestCiStatus::NoCiConfigured
+        );
+        assert_eq!(
+            conclusion(json!([{"status": "success"}, {"status": "pending"}])),
+            FixPullRequestCiStatus::Pending
+        );
+        assert_eq!(
+            conclusion(json!([{"state": "failure"}, {"status": "success"}])),
+            FixPullRequestCiStatus::Red
+        );
+        assert_eq!(
+            conclusion(json!([{"status": "success"}, {"status": "warning"}])),
+            FixPullRequestCiStatus::Green
+        );
+    }
+
+    #[test]
+    fn the_server_says_what_it_is_by_its_version() {
+        assert_eq!(server_product("11.0.1+gitea-1.22.0"), "Forgejo");
+        assert_eq!(server_product("1.22.3"), "Gitea");
+        assert_eq!(server_product(""), "Forgejo");
+        assert_eq!(repository_path("ac me", "app"), "/repos/ac%20me/app");
+    }
+}
