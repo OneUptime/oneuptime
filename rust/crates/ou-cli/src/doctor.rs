@@ -810,6 +810,8 @@ mod tests {
         use crate::error::CliExitCode;
 
         type TestResult = Result<(), Box<dyn std::error::Error>>;
+        /// What the CLI said on standard error, line by line.
+        type Said = Arc<Mutex<Vec<String>>>;
 
         fn args(words: &[&str]) -> Vec<String> {
             words.iter().map(|word| (*word).to_string()).collect()
@@ -862,7 +864,7 @@ mod tests {
         fn runtime_with(
             bin: &Path,
             home: &Path,
-        ) -> Result<(CliRuntime, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+        ) -> Result<(CliRuntime, Said), Box<dyn std::error::Error>> {
             let env = EnvSource::from_pairs([
                 ("PATH", bin.to_str().ok_or("not UTF-8")?),
                 ("HOME", home.to_str().ok_or("not UTF-8")?),
