@@ -265,3 +265,6 @@ pub fn get_one_uptime_agent_words(
         (false, false) => None,
     }
 }
+
+#[cfg(test)]
+mod tests;
