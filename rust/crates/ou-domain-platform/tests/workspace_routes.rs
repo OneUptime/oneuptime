@@ -603,6 +603,130 @@ async fn the_rule_form_reads_the_projects_number_prefixes() -> TestResult {
     Ok(())
 }
 
+/// `POST /workspace-ask-to-connect/:workspaceType`: a project not connected
+/// to the workspace is told so; one whose members are all connected is done
+/// at once, and the run is kept for the page under Node's key; while another
+/// server asks, a second ask is refused and that server's lock is left alone.
+#[tokio::test]
+async fn asking_members_to_connect_starts_a_run_or_says_why_not() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let state = pg_state(&pool);
+    let router = common::router(Arc::clone(&state));
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let owner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified",
+               "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Ada Lovelace', $3, true, NOW(), NOW())"#,
+    )
+    .bind(owner_id)
+    .bind(format!("{}@example.com", owner_id.simple()))
+    .bind(format!("u-{}", owner_id.simple()))
+    .execute(&pool)
+    .await?;
+    let team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt",
+               "updatedAt") VALUES ($1, 1, $2, 'Team', $3, NOW(), NOW())"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("t-{}", team.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, TRUE, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+    let owner = user_headers(leak(owner_id.to_string()), leak(project.to_string()));
+    let start = |workspace_type: &'static str| {
+        let router = router.clone();
+        let owner = owner.clone();
+        async move {
+            let response = send(
+                &router,
+                Method::POST,
+                &format!("/api/workspace-ask-to-connect/{workspace_type}"),
+                &owner,
+                None,
+            )
+            .await?;
+            answer(&response)
+        }
+    };
+
+    assert_eq!(
+        start("Slack").await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "Slack is not connected to this project. Connect it first."
+        )
+    );
+
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "version", "projectId", "authToken",
+               "workspaceType", "workspaceProjectId", "miscData", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'xoxb-token', 'Slack', 'T0123', '{}', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+               "authToken", "workspaceUserId", "workspaceType", "miscData", "createdAt",
+               "updatedAt") VALUES ($1, 1, $2, $3, 'token', 'U1', 'Slack', '{}', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    // Everybody is connected: nobody to ask, done at once.
+    let (status, done) = start("Slack").await?;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["memberCount"], json!(1));
+    assert_eq!(done["connectedCount"], json!(1));
+    assert_eq!(done["run"]["state"], json!("done"));
+    assert_eq!(done["run"]["toAskCount"], json!(0));
+    assert_eq!(done["run"]["askedByName"], json!("Ada Lovelace"));
+    let key = format!("{}:Slack", project.to_string().to_lowercase());
+    let kept = state
+        .workspace_cache
+        .get(&format!("workspace-ask-to-connect-run-{key}"))
+        .await?
+        .ok_or("the run is kept")?;
+    assert_eq!(serde_json::from_str::<Value>(&kept)?, done["run"]);
+    let lock = format!("workspace-ask-to-connect-lock-{key}");
+    assert_eq!(state.workspace_cache.get(&lock).await?, None);
+
+    // Another server is asking.
+    state
+        .workspace_cache
+        .set(&lock, "a-server".to_string(), Duration::from_secs(60))
+        .await?;
+    assert_eq!(
+        start("Slack").await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "OneUptime is already asking this project's members to connect their accounts. Wait for it to finish."
+        )
+    );
+    assert_eq!(
+        state.workspace_cache.get(&lock).await?.as_deref(),
+        Some("a-server")
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn asking_members_to_connect_shows_who_has_and_how_the_last_ask_went() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

@@ -798,6 +798,12 @@ impl LiveWorkspaceMessaging {
         (resolved, missing)
     }
 
+    /// The bot's token for a project's Microsoft Teams: one from Entra ID with
+    /// the app's credentials, else the connection's own.
+    pub async fn teams_bot_token(&self, auth: &DecryptedWorkspaceAuth) -> Option<String> {
+        self.resolve_teams_bot_token(auth).await
+    }
+
     async fn resolve_teams_bot_token(&self, auth: &DecryptedWorkspaceAuth) -> Option<String> {
         let client_id = std::env::var("MICROSOFT_TEAMS_APP_CLIENT_ID")
             .ok()
