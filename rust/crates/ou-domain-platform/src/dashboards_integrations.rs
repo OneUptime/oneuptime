@@ -2080,7 +2080,7 @@ fn db_table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbEr
     find_table(name).ok_or_else(|| DbError::Database(format!("Unknown table: {name}")))
 }
 
-fn map_db_error(err: DbError) -> PlatformError {
+pub(crate) fn map_db_error(err: DbError) -> PlatformError {
     match err {
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }

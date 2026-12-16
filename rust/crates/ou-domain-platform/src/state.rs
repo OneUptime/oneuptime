@@ -4441,6 +4441,12 @@ pub struct PlatformDomainState {
     /// (`workspace-ask-to-connect-run-*`), and whether a server is asking
     /// (`workspace-ask-to-connect-lock-*`). Valkey on a server.
     pub workspace_cache: Arc<dyn CacheBackend>,
+    /// The server's database service, with every table's hooks: what a route
+    /// that saves records as its caller - through each table's own checks and
+    /// hooks, as Node's services do - writes with. `None` where no server
+    /// composed it; those routes then refuse as they did before they were
+    /// served.
+    pub hooked_service: Option<Arc<PgService>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4508,6 +4514,7 @@ impl PlatformDomainState {
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
+            hooked_service: None,
             receiving_coverage,
         }
     }
@@ -4586,6 +4593,13 @@ impl PlatformDomainState {
     /// `cache` (Valkey on a server, so every replica reads the same).
     pub fn with_workspace_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.workspace_cache = cache;
+        self
+    }
+
+    /// Saves records through `service`, the server's database service with
+    /// every table's hooks.
+    pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
+        self.hooked_service = Some(service);
         self
     }
 

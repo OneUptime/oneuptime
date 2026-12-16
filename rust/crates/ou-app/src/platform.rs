@@ -51,12 +51,15 @@ where
     }
     let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
     let workspace_cache: Arc<dyn CacheBackend> = cache.clone();
+    // Records a route saves as its caller go through the tables' own checks
+    // and hooks, as the CRUD routes' do.
     let state = PlatformDomainState::for_server(
         config,
         Arc::new(store),
         Arc::new(CacheRateLimitStore::new(cache)),
         env,
     )
-    .with_workspace_cache(workspace_cache);
+    .with_workspace_cache(workspace_cache)
+    .with_hooked_service(context.database.service());
     build_api_router(Arc::new(state), PlatformAuth::new(auth))
 }

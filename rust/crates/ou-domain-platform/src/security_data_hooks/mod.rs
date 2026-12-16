@@ -9,6 +9,7 @@
 //! - `SecurityAutomaticResponsePolicy` (`SecurityAutomaticResponsePolicyService`):
 //!   [`security_automatic_response_policy`].
 //! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
+//! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
 //! - `SecurityUserErasureRequest`, `DataStore`, `SecurityBlocklistFeed`,
 //!   `SecurityBlockCloudWaf`, `SecurityHunt`, `SecurityPlaybookRun`:
 //!   [`security_record_hooks`].
@@ -16,6 +17,7 @@
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
 mod common;
+pub mod data_check;
 pub mod network_address_block;
 pub mod security_automatic_response_policy;
 pub mod security_block;
@@ -32,6 +34,7 @@ pub mod slo_hooks;
 
 pub use common::SecurityDataHookDeps;
 
+use data_check::DataCheckHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
@@ -68,6 +71,7 @@ pub fn register_model_hooks(
         Arc::new(SecurityUserErasureRequestHooks),
     )?;
     registry.register_additional("DataStore", Arc::new(DataStoreHooks))?;
+    registry.register_additional("DataCheck", Arc::new(DataCheckHooks::new(deps.clone())))?;
     registry.register_additional(
         "SecurityBlocklistFeed",
         Arc::new(SecurityBlocklistFeedHooks::new(deps.clone())),
