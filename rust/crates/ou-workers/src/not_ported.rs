@@ -230,7 +230,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the alert's channels; the email names only the alert's monitor among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "AlertOwner:SendsNotePostedEmail",
@@ -680,7 +680,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons, the email and the card name only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "IncidentOwner:SendsNotePostedEmail",
@@ -1050,7 +1050,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the event's channels; the email names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "ScheduledMaintenanceOwner:SendsNotePostedEmail",
