@@ -41,8 +41,10 @@ pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 /// `ENCRYPTION_SECRET` of the server: API keys are stored as their hash under it.
 const SECRET: &str = concat!("cli-", "real-", "server-", "secret");
 
-/// The release the server says it runs (`APP_VERSION`, what `/api/version` answers).
-pub const SERVER_VERSION: &str = "18.9.3";
+/// The release the server says it runs (`APP_VERSION`, what `/api/version` answers): the
+/// CLI's own, as when both come from one release. A test of a CLI of another release sets
+/// the runtime's `cli_version`.
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The project the API key belongs to.
 pub const PROJECT_ID: &str = "b0000000-0000-4000-8000-0000000000c1";
@@ -63,6 +65,10 @@ pub const TEAM_ID: &str = "c0000000-0000-4000-8000-000000000001";
 pub const ADA_ID: &str = "c1000000-0000-4000-8000-000000000001";
 /// Bob, bob@example.com, a member of the team.
 pub const BOB_ID: &str = "c1000000-0000-4000-8000-000000000002";
+/// Ada's membership of the team.
+pub const ADA_MEMBERSHIP: &str = "c2000000-0000-4000-8000-000000000001";
+/// Bob's membership of the team.
+pub const BOB_MEMBERSHIP: &str = "c2000000-0000-4000-8000-000000000002";
 
 /// The project's incident states, top of the list first.
 pub const INCIDENT_IDENTIFIED: &str = "a1000000-0000-4000-8000-000000000001";
@@ -125,9 +131,9 @@ INSERT INTO "User" ("_id", "version", "email", "slug", "name", "isEmailVerified"
 INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES
   ('{TEAM_ID}', 1, '{PROJECT_ID}', 'Operations', 'operations');
 
-INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt") VALUES
-  (1, '{PROJECT_ID}', '{TEAM_ID}', '{ADA_ID}', true, now() - interval '2 days'),
-  (1, '{PROJECT_ID}', '{TEAM_ID}', '{BOB_ID}', true, now() - interval '1 day');
+INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt") VALUES
+  ('{ADA_MEMBERSHIP}', 1, '{PROJECT_ID}', '{TEAM_ID}', '{ADA_ID}', true, now() - interval '2 days'),
+  ('{BOB_MEMBERSHIP}', 1, '{PROJECT_ID}', '{TEAM_ID}', '{BOB_ID}', true, now() - interval '1 day');
 
 UPDATE "GlobalConfig" SET "isMasterApiKeyEnabled" = true, "masterApiKey" = '{MASTER_API_KEY}'
   WHERE "_id" = '00000000-0000-0000-0000-000000000000';
@@ -265,11 +271,21 @@ pub struct Sent {
     pub path: String,
     /// Its `APIKey` header, if it had one.
     pub api_key: Option<String>,
+    /// Its `x-oneuptime-token` header (a telemetry ingestion key), if it had one.
+    pub token: Option<String>,
     /// Its body: the JSON it holds, else its text, or null when it had none.
     pub body: Value,
 }
 
 type Recorded = Arc<Mutex<Vec<Sent>>>;
+
+/// The text of header `name`, if the request had it.
+fn header_text(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned)
+}
 
 /// Records `request`, then hands it to the app as it came.
 async fn record(State(recorded): State<Recorded>, request: Request, next: Next) -> Response {
@@ -286,18 +302,16 @@ async fn record(State(recorded): State<Recorded>, request: Request, next: Next) 
     let sent = Sent {
         method: parts.method.to_string(),
         path: parts.uri.path().to_string(),
-        api_key: parts
-            .headers
-            .get("apikey")
-            .and_then(|key| key.to_str().ok())
-            .map(ToOwned::to_owned),
+        api_key: header_text(&parts.headers, "apikey"),
+        token: header_text(&parts.headers, "x-oneuptime-token"),
         body,
     };
     recorded
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(sent);
-    next.run(Request::from_parts(parts, Body::from(bytes))).await
+    next.run(Request::from_parts(parts, Body::from(bytes)))
+        .await
 }
 
 /// The app the `oneuptime` binary serves, over a database of the test's own, on a local port.
@@ -357,10 +371,7 @@ impl RealServer {
             ]
             .map(|(name, value)| (name.to_string(), value.to_string())),
         );
-        pairs.push((
-            "TELEMETRY_WAL_DIR".into(),
-            wal.path().display().to_string(),
-        ));
+        pairs.push(("TELEMETRY_WAL_DIR".into(), wal.path().display().to_string()));
         let env = EnvSource::from_pairs(pairs);
         let config = AppConfig::from_env(&env, None, None)?;
         // The binary opens the runtime's gate once it listens.
@@ -390,9 +401,10 @@ impl RealServer {
             .await
             .ok_or("the server did not mount its routes in time")?;
         let recorded = Recorded::default();
-        let router = app
-            .router
-            .layer(axum::middleware::from_fn_with_state(recorded.clone(), record));
+        let router = app.router.layer(axum::middleware::from_fn_with_state(
+            recorded.clone(),
+            record,
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
@@ -505,6 +517,47 @@ impl RealServer {
                 .map(|(name, value)| ((*name).to_string(), (*value).to_string())),
         );
         CliRuntime::from_process(EnvSource::from_pairs(pairs), false)
+    }
+
+    /// Runs `sql` on the server's database: rows a test needs besides the seed.
+    pub async fn run_sql(&self, sql: &str) -> TestResult {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Adds API key `key` to the project, with `permissions` alone.
+    pub async fn add_api_key(&self, key: &str, permissions: &[&str]) -> TestResult {
+        let permissions = permissions
+            .iter()
+            .map(|permission| format!("'{permission}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.run_sql(&format!(
+            r#"WITH key AS (
+  INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey", "isEnabled")
+  VALUES (gen_random_uuid(), 1, '{PROJECT_ID}', 'Key {key}', 'key-{key}', now() + interval '1 year',
+          encode(sha256(convert_to('{SECRET}' || '{key}', 'UTF8')), 'hex'), true)
+  RETURNING "_id"
+)
+INSERT INTO "ApiKeyPermission" ("version", "apiKeyId", "projectId", "permission", "isBlockPermission")
+SELECT 1, key."_id", '{PROJECT_ID}', permission, false
+FROM key, unnest(ARRAY[{permissions}]::text[]) AS permission;"#
+        ))
+        .await
+    }
+
+    /// The runtime of a pipeline: the project's telemetry ingestion key in its environment.
+    pub fn pipeline(&self) -> CliRuntime {
+        self.runtime_with(&[("ONEUPTIME_TELEMETRY_INGESTION_KEY", INGESTION_KEY)])
+    }
+
+    /// Runs `oneuptime <args>` against the server as API key `api_key`.
+    pub async fn cli_as(&self, api_key: &str, args: &[&str]) -> CliOutput {
+        let mut line: Vec<&str> = args.to_vec();
+        line.extend(["--url", &self.url, "--api-key", api_key]);
+        self.cli_with(&line, &self.runtime()).await
     }
 
     /// The text in the first column of each row `sql` reads, in order.
