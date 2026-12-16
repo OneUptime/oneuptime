@@ -1198,7 +1198,8 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
         .await?;
     assert_eq!(triage_resp.status(), StatusCode::OK);
 
-    // 2. Deploy regression revert emits `deploy.regressed`.
+    // 2. A deploy regression revert is refused on this server (no revert pull request can be
+    //    opened), so it emits nothing: `deploy.regressed` is not claimed.
     let deploy_resp = app
         .clone()
         .oneshot(
@@ -1218,7 +1219,7 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
                 ))?,
         )
         .await?;
-    assert_eq!(deploy_resp.status(), StatusCode::OK);
+    assert_eq!(deploy_resp.status(), StatusCode::BAD_REQUEST);
 
     // 3. Code-fix task status transitions emit `fix.verified`, `fix.regressed`, and `pr.ci_failed`.
     for status in ["Verified", "Regressed", "CiFailed"] {
@@ -1249,7 +1250,6 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
         types,
         vec![
             "insight.code_fault",
-            "deploy.regressed",
             "fix.verified",
             "fix.regressed",
             "pr.ci_failed"

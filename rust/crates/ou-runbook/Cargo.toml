@@ -25,7 +25,7 @@ ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-sandbox.workspace = true
 ou-security.workspace = true
-ou-workers = { version = "18.7.0", path = "../ou-workers" }
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true

@@ -64,6 +64,10 @@ jobs:
             /Scripts/Install/SyncPackageVersions.js
             **/package.json
             **/package-lock.json
+            /rust/**/Cargo.toml
+            /rust/Cargo.lock
+            /ee/Rust/**/Cargo.toml
+            /ee/Rust/Cargo.lock
           sparse-checkout-cone-mode: false
       - name: Check version and verify not already released
         id: determine
@@ -168,7 +172,9 @@ jobs:
           echo "patch=${patch}" >> "$GITHUB_OUTPUT"
           echo "Using version: ${VERSION_RAW}"
 
-      - name: Verify package.json versions match VERSION
+      # And the Rust crates' version, which the server, CLI, Runner and agent
+      # report where APP_VERSION is not set (#14399).
+      - name: Verify package.json and Cargo versions match VERSION
         run: node ./Scripts/Install/SyncPackageVersions.js --check
 
 

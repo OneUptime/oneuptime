@@ -17,14 +17,15 @@ use crate::pipelines::{
     RemediationHandoff, SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
-    truncate_chars, AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore,
-    AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
-    ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
-    CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
-    ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    truncate_chars, AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord,
+    AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput,
+    ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
+    AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
+    CodeFixAgentSource, CodeFixExceptionDetails, CodeFixRepositoryRecord,
+    CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
+    CreateConversationMessageInput, OpenPullRequestInput, PullRequestRecord,
+    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
+    UpsertExternalMcpServerInput,
 };
 
 #[derive(Debug, Default)]
@@ -1548,27 +1549,42 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                 human_verdict_by_user_id: None,
                 classification: None,
             });
+        let is_closed = rec.status == "Resolved" || rec.status == "Dismissed";
+        let reopen_status = if rec.fix_ai_run_id.is_some() {
+            "FixOpened"
+        } else {
+            "ActionRequired"
+        };
         match action {
             AiInsightAction::Verdict { verdict, user_id } => {
+                if verdict == "Dismissed" {
+                    rec.status = "Dismissed".to_string();
+                } else if rec.status == "Dismissed" {
+                    rec.status = reopen_status.to_string();
+                }
                 rec.human_verdict = Some(verdict);
                 rec.human_verdict_at = Some(now);
-                rec.human_verdict_by_user_id = user_id;
+                if user_id.is_some() {
+                    rec.human_verdict_by_user_id = user_id;
+                }
             }
-            AiInsightAction::Resolve => {
-                rec.status = "Resolved".to_string();
+            AiInsightAction::Resolve { user_id } => {
+                if !is_closed {
+                    rec.status = "Resolved".to_string();
+                    if rec.human_verdict.is_none() {
+                        rec.human_verdict = Some("Confirmed".to_string());
+                        rec.human_verdict_at = Some(now);
+                        rec.human_verdict_by_user_id = user_id;
+                    }
+                }
             }
             AiInsightAction::Reopen => {
-                rec.status = "ActionRequired".to_string();
-            }
-            AiInsightAction::DeployRegressionRevert { payload } => {
-                rec.status = "Resolved".to_string();
-                let mut evidence = rec
-                    .evidence
-                    .take()
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                evidence.insert("deployRegressionRevert".to_string(), payload);
-                rec.evidence = Some(Value::Object(evidence));
+                if is_closed {
+                    rec.status = reopen_status.to_string();
+                    rec.human_verdict = None;
+                    rec.human_verdict_at = None;
+                    rec.human_verdict_by_user_id = None;
+                }
             }
             AiInsightAction::RecordTriage {
                 triage_ai_run_id,
@@ -1582,6 +1598,47 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
             }
         }
         Ok(Some(rec.clone()))
+    }
+
+    async fn list_open_insights(
+        &self,
+        project_id: &str,
+        _caller: Option<&ou_db_pg::InteractionProps>,
+        limit: u32,
+    ) -> Result<Vec<AiInsightHighlightRow>, DbError> {
+        let tables = self.tables.read();
+        let mut open: Vec<&AiInsightRecord> = tables
+            .insights
+            .values()
+            .filter(|rec| {
+                rec.project_id.eq_ignore_ascii_case(project_id)
+                    && matches!(
+                        rec.status.as_str(),
+                        "Detected" | "ActionRequired" | "FixOpened"
+                    )
+            })
+            .collect();
+        open.sort_by(|a, b| {
+            b.last_seen_at
+                .cmp(&a.last_seen_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(open
+            .into_iter()
+            .take(limit as usize)
+            .map(|rec| AiInsightHighlightRow {
+                id: rec.id.clone(),
+                title: rec.title.clone(),
+                insight_type: rec.insight_type.clone(),
+                severity: rec.severity.clone(),
+                service_name: rec.service_name.clone(),
+                telemetry_service_id: None,
+                occurrence_count: Some(i64::from(rec.occurrence_count)),
+                first_seen_at: Some(rec.first_seen_at),
+                last_seen_at: Some(rec.last_seen_at),
+                triage_summary_markdown: rec.triage_summary_markdown.clone(),
+            })
+            .collect())
     }
 
     async fn record_security_case_triage(
