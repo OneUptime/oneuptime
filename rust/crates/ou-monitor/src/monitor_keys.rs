@@ -180,6 +180,17 @@ impl PauseReason {
     }
 }
 
+/// Metadata of a workflow matched by its incoming-email trigger secret key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingEmailWorkflowMatch {
+    pub workflow_id: Uuid,
+    pub project_id: Uuid,
+    pub trigger_id: Option<String>,
+    pub is_enabled: bool,
+    pub is_archived: bool,
+    pub is_project_blocked: bool,
+}
+
 /// The monitor a presented key is for, with what is read of it to take its
 /// report (`MONITOR_NOT_EVALUATED_SELECT` and `MONITOR_PAUSE_FLAGS_SELECT`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +318,124 @@ impl MonitorKeys {
             monitor_type: row.try_get("monitorType")?,
             keep_response_content: row.try_get("keepResponseContent")?,
             pause_reason: pause_reason_of(&row)?,
+        }))
+    }
+
+    /// Finds an Incoming Email monitor owning `custom_local_part` (case-insensitive,
+    /// matching `ProcessProbeIngest.ts:965`).
+    pub async fn find_incoming_email_monitor_by_custom_local_part(
+        &self,
+        custom_local_part: &str,
+    ) -> Result<Option<MonitorOfKey>, sqlx::Error> {
+        let normalized = custom_local_part.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Ok(None);
+        }
+        let sql = format!(
+            r#"SELECT {MONITOR_OF_KEY_COLUMNS}
+               FROM "Monitor"
+               WHERE LOWER("incomingEmailCustomLocalPart") = $1
+                 AND "monitorType" = 'Incoming Email'
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#
+        );
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&normalized)
+            .fetch_optional(&self.pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(MonitorOfKey {
+            monitor_id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            monitor_type: row.try_get("monitorType")?,
+            keep_response_content: row.try_get("keepResponseContent")?,
+            pause_reason: pause_reason_of(&row)?,
+        }))
+    }
+
+    /// Returns `true` when `monitor_id` has a non-empty `incomingEmailCustomLocalPart`,
+    /// which retires its generated `monitor-<secretKey>` address (`ProcessProbeIngest.ts:991`).
+    pub async fn has_custom_incoming_email_local_part(
+        &self,
+        monitor_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        let custom: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "incomingEmailCustomLocalPart"
+               FROM "Monitor"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(custom.flatten().is_some_and(|s| !s.trim().is_empty()))
+    }
+
+    /// Finds the workflow owning `presented` in `"Workflow"."incomingEmailSecretKey"`,
+    /// verifying the stored key in constant time (`find_workflow_by_incoming_email_key`).
+    pub async fn find_workflow_by_incoming_email_key(
+        &self,
+        presented: &str,
+    ) -> Result<Option<IncomingEmailWorkflowMatch>, sqlx::Error> {
+        let Some(normalized) = normalize_key(presented) else {
+            return Ok(None);
+        };
+        if !is_uuid(&normalized) {
+            return Ok(None);
+        }
+        let by_hash = r#"SELECT w."_id", w."projectId", w."triggerId",
+                                COALESCE(w."isEnabled", false) AS "isEnabled",
+                                COALESCE(w."isArchived", false) AS "isArchived",
+                                COALESCE(p."isBlocked", false) AS "isProjectBlocked",
+                                w."incomingEmailSecretKey" AS "storedKey"
+                         FROM "Workflow" w
+                         JOIN "Project" p ON p."_id" = w."projectId" AND p."deletedAt" IS NULL
+                         WHERE w."incomingEmailSecretKeyHash" = $1
+                           AND w."deletedAt" IS NULL
+                         LIMIT 1"#;
+        let (hash, previous_hash) = self.secrets.lookup_hashes(&normalized);
+        let mut found = sqlx::query(by_hash)
+            .bind(&hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        if let (None, Some(prev)) = (&found, previous_hash) {
+            found = sqlx::query(by_hash)
+                .bind(&prev)
+                .fetch_optional(&self.pool)
+                .await?;
+        }
+        let mut matched = found.filter(|row| self.holds_row(&normalized, row));
+        if matched.is_none() && self.may_hold_keys_as_written().await {
+            let as_written = format!(
+                r#"SELECT w."_id", w."projectId", w."triggerId",
+                          COALESCE(w."isEnabled", false) AS "isEnabled",
+                          COALESCE(w."isArchived", false) AS "isArchived",
+                          COALESCE(p."isBlocked", false) AS "isProjectBlocked",
+                          w."incomingEmailSecretKey" AS "storedKey"
+                   FROM "Workflow" w
+                   JOIN "Project" p ON p."_id" = w."projectId" AND p."deletedAt" IS NULL
+                   WHERE w."incomingEmailSecretKey" = $1
+                     AND w."incomingEmailSecretKey" NOT LIKE '{ENCRYPTED_VALUE_PREFIX}%'
+                     AND w."deletedAt" IS NULL
+                   LIMIT 1"#
+            );
+            matched = sqlx::query(sqlx::AssertSqlSafe(as_written.as_str()))
+                .bind(&normalized)
+                .fetch_optional(&self.pool)
+                .await?
+                .filter(|row| self.holds_row(&normalized, row));
+        }
+        let Some(row) = matched else {
+            return Ok(None);
+        };
+        Ok(Some(IncomingEmailWorkflowMatch {
+            workflow_id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            trigger_id: row.try_get("triggerId")?,
+            is_enabled: row.try_get("isEnabled")?,
+            is_archived: row.try_get("isArchived")?,
+            is_project_blocked: row.try_get("isProjectBlocked")?,
         }))
     }
 

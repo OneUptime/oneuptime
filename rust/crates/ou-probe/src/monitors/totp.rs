@@ -213,10 +213,25 @@ impl TotpCodeIssuer {
         !self.secrets.is_empty()
     }
 
+    /// Returns the configured TOTP secrets by name.
+    pub const fn secrets(&self) -> &BTreeMap<String, TotpSecretSpec> {
+        &self.secrets
+    }
+
     /// Cumulative milliseconds spent waiting for expiring TOTP periods to roll over
     /// (`TotpCodeIssuer.getWaitedInMs`). Excluded from monitor execution time.
     pub const fn waited_in_ms(&self) -> u64 {
         self.waited_in_ms
+    }
+
+    /// Registers additional codes issued outside this process (for example, by the
+    /// browser runner via `oneuptime.getTotpCode`) so post-run redaction strips them too.
+    pub fn record_issued_codes(&mut self, codes: &[String]) {
+        for code in codes {
+            if !code.is_empty() && !self.issued_codes.contains(code) {
+                self.issued_codes.push(code.clone());
+            }
+        }
     }
 
     /// Returns the deduplicated list of configured secret names referenced by

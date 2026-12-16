@@ -744,6 +744,12 @@ pub struct SslMonitorResponse {
     /// Leaf certificate public key algorithm summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_key_algorithm: Option<String>,
+    /// Whether the server negotiated or accepted a post-quantum hybrid key exchange (ML-KEM).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_post_quantum_key_exchange: Option<bool>,
+    /// Named post-quantum hybrid group negotiated (e.g. `"X25519MLKEM768"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_quantum_key_exchange_group: Option<String>,
     /// TLS handshake latency in ms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_time_in_ms: Option<f64>,

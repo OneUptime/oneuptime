@@ -14,7 +14,7 @@ use crate::criteria::{
 };
 use crate::grouping::deep_find;
 use crate::json::truthy;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Map, Value};
 
 /// Monitor type constants matching Node's `MonitorType` enum values verbatim.
@@ -92,6 +92,28 @@ pub const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
     monitor_type::STORAGE_ARRAY,
     monitor_type::IOT_DEVICE,
 ];
+
+/// Infrastructure monitor types whose empty telemetry windows represent agent/collector
+/// silence rather than recovery (`MonitorTypeHelper.isInfrastructureMonitor`).
+pub const INFRASTRUCTURE_MONITOR_TYPES: [&str; 12] = [
+    monitor_type::KUBERNETES,
+    monitor_type::DOCKER,
+    monitor_type::HOST,
+    monitor_type::PODMAN,
+    monitor_type::DOCKER_SWARM,
+    monitor_type::PROXMOX,
+    monitor_type::OPENSTACK,
+    monitor_type::VMWARE,
+    monitor_type::XCP_NG,
+    monitor_type::CEPH,
+    monitor_type::STORAGE_ARRAY,
+    monitor_type::IOT_DEVICE,
+];
+
+/// Returns `true` if `mt` is an infrastructure monitor type.
+pub fn is_infrastructure_monitor_type(mt: &str) -> bool {
+    INFRASTRUCTURE_MONITOR_TYPES.contains(&mt)
+}
 
 /// Returns `true` if `mt` is a metric-backed monitor type.
 pub fn is_metric_backed_monitor_type(mt: &str) -> bool {
@@ -411,10 +433,74 @@ fn cmp_str(label: &str, actual: &str, threshold: Option<&Value>, ft: &str) -> Op
 
 fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let value = value?;
-    let text = value.get("value").unwrap_or(value).as_str()?;
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    let text = value.get("value").unwrap_or(value).as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(text) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(text) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    let clean = text
+        .strip_suffix(" UTC")
+        .or_else(|| text.strip_suffix(" GMT"))
+        .or_else(|| text.strip_suffix('Z'))
+        .unwrap_or(text)
+        .trim();
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%d-%b-%Y %H:%M:%S",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(clean, fmt) {
+            return Some(ndt.and_utc());
+        }
+    }
+    for fmt in ["%Y-%m-%d", "%d-%b-%Y", "%Y.%m.%d", "%Y/%m/%d"] {
+        if let Ok(nd) = NaiveDate::parse_from_str(clean, fmt) {
+            if let Some(ndt) = nd.and_hms_opt(0, 0, 0) {
+                return Some(ndt.and_utc());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a dotted/bracketed path (`"status"`, `"data.items[0].value"`, `"matrix[1][2]"`)
+/// inside a Custom JS / Synthetic monitor result (`CustomCodeMonitorCriteria.resolveValueAtPath`).
+fn resolve_result_value_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = val;
+    for piece in path.split('.') {
+        if piece.is_empty() {
+            return None;
+        }
+        let (key, mut brackets) = match piece.find('[') {
+            Some(idx) => (&piece[..idx], &piece[idx..]),
+            None => (piece, ""),
+        };
+        if !key.is_empty() {
+            current = current.as_object()?.get(key)?;
+        }
+        while !brackets.is_empty() {
+            let rest = brackets.strip_prefix('[')?;
+            let end = rest.find(']')?;
+            let index: usize = rest[..end].parse().ok()?;
+            current = current.as_array()?.get(index)?;
+            brackets = &rest[end + 1..];
+        }
+    }
+    Some(current)
+}
+
+fn with_result_path_context(message: String, path: Option<&str>) -> String {
+    match path {
+        Some(p) => format!("Result value at \"{p}\": {message}"),
+        None => message,
+    }
 }
 
 // ============================================================================
@@ -460,21 +546,28 @@ fn judge_single_custom_code(resp: &Value, filter: &Map<String, Value>) -> Option
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let target = match (result_val, path) {
-                (Some(v), Some(p)) => deep_find(v, p),
+                (Some(v), Some(p)) => resolve_result_value_path(v, p).or_else(|| deep_find(v, p)),
                 (None, Some(_)) => None,
                 (v, None) => v,
             };
-            let target_str = target.map(val_to_string);
+            let target_str = target.filter(|v| !v.is_null()).map(val_to_string);
             if let Some(res) = cmp_empty(check_on, target_str.as_deref(), ft) {
-                return Some(res);
+                return Some(with_result_path_context(res, path));
+            }
+            if let Some(Value::Bool(b)) = target {
+                if let Some(res) = cmp_bool(check_on, Some(*b), ft) {
+                    return Some(with_result_path_context(res, path));
+                }
             }
             if let (Some(num_val), Some(num_thresh)) = (parse_float(target), parse_float(threshold))
             {
                 if let Some(res) = cmp_num(check_on, Some(num_val), Some(num_thresh), ft) {
-                    return Some(res);
+                    return Some(with_result_path_context(res, path));
                 }
             }
-            target_str.and_then(|s| cmp_str(check_on, &s, threshold, ft))
+            target_str
+                .and_then(|s| cmp_str(check_on, &s, threshold, ft))
+                .map(|res| with_result_path_context(res, path))
         }
         _ => None,
     }
@@ -578,32 +671,31 @@ fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             if records.is_empty() {
                 return None;
             }
-            if ft == filter_type::NOT_CONTAINS || ft == filter_type::NOT_EQUAL_TO {
-                let expected = threshold
-                    .map(val_to_string)
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let matched_any = records.iter().any(|rec| {
-                    let v = rec
-                        .get("value")
-                        .map(val_to_string)
-                        .unwrap_or_else(|| val_to_string(rec))
-                        .to_ascii_lowercase();
-                    if ft == filter_type::NOT_CONTAINS {
-                        v.contains(&expected)
-                    } else {
-                        v == expected
-                    }
-                });
-                return (!matched_any).then(|| format!("No DNS record matches {expected}."));
-            }
+            // Matches `DnsMonitorCriteria.ts`: evaluate per record (trying numeric comparison
+            // first when both threshold and record value are numeric, then string comparison),
+            // so `Not Equal To` / `Not Contains` matches when any record differs.
             for rec in records {
                 let rec_val = rec
                     .get("value")
                     .map(val_to_string)
                     .unwrap_or_else(|| val_to_string(rec));
+                let rec_type = rec.get("type").and_then(Value::as_str);
+                if let (Some(num_val), Some(num_thresh)) = (
+                    rec_val.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+                    parse_float(threshold),
+                ) {
+                    if let Some(res) = cmp_num(check_on, Some(num_val), Some(num_thresh), ft) {
+                        return Some(match rec_type {
+                            Some(t) => format!("DNS record ({t}): {res}"),
+                            None => res,
+                        });
+                    }
+                }
                 if let Some(res) = cmp_str(check_on, &rec_val, threshold, ft) {
-                    return Some(res);
+                    return Some(match rec_type {
+                        Some(t) => format!("DNS record ({t}): {res}"),
+                        None => res,
+                    });
                 }
             }
             None
@@ -715,21 +807,34 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
         .and_then(Value::as_bool)
         .or_else(|| response.get("isOnline").and_then(Value::as_bool));
 
+    let is_answered = is_online.unwrap_or(false);
+
     match check_on {
         extra_check_on::NTP_IS_ONLINE | "Is Online" => cmp_bool(check_on, is_online, ft),
+        // Matches `NtpMonitorCriteria.ts`: synchronization, stratum, offset, dispersion, and
+        // response time are judged only when the NTP server answered (`isAnswered`).
         extra_check_on::NTP_IS_SYNCHRONIZED => {
+            if !is_answered {
+                return None;
+            }
             let sync = ntp
                 .and_then(|n| n.get("isSynchronized"))
                 .and_then(Value::as_bool);
             cmp_bool(check_on, sync, ft)
         }
         extra_check_on::NTP_STRATUM => {
+            if !is_answered {
+                return None;
+            }
             let raw = ntp.and_then(|n| n.get("stratum")).and_then(Value::as_f64)?;
             // Effective stratum: kiss-o'-death 0 counts as 16 (matching NtpMonitorUtil.getEffectiveStratum).
             let effective = if raw == 0.0 { 16.0 } else { raw };
             cmp_num(check_on, Some(effective), parse_float(threshold), ft)
         }
         extra_check_on::NTP_CLOCK_OFFSET => {
+            if !is_answered {
+                return None;
+            }
             let offset = ntp
                 .and_then(|n| n.get("clockOffsetInMs"))
                 .and_then(Value::as_f64)
@@ -737,6 +842,9 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             cmp_num(check_on, offset, parse_float(threshold), ft)
         }
         extra_check_on::NTP_RESPONSE_TIME | "Response Time (in ms)" => {
+            if !is_answered {
+                return None;
+            }
             let rt = ntp
                 .and_then(|n| n.get("responseTimeInMs"))
                 .and_then(Value::as_f64)
@@ -744,6 +852,9 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             cmp_num(check_on, rt, parse_float(threshold), ft)
         }
         extra_check_on::NTP_ROOT_DISPERSION => {
+            if !is_answered {
+                return None;
+            }
             let disp = ntp
                 .and_then(|n| n.get("rootDispersionInMs"))
                 .and_then(Value::as_f64);
@@ -784,7 +895,8 @@ fn judge_domain_filter(
                 .and_then(Value::as_f64)
                 .or_else(|| {
                     let exp = date_at(domain.and_then(|d| d.get("expiresDate")))?;
-                    Some(((exp - now).num_milliseconds() / 86_400_000) as f64)
+                    // Matches `DomainMonitorCriteria.ts:119`: `Math.ceil(diffMs / 86_400_000)`.
+                    Some(((exp - now).num_milliseconds() as f64 / 86_400_000.0).ceil())
                 });
             cmp_num(check_on, days, parse_float(threshold), ft)
         }
@@ -854,7 +966,10 @@ fn judge_sql_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
-    let sql = response.get("sqlResponse");
+    // Probe wire field is `sqlQueryMonitorResponse`; accept legacy alias `sqlResponse` too.
+    let sql = response
+        .get("sqlQueryMonitorResponse")
+        .or_else(|| response.get("sqlResponse"));
 
     match check_on {
         extra_check_on::SQL_IS_ONLINE | "Is Online" => {
@@ -903,7 +1018,10 @@ fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Optio
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
-    let db = response.get("databaseResponse");
+    // Probe wire field is `databaseMonitorResponse`; accept legacy alias `databaseResponse` too.
+    let db = response
+        .get("databaseMonitorResponse")
+        .or_else(|| response.get("databaseResponse"));
 
     match check_on {
         extra_check_on::DATABASE_IS_ONLINE | "Is Online" => {
@@ -926,28 +1044,36 @@ fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Optio
         }
         extra_check_on::DATABASE_COLLECTION_ERROR => {
             let err_text = db
-                .and_then(|d| d.get("collectionError"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| {
-                    let groups = db
-                        .and_then(|d| d.get("unavailableGroups"))
-                        .and_then(Value::as_array)?;
+                .and_then(|d| d.get("unavailableGroups"))
+                .and_then(Value::as_array)
+                .and_then(|groups| {
                     let msgs: Vec<String> = groups
                         .iter()
                         .filter_map(|g| {
-                            g.get("error")
+                            if let Some(s) = g.as_str() {
+                                return Some(s.to_string());
+                            }
+                            let msg = g
+                                .get("message")
+                                .or_else(|| g.get("error"))
                                 .or_else(|| g.get("reason"))
-                                .and_then(Value::as_str)
-                                .map(ToString::to_string)
-                                .or_else(|| g.as_str().map(ToString::to_string))
+                                .and_then(Value::as_str)?;
+                            match g.get("group").and_then(Value::as_str) {
+                                Some(group) => Some(format!("{group}: {msg}")),
+                                None => Some(msg.to_string()),
+                            }
                         })
                         .collect();
-                    if msgs.is_empty() {
-                        None
-                    } else {
-                        Some(msgs.join("; "))
-                    }
+                    (!msgs.is_empty()).then(|| msgs.join("; "))
+                })
+                .or_else(|| {
+                    db.and_then(|d| {
+                        d.get("collectionError")
+                            .or_else(|| d.get("connectionError"))
+                    })
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToString::to_string)
                 });
             cmp_empty(check_on, err_text.as_deref(), ft)
                 .or_else(|| err_text.and_then(|s| cmp_str(check_on, &s, threshold, ft)))
@@ -1262,7 +1388,23 @@ fn judge_network_device_filter(response: &Value, filter: &Map<String, Value>) ->
             let online = snmp
                 .and_then(|s| s.get("isOnline"))
                 .and_then(Value::as_bool)
-                .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+                .or_else(|| response.get("isOnline").and_then(Value::as_bool))
+                .or_else(|| {
+                    // A stale-poll payload carrying only `pingResponse` with `isOnline: false`
+                    // or `isReachable: false` still represents an unreachable device (`#14425`).
+                    if response.get("isStalePoll") == Some(&Value::Bool(true)) {
+                        Some(false)
+                    } else if snmp.is_none() {
+                        ping.and_then(|p| {
+                            p.get("isOnline")
+                                .or_else(|| p.get("isReachable"))
+                                .and_then(Value::as_bool)
+                        })
+                        .filter(|b| !*b)
+                    } else {
+                        None
+                    }
+                });
             cmp_bool(check_on, online, ft)
         }
         extra_check_on::SNMP_RESPONSE_TIME | "Response Time (in ms)" => {
@@ -1791,4 +1933,230 @@ fn extract_metric_readings(response: &Value, alias: Option<&str>) -> Vec<f64> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+    use serde_json::json;
+
+    fn filter_map(val: Value) -> Map<String, Value> {
+        val.as_object().cloned().unwrap_or_default()
+    }
+
+    fn monitor(monitor_type: &str, now: DateTime<Utc>) -> JudgedMonitor<'_> {
+        JudgedMonitor { monitor_type, now }
+    }
+
+    #[test]
+    fn sql_and_database_criteria_read_probe_wire_fields_and_unavailable_groups() {
+        let now = Utc.with_ymd_and_hms(2026, 4, 15, 12, 0, 0).single();
+        let now = now.unwrap_or_else(Utc::now);
+
+        // Real probe wire shape for SQL Query uses `sqlQueryMonitorResponse` (#14432 Finding 1).
+        let sql_check = json!({
+            "sqlQueryMonitorResponse": {
+                "isOnline": true,
+                "responseTimeInMs": 42,
+                "rowCount": 7,
+                "scalarValue": 15,
+                "firstRow": { "active_users": 15, "status": "ok" }
+            }
+        });
+        let row_cnt = judge_extended_filter(
+            monitor(monitor_type::SQL_QUERY, now),
+            &sql_check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::SQL_QUERY_ROW_COUNT,
+                "filterType": "Greater Than",
+                "value": 5
+            })),
+        )
+        .ok()
+        .flatten();
+        assert!(row_cnt.is_some());
+
+        // Real probe wire shape for Database uses `databaseMonitorResponse` and
+        // `unavailableGroups: [{ group, message }]` (#14432 Finding 1).
+        let db_check = json!({
+            "databaseMonitorResponse": {
+                "isOnline": true,
+                "engineVersion": "PostgreSQL 16.2",
+                "metrics": { "connections.active": 120.0 },
+                "unavailableGroups": [
+                    { "group": "replication", "message": "pg_stat_replication permission denied" }
+                ]
+            }
+        });
+        let metric_met = judge_extended_filter(
+            monitor(monitor_type::DATABASE, now),
+            &db_check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::DATABASE_METRIC,
+                "filterType": "Greater Than",
+                "value": 100,
+                "databaseMonitorOptions": { "metricType": "connections.active" }
+            })),
+        )
+        .ok()
+        .flatten();
+        assert!(metric_met.is_some());
+
+        let unavail_met = judge_extended_filter(
+            monitor(monitor_type::DATABASE, now),
+            &db_check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::DATABASE_COLLECTION_ERROR,
+                "filterType": "Contains",
+                "value": "replication: pg_stat_replication permission denied"
+            })),
+        )
+        .ok()
+        .flatten();
+        assert!(unavail_met.is_some());
+    }
+
+    #[test]
+    fn custom_code_result_value_handles_array_brackets_booleans_and_path_prefix() {
+        let now = Utc::now();
+        let check = json!({
+            "customCodeMonitorResponse": {
+                "isOnline": true,
+                "result": { "items": [{ "healthy": false, "count": 3 }] }
+            }
+        });
+        let bool_met = judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::RESULT_VALUE,
+                "filterType": "False",
+                "customCodeMonitorOptions": { "resultValuePath": "items[0].healthy" }
+            })),
+        )
+        .ok()
+        .flatten();
+        assert!(bool_met
+            .as_deref()
+            .is_some_and(|s| s.starts_with(r#"Result value at "items[0].healthy": "#)));
+
+        let num_met = judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::RESULT_VALUE,
+                "filterType": "Equal To",
+                "value": 3,
+                "customCodeMonitorOptions": { "resultValuePath": "items[0].count" }
+            })),
+        )
+        .ok()
+        .flatten();
+        assert!(num_met.is_some());
+    }
+
+    #[test]
+    fn ntp_unanswered_gates_sync_and_response_time_and_dns_handles_numeric_and_not_equal() {
+        let now = Utc::now();
+        // Unanswered NTP check must NOT trigger Is Synchronized or Response Time (#14432 Finding 6).
+        let ntp_offline = json!({
+            "ntpResponse": {
+                "isOnline": false,
+                "isSynchronized": false,
+                "responseTimeInMs": 0
+            }
+        });
+        assert!(judge_extended_filter(
+            monitor(monitor_type::NTP, now),
+            &ntp_offline,
+            &filter_map(json!({
+                "checkOn": extra_check_on::NTP_IS_SYNCHRONIZED,
+                "filterType": "False"
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        assert!(judge_extended_filter(
+            monitor(monitor_type::NTP, now),
+            &ntp_offline,
+            &filter_map(json!({
+                "checkOn": extra_check_on::NTP_RESPONSE_TIME,
+                "filterType": "Less Than",
+                "value": 100
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+
+        // DNS Not Equal To matches when any record differs; numeric comparison works (#14432 Finding 6).
+        let dns_check = json!({
+            "dnsResponse": {
+                "isOnline": true,
+                "records": [
+                    { "type": "A", "value": "1.2.3.4", "ttl": 300 },
+                    { "type": "A", "value": "5.6.7.8", "ttl": 300 }
+                ]
+            }
+        });
+        let neq = judge_extended_filter(
+            monitor(monitor_type::DNS, now),
+            &dns_check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::DNS_RECORD_VALUE,
+                "filterType": "Not Equal To",
+                "value": "1.2.3.4"
+            })),
+        )
+        .ok()
+        .flatten();
+        assert!(neq
+            .as_deref()
+            .is_some_and(|s| s.starts_with("DNS record (A): ")));
+    }
+
+    #[test]
+    fn domain_expiry_rounds_up_with_ceil_and_network_device_stale_poll_is_offline() {
+        let now = DateTime::parse_from_rfc3339("2026-04-15T00:00:00Z")
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        // 2 days + 1 hour until expiry -> ceil() = 3 days (NOT 2!).
+        let domain_check = json!({
+            "domainResponse": {
+                "isOnline": true,
+                "expiresDate": "2026-04-17T01:00:00Z"
+            }
+        });
+        assert!(judge_extended_filter(
+            monitor(monitor_type::DOMAIN, now),
+            &domain_check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::DOMAIN_EXPIRES_DAYS_IN,
+                "filterType": "Equal To",
+                "value": 3
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+
+        // Stale Network Device poll fires SNMP Device Is Online = False (#14425 Finding 6).
+        let stale_nd = json!({
+            "isStalePoll": true,
+            "pingResponse": { "isOnline": false }
+        });
+        assert!(judge_extended_filter(
+            monitor(monitor_type::NETWORK_DEVICE, now),
+            &stale_nd,
+            &filter_map(json!({
+                "checkOn": extra_check_on::SNMP_IS_ONLINE,
+                "filterType": "False"
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+    }
 }

@@ -2,11 +2,13 @@
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
 use crate::monitors_parity::{
-    apply_template_fields_to_monitor, build_group_uptime_summary, build_monitor_uptime_summary,
-    compute_recommendation_coverage, extract_hosts_from_monitor_steps, parse_iana_timezone,
-    parse_list_telemetry_monitor_ids, parse_recommendation_questions,
+    apply_template_fields_to_monitor_with_provenance, auto_resolve_templates_of_criteria_removed,
+    auto_resolve_templates_of_templates_removed, build_group_uptime_summary,
+    build_monitor_uptime_summary, clear_monitor_criteria, compute_recommendation_coverage,
+    criteria_replaced_root_cause, extract_hosts_from_monitor_steps, has_monitor_criteria,
+    parse_iana_timezone, parse_list_telemetry_monitor_ids, parse_recommendation_questions,
     parse_series_open_records_request, parse_template_change_settings, parse_template_sync_fields,
-    serialize_template_change_view,
+    serialize_template_change_view, AutoResolveTemplateIds, CriteriaReplacedBecause,
 };
 use crate::probe_valkey;
 use crate::state::{
@@ -36,8 +38,11 @@ use ou_db_pg::table_permission::{
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps, PlanType};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::queues::QueueName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::Row as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1389,6 +1394,403 @@ async fn cloud_resource_suggestions(
 // MonitorTemplateAPI & MonitorTemplateChangeAPI
 // ============================================================================
 
+const RUN_TEMPLATE_CHANGES_JOB_NAME: &str = "MonitorTemplate:RunTemplateChanges";
+
+/// Reads `"autoProvisionedNetworkDeviceId"` from PostgreSQL `"Monitor"` when backed by Postgres,
+/// falling back to `mon.network_device_id` on in-memory stores.
+async fn lookup_auto_provisioned_device_id(
+    state: &CoreDomainState,
+    mon: &MonitorRecord,
+) -> Option<String> {
+    if let Some(pool) = state.store.pg_pool() {
+        let Ok(monitor_uuid) = Uuid::parse_str(&mon.id) else {
+            return None;
+        };
+        let res: Result<Option<Option<Uuid>>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT "autoProvisionedNetworkDeviceId"
+               FROM "Monitor"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_uuid)
+        .fetch_optional(pool)
+        .await;
+        return res.ok().flatten().flatten().map(|id| id.to_string());
+    }
+    mon.network_device_id.clone()
+}
+
+/// Resolves open incidents and alerts whose opening criteria (or auto-resolving template)
+/// were removed from `monitor` by a template sync/link/unlink (`MonitorCriteriaReplaced.ts`).
+/// Returns `(resolved_incident_count, resolved_alert_count)`. Never fails the caller's write.
+async fn resolve_criteria_replaced_records(
+    state: &CoreDomainState,
+    monitor: &MonitorRecord,
+    old_steps: Option<&Value>,
+    new_steps: Option<&Value>,
+    because: CriteriaReplacedBecause,
+    template_name: &str,
+) -> (usize, usize) {
+    let removed_criteria = auto_resolve_templates_of_criteria_removed(old_steps, new_steps);
+    let removed_templates = auto_resolve_templates_of_templates_removed(old_steps, new_steps);
+    if removed_criteria.is_empty() && removed_templates.is_empty() {
+        return (0, 0);
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return (0, 0);
+    };
+    let (Ok(monitor_uuid), Ok(project_uuid)) = (
+        Uuid::parse_str(&monitor.id),
+        Uuid::parse_str(&monitor.project_id),
+    ) else {
+        return (0, 0);
+    };
+
+    let mut resolved_incidents = 0usize;
+    let mut resolved_alerts = 0usize;
+
+    let parts: [(&AutoResolveTemplateIds, bool); 2] =
+        [(&removed_criteria, false), (&removed_templates, true)];
+
+    for (templates, is_criteria_kept) in parts {
+        if templates.is_empty() {
+            continue;
+        }
+        if !templates.incidents.is_empty() {
+            resolved_incidents += resolve_open_incidents_for_templates(
+                pool,
+                project_uuid,
+                monitor_uuid,
+                &monitor.name,
+                template_name,
+                because,
+                is_criteria_kept,
+                templates,
+            )
+            .await;
+        }
+        if !templates.alerts.is_empty() {
+            resolved_alerts += resolve_open_alerts_for_templates(
+                pool,
+                project_uuid,
+                monitor_uuid,
+                &monitor.name,
+                template_name,
+                because,
+                is_criteria_kept,
+                templates,
+            )
+            .await;
+        }
+    }
+
+    (resolved_incidents, resolved_alerts)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_open_incidents_for_templates(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    monitor_name: &str,
+    template_name: &str,
+    because: CriteriaReplacedBecause,
+    is_criteria_kept: bool,
+    templates: &AutoResolveTemplateIds,
+) -> usize {
+    let open_rows = match sqlx::query(
+        r#"SELECT i."_id", i."createdCriteriaId", i."createdIncidentTemplateId"
+           FROM "Incident" i
+           INNER JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+           INNER JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
+           WHERE im."monitorId" = $1
+             AND i."projectId" = $2
+             AND i."deletedAt" IS NULL
+             AND COALESCE(s."isResolvedState", FALSE) = FALSE"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                error = %err,
+                "MonitorCriteriaReplaced: failed to read open incidents"
+            );
+            return 0;
+        }
+    };
+
+    let matching_ids: Vec<Uuid> = open_rows
+        .iter()
+        .filter_map(|row| {
+            let id: Uuid = row.try_get("_id").ok()?;
+            let criteria_id: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
+            let template_id: Option<String> =
+                row.try_get("createdIncidentTemplateId").ok().flatten();
+            templates
+                .matches_incident(criteria_id.as_deref(), template_id.as_deref())
+                .then_some(id)
+        })
+        .collect();
+
+    if matching_ids.is_empty() {
+        return 0;
+    }
+
+    let resolved_state_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "IncidentState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isResolvedState" = TRUE
+           ORDER BY "order" ASC NULLS LAST, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some(resolved_state_id) = resolved_state_id else {
+        return 0;
+    };
+
+    let root_cause =
+        criteria_replaced_root_cause(true, because, monitor_name, template_name, is_criteria_kept);
+    let mut resolved_count = 0usize;
+
+    for incident_id in matching_ids {
+        let updated = sqlx::query(
+            r#"UPDATE "Incident"
+               SET "currentIncidentStateId" = $2,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "projectId" = $3
+                 AND "deletedAt" IS NULL
+                 AND "currentIncidentStateId" IS DISTINCT FROM $2"#,
+        )
+        .bind(incident_id)
+        .bind(resolved_state_id)
+        .bind(project_id)
+        .execute(pool)
+        .await;
+
+        let Ok(res) = updated else {
+            continue;
+        };
+        if res.rows_affected() == 0 {
+            continue;
+        }
+
+        let timeline_id = Uuid::new_v4();
+        let _ = sqlx::query(
+            r#"UPDATE "IncidentStateTimeline"
+               SET "endsAt" = NOW(), "updatedAt" = NOW()
+               WHERE "incidentId" = $1
+                 AND "endsAt" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(incident_id)
+        .execute(pool)
+        .await;
+
+        let _ = sqlx::query(
+            r#"INSERT INTO "IncidentStateTimeline" (
+                   "_id", "projectId", "incidentId", "incidentStateId",
+                   "rootCause", "startsAt", "isOwnerNotified",
+                   "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, $3, $4, $5, NOW(), FALSE, FALSE, 'Skipped', 1, 'System', NOW(), NOW())"#,
+        )
+        .bind(timeline_id)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(resolved_state_id)
+        .bind(&root_cause)
+        .execute(pool)
+        .await;
+
+        resolved_count += 1;
+    }
+
+    resolved_count
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_open_alerts_for_templates(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    monitor_name: &str,
+    template_name: &str,
+    because: CriteriaReplacedBecause,
+    is_criteria_kept: bool,
+    templates: &AutoResolveTemplateIds,
+) -> usize {
+    let open_rows = match sqlx::query(
+        r#"SELECT a."_id", a."createdCriteriaId"
+           FROM "Alert" a
+           INNER JOIN "AlertState" s ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
+           WHERE a."monitorId" = $1
+             AND a."projectId" = $2
+             AND a."deletedAt" IS NULL
+             AND COALESCE(s."isResolvedState", FALSE) = FALSE"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                error = %err,
+                "MonitorCriteriaReplaced: failed to read open alerts"
+            );
+            return 0;
+        }
+    };
+
+    let matching_ids: Vec<Uuid> = open_rows
+        .iter()
+        .filter_map(|row| {
+            let id: Uuid = row.try_get("_id").ok()?;
+            let criteria_id: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
+            templates
+                .matches_alert(criteria_id.as_deref())
+                .then_some(id)
+        })
+        .collect();
+
+    if matching_ids.is_empty() {
+        return 0;
+    }
+
+    let resolved_state_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "AlertState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isResolvedState" = TRUE
+           ORDER BY "order" ASC NULLS LAST, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some(resolved_state_id) = resolved_state_id else {
+        return 0;
+    };
+
+    let root_cause = criteria_replaced_root_cause(
+        false,
+        because,
+        monitor_name,
+        template_name,
+        is_criteria_kept,
+    );
+    let mut resolved_count = 0usize;
+
+    for alert_id in matching_ids {
+        let updated = sqlx::query(
+            r#"UPDATE "Alert"
+               SET "currentAlertStateId" = $2,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "projectId" = $3
+                 AND "deletedAt" IS NULL
+                 AND "currentAlertStateId" IS DISTINCT FROM $2"#,
+        )
+        .bind(alert_id)
+        .bind(resolved_state_id)
+        .bind(project_id)
+        .execute(pool)
+        .await;
+
+        let Ok(res) = updated else {
+            continue;
+        };
+        if res.rows_affected() == 0 {
+            continue;
+        }
+
+        let timeline_id = Uuid::new_v4();
+        let _ = sqlx::query(
+            r#"UPDATE "AlertStateTimeline"
+               SET "endsAt" = NOW(), "updatedAt" = NOW()
+               WHERE "alertId" = $1
+                 AND "endsAt" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(alert_id)
+        .execute(pool)
+        .await;
+
+        let _ = sqlx::query(
+            r#"INSERT INTO "AlertStateTimeline" (
+                   "_id", "projectId", "alertId", "alertStateId",
+                   "rootCause", "startsAt", "isOwnerNotified",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, $3, $4, $5, NOW(), FALSE, 1, 'System', NOW(), NOW())"#,
+        )
+        .bind(timeline_id)
+        .bind(project_id)
+        .bind(alert_id)
+        .bind(resolved_state_id)
+        .bind(&root_cause)
+        .execute(pool)
+        .await;
+
+        resolved_count += 1;
+    }
+
+    resolved_count
+}
+
+/// Enqueues `MonitorTemplate:RunTemplateChanges` onto PostgreSQL `ou_jobs` (`QueueName::Worker`)
+/// whenever a `MonitorTemplateChange` row is created or retried (`#14423` Finding 3).
+async fn enqueue_run_template_changes(
+    state: &CoreDomainState,
+    project_id: &str,
+    change_id: &str,
+) -> Result<(), DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(());
+    };
+    let queue = PgJobQueue::new(pool.clone());
+    if let Err(err) = queue.ensure_schema().await {
+        tracing::warn!(error = %err, "MonitorTemplate:RunTemplateChanges ensure_schema failed");
+    }
+    let mut job = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({
+            "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
+            "data": {
+                "projectId": project_id,
+                "monitorTemplateChangeId": change_id,
+            }
+        }),
+    );
+    job.idempotency_key = Some(format!(
+        "monitor-template-change:{}",
+        change_id.trim().to_ascii_lowercase()
+    ));
+    queue.enqueue(&job).await.map_err(|err| {
+        DomainError::ServiceUnavailable(format!(
+            "Could not queue monitor template change execution: {err}"
+        ))
+    })?;
+    Ok(())
+}
+
 async fn template_sync_linked(
     State(state): State<Arc<CoreDomainState>>,
     Path(template_id): Path<String>,
@@ -1413,24 +1815,63 @@ async fn template_sync_linked(
     if total_linked > 0 {
         check_model_permissions(&MONITOR, &props, update)?;
     }
-    let mut synced = 0usize;
+
+    // Validate and materialize every monitor update before persisting any row
+    // (matches Node `MonitorTemplateService.syncLinkedMonitors`).
+    let mut prepared: Vec<(MonitorRecord, Option<Value>)> = Vec::new();
     for mid in &tpl.linked_monitor_ids {
         if let Some(mut mon) = state.store.get_monitor(mid).await? {
             if mon.project_id.eq_ignore_ascii_case(&project_id)
                 && may_reach_record(&MONITOR, &props, update, &mon.label_ids)
             {
-                apply_template_fields_to_monitor(&tpl, &mut mon, &fields)?;
-                state.store.upsert_monitor(mon).await?;
-                synced += 1;
+                let old_steps = mon.monitor_steps.clone();
+                let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
+                apply_template_fields_to_monitor_with_provenance(
+                    &tpl,
+                    &mut mon,
+                    &fields,
+                    provenance.as_deref(),
+                )?;
+                prepared.push((mon, old_steps));
             }
         }
     }
+
+    let mut synced = 0usize;
+    let mut resolved_incidents = 0usize;
+    let mut resolved_alerts = 0usize;
+    let template_name = tpl.name.clone();
+    for (mon, old_steps) in prepared {
+        let new_steps = mon.monitor_steps.clone();
+        state.store.upsert_monitor(mon.clone()).await?;
+        let (ri, ra) = resolve_criteria_replaced_records(
+            &state,
+            &mon,
+            old_steps.as_ref(),
+            new_steps.as_ref(),
+            CriteriaReplacedBecause::SyncedFromTemplate,
+            &template_name,
+        )
+        .await;
+        resolved_incidents += ri;
+        resolved_alerts += ra;
+        synced += 1;
+    }
     tpl.last_synced_at_ms = Some(state.now_ms());
     state.store.upsert_monitor_template(tpl).await?;
-    Ok(Json(json!({
-        "totalLinkedMonitors": total_linked,
-        "syncedMonitors": synced,
-    })))
+    let mut out = Map::new();
+    out.insert("totalLinkedMonitors".to_string(), json!(total_linked));
+    out.insert("syncedMonitors".to_string(), json!(synced));
+    if resolved_incidents > 0 {
+        out.insert(
+            "resolvedIncidentCount".to_string(),
+            json!(resolved_incidents),
+        );
+    }
+    if resolved_alerts > 0 {
+        out.insert("resolvedAlertCount".to_string(), json!(resolved_alerts));
+    }
+    Ok(Json(Value::Object(out)))
 }
 
 async fn template_sync_one(
@@ -1463,9 +1904,36 @@ async fn template_sync_one(
     {
         return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
     }
-    apply_template_fields_to_monitor(&tpl, &mut mon, &fields)?;
-    state.store.upsert_monitor(mon).await?;
-    Ok(Json(json!({})))
+    let old_steps = mon.monitor_steps.clone();
+    let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
+    apply_template_fields_to_monitor_with_provenance(
+        &tpl,
+        &mut mon,
+        &fields,
+        provenance.as_deref(),
+    )?;
+    let new_steps = mon.monitor_steps.clone();
+    state.store.upsert_monitor(mon.clone()).await?;
+    let (resolved_incidents, resolved_alerts) = resolve_criteria_replaced_records(
+        &state,
+        &mon,
+        old_steps.as_ref(),
+        new_steps.as_ref(),
+        CriteriaReplacedBecause::SyncedFromTemplate,
+        &tpl.name,
+    )
+    .await;
+    let mut out = Map::new();
+    if resolved_incidents > 0 {
+        out.insert(
+            "resolvedIncidentCount".to_string(),
+            json!(resolved_incidents),
+        );
+    }
+    if resolved_alerts > 0 {
+        out.insert("resolvedAlertCount".to_string(), json!(resolved_alerts));
+    }
+    Ok(Json(Value::Object(out)))
 }
 
 async fn template_link_monitor(
@@ -1507,6 +1975,8 @@ async fn template_link_monitor(
         .get("applyTemplateSettings")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mut resolved_incidents = 0usize;
+    let mut resolved_alerts = 0usize;
     let outcome = if already_linked && !apply_settings {
         "unchanged"
     } else {
@@ -1518,21 +1988,43 @@ async fn template_link_monitor(
             tpl.linked_monitor_ids.push(mid.clone());
         }
         mon.monitor_template_id = Some(tid.clone());
+        let old_steps = mon.monitor_steps.clone();
         if apply_settings {
             let default_fields: Vec<String> = crate::monitors_parity::DEFAULT_TEMPLATE_SYNC_FIELDS
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect();
-            apply_template_fields_to_monitor(&tpl, &mut mon, &default_fields)?;
+            let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
+            apply_template_fields_to_monitor_with_provenance(
+                &tpl,
+                &mut mon,
+                &default_fields,
+                provenance.as_deref(),
+            )?;
         }
+        let template_name = tpl.name.clone();
+        let new_steps = mon.monitor_steps.clone();
         state.store.upsert_monitor_template(tpl).await?;
-        state.store.upsert_monitor(mon).await?;
+        state.store.upsert_monitor(mon.clone()).await?;
+        if apply_settings {
+            let (ri, ra) = resolve_criteria_replaced_records(
+                &state,
+                &mon,
+                old_steps.as_ref(),
+                new_steps.as_ref(),
+                CriteriaReplacedBecause::LinkedToTemplate,
+                &template_name,
+            )
+            .await;
+            resolved_incidents = ri;
+            resolved_alerts = ra;
+        }
         "changed"
     };
     Ok(Json(json!({
         "outcome": outcome,
-        "resolvedIncidentCount": 0,
-        "resolvedAlertCount": 0,
+        "resolvedIncidentCount": resolved_incidents,
+        "resolvedAlertCount": resolved_alerts,
     })))
 }
 
@@ -1541,10 +2033,16 @@ async fn template_unlink_monitor(
     Path((template_id, monitor_id)): Path<(String, String)>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
@@ -1561,15 +2059,41 @@ async fn template_unlink_monitor(
     {
         return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
     }
+    let clear_settings = payload
+        .get("clearTemplateSettings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let old_steps = mon.monitor_steps.clone();
+    let is_clearing = clear_settings && has_monitor_criteria(mon.monitor_steps.as_ref());
+    if is_clearing {
+        if let Some(steps) = mon.monitor_steps.as_ref() {
+            mon.monitor_steps = Some(clear_monitor_criteria(steps));
+        }
+    }
     tpl.linked_monitor_ids
         .retain(|id| !id.eq_ignore_ascii_case(&mid));
     mon.monitor_template_id = None;
+    let template_name = tpl.name.clone();
+    let new_steps = mon.monitor_steps.clone();
     state.store.upsert_monitor_template(tpl).await?;
-    state.store.upsert_monitor(mon).await?;
+    state.store.upsert_monitor(mon.clone()).await?;
+    let (resolved_incidents, resolved_alerts) = if is_clearing {
+        resolve_criteria_replaced_records(
+            &state,
+            &mon,
+            old_steps.as_ref(),
+            new_steps.as_ref(),
+            CriteriaReplacedBecause::ClearedOnUnlink,
+            &template_name,
+        )
+        .await
+    } else {
+        (0, 0)
+    };
     Ok(Json(json!({
         "outcome": "changed",
-        "resolvedIncidentCount": 0,
-        "resolvedAlertCount": 0,
+        "resolvedIncidentCount": resolved_incidents,
+        "resolvedAlertCount": resolved_alerts,
     })))
 }
 
@@ -1785,6 +2309,7 @@ async fn template_change_start(
         .store
         .upsert_monitor_template_change(change.clone())
         .await?;
+    enqueue_run_template_changes(&state, &change.project_id, &change.id).await?;
     Ok(Json(json!({
         "change": serialize_template_change_view(&change, false),
     })))
@@ -2067,6 +2592,7 @@ async fn template_change_retry(
         .store
         .upsert_monitor_template_change(retried.clone())
         .await?;
+    enqueue_run_template_changes(&state, &retried.project_id, &retried.id).await?;
     Ok(Json(json!({
         "change": serialize_template_change_view(&retried, false),
     })))

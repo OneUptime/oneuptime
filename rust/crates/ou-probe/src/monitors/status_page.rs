@@ -22,6 +22,15 @@ use quick_xml::Reader;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
+use url::Url;
+use uuid::Uuid;
+
+/// Exact OneUptime refusal messages when `OneUptime` provider is explicitly chosen
+/// (`ExternalStatusPageReading.ts`).
+pub const ONEUPTIME_PRIVATE_MESSAGE: &str =
+    "This status page is private: only signed-in users can read it, so OneUptime cannot monitor it.";
+pub const ONEUPTIME_IP_NOT_ALLOWED_MESSAGE: &str =
+    "This status page does not allow this probe's IP address to read it.";
 
 /// Maximum XML elements materialized from a status feed (`5000`).
 pub const MAX_STATUS_FEED_XML_ELEMENTS: usize = 5000;
@@ -136,101 +145,224 @@ fn detect_json_provider(json: &Value) -> ExternalStatusPageProviderType {
     ExternalStatusPageProviderType::AtlassianStatuspage
 }
 
-fn parse_atlassian(json: &Value) -> ParsedPageContents {
+/// Builds the three Atlassian Statuspage v2 API URLs under `status_page_url`
+/// (`ExternalStatusPageReading.getAtlassianUrls`).
+pub fn get_atlassian_urls(status_page_url: &str) -> (String, String, String) {
+    let base = status_page_url.trim().trim_end_matches('/');
+    (
+        format!("{base}/api/v2/status.json"),
+        format!("{base}/api/v2/components.json"),
+        format!("{base}/api/v2/incidents/unresolved.json"),
+    )
+}
+
+/// Builds the incident.io proxy URL (`<origin>/proxy/<hostname>`) for `status_page_url`
+/// (`ExternalStatusPageReading.getIncidentIoUrl`).
+pub fn get_incident_io_url(status_page_url: &str) -> Option<String> {
+    let trimmed = status_page_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = Url::parse(&with_scheme).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+    let origin = match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    };
+    Some(format!("{origin}/proxy/{bare_host}"))
+}
+
+/// Builds the OneUptime Status Page summary API URL
+/// (`StatusPageSummaryUtil.getSummaryUrl`):
+/// `/status-page/<uuid>` -> `<origin>/status-page-api/summary/<uuid>`,
+/// otherwise `<origin>/status-page-api/summary/<hostname>`.
+pub fn get_oneuptime_summary_url(status_page_url: &str) -> Option<String> {
+    let trimmed = status_page_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = Url::parse(&with_scheme).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let hostname = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if hostname.is_empty() {
+        return None;
+    }
+    let origin = match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    };
+    let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    let page_key = if segments
+        .first()
+        .is_some_and(|s| s.eq_ignore_ascii_case("status-page"))
+    {
+        segments
+            .get(1)
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .map(|id| id.to_ascii_lowercase())
+            .unwrap_or(hostname)
+    } else {
+        hostname
+    };
+    Some(format!("{origin}/status-page-api/summary/{page_key}"))
+}
+
+fn parse_atlassian_page_status(json: &Value) -> Option<String> {
+    let status = json.get("status")?.as_object()?;
+    let indicator = status
+        .get("indicator")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let desc = status
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    Some(desc.unwrap_or(indicator).to_string())
+}
+
+fn parse_atlassian_components(
+    json: &Value,
+) -> (
+    Vec<ExternalStatusPageComponentStatus>,
+    BTreeMap<String, String>,
+) {
     let mut group_id_to_name = BTreeMap::new();
-    if let Some(comps) = json.get("components").and_then(Value::as_array) {
-        for c in comps {
-            if c.get("group").and_then(Value::as_bool) == Some(true) {
-                if let (Some(id), Some(name)) = (
-                    c.get("id").and_then(Value::as_str),
-                    c.get("name").and_then(Value::as_str),
-                ) {
-                    group_id_to_name.insert(id.to_string(), name.to_string());
-                }
-            }
-        }
-    }
-
-    let mut components = Vec::new();
     let mut comp_id_to_name = BTreeMap::new();
-    if let Some(comps) = json.get("components").and_then(Value::as_array) {
-        for c in comps {
-            let is_group = c.get("group").and_then(Value::as_bool).unwrap_or(false);
-            let name = c
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown")
-                .to_string();
-            if let Some(id) = c.get("id").and_then(Value::as_str) {
-                comp_id_to_name.insert(id.to_string(), name.clone());
-            }
-            if is_group {
-                continue;
-            }
-            let status = normalize_status(
-                c.get("status")
+    let mut components = Vec::new();
+    let Some(comps) = json.get("components").and_then(Value::as_array) else {
+        return (components, comp_id_to_name);
+    };
+    for c in comps {
+        if c.get("group").and_then(Value::as_bool) == Some(true) {
+            if let (Some(id), Some(name)) = (
+                c.get("id")
                     .and_then(Value::as_str)
-                    .unwrap_or("operational"),
-            );
-            let group_name = c
-                .get("group_id")
-                .and_then(Value::as_str)
-                .and_then(|gid| group_id_to_name.get(gid))
-                .cloned();
-            let description = c
-                .get("description")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            components.push(ExternalStatusPageComponentStatus {
-                name,
-                status,
-                description,
-                group_name,
-            });
-        }
-    }
-
-    let mut active_incidents = Vec::new();
-    if let Some(incidents) = json.get("incidents").and_then(Value::as_array) {
-        for inc in incidents {
-            let st = inc
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if st == "resolved" || st == "postmortem" || st == "completed" {
-                continue;
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                c.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                group_id_to_name.insert(id.to_string(), name.to_string());
             }
-            let name = inc
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("Incident")
-                .to_string();
-            let affected: Vec<String> = inc
-                .get("components")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|c| {
-                            c.get("name")
-                                .and_then(Value::as_str)
-                                .map(ToString::to_string)
-                                .or_else(|| {
-                                    c.get("id")
-                                        .and_then(Value::as_str)
-                                        .and_then(|id| comp_id_to_name.get(id))
-                                        .cloned()
-                                })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            active_incidents.push(ParsedIncident {
-                name,
-                affected_component_names: affected,
-            });
         }
     }
+    for c in comps {
+        let is_group = c.get("group").and_then(Value::as_bool).unwrap_or(false);
+        let name = c
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown")
+            .to_string();
+        if let Some(id) = c.get("id").and_then(Value::as_str) {
+            comp_id_to_name.insert(id.to_string(), name.clone());
+        }
+        if is_group {
+            continue;
+        }
+        // Keep Atlassian's exact component status words (`degraded_performance`,
+        // `partial_outage`, `major_outage`, `under_maintenance`, `operational`).
+        let status = normalize_component_status(
+            c.get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("operational"),
+        );
+        let group_name = c
+            .get("group_id")
+            .and_then(Value::as_str)
+            .and_then(|gid| group_id_to_name.get(gid))
+            .cloned();
+        let description = c
+            .get("description")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        components.push(ExternalStatusPageComponentStatus {
+            name,
+            status,
+            description,
+            group_name,
+        });
+    }
+    (components, comp_id_to_name)
+}
+
+fn parse_atlassian_incidents(
+    json: &Value,
+    comp_id_to_name: &BTreeMap<String, String>,
+) -> Vec<ParsedIncident> {
+    let mut active_incidents = Vec::new();
+    let Some(incidents) = json.get("incidents").and_then(Value::as_array) else {
+        return active_incidents;
+    };
+    for inc in incidents {
+        let st = inc
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if st == "resolved" || st == "postmortem" || st == "completed" {
+            continue;
+        }
+        let name = inc
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Unknown incident")
+            .to_string();
+        let affected: Vec<String> = inc
+            .get("components")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| {
+                        c.get("name")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                            .or_else(|| {
+                                c.get("id")
+                                    .and_then(Value::as_str)
+                                    .and_then(|id| comp_id_to_name.get(id))
+                                    .cloned()
+                            })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        active_incidents.push(ParsedIncident {
+            name,
+            affected_component_names: affected,
+        });
+    }
+    active_incidents
+}
+
+fn parse_atlassian(json: &Value) -> ParsedPageContents {
+    let (components, comp_id_to_name) = parse_atlassian_components(json);
+    let active_incidents = parse_atlassian_incidents(json, &comp_id_to_name);
 
     let indicator = json
         .pointer("/status/indicator")
@@ -246,54 +378,203 @@ fn parse_atlassian(json: &Value) -> ParsedPageContents {
     }
 }
 
+fn parse_incident_io_checked(json: &Value) -> Option<ParsedPageContents> {
+    let obj = json.as_object()?;
+    let summary = obj.get("summary").and_then(Value::as_object);
+    let structure = obj
+        .get("structure")
+        .or_else(|| summary.and_then(|s| s.get("structure")))
+        .and_then(Value::as_object);
+    let structure_items = structure
+        .and_then(|s| s.get("items"))
+        .and_then(Value::as_array);
+
+    let has_summary_components = summary
+        .and_then(|s| s.get("components"))
+        .and_then(Value::as_array)
+        .is_some();
+    let has_ongoing = obj
+        .get("ongoing_incidents")
+        .and_then(Value::as_array)
+        .is_some()
+        || summary
+            .and_then(|s| s.get("ongoing_incidents"))
+            .and_then(Value::as_array)
+            .is_some();
+    let has_affected = obj
+        .get("affected_components")
+        .and_then(Value::as_array)
+        .is_some()
+        || summary
+            .and_then(|s| s.get("affected_components"))
+            .and_then(Value::as_array)
+            .is_some();
+
+    if structure_items.is_none_or(Vec::is_empty)
+        && !has_summary_components
+        && !has_ongoing
+        && !has_affected
+    {
+        return None;
+    }
+
+    Some(parse_incident_io(json))
+}
+
 fn parse_incident_io(json: &Value) -> ParsedPageContents {
     let root = json.get("summary").unwrap_or(json);
-    let mut components = Vec::new();
-    if let Some(comps) = root
-        .get("components")
-        .or_else(|| root.get("affected_components"))
-        .and_then(Value::as_array)
-    {
+    let mut comp_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut components: Vec<ExternalStatusPageComponentStatus> = Vec::new();
+
+    let mut ensure_comp =
+        |id: Option<&str>, name: Option<&str>, status: Option<&str>, group: Option<&str>| {
+            let trimmed_id = id.map(str::trim).filter(|s| !s.is_empty());
+            let trimmed_name = name.map(str::trim).filter(|s| !s.is_empty());
+            if let Some(cid) = trimmed_id {
+                if let Some(&idx) = comp_by_id.get(cid) {
+                    if let Some(n) = trimmed_name {
+                        if components[idx].name == cid {
+                            components[idx].name = n.to_string();
+                        }
+                    }
+                    if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
+                        components[idx].status = normalize_component_status(st);
+                    }
+                    if let Some(g) = group.map(str::trim).filter(|s| !s.is_empty()) {
+                        components[idx].group_name = Some(g.to_string());
+                    }
+                    return;
+                }
+                let idx = components.len();
+                comp_by_id.insert(cid.to_string(), idx);
+                components.push(ExternalStatusPageComponentStatus {
+                    name: trimmed_name.unwrap_or(cid).to_string(),
+                    status: status
+                        .map(normalize_component_status)
+                        .unwrap_or_else(|| "operational".to_string()),
+                    description: None,
+                    group_name: group
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string),
+                });
+            } else if let Some(n) = trimmed_name {
+                components.push(ExternalStatusPageComponentStatus {
+                    name: n.to_string(),
+                    status: status
+                        .map(normalize_component_status)
+                        .unwrap_or_else(|| "operational".to_string()),
+                    description: None,
+                    group_name: group
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string),
+                });
+            }
+        };
+
+    // 1. Flat component list from `summary.components` (or top-level `components`).
+    if let Some(comps) = root.get("components").and_then(Value::as_array) {
         for c in comps {
-            let name = c
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown")
-                .to_string();
-            let status = normalize_status(
+            ensure_comp(
+                c.get("id").and_then(Value::as_str),
+                c.get("name").and_then(Value::as_str),
                 c.get("current_status")
                     .or_else(|| c.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("operational"),
+                    .and_then(Value::as_str),
+                c.get("group_name").and_then(Value::as_str),
             );
-            let group_name = c
-                .get("group_name")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            components.push(ExternalStatusPageComponentStatus {
-                name,
-                status,
-                description: None,
-                group_name,
-            });
         }
     }
 
+    // 2. Group membership + any components declared in `structure.items`.
+    let structure_items = json
+        .pointer("/structure/items")
+        .or_else(|| root.pointer("/structure/items"))
+        .and_then(Value::as_array);
+    if let Some(items) = structure_items {
+        for item in items {
+            if let Some(group) = item.get("group").and_then(Value::as_object) {
+                let gname = group.get("name").and_then(Value::as_str);
+                if let Some(gcomps) = group.get("components").and_then(Value::as_array) {
+                    for comp_ref in gcomps {
+                        ensure_comp(
+                            comp_ref
+                                .get("component_id")
+                                .or_else(|| comp_ref.get("id"))
+                                .and_then(Value::as_str),
+                            comp_ref.get("name").and_then(Value::as_str),
+                            None,
+                            gname,
+                        );
+                    }
+                }
+            } else if let Some(comp_ref) = item.get("component").and_then(Value::as_object) {
+                ensure_comp(
+                    comp_ref
+                        .get("component_id")
+                        .or_else(|| comp_ref.get("id"))
+                        .and_then(Value::as_str),
+                    comp_ref.get("name").and_then(Value::as_str),
+                    None,
+                    None,
+                );
+            }
+        }
+    }
+
+    // 3. Apply non-operational statuses from `affected_components`.
+    let affected_list = json
+        .get("affected_components")
+        .and_then(Value::as_array)
+        .or_else(|| root.get("affected_components").and_then(Value::as_array));
+    if let Some(affected) = affected_list {
+        for a in affected {
+            ensure_comp(
+                a.get("component_id")
+                    .or_else(|| a.get("id"))
+                    .and_then(Value::as_str),
+                a.get("name").and_then(Value::as_str),
+                a.get("status")
+                    .or_else(|| a.get("current_status"))
+                    .and_then(Value::as_str),
+                a.get("group_name").and_then(Value::as_str),
+            );
+        }
+    }
+
+    // 4. Ongoing incidents.
     let mut active_incidents = Vec::new();
-    if let Some(incs) = root.get("ongoing_incidents").and_then(Value::as_array) {
+    let ongoing_list = json
+        .get("ongoing_incidents")
+        .and_then(Value::as_array)
+        .or_else(|| root.get("ongoing_incidents").and_then(Value::as_array));
+    if let Some(incs) = ongoing_list {
         for inc in incs {
             let name = inc
                 .get("name")
                 .and_then(Value::as_str)
-                .unwrap_or("Incident")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unknown incident")
                 .to_string();
             let affected: Vec<String> = inc
                 .get("affected_components")
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|c| c.get("name").and_then(Value::as_str))
-                        .map(ToString::to_string)
+                        .filter_map(|c| {
+                            c.get("name")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .or_else(|| {
+                                    c.get("component_id")
+                                        .or_else(|| c.get("id"))
+                                        .and_then(Value::as_str)
+                                        .and_then(|cid| comp_by_id.get(cid))
+                                        .map(|&idx| components[idx].name.clone())
+                                })
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -305,7 +586,8 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
     }
 
     let overall_status = if !active_incidents.is_empty() {
-        worst_status_from_components(&components).unwrap_or_else(|| "degraded".to_string())
+        worst_status_from_components(&components)
+            .unwrap_or_else(|| "degraded_performance".to_string())
     } else {
         worst_status_from_components(&components).unwrap_or_else(|| "operational".to_string())
     };
@@ -318,8 +600,79 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
     }
 }
 
+fn normalize_oneuptime_status_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
+fn oneuptime_resource_status(
+    status_name: Option<&str>,
+    is_operational: Option<bool>,
+    is_under_maintenance: bool,
+    is_monitored: bool,
+) -> String {
+    if is_under_maintenance {
+        return "under_maintenance".to_string();
+    }
+    if !is_monitored {
+        return "unknown".to_string();
+    }
+    let Some(raw) = status_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "unknown".to_string();
+    };
+    let norm = normalize_oneuptime_status_name(raw);
+    if matches!(
+        norm.as_str(),
+        "maintenance"
+            | "under_maintenance"
+            | "in_maintenance"
+            | "scheduled_maintenance"
+            | "planned_maintenance"
+    ) {
+        return "under_maintenance".to_string();
+    }
+    if is_operational == Some(true) {
+        return "operational".to_string();
+    }
+    match norm.as_str() {
+        "operational" | "online" | "up" => "operational".to_string(),
+        "degraded" | "degraded_performance" | "degradation" | "performance_issues" => {
+            "degraded_performance".to_string()
+        }
+        "partial_outage" | "partial" => "partial_outage".to_string(),
+        "major_outage" | "offline" | "down" | "outage" | "unavailable" | "unreachable"
+        | "critical" => "major_outage".to_string(),
+        "full_outage" => "full_outage".to_string(),
+        _ => "degraded_performance".to_string(),
+    }
+}
+
+fn parse_oneuptime_summary_checked(json: &Value) -> Option<ParsedPageContents> {
+    let obj = json.as_object()?;
+    if !obj.get("resources").is_some_and(Value::is_array)
+        || !obj.get("activeIncidents").is_some_and(Value::is_array)
+        || !obj
+            .get("ongoingScheduledMaintenance")
+            .is_some_and(Value::is_array)
+    {
+        return None;
+    }
+    Some(parse_oneuptime(json))
+}
+
 fn parse_oneuptime(json: &Value) -> ParsedPageContents {
     let mut components = Vec::new();
+    let mut names_by_id: BTreeMap<String, String> = BTreeMap::new();
     if let Some(resources) = json
         .get("resources")
         .or_else(|| json.get("componentStatuses"))
@@ -331,11 +684,29 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
                 .and_then(Value::as_str)
                 .unwrap_or("Unknown")
                 .to_string();
-            let status = normalize_status(
-                r.get("status")
-                    .or_else(|| r.pointer("/currentStatus/name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("operational"),
+            if let Some(id) = r.get("id").and_then(Value::as_str) {
+                names_by_id.insert(id.to_string(), name.clone());
+            }
+            let is_under_maintenance = r
+                .get("isUnderMaintenance")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_monitored = r
+                .get("isMonitored")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let current_status_obj = r.get("currentStatus").and_then(Value::as_object);
+            let status_name = r
+                .get("status")
+                .and_then(Value::as_str)
+                .or_else(|| current_status_obj.and_then(|s| s.get("name").and_then(Value::as_str)));
+            let is_operational =
+                current_status_obj.and_then(|s| s.get("isOperational").and_then(Value::as_bool));
+            let status = oneuptime_resource_status(
+                status_name,
+                is_operational,
+                is_under_maintenance,
+                is_monitored,
             );
             let group_name = r
                 .get("groupName")
@@ -344,7 +715,8 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
             let description = r
                 .get("description")
                 .and_then(Value::as_str)
-                .map(ToString::to_string);
+                .map(ToString::to_string)
+                .or_else(|| status_name.map(ToString::to_string));
             components.push(ExternalStatusPageComponentStatus {
                 name,
                 status,
@@ -361,22 +733,34 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
                 .get("title")
                 .or_else(|| inc.get("name"))
                 .and_then(Value::as_str)
-                .unwrap_or("Incident")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unknown incident")
                 .to_string();
             let affected: Vec<String> = inc
-                .get("affectedResources")
-                .or_else(|| inc.get("components"))
+                .get("affectedResourceIds")
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|v| {
-                            v.as_str()
-                                .or_else(|| v.get("name").and_then(Value::as_str))
-                                .map(ToString::to_string)
-                        })
+                        .filter_map(Value::as_str)
+                        .filter_map(|id| names_by_id.get(id).cloned())
                         .collect()
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|| {
+                    inc.get("affectedResources")
+                        .or_else(|| inc.get("components"))
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| {
+                                    v.as_str()
+                                        .or_else(|| v.get("name").and_then(Value::as_str))
+                                        .map(ToString::to_string)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                });
             active_incidents.push(ParsedIncident {
                 name,
                 affected_component_names: affected,
@@ -384,11 +768,15 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
         }
     }
 
-    let overall_raw = json
-        .get("overallStatus")
-        .and_then(|v| v.as_str().or_else(|| v.get("name").and_then(Value::as_str)))
-        .unwrap_or("operational");
-    let overall_status = normalize_status(overall_raw);
+    let overall_status = if !components.is_empty() {
+        worst_status_from_components(&components).unwrap_or_else(|| "operational".to_string())
+    } else {
+        let overall_raw = json
+            .get("overallStatus")
+            .and_then(|v| v.as_str().or_else(|| v.get("name").and_then(Value::as_str)))
+            .unwrap_or("operational");
+        normalize_status(overall_raw)
+    };
 
     ParsedPageContents {
         provider: ExternalStatusPageProviderType::OneUptime,
@@ -627,30 +1015,41 @@ fn apply_scope_and_build_response(
     }
 }
 
-fn normalize_status(raw: &str) -> String {
+/// Preserves exact provider component status words (`degraded_performance`, `partial_outage`,
+/// `major_outage`, `full_outage`, `under_maintenance`, `operational`) so default monitor criteria
+/// (`Component Status = degraded_performance`, `under_maintenance`, etc.) match as in Node.
+fn normalize_component_status(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "none" | "operational" | "up" | "ok" | "all systems operational" => {
             "operational".to_string()
         }
         "minor" | "degraded" | "degraded_performance" | "degraded performance" => {
-            "degraded".to_string()
+            "degraded_performance".to_string()
         }
         "partial_outage" | "partial outage" => "partial_outage".to_string(),
         "major" | "critical" | "major_outage" | "major outage" | "down" => {
             "major_outage".to_string()
         }
-        "maintenance" | "under_maintenance" | "scheduled_maintenance" => "maintenance".to_string(),
+        "full_outage" | "full outage" => "full_outage".to_string(),
+        "maintenance" | "under_maintenance" | "under maintenance" | "scheduled_maintenance" => {
+            "under_maintenance".to_string()
+        }
         other => other.to_string(),
     }
+}
+
+fn normalize_status(raw: &str) -> String {
+    normalize_component_status(raw)
 }
 
 fn status_severity(status: &str) -> u8 {
     match status {
         "operational" => 0,
-        "maintenance" => 1,
-        "degraded" => 2,
+        "under_maintenance" | "maintenance" => 1,
+        "degraded_performance" | "degraded" => 2,
         "partial_outage" => 3,
         "major_outage" => 4,
+        "full_outage" => 5,
         _ => 0,
     }
 }
@@ -713,79 +1112,366 @@ pub(crate) async fn check_external_status_page(
     }
 }
 
-/// One attempt at the status page: what it says, or why it could not be read; and the
-/// request's outcome when the page never answered.
+fn make_offline_response(
+    config: &ExternalStatusPageConfig,
+    provider: Option<ExternalStatusPageProviderType>,
+    overall_status: &str,
+    failure_cause: String,
+    response_time_in_ms: f64,
+    is_timeout: bool,
+) -> ExternalStatusPageMonitorResponse {
+    ExternalStatusPageMonitorResponse {
+        is_online: false,
+        overall_status: overall_status.to_string(),
+        component_statuses: Vec::new(),
+        active_incident_count: 0,
+        response_time_in_ms,
+        failure_cause,
+        provider: provider.map(|p| p.as_str().to_string()),
+        component_group_name: config.component_group_name.clone(),
+        component_name: config.component_names.first().cloned(),
+        component_names: if config.component_names.is_empty() {
+            None
+        } else {
+            Some(config.component_names.clone())
+        },
+        unmatched_component_names: None,
+        incidents_outside_scope_count: None,
+        active_incident_names: None,
+        raw_body: None,
+        is_timeout: Some(is_timeout),
+        probe_attempts: None,
+        total_attempts: None,
+    }
+}
+
+fn build_subrequest_cfg(
+    config: &ExternalStatusPageConfig,
+    url: String,
+    remaining: Duration,
+) -> HttpMonitorRequestConfig {
+    let mut http_cfg = HttpMonitorRequestConfig::api(
+        url,
+        Method::GET,
+        BTreeMap::new(),
+        ApiRequestBody::None,
+        config.ssrf_policy.clone(),
+    );
+    http_cfg.timeout = remaining.max(Duration::from_millis(1));
+    http_cfg.trusted_cas = config.trusted_cas.clone();
+    http_cfg.proxy = config.proxy.clone();
+    http_cfg.private_network_hint = config.private_network_hint.clone();
+    http_cfg
+}
+
+enum ProviderAttempt {
+    Matched(Box<ExternalStatusPageMonitorResponse>),
+    NotThisProvider,
+    Fatal(
+        Box<(
+            ExternalStatusPageMonitorResponse,
+            Option<HttpMonitorOutcome>,
+        )>,
+    ),
+}
+
+async fn try_incident_io(
+    config: &ExternalStatusPageConfig,
+    started: Instant,
+    deadline: Instant,
+) -> ProviderAttempt {
+    let Some(api_url) = get_incident_io_url(&config.url) else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return ProviderAttempt::NotThisProvider;
+    }
+    let res = execute_http_monitor(&build_subrequest_cfg(config, api_url, remaining)).await;
+    if !res.is_online {
+        let resp = make_offline_response(
+            config,
+            Some(config.provider),
+            "unknown",
+            res.failure_cause.clone(),
+            res.response_time_in_ms,
+            res.is_timeout,
+        );
+        return ProviderAttempt::Fatal(Box::new((resp, Some(res))));
+    }
+    let code = res.response_code.unwrap_or(200);
+    if matches!(code, 401 | 403 | 404) || code >= 500 {
+        return ProviderAttempt::NotThisProvider;
+    }
+    let Some(body) = res.response_body.as_ref() else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let Some(contents) = parse_incident_io_checked(body) else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    ProviderAttempt::Matched(Box::new(apply_scope_and_build_response(
+        contents,
+        config.component_group_name.as_deref(),
+        &config.component_names,
+        elapsed_ms,
+    )))
+}
+
+async fn try_atlassian_statuspage(
+    config: &ExternalStatusPageConfig,
+    started: Instant,
+    deadline: Instant,
+) -> ProviderAttempt {
+    let (status_url, components_url, incidents_url) = get_atlassian_urls(&config.url);
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return ProviderAttempt::NotThisProvider;
+    }
+    let status_res =
+        execute_http_monitor(&build_subrequest_cfg(config, status_url, remaining)).await;
+    if !status_res.is_online {
+        let resp = make_offline_response(
+            config,
+            Some(config.provider),
+            "unknown",
+            status_res.failure_cause.clone(),
+            status_res.response_time_in_ms,
+            status_res.is_timeout,
+        );
+        return ProviderAttempt::Fatal(Box::new((resp, Some(status_res))));
+    }
+    let status_code = status_res.response_code.unwrap_or(200);
+    if matches!(status_code, 401 | 403 | 404) || status_code >= 500 {
+        return ProviderAttempt::NotThisProvider;
+    }
+    let Some(status_json) = status_res.response_body.as_ref() else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let Some(page_overall_status) = parse_atlassian_page_status(status_json) else {
+        return ProviderAttempt::NotThisProvider;
+    };
+
+    // Fetch /api/v2/components.json
+    let mut components = Vec::new();
+    let mut comp_id_to_name = BTreeMap::new();
+    let rem_comp = deadline.saturating_duration_since(Instant::now());
+    if !rem_comp.is_zero() {
+        let comp_res =
+            execute_http_monitor(&build_subrequest_cfg(config, components_url, rem_comp)).await;
+        if comp_res.is_online && comp_res.response_code.unwrap_or(500) < 400 {
+            if let Some(comp_json) = comp_res.response_body.as_ref() {
+                let (parsed_comps, id_map) = parse_atlassian_components(comp_json);
+                components = parsed_comps;
+                comp_id_to_name = id_map;
+            }
+        }
+    }
+
+    // Fetch /api/v2/incidents/unresolved.json
+    let mut active_incidents = Vec::new();
+    let rem_inc = deadline.saturating_duration_since(Instant::now());
+    if !rem_inc.is_zero() {
+        let inc_res =
+            execute_http_monitor(&build_subrequest_cfg(config, incidents_url, rem_inc)).await;
+        if inc_res.is_online && inc_res.response_code.unwrap_or(500) < 400 {
+            if let Some(inc_json) = inc_res.response_body.as_ref() {
+                active_incidents = parse_atlassian_incidents(inc_json, &comp_id_to_name);
+            }
+        }
+    }
+
+    let contents = ParsedPageContents {
+        provider: ExternalStatusPageProviderType::AtlassianStatuspage,
+        overall_status: page_overall_status,
+        components,
+        active_incidents,
+    };
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    ProviderAttempt::Matched(Box::new(apply_scope_and_build_response(
+        contents,
+        config.component_group_name.as_deref(),
+        &config.component_names,
+        elapsed_ms,
+    )))
+}
+
+async fn try_oneuptime_status_page(
+    config: &ExternalStatusPageConfig,
+    is_chosen: bool,
+    started: Instant,
+    deadline: Instant,
+) -> ProviderAttempt {
+    let Some(summary_url) = get_oneuptime_summary_url(&config.url) else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return ProviderAttempt::NotThisProvider;
+    }
+    let res = execute_http_monitor(&build_subrequest_cfg(config, summary_url, remaining)).await;
+    if !res.is_online {
+        let resp = make_offline_response(
+            config,
+            Some(config.provider),
+            "unknown",
+            res.failure_cause.clone(),
+            res.response_time_in_ms,
+            res.is_timeout,
+        );
+        return ProviderAttempt::Fatal(Box::new((resp, Some(res))));
+    }
+    let code = res.response_code.unwrap_or(200);
+    if code == 401 && is_chosen {
+        let mut refusal_outcome = res;
+        refusal_outcome.is_online = false;
+        refusal_outcome.refusal = Some(crate::monitors::website_api::Refusal::InvalidTarget);
+        let resp = make_offline_response(
+            config,
+            Some(ExternalStatusPageProviderType::OneUptime),
+            "unknown",
+            ONEUPTIME_PRIVATE_MESSAGE.to_string(),
+            started.elapsed().as_secs_f64() * 1000.0,
+            false,
+        );
+        return ProviderAttempt::Fatal(Box::new((resp, Some(refusal_outcome))));
+    }
+    if code == 403 && is_chosen {
+        let mut refusal_outcome = res;
+        refusal_outcome.is_online = false;
+        refusal_outcome.refusal = Some(crate::monitors::website_api::Refusal::InvalidTarget);
+        let resp = make_offline_response(
+            config,
+            Some(ExternalStatusPageProviderType::OneUptime),
+            "unknown",
+            ONEUPTIME_IP_NOT_ALLOWED_MESSAGE.to_string(),
+            started.elapsed().as_secs_f64() * 1000.0,
+            false,
+        );
+        return ProviderAttempt::Fatal(Box::new((resp, Some(refusal_outcome))));
+    }
+    if code != 200 {
+        return ProviderAttempt::NotThisProvider;
+    }
+    let Some(body) = res.response_body.as_ref() else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let Some(contents) = parse_oneuptime_summary_checked(body) else {
+        return ProviderAttempt::NotThisProvider;
+    };
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    ProviderAttempt::Matched(Box::new(apply_scope_and_build_response(
+        contents,
+        config.component_group_name.as_deref(),
+        &config.component_names,
+        elapsed_ms,
+    )))
+}
+
+/// One attempt at the status page matching Node's `ExternalStatusPageMonitorUtil.fetch`:
+/// in `Auto` mode tries incident.io (`/proxy/<host>`), then Atlassian Statuspage
+/// (`/api/v2/status.json`, `/components.json`, `/incidents/unresolved.json`), then OneUptime
+/// (`/status-page-api/summary/<id-or-host>`), then the URL directly (RSS/Atom feed, direct
+/// JSON API, or basic HTTP reachability fallback).
 async fn fetch_status_page(
     config: &ExternalStatusPageConfig,
 ) -> (
     ExternalStatusPageMonitorResponse,
     Option<HttpMonitorOutcome>,
 ) {
-    let mut http_cfg = HttpMonitorRequestConfig::api(
-        config.url.clone(),
-        Method::GET,
-        BTreeMap::new(),
-        ApiRequestBody::None,
-        config.ssrf_policy.clone(),
-    );
-    http_cfg.timeout = config.timeout;
-    http_cfg.trusted_cas = config.trusted_cas.clone();
-    http_cfg.proxy = config.proxy.clone();
-    http_cfg.private_network_hint = config.private_network_hint.clone();
+    let started = Instant::now();
+    let deadline = started + config.timeout;
 
-    let res = execute_http_monitor(&http_cfg).await;
+    match config.provider {
+        ExternalStatusPageProviderType::Auto => {
+            // 1. incident.io first (some incident.io pages serve an incomplete Atlassian shim).
+            match try_incident_io(config, started, deadline).await {
+                ProviderAttempt::Matched(resp) => return (*resp, None),
+                ProviderAttempt::Fatal(boxed) => {
+                    let (resp, outcome) = *boxed;
+                    return (resp, outcome);
+                }
+                ProviderAttempt::NotThisProvider => {}
+            }
+            // 2. Atlassian Statuspage v2 API.
+            match try_atlassian_statuspage(config, started, deadline).await {
+                ProviderAttempt::Matched(resp) => return (*resp, None),
+                ProviderAttempt::Fatal(boxed) => {
+                    let (resp, outcome) = *boxed;
+                    return (resp, outcome);
+                }
+                ProviderAttempt::NotThisProvider => {}
+            }
+            // 3. OneUptime Status Page summary API.
+            match try_oneuptime_status_page(config, false, started, deadline).await {
+                ProviderAttempt::Matched(resp) => return (*resp, None),
+                ProviderAttempt::Fatal(boxed) => {
+                    let (resp, outcome) = *boxed;
+                    return (resp, outcome);
+                }
+                ProviderAttempt::NotThisProvider => {}
+            }
+        }
+        ExternalStatusPageProviderType::IncidentIo => {
+            match try_incident_io(config, started, deadline).await {
+                ProviderAttempt::Matched(resp) => return (*resp, None),
+                ProviderAttempt::Fatal(boxed) => {
+                    let (resp, outcome) = *boxed;
+                    return (resp, outcome);
+                }
+                ProviderAttempt::NotThisProvider => {}
+            }
+        }
+        ExternalStatusPageProviderType::AtlassianStatuspage => {
+            match try_atlassian_statuspage(config, started, deadline).await {
+                ProviderAttempt::Matched(resp) => return (*resp, None),
+                ProviderAttempt::Fatal(boxed) => {
+                    let (resp, outcome) = *boxed;
+                    return (resp, outcome);
+                }
+                ProviderAttempt::NotThisProvider => {}
+            }
+        }
+        ExternalStatusPageProviderType::OneUptime => {
+            match try_oneuptime_status_page(config, true, started, deadline).await {
+                ProviderAttempt::Matched(resp) => return (*resp, None),
+                ProviderAttempt::Fatal(boxed) => {
+                    let (resp, outcome) = *boxed;
+                    return (resp, outcome);
+                }
+                ProviderAttempt::NotThisProvider => {}
+            }
+        }
+        ExternalStatusPageProviderType::Rss | ExternalStatusPageProviderType::Atom => {}
+    }
+
+    // 4. Direct URL fetch: RSS/Atom feed, direct JSON API URL (e.g. /api/v2/summary.json),
+    //    or basic HTTP reachability fallback (`tryBasicHttpCheck`).
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let res =
+        execute_http_monitor(&build_subrequest_cfg(config, config.url.clone(), remaining)).await;
     if !res.is_online {
-        let response = ExternalStatusPageMonitorResponse {
-            is_online: false,
-            overall_status: "unknown".to_string(),
-            component_statuses: Vec::new(),
-            active_incident_count: 0,
-            response_time_in_ms: res.response_time_in_ms,
-            failure_cause: res.failure_cause.clone(),
-            provider: Some(config.provider.as_str().to_string()),
-            component_group_name: config.component_group_name.clone(),
-            component_name: config.component_names.first().cloned(),
-            component_names: if config.component_names.is_empty() {
-                None
-            } else {
-                Some(config.component_names.clone())
-            },
-            unmatched_component_names: None,
-            incidents_outside_scope_count: None,
-            active_incident_names: None,
-            raw_body: None,
-            is_timeout: Some(res.is_timeout),
-            probe_attempts: None,
-            total_attempts: None,
-        };
+        let response = make_offline_response(
+            config,
+            Some(config.provider),
+            "unknown",
+            res.failure_cause.clone(),
+            res.response_time_in_ms,
+            res.is_timeout,
+        );
         return (response, Some(res));
     }
 
     let status_code = res.response_code.unwrap_or(200);
     if status_code >= 400 {
-        let response = ExternalStatusPageMonitorResponse {
-            is_online: false,
-            overall_status: "unreachable".to_string(),
-            component_statuses: Vec::new(),
-            active_incident_count: 0,
-            response_time_in_ms: res.response_time_in_ms,
-            failure_cause: format!("HTTP status {status_code}"),
-            provider: None,
-            component_group_name: config.component_group_name.clone(),
-            component_name: config.component_names.first().cloned(),
-            component_names: if config.component_names.is_empty() {
-                None
-            } else {
-                Some(config.component_names.clone())
-            },
-            unmatched_component_names: None,
-            incidents_outside_scope_count: None,
-            active_incident_names: None,
-            raw_body: None,
-            is_timeout: Some(false),
-            probe_attempts: None,
-            total_attempts: None,
-        };
+        let response = make_offline_response(
+            config,
+            None,
+            "unreachable",
+            format!("HTTP status {status_code}"),
+            started.elapsed().as_secs_f64() * 1000.0,
+            false,
+        );
         return (response, None);
     }
 
@@ -795,15 +1481,13 @@ async fn fetch_status_page(
         None => String::new(),
     };
 
-    // Match Node's `ExternalStatusPageMonitorUtil.tryBasicHttpCheck`: when an HTTP 2xx/3xx
-    // response cannot be parsed as a known status-page provider or feed, fall back to a
-    // basic reachability result (`isOnline: true`, `overallStatus: "reachable"`).
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let response = match parse_status_page_payload(
         &body_text,
         config.provider,
         config.component_group_name.as_deref(),
         &config.component_names,
-        res.response_time_in_ms,
+        elapsed_ms,
         Utc::now(),
     ) {
         Ok(parsed) => parsed,
@@ -812,7 +1496,7 @@ async fn fetch_status_page(
             overall_status: "reachable".to_string(),
             component_statuses: Vec::new(),
             active_incident_count: 0,
-            response_time_in_ms: res.response_time_in_ms,
+            response_time_in_ms: elapsed_ms,
             failure_cause: String::new(),
             provider: None,
             component_group_name: config.component_group_name.clone(),
@@ -889,8 +1573,9 @@ mod tests {
             now,
         )?;
         assert_eq!(scoped.provider.as_deref(), Some("Atlassian Statuspage"));
-        assert_eq!(scoped.overall_status, "degraded");
+        assert_eq!(scoped.overall_status, "degraded_performance");
         assert_eq!(scoped.component_statuses.len(), 1);
+        assert_eq!(scoped.component_statuses[0].status, "degraded_performance");
         assert_eq!(scoped.active_incident_count, 1);
         assert_eq!(scoped.incidents_outside_scope_count, Some(1));
         assert_eq!(
@@ -1059,9 +1744,13 @@ mod tests {
         // Normalize status & severity variants + OneUptime activeIncidents/componentStatuses + incident.io no-incidents + Atlassian id lookup + XML edge cases
         let now = Utc::now();
         assert_eq!(normalize_status("major_outage"), "major_outage");
-        assert_eq!(normalize_status("under_maintenance"), "maintenance");
+        assert_eq!(normalize_status("under_maintenance"), "under_maintenance");
+        assert_eq!(
+            normalize_status("degraded_performance"),
+            "degraded_performance"
+        );
         assert_eq!(normalize_status("custom_state"), "custom_state");
-        assert_eq!(status_severity("maintenance"), 1);
+        assert_eq!(status_severity("under_maintenance"), 1);
         assert_eq!(status_severity("major_outage"), 4);
         assert_eq!(status_severity("unknown"), 0);
 
@@ -1201,7 +1890,7 @@ mod tests {
         let ongoing = json!({ "ongoing_incidents": [{ "name": "Checkout down" }] }).to_string();
         let res = parse(&ongoing, AUTO, None, &[])?;
         assert_eq!(res.provider.as_deref(), Some("incident.io"));
-        assert_eq!(res.overall_status, "degraded");
+        assert_eq!(res.overall_status, "degraded_performance");
         assert_eq!(
             res.active_incident_names,
             Some(vec!["Checkout down".to_string()])
@@ -1222,7 +1911,7 @@ mod tests {
         let body = json!({ "overallStatus": { "name": "Degraded" } }).to_string();
         let res = parse(&body, AUTO, None, &[])?;
         assert_eq!(res.provider.as_deref(), Some("OneUptime Status Page"));
-        assert_eq!(res.overall_status, "degraded");
+        assert_eq!(res.overall_status, "degraded_performance");
         assert!(res.component_statuses.is_empty());
         assert_eq!(res.active_incident_count, 0);
         Ok(())
@@ -1443,6 +2132,188 @@ mod tests {
         assert!(!res.is_online);
         assert_eq!(res.total_attempts, Some(1));
         assert_eq!(res.is_timeout, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn root_html_status_pages_discover_atlassian_incident_io_and_oneuptime_apis(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Atlassian Statuspage serving HTML at `/` and v2 JSON at `/api/v2/*.json`.
+        let atlassian_app = Router::new()
+            .route("/", get(|| async { "<!doctype html><html><body>GitHub Status</body></html>" }))
+            .route(
+                "/api/v2/status.json",
+                get(|| async {
+                    Json(json!({
+                        "status": { "indicator": "minor", "description": "Minor Service Outage" }
+                    }))
+                }),
+            )
+            .route(
+                "/api/v2/components.json",
+                get(|| async {
+                    Json(json!({
+                        "components": [
+                            { "id": "g1", "name": "Platform", "group": true, "status": "operational" },
+                            { "id": "c1", "name": "Git Operations", "group": false, "group_id": "g1", "status": "degraded_performance" },
+                            { "id": "c2", "name": "Actions", "group": false, "group_id": "g1", "status": "under_maintenance" }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v2/incidents/unresolved.json",
+                get(|| async {
+                    Json(json!({
+                        "incidents": [
+                            {
+                                "name": "Elevated Git push latency",
+                                "status": "investigating",
+                                "components": [{ "id": "c1", "name": "Git Operations" }]
+                            }
+                        ]
+                    }))
+                }),
+            );
+        let atl_addr = serve(atlassian_app).await?;
+        let atl_cfg = ExternalStatusPageConfig {
+            url: format!("http://{atl_addr}/"),
+            provider: AUTO,
+            component_group_name: Some("Platform".to_string()),
+            component_names: vec!["Git Operations".to_string()],
+            timeout: Duration::from_secs(2),
+            ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
+            private_network_hint: None,
+        };
+        let atl_res = check_external_status_page(&atl_cfg, 0, None)
+            .await
+            .ok_or("missing atlassian response")?;
+        assert!(atl_res.is_online);
+        assert_eq!(atl_res.provider.as_deref(), Some("Atlassian Statuspage"));
+        assert_eq!(atl_res.overall_status, "degraded_performance");
+        assert_eq!(atl_res.component_statuses.len(), 1);
+        assert_eq!(atl_res.component_statuses[0].status, "degraded_performance");
+        assert_eq!(atl_res.active_incident_count, 1);
+        assert_eq!(
+            atl_res.active_incident_names,
+            Some(vec!["Elevated Git push latency".to_string()])
+        );
+
+        // 2. incident.io serving HTML at `/` AND a decoy Atlassian shim at `/api/v2/status.json`:
+        //    Auto MUST discover `/proxy/127.0.0.1` first and preserve groups + ongoing incidents.
+        let incident_io_app = Router::new()
+            .route("/", get(|| async { "<html><body>OpenAI Status</body></html>" }))
+            .route(
+                "/api/v2/status.json",
+                get(|| async { Json(json!({ "status": { "indicator": "none", "description": "Shim" } })) }),
+            )
+            .route(
+                "/proxy/127.0.0.1",
+                get(|| async {
+                    Json(json!({
+                        "summary": {
+                            "components": [{ "id": "comp-1", "name": "Chat API" }],
+                            "structure": {
+                                "items": [{
+                                    "group": {
+                                        "name": "Inference",
+                                        "components": [{ "component_id": "comp-1", "name": "Chat API" }]
+                                    }
+                                }]
+                            },
+                            "affected_components": [{ "component_id": "comp-1", "status": "partial_outage" }],
+                            "ongoing_incidents": [{
+                                "name": "Elevated API errors",
+                                "affected_components": [{ "component_id": "comp-1" }]
+                            }]
+                        }
+                    }))
+                }),
+            );
+        let io_addr = serve(incident_io_app).await?;
+        let io_cfg = ExternalStatusPageConfig {
+            url: format!("http://{io_addr}/"),
+            provider: AUTO,
+            component_group_name: Some("Inference".to_string()),
+            component_names: vec!["Chat API".to_string()],
+            timeout: Duration::from_secs(2),
+            ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
+            private_network_hint: None,
+        };
+        let io_res = check_external_status_page(&io_cfg, 0, None)
+            .await
+            .ok_or("missing incident.io response")?;
+        assert!(io_res.is_online);
+        assert_eq!(io_res.provider.as_deref(), Some("incident.io"));
+        assert_eq!(io_res.overall_status, "partial_outage");
+        assert_eq!(io_res.active_incident_count, 1);
+
+        // 3. OneUptime Status Page serving HTML at `/status-page/<uuid>` and summary at
+        //    `/status-page-api/summary/<uuid>`.
+        let page_id = "11111111-2222-3333-4444-555555555555";
+        let ou_app = Router::new()
+            .route(
+                &format!("/status-page/{page_id}"),
+                get(|| async { "<html><body>Status Page</body></html>" }),
+            )
+            .route(
+                &format!("/status-page-api/summary/{page_id}"),
+                get(|| async {
+                    Json(json!({
+                        "overallStatus": { "name": "Offline", "isOperational": false },
+                        "resources": [
+                            {
+                                "id": "r1",
+                                "name": "Primary API",
+                                "groupName": "Production",
+                                "currentStatus": { "name": "Offline", "isOperational": false },
+                                "isMonitored": true,
+                                "isUnderMaintenance": false
+                            },
+                            {
+                                "id": "r2",
+                                "name": "Scheduled DB",
+                                "groupName": "Production",
+                                "currentStatus": { "name": "Operational", "isOperational": true },
+                                "isMonitored": true,
+                                "isUnderMaintenance": true
+                            }
+                        ],
+                        "activeIncidents": [{
+                            "id": "inc-1",
+                            "title": "API Outage",
+                            "affectedResourceIds": ["r1"]
+                        }],
+                        "ongoingScheduledMaintenance": []
+                    }))
+                }),
+            );
+        let ou_addr = serve(ou_app).await?;
+        let ou_cfg = ExternalStatusPageConfig {
+            url: format!("http://{ou_addr}/status-page/{page_id}"),
+            provider: AUTO,
+            component_group_name: None,
+            component_names: Vec::new(),
+            timeout: Duration::from_secs(2),
+            ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
+            private_network_hint: None,
+        };
+        let ou_res = check_external_status_page(&ou_cfg, 0, None)
+            .await
+            .ok_or("missing oneuptime response")?;
+        assert!(ou_res.is_online);
+        assert_eq!(ou_res.provider.as_deref(), Some("OneUptime Status Page"));
+        assert_eq!(ou_res.overall_status, "major_outage");
+        assert_eq!(ou_res.component_statuses[0].status, "major_outage");
+        assert_eq!(ou_res.component_statuses[1].status, "under_maintenance");
+        assert_eq!(ou_res.active_incident_count, 1);
+
         Ok(())
     }
 }

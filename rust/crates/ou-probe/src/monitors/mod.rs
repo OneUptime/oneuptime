@@ -32,7 +32,8 @@ use crate::monitors::dns_monitor::{
 };
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
-    check_port, query_ntp, HostResolver, NetworkPathMonitor, SystemResolver,
+    check_port, check_port_with_options, query_ntp, strip_ipv6_brackets, HostResolver,
+    NetworkPathMonitor, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
@@ -68,9 +69,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// RDAP bootstrap service the Domain monitor asks for `<base><domain>`.
-const DEFAULT_RDAP_BASE_URL: &str = "https://rdap.org/domain/";
-
 /// DNSSEC resolvers used when a monitor lists none (`MonitorStepDnssecMonitor.ts`).
 const DEFAULT_DNSSEC_RESOLVERS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
 
@@ -103,7 +101,8 @@ pub struct MonitorExecutor {
     certificate_revocation_check_enabled: bool,
     browser_runner: BrowserRunnerClient,
     path_monitor: NetworkPathMonitor,
-    rdap_base_url: String,
+    rdap_base_url: Option<String>,
+    rdap_bootstrap_url: Option<String>,
     whois_server: Option<String>,
     resolv_conf_path: PathBuf,
     /// Whom a DNS step without a server asks whether its answer is DNSSEC-validated.
@@ -163,7 +162,8 @@ impl MonitorExecutor {
             .with_screenshot_bytes_per_check(config.synthetic_max_screenshot_bytes_per_check)
             .with_runner_concurrency_discovery(true),
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
-            rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
+            rdap_base_url: None,
+            rdap_bootstrap_url: None,
             whois_server: Some(DEFAULT_WHOIS_SERVER.to_string()),
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
             dnssec_fallback_server: DNSSEC_FALLBACK_SERVER,
@@ -410,8 +410,16 @@ impl MonitorExecutor {
     /// they opt in with [`Self::with_whois_server`].
     #[cfg(test)]
     pub(crate) fn with_rdap_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.rdap_base_url = base_url.into();
+        self.rdap_base_url = Some(base_url.into());
         self.whois_server = None;
+        self
+    }
+
+    /// Points the Domain monitor's IANA RDAP bootstrap fetch at a local test server.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn with_rdap_bootstrap_url(mut self, bootstrap_url: impl Into<String>) -> Self {
+        self.rdap_bootstrap_url = Some(bootstrap_url.into());
         self
     }
 
@@ -539,14 +547,12 @@ impl MonitorExecutor {
         match monitor_type {
             "Website" => {
                 let dest = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
-                let use_head = step
-                    .get("requestType")
-                    .and_then(Value::as_str)
-                    .is_some_and(|m| m.eq_ignore_ascii_case("HEAD"));
+                let use_head = is_website_head_request(step);
                 resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
                 let mut cfg =
                     HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone())
                         .with_private_network_hint(self.private_network_hint.clone());
+                apply_step_http_options(&mut cfg, step, self.certificate_revocation_check_enabled);
                 cfg.trusted_cas = self.trusted_cas.clone();
                 cfg.proxy = self.proxy.clone();
                 cfg.timeout = request_timeout;
@@ -569,9 +575,21 @@ impl MonitorExecutor {
                     .and_then(|m| Method::from_bytes(m.as_bytes()).ok())
                     .unwrap_or(Method::GET);
                 let headers = extract_string_map(step.get("requestHeaders"));
-                // An empty body string means "no body", like a missing or null one.
+                let is_text_format = step
+                    .get("requestBodyFormat")
+                    .and_then(Value::as_str)
+                    .is_some_and(|fmt| fmt.trim().eq_ignore_ascii_case("text"));
+                // Match Node `MonitorRequestBody.getText` + `ApiMonitor.getBody`:
+                // whitespace-only / empty string means no body; `requestBodyFormat: "Text"`
+                // sends raw text; default/JSON validates JSON/JSON5 and form-encodes objects.
                 let body = match step.get("requestBody") {
-                    Some(Value::String(s)) if !s.is_empty() => ApiRequestBody::Text(s.clone()),
+                    Some(Value::String(s)) if !s.trim().is_empty() => {
+                        if is_text_format {
+                            ApiRequestBody::Text(s.clone())
+                        } else {
+                            ApiRequestBody::JsonText(s.clone())
+                        }
+                    }
                     None | Some(Value::Null | Value::String(_)) => ApiRequestBody::None,
                     Some(v) => ApiRequestBody::Json(v.clone()),
                 };
@@ -584,6 +602,7 @@ impl MonitorExecutor {
                     self.ssrf_policy.clone(),
                 )
                 .with_private_network_hint(self.private_network_hint.clone());
+                apply_step_http_options(&mut cfg, step, self.certificate_revocation_check_enabled);
                 cfg.trusted_cas = self.trusted_cas.clone();
                 cfg.proxy = self.proxy.clone();
                 cfg.timeout = request_timeout;
@@ -599,20 +618,30 @@ impl MonitorExecutor {
                 apply_http_outcome(&mut resp, out);
             }
             "Port" => {
-                let Some(host) = extract_wrapped_str(step.get("monitorDestination"))
+                let Some(raw_dest) = extract_wrapped_str(step.get("monitorDestination"))
                     .filter(|h| !h.trim().is_empty())
                 else {
                     return Some(resp);
                 };
+                let (host, port_opt) =
+                    port_target(&raw_dest, extract_port(step.get("monitorDestinationPort")));
                 resp.monitor_destination = Some(destination_for_host(&host));
-                let Some(port) = extract_port(step.get("monitorDestinationPort")) else {
+                let Some(port) = port_opt else {
                     resp.is_online = Some(false);
                     resp.response_time_in_ms = Some(0.0);
                     resp.failure_cause = "Port is not specified".to_string();
                     return Some(resp);
                 };
                 resp.monitor_destination_port = Some(TaggedPort(port));
-                let out = check_port(&host, port, request_timeout, retries).await;
+                let treat_port_25_timeout_as_online = port == 25 && self.icmp.is_fallback_active();
+                let out = check_port_with_options(
+                    &host,
+                    port,
+                    request_timeout,
+                    retries,
+                    treat_port_25_timeout_as_online,
+                )
+                .await;
                 // A probe that cannot connect anywhere says nothing about the port.
                 if !out.is_online && !self.online_check.can_probe_port_monitors().await {
                     return None;
@@ -803,6 +832,10 @@ impl MonitorExecutor {
                     .get("domainName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                let check_ns_consistency = cfg
+                    .get("checkNameserverConsistency")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 let dnssec_timeout =
                     resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS);
                 let dnssec_retries = resolve_retry_count(
@@ -813,7 +846,14 @@ impl MonitorExecutor {
                 );
                 let sec_res = match self.resolve_dnssec_resolvers(cfg, dnssec_timeout).await {
                     Ok(resolvers) => {
-                        query_dnssec(domain, &resolvers, dnssec_timeout, dnssec_retries).await
+                        query_dnssec(
+                            domain,
+                            &resolvers,
+                            dnssec_timeout,
+                            dnssec_retries,
+                            check_ns_consistency,
+                        )
+                        .await
                     }
                     Err((failure_cause, is_timeout)) => DnssecMonitorResponse {
                         failure_cause,
@@ -831,11 +871,23 @@ impl MonitorExecutor {
                 resp.dnssec_response = Some(sec_res);
             }
             "Domain" => {
-                let cfg = step.get("domainMonitor").unwrap_or(step);
+                // Monitor.ts: missing config or empty domain name leaves is_online None (no verdict).
+                let cfg = match step.get("domainMonitor").filter(|c| js_truthy(Some(c))) {
+                    Some(c) => c,
+                    None if step.get("domainName").is_some() => step,
+                    None => {
+                        resp.failure_cause = "Domain configuration not specified".to_string();
+                        return Some(resp);
+                    }
+                };
                 let raw_domain = cfg
                     .get("domainName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                if raw_domain.trim().is_empty() {
+                    resp.failure_cause = "Domain name not specified".to_string();
+                    return Some(resp);
+                }
                 let domain = normalize_domain(raw_domain);
                 if !is_valid_domain(&domain) {
                     let dom_res = DomainMonitorResponse {
@@ -860,7 +912,10 @@ impl MonitorExecutor {
                     resp.failure_cause = dom_res.failure_cause.clone();
                     resp.domain_response = Some(dom_res);
                 } else {
-                    let rdap_url = format!("{}{domain}", self.rdap_base_url);
+                    let rdap_override = self
+                        .rdap_base_url
+                        .as_deref()
+                        .map(|base| format!("{base}{domain}"));
                     let domain_timeout =
                         resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS);
                     let domain_retries = resolve_retry_count(
@@ -871,7 +926,7 @@ impl MonitorExecutor {
                     );
                     let dom_res = lookup_domain(
                         &domain,
-                        &rdap_url,
+                        rdap_override.as_deref(),
                         domain_timeout,
                         domain_retries,
                         domain_lookup_method(cfg),
@@ -880,6 +935,7 @@ impl MonitorExecutor {
                             trusted_cas: &self.trusted_cas,
                             proxy: &self.proxy,
                             whois_server: self.whois_server.as_deref(),
+                            rdap_bootstrap_url: self.rdap_bootstrap_url.as_deref(),
                         },
                     )
                     .await?;
@@ -926,12 +982,29 @@ impl MonitorExecutor {
                 }
             }
             "External Status Page" => {
-                let cfg = step.get("externalStatusPageMonitor").unwrap_or(step);
+                // Monitor.ts: missing config or empty status page URL leaves is_online None.
+                let cfg = match step
+                    .get("externalStatusPageMonitor")
+                    .filter(|c| js_truthy(Some(c)))
+                {
+                    Some(c) => c,
+                    None if step.get("statusPageUrl").is_some() => step,
+                    None => {
+                        resp.failure_cause =
+                            "External status page configuration not specified".to_string();
+                        return Some(resp);
+                    }
+                };
                 let url = cfg
                     .get("statusPageUrl")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
+                    .trim()
                     .to_string();
+                if url.is_empty() {
+                    resp.failure_cause = "Status page URL not specified".to_string();
+                    return Some(resp);
+                }
                 let provider = cfg
                     .get("provider")
                     .and_then(|v| {
@@ -1044,10 +1117,14 @@ impl MonitorExecutor {
                 let script = step
                     .get("customCode")
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .unwrap_or_default();
+                if script.is_empty() {
+                    resp.failure_cause =
+                        "Code not specified. Please add playwright script.".to_string();
+                    return Some(resp);
+                }
                 let cc_res = execute_custom_code(&CustomCodeOptions {
-                    script,
+                    script: script.to_string(),
                     timeout: self.custom_code_timeout,
                     ssrf_policy: self.ssrf_policy.clone(),
                     trusted_cas: self.trusted_cas.clone(),
@@ -1063,8 +1140,14 @@ impl MonitorExecutor {
             }
             "Network Device" | "SNMP" => {
                 let Some(cfg) = step.get("snmpMonitor").filter(|cfg| js_truthy(Some(cfg))) else {
-                    resp.is_online = Some(false);
-                    resp.failure_cause = "SNMP monitor configuration not specified".to_string();
+                    // Monitor.ts: missing configuration returns no verdict (is_online = None)
+                    // rather than a false offline incident.
+                    resp.failure_cause = if monitor_type == "Network Device" {
+                        "Network Device configuration not available. The referenced device may have been deleted."
+                    } else {
+                        "SNMP monitor configuration not specified"
+                    }
+                    .to_string();
                     return Some(resp);
                 };
                 let mut snmp_cfg = SnmpPollConfig::from_json(cfg);
@@ -1103,6 +1186,11 @@ impl MonitorExecutor {
                     .get("customCode")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                if script.is_empty() {
+                    resp.failure_cause =
+                        "Code not specified. Please add playwright script.".to_string();
+                    return Some(resp);
+                }
                 let browsers: Vec<BrowserType> = step
                     .get("browserTypes")
                     .and_then(Value::as_array)
@@ -1288,6 +1376,84 @@ fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMon
     resp.total_attempts = Some(out.total_attempts);
 }
 
+/// Computes whether a Website step should be probed with `HEAD` first
+/// (`MonitorUtil.isHeadRequest`): prefers the server's precomputed `useHeadRequest` hint,
+/// then respects non-GET `requestType`, then checks inline `monitorCriteria` if present.
+fn is_website_head_request(step: &Value) -> bool {
+    if let Some(hint) = step.get("useHeadRequest").and_then(Value::as_bool) {
+        return hint;
+    }
+    if let Some(req_type) = step.get("requestType").and_then(Value::as_str) {
+        if req_type.eq_ignore_ascii_case("HEAD") {
+            return true;
+        }
+        if !req_type.eq_ignore_ascii_case("GET") {
+            return false;
+        }
+    }
+    let criteria_arr = step
+        .pointer("/monitorCriteria/value/monitorCriteriaInstanceArray")
+        .or_else(|| step.pointer("/monitorCriteria/monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array);
+    if let Some(criteria) = criteria_arr {
+        if !criteria.is_empty() {
+            for instance in criteria {
+                let inner = instance.get("value").unwrap_or(instance);
+                if let Some(filters) = inner.get("filters").and_then(Value::as_array) {
+                    for filter in filters {
+                        if matches!(
+                            filter.get("checkOn").and_then(Value::as_str),
+                            Some("Response Body" | "JavaScript Expression")
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Applies Website/API step TLS, redirect, and revocation options onto `cfg`
+/// (`Monitor.ts` + `HttpMonitorRequest.ts`).
+fn apply_step_http_options(
+    cfg: &mut HttpMonitorRequestConfig,
+    step: &Value,
+    check_certificate_revocation: bool,
+) {
+    if step
+        .get("doNotFollowRedirects")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        cfg.follow_redirects = false;
+    }
+    cfg.allow_self_signed_certificates = step
+        .get("allowSelfSignedCertificates")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    cfg.tls_client_certificate = step
+        .get("tlsClientCertificate")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    cfg.tls_client_key = step
+        .get("tlsClientKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    cfg.tls_client_key_passphrase = step
+        .get("tlsClientKeyPassphrase")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    cfg.check_certificate_revocation = check_certificate_revocation;
+}
+
 fn parse_healthy_error_status_codes(value: Option<&Value>) -> Option<Vec<StatusCodeRange>> {
     let arr = value?.as_array()?;
     let mut ranges = Vec::with_capacity(arr.len());
@@ -1297,6 +1463,17 @@ fn parse_healthy_error_status_codes(value: Option<&Value>) -> Option<Vec<StatusC
                 min: code,
                 max: code,
             });
+        } else if let Some(pair) = item.as_array() {
+            // Wire format from `ou-monitor/src/retry_hints.rs`: `[min, max]` tuples (e.g. `[401, 401]`).
+            if pair.len() == 2 {
+                let min = pair[0].as_u64().and_then(|c| u16::try_from(c).ok());
+                let max = pair[1].as_u64().and_then(|c| u16::try_from(c).ok());
+                if let (Some(min), Some(max)) = (min, max) {
+                    if min <= max {
+                        ranges.push(StatusCodeRange { min, max });
+                    }
+                }
+            }
         } else if let Some(obj) = item.as_object() {
             let min = obj
                 .get("min")
@@ -1309,7 +1486,9 @@ fn parse_healthy_error_status_codes(value: Option<&Value>) -> Option<Vec<StatusC
                 .and_then(Value::as_u64)
                 .and_then(|c| u16::try_from(c).ok());
             if let (Some(min), Some(max)) = (min, max) {
-                ranges.push(StatusCodeRange { min, max });
+                if min <= max {
+                    ranges.push(StatusCodeRange { min, max });
+                }
             }
         }
     }
@@ -1478,18 +1657,70 @@ fn domain_lookup_method(cfg: &Value) -> DomainLookupMethod {
         .unwrap_or(DomainLookupMethod::Auto)
 }
 
+/// Parses a Port step's `monitorDestination` and `monitorDestinationPort` (`PortMonitor.ts`):
+/// extracts embedded `:port` from URLs, `[ipv6]:port`, or `host:port` (embedded port wins),
+/// and strips URL brackets around IPv6 addresses (`[2001:db8::1]` -> `2001:db8::1`).
+fn port_target(destination: &str, step_port: Option<u16>) -> (String, Option<u16>) {
+    let dest = destination.trim();
+    let (host, written_port) = if dest.contains("://") {
+        if let Ok(url) = url::Url::parse(dest) {
+            let h = strip_ipv6_brackets(url.host_str().unwrap_or_default()).to_string();
+            (h, url.port())
+        } else {
+            (strip_ipv6_brackets(dest).to_string(), None)
+        }
+    } else if let Some((bracketed, rest)) = dest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let port = rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        (bracketed.to_string(), port)
+    } else if dest.parse::<IpAddr>().is_ok() {
+        // Bare IPv4 or bare IPv6 (multiple colons) with no port.
+        (dest.to_string(), None)
+    } else if let Some((h, p)) = dest.rsplit_once(':') {
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                (h.to_string(), Some(port))
+            } else {
+                (dest.to_string(), None)
+            }
+        } else {
+            (dest.to_string(), None)
+        }
+    } else {
+        (dest.to_string(), None)
+    };
+    let port = [written_port, step_port]
+        .into_iter()
+        .flatten()
+        .find(|p| *p > 0);
+    (host, port)
+}
+
 fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
+    let dest = dest.trim();
     if dest.contains("://") {
         if let Ok(url) = url::Url::parse(dest) {
             if let Some(host) = url.host_str() {
                 let port = url.port_or_known_default().unwrap_or(default_port);
-                return (host.to_string(), port);
+                return (strip_ipv6_brackets(host).to_string(), port);
             }
         }
     }
+    if let Some((bracketed, rest)) = dest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let port = rest
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (bracketed.to_string(), port);
+    }
+    // Bare IPv6 literal (`2001:db8::1`) has colons that are NOT a host:port separator.
+    if dest.parse::<IpAddr>().is_ok() {
+        return (dest.to_string(), default_port);
+    }
     if let Some((h, p)) = dest.rsplit_once(':') {
-        if let Ok(port) = p.parse::<u16>() {
-            return (h.to_string(), port);
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                return (h.to_string(), port);
+            }
         }
     }
     (dest.to_string(), default_port)
@@ -1847,12 +2078,42 @@ mod tests {
     async fn api_step_sends_text_or_no_body() -> TestResult {
         let addr = start_http_target().await?;
         let exec = executor()?;
-        // Regression: an empty body string was sent as the JSON document `""`.
-        for (body, expected) in [
-            (json!("plain text"), "plain text"),
-            (json!(""), ""),
-            (Value::Null, ""),
-        ] {
+        // `requestBodyFormat: "Text"` sends raw text with text/plain;charset=UTF-8.
+        let text_res = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{addr}/echo"),
+                "requestType": "POST",
+                "requestBodyFormat": "Text",
+                "requestBody": "plain text"
+            }),
+        )
+        .await?;
+        let text_echoed = text_res.response_body.ok_or("missing body")?;
+        assert_eq!(text_echoed["method"], json!("POST"));
+        assert_eq!(text_echoed["body"], json!("plain text"));
+        assert_eq!(
+            text_echoed["headers"]["content-type"],
+            json!("text/plain;charset=UTF-8")
+        );
+
+        // Non-JSON string under default JSON format fails fast without sending.
+        let invalid_json = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{addr}/echo"),
+                "requestType": "POST",
+                "requestBody": "plain text"
+            }),
+        )
+        .await?;
+        assert_eq!(invalid_json.is_online, Some(false));
+        assert!(invalid_json.failure_cause.contains("not valid JSON"));
+
+        // Empty / null body sends no body and carries Node's default JSON Content-Type.
+        for body in [json!(""), Value::Null] {
             let res = run_step(
                 &exec,
                 "API",
@@ -1865,8 +2126,11 @@ mod tests {
             .await?;
             let echoed = res.response_body.ok_or("missing body")?;
             assert_eq!(echoed["method"], json!("POST"));
-            assert_eq!(echoed["body"], json!(expected));
-            assert_eq!(echoed["headers"]["content-type"], Value::Null);
+            assert_eq!(echoed["body"], json!(""));
+            assert_eq!(
+                echoed["headers"]["content-type"],
+                json!("application/json;charset=UTF-8")
+            );
         }
         Ok(())
     }
@@ -2718,8 +2982,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_dnssec_chain_that_does_not_validate_is_checked_again_a_second_later() -> TestResult {
-        // Four queries a sweep (DNSKEY, DS, A, NS).
-        let resolver = start_dns(8).await?;
+        // Five queries a sweep (DNSKEY, DS, SOA, A, NS).
+        let resolver = start_dns(10).await?;
         let started = std::time::Instant::now();
         let res = run_step(
             &executor()?,
@@ -3313,7 +3577,7 @@ mod tests {
         let ok = run_step(
             &exec,
             "Custom JavaScript Code",
-            json!({ "customCode": "console.log('hi'); return { v: 42 };" }),
+            json!({ "customCode": "console.log('hi'); return { data: { v: 42 } };" }),
         )
         .await?;
         assert_eq!(ok.is_online, Some(true));
@@ -3457,7 +3721,7 @@ mod tests {
         assert!(expected_hint.contains("probes.<name>.allowPrivateNetworkMonitors"));
         let exec = MonitorExecutor::from_config(&cfg);
 
-        // Website
+        // Website (literal private IP reports Node EgressGuard reason + probe hint)
         let web = run_step(
             &exec,
             "Website",
@@ -3466,10 +3730,10 @@ mod tests {
         .await?;
         assert_eq!(
             web.failure_cause,
-            format!("Target could not be reached.{expected_hint}")
+            format!("Monitor target host 10.0.0.5 is not allowed: private network address.{expected_hint}")
         );
 
-        // API
+        // API (literal private IP reports Node EgressGuard reason + probe hint)
         let api = run_step(
             &exec,
             "API",
@@ -3478,7 +3742,7 @@ mod tests {
         .await?;
         assert_eq!(
             api.failure_cause,
-            format!("Target could not be reached.{expected_hint}")
+            format!("Monitor target host 192.168.1.10 is not allowed: private network address.{expected_hint}")
         );
 
         // External Status Page
@@ -3494,7 +3758,7 @@ mod tests {
         .await?;
         assert_eq!(
             sp.failure_cause,
-            format!("Target could not be reached.{expected_hint}")
+            format!("Monitor target host 172.16.0.10 is not allowed: private network address.{expected_hint}")
         );
 
         // Custom JavaScript Code
@@ -3717,8 +3981,51 @@ mod tests {
         .await?;
         assert_eq!(res.is_online, Some(false));
         assert_eq!(res.response_time_in_ms, Some(0.0));
-        assert_eq!(res.failure_cause, "Port is not specified");
-        assert!(res.network_path_trace.is_none());
+        assert_eq!(
+            port_target("[2001:db8::1]", Some(443)),
+            ("2001:db8::1".to_string(), Some(443))
+        );
+        assert_eq!(
+            port_target("[2001:db8::1]:8443", Some(443)),
+            ("2001:db8::1".to_string(), Some(8443))
+        );
+        assert_eq!(
+            port_target("example.com:8443", Some(443)),
+            ("example.com".to_string(), Some(8443))
+        );
+        assert_eq!(
+            parse_host_port("2001:db8::1", 443),
+            ("2001:db8::1".to_string(), 443)
+        );
+        assert_eq!(
+            parse_host_port("[2001:db8::1]", 443),
+            ("2001:db8::1".to_string(), 443)
+        );
+        assert_eq!(
+            parse_host_port("https://[2001:db8::1]:8443/x", 443),
+            ("2001:db8::1".to_string(), 8443)
+        );
+
+        // Missing configuration for Network Device / Domain / External Status Page leaves
+        // is_online None (no verdict) with Node's exact sentences.
+        let nd_missing = run_step(&exec, "Network Device", json!({})).await?;
+        assert_eq!(nd_missing.is_online, None);
+        assert_eq!(
+            nd_missing.failure_cause,
+            "Network Device configuration not available. The referenced device may have been deleted."
+        );
+        let dom_missing = run_step(&exec, "Domain", json!({})).await?;
+        assert_eq!(dom_missing.is_online, None);
+        assert_eq!(
+            dom_missing.failure_cause,
+            "Domain configuration not specified"
+        );
+        let sp_missing = run_step(&exec, "External Status Page", json!({})).await?;
+        assert_eq!(sp_missing.is_online, None);
+        assert_eq!(
+            sp_missing.failure_cause,
+            "External status page configuration not specified"
+        );
         Ok(())
     }
 

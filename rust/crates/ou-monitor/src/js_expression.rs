@@ -58,7 +58,9 @@ pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value 
             "dnssecResponse",
             "ntpResponse",
             "domainResponse",
+            "sqlQueryMonitorResponse",
             "sqlResponse",
+            "databaseMonitorResponse",
             "databaseResponse",
             "externalStatusPageResponse",
             "customCodeMonitorResponse",
@@ -95,6 +97,55 @@ pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value 
         if !map.contains_key("responseBody") {
             if let Some(body) = obj.get("responseBody") {
                 map.insert("responseBody".to_string(), parse_json_if_string(body));
+            }
+        }
+        // Expose Node `JavaScriptExpressionValues.ts` top-level bindings for SQL Query and Database
+        // monitors from the probe's wire fields (`sqlQueryMonitorResponse` / `databaseMonitorResponse`,
+        // with fallback to legacy aliases).
+        if monitor_type == "SQL Query" {
+            if let Some(sql) = obj
+                .get("sqlQueryMonitorResponse")
+                .or_else(|| obj.get("sqlResponse"))
+                .and_then(Value::as_object)
+            {
+                for (target_key, source_key) in [
+                    ("rowCount", "rowCount"),
+                    ("scalarValue", "scalarValue"),
+                    ("firstRow", "firstRow"),
+                    ("executionTimeInMs", "responseTimeInMs"),
+                    ("queryError", "queryError"),
+                ] {
+                    if !map.contains_key(target_key) {
+                        if let Some(v) = sql.get(source_key).or_else(|| {
+                            (target_key == "executionTimeInMs")
+                                .then(|| sql.get("executionTimeInMs"))
+                                .flatten()
+                        }) {
+                            map.insert(target_key.to_string(), v.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if monitor_type == "Database" {
+            if let Some(db) = obj
+                .get("databaseMonitorResponse")
+                .or_else(|| obj.get("databaseResponse"))
+                .and_then(Value::as_object)
+            {
+                for key in [
+                    "engineVersion",
+                    "connectionError",
+                    "collectedGroups",
+                    "unavailableGroups",
+                    "metrics",
+                ] {
+                    if !map.contains_key(key) {
+                        if let Some(v) = db.get(key) {
+                            map.insert(key.to_string(), v.clone());
+                        }
+                    }
+                }
             }
         }
     }
@@ -452,5 +503,44 @@ mod tests {
             evaluate_javascript_expression("API", &check, "{{responseStatusCode}} === 200", true)
                 .await;
         assert!(falsy.is_none());
+    }
+
+    #[tokio::test]
+    async fn exposes_sql_query_and_database_bindings_from_probe_wire_fields() {
+        let sql_check = json!({
+            "sqlQueryMonitorResponse": {
+                "isOnline": true,
+                "rowCount": 4,
+                "scalarValue": 99,
+                "responseTimeInMs": 18,
+                "firstRow": { "total": 99 }
+            }
+        });
+        let sql_met = evaluate_javascript_expression(
+            "SQL Query",
+            &sql_check,
+            "{{rowCount}} === 4 && {{scalarValue}} === 99 && {{executionTimeInMs}} < 50",
+            true,
+        )
+        .await;
+        assert!(sql_met.is_some());
+
+        let db_check = json!({
+            "databaseMonitorResponse": {
+                "isOnline": true,
+                "engineVersion": "16.2",
+                "collectedGroups": ["connections"],
+                "unavailableGroups": [{ "group": "wal", "message": "denied" }],
+                "metrics": { "connections.active": 42 }
+            }
+        });
+        let db_met = evaluate_javascript_expression(
+            "Database",
+            &db_check,
+            "{{metrics.connections.active}} === 42 || {{engineVersion}} === \"16.2\"",
+            true,
+        )
+        .await;
+        assert!(db_met.is_some());
     }
 }

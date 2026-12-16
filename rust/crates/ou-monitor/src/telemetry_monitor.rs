@@ -250,13 +250,52 @@ impl TelemetryMonitorEvaluator {
         };
         let step_id = stored_id(step.get("id"));
 
+        // Consult ReceivingCoverage before evaluating telemetry windows (`#14425` Finding 3):
+        // after an outage/restart of OneUptime itself, defer judging empty/incomplete windows
+        // and clip evaluation to `evaluate_until` when ingest is behind.
+        let evaluate_at = if let Some(coverage) = self.evaluator.receiving_coverage() {
+            let lookback_ms = step_lookback_seconds(&mtype, step).saturating_mul(1000);
+            let plan = coverage
+                .plan_telemetry_evaluation(lookback_ms, now, None)
+                .await;
+            if !plan.evaluate {
+                tracing::debug!(
+                    monitor_id = %monitor_id,
+                    deferred_because = ?plan.deferred_because,
+                    "deferring telemetry monitor evaluation until receiving coverage window refills"
+                );
+                let fallback_next = now + ChronoDuration::minutes(1);
+                let next_at =
+                    resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next)
+                        .next_ping_at;
+                sqlx::query(
+                    r#"UPDATE "Monitor"
+                       SET "telemetryMonitorNextMonitorAt" = $2,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $1"#,
+                )
+                .bind(monitor_id)
+                .bind(next_at)
+                .execute(&self.pool)
+                .await?;
+                return Ok(Evaluation {
+                    monitor_id: monitor_id.to_string(),
+                    project_id: project_id.to_string(),
+                    ..Evaluation::default()
+                });
+            }
+            plan.evaluate_until
+        } else {
+            now
+        };
+
         let response = self
-            .query_clickhouse_for_step(project_id, &mtype, step, now)
+            .query_clickhouse_for_step(project_id, &mtype, step, evaluate_at)
             .await?;
 
         let evaluation = self
             .evaluator
-            .evaluate_telemetry_response(monitor_id, step_id.as_deref(), &response, now)
+            .evaluate_telemetry_response(monitor_id, step_id.as_deref(), &response, evaluate_at)
             .await?;
 
         let fallback_next = now + ChronoDuration::minutes(1);
@@ -1642,22 +1681,77 @@ impl IngestJob for IncomingEmailIngestJob {
     }
 
     async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
+        // 1. Workflow incoming-email trigger (`workflow-<uuid>@...`, `#14425` Finding 8).
+        if let Some(workflow_secret_key) = data
+            .get("workflowSecretKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.deliver_workflow_email(workflow_secret_key, data)
+                .await?;
+            return Ok(None);
+        }
+
+        // 2. Custom local-part incoming-email monitor (`<custom>@...`, `#14425` Finding 8).
+        let custom_local_part = data
+            .get("customLocalPart")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let secret_key = data
             .get("secretKey")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
-        let found = self
-            .keys
-            .find_monitor(
-                MonitorKeyColumn::IncomingEmail,
-                secret_key,
-                monitor_type::INCOMING_EMAIL,
+            .filter(|s| !s.is_empty());
+
+        let (found, presented) = if let Some(custom_part) = custom_local_part {
+            let found = self
+                .keys
+                .find_incoming_email_monitor_by_custom_local_part(custom_part)
+                .await
+                .map_err(|e| IngestError::Retry(e.to_string()))?
+                .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
+            (found, None)
+        } else if let Some(key) = secret_key {
+            let found = self
+                .keys
+                .find_monitor(
+                    MonitorKeyColumn::IncomingEmail,
+                    key,
+                    monitor_type::INCOMING_EMAIL,
+                )
+                .await
+                .map_err(|e| IngestError::Retry(e.to_string()))?
+                .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
+            // Giving a monitor a custom address retires its generated address
+            // (`ProcessProbeIngest.ts:991`).
+            if self
+                .keys
+                .has_custom_incoming_email_local_part(found.monitor_id)
+                .await
+                .map_err(|e| IngestError::Retry(e.to_string()))?
+            {
+                tracing::debug!(
+                    monitor_id = %found.monitor_id,
+                    "ignoring email to generated address because monitor uses a custom address"
+                );
+                return Ok(None);
+            }
+            (
+                found,
+                Some(PresentedKey {
+                    column: MonitorKeyColumn::IncomingEmail,
+                    key,
+                    secrets: self.keys.secrets(),
+                }),
             )
-            .await
-            .map_err(|e| IngestError::Retry(e.to_string()))?
-            .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
+        } else {
+            return Err(IngestError::Dropped(
+                refusals::MONITOR_NOT_FOUND.to_string(),
+            ));
+        };
+
         let mut payload = data
             .get("incomingEmailMonitorRequest")
             .cloned()
@@ -1686,16 +1780,258 @@ impl IngestJob for IncomingEmailIngestJob {
                 .await;
             return Ok(None);
         }
-        let presented = PresentedKey {
-            column: MonitorKeyColumn::IncomingEmail,
-            key: secret_key,
-            secrets: self.keys.secrets(),
-        };
         settle(
             self.evaluator
-                .evaluate_incoming_email(&payload, Some(presented), Utc::now())
+                .evaluate_incoming_email(&payload, presented, Utc::now())
                 .await,
         )
+    }
+}
+
+impl IncomingEmailIngestJob {
+    /// Delivers an email addressed to `workflow-<secretKey>@...` by creating a scheduled
+    /// `WorkflowLog` row and enqueuing a `Workflow:Run` job onto `QueueName::Workflow`,
+    /// masking the bearer `workflow_secret_key` everywhere in the payload
+    /// (`IncomingEmailWorkflowDelivery.ts` + `ou-workflow/src/api.rs:deliver_email`).
+    async fn deliver_workflow_email(
+        &self,
+        workflow_secret_key: &str,
+        data: &Value,
+    ) -> Result<(), IngestError> {
+        let Some(wf) = self
+            .keys
+            .find_workflow_by_incoming_email_key(workflow_secret_key)
+            .await
+            .map_err(|e| IngestError::Retry(e.to_string()))?
+        else {
+            tracing::debug!("incoming email addressed to unknown workflow key; ignoring");
+            return Ok(());
+        };
+        if wf.trigger_id.as_deref() != Some("incoming-email")
+            || wf.is_archived
+            || !wf.is_enabled
+            || wf.is_project_blocked
+        {
+            tracing::debug!(
+                workflow_id = %wf.workflow_id,
+                "workflow cannot accept incoming email (wrong trigger, archived, disabled, or blocked)"
+            );
+            return Ok(());
+        }
+
+        let now = Utc::now();
+        let email = build_workflow_trigger_email(data, workflow_secret_key, now);
+        let log_id = Uuid::new_v4();
+        let trigger_values_text = email.to_string();
+        let can_run_again = trigger_values_text.encode_utf16().count() <= 1024 * 1024;
+        let log_line = format!(
+            "{}: Workflow {} Scheduled.",
+            now.format("%b %-d, %Y, %H:%M:%S UTC"),
+            wf.workflow_id
+        );
+
+        sqlx::query(
+            r#"INSERT INTO "WorkflowLog"
+                   ("_id", "projectId", "workflowId", "workflowStatus", "isTestRun",
+                    "canRunAgain", "triggerValues", "logs", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'Scheduled', false, $4, $5, $6, $7, $7)"#,
+        )
+        .bind(log_id)
+        .bind(wf.project_id)
+        .bind(wf.workflow_id)
+        .bind(can_run_again)
+        .bind(can_run_again.then_some(trigger_values_text))
+        .bind(&log_line)
+        .bind(now)
+        .execute(self.evaluator.pool())
+        .await
+        .map_err(|e| IngestError::Retry(format!("failed to create WorkflowLog: {e}")))?;
+
+        let queue = PgJobQueue::new(self.evaluator.pool().clone());
+        let wf_queue = QueueName::Workflow;
+        let mut job = EnqueueJob::new(
+            wf_queue.as_str(),
+            json!({
+                "jobName": "Workflow:Run",
+                "isScheduledRun": false,
+                "dueAt": now.to_rfc3339(),
+                "data": {
+                    "data": email,
+                    "workflowLogId": log_id.to_string(),
+                    "workflowId": wf.workflow_id.to_string(),
+                    "callChain": [],
+                    "runOnlyComponentId": Value::Null,
+                },
+            }),
+        );
+        job.max_attempts = wf_queue.policy().retry.max_attempts;
+        job.idempotency_key = Some(log_id.to_string());
+        queue
+            .enqueue(&job)
+            .await
+            .map_err(|e| IngestError::Retry(format!("failed to enqueue workflow run: {e}")))?;
+        Ok(())
+    }
+}
+
+/// Builds the email object handed to a workflow's Incoming Email trigger, masking the
+/// workflow's bearer secret key everywhere (`IncomingEmailWorkflowDelivery.getEmail`).
+pub fn build_workflow_trigger_email(
+    data: &Value,
+    workflow_secret_key: &str,
+    now: DateTime<Utc>,
+) -> Value {
+    let from = data
+        .get("emailFrom")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let to: Vec<String> = data
+        .get("emailToAddresses")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| {
+            data.get("emailTo")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    let cc: Vec<String> = data
+        .get("emailCcAddresses")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let subject = data
+        .get("emailSubject")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let body = data
+        .get("emailBody")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let received_at = data
+        .get("emailReceivedAt")
+        .or_else(|| data.get("receivedAt"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| now.to_rfc3339());
+
+    let mut obj = Map::new();
+    obj.insert("from".to_string(), Value::String(from));
+    obj.insert("to".to_string(), json!(to));
+    obj.insert("cc".to_string(), json!(cc));
+    obj.insert("subject".to_string(), Value::String(subject));
+    obj.insert("body".to_string(), Value::String(body));
+    if let Some(html) = data.get("emailBodyHtml").and_then(Value::as_str) {
+        obj.insert("htmlBody".to_string(), Value::String(html.to_string()));
+    }
+    if let Some(headers) = data.get("emailHeaders") {
+        obj.insert("headers".to_string(), headers.clone());
+    }
+    if let Some(attachments) = data.get("attachments") {
+        obj.insert("attachments".to_string(), attachments.clone());
+    }
+    obj.insert("receivedAt".to_string(), Value::String(received_at));
+
+    mask_secret_in_value(&Value::Object(obj), workflow_secret_key)
+}
+
+fn mask_secret_in_value(value: &Value, secret: &str) -> Value {
+    if secret.is_empty() {
+        return value.clone();
+    }
+    match value {
+        Value::String(s) => Value::String(replace_ascii_case_insensitive(s, secret, "[REDACTED]")),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| mask_secret_in_value(v, secret))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), mask_secret_in_value(v, secret)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let hay_lower = haystack.to_ascii_lowercase();
+    let needle_lower = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(haystack.len());
+    let mut last = 0;
+    for (idx, _) in hay_lower.match_indices(&needle_lower) {
+        out.push_str(&haystack[last..idx]);
+        out.push_str(replacement);
+        last = idx + needle.len();
+    }
+    out.push_str(&haystack[last..]);
+    out
+}
+
+/// Extracts the configured rolling lookback window (in seconds) for any telemetry or
+/// infrastructure monitor step (`TelemetryMonitorEvaluator::evaluate_monitor`).
+pub fn step_lookback_seconds(mtype: &str, step: &Map<String, Value>) -> i64 {
+    match mtype {
+        monitor_type::LOGS => extract_lookback_seconds(
+            step.get("logMonitor").and_then(Value::as_object),
+            "lastXSecondsOfLogs",
+        ),
+        monitor_type::TRACES => extract_lookback_seconds(
+            step.get("traceMonitor").and_then(Value::as_object),
+            "lastXSecondsOfSpans",
+        ),
+        monitor_type::EXCEPTIONS => extract_lookback_seconds(
+            step.get("exceptionMonitor").and_then(Value::as_object),
+            "lastXSecondsOfExceptions",
+        ),
+        monitor_type::PROFILES => extract_lookback_seconds(
+            step.get("profileMonitor").and_then(Value::as_object),
+            "lastXSecondsOfProfiles",
+        ),
+        monitor_type::SECURITY_EVENTS => extract_lookback_seconds(
+            step.get("securityEventsMonitor")
+                .or_else(|| step.get("securityEventMonitor"))
+                .and_then(Value::as_object),
+            "lastXSecondsOfEvents",
+        ),
+        monitor_type::LLM => extract_lookback_seconds(
+            step.get("llmMonitor").and_then(Value::as_object),
+            "lastXSecondsOfSpans",
+        ),
+        mt if is_metric_backed_monitor_type(mt) => {
+            extract_lookback_seconds(metric_config_for_step(step, mt), "lastXSecondsOfMetrics")
+        }
+        _ => DEFAULT_LOOKBACK_SECONDS,
     }
 }
 
@@ -2183,5 +2519,55 @@ fn parse_optional_timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
             .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
             .map(|dt| dt.with_timezone(&Utc)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod incoming_email_and_lookback_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn step_lookback_seconds_reads_per_type_configured_windows() {
+        let log_step = json!({ "logMonitor": { "lastXSecondsOfLogs": 600 } });
+        assert_eq!(
+            step_lookback_seconds(
+                monitor_type::LOGS,
+                log_step.as_object().unwrap_or(&Map::new())
+            ),
+            600
+        );
+        let trace_step = json!({ "traceMonitor": { "lastXSecondsOfSpans": 900 } });
+        assert_eq!(
+            step_lookback_seconds(
+                monitor_type::TRACES,
+                trace_step.as_object().unwrap_or(&Map::new())
+            ),
+            900
+        );
+        let host_step = json!({ "hostMonitor": { "lastXSecondsOfMetrics": 180 } });
+        assert_eq!(
+            step_lookback_seconds("Host", host_step.as_object().unwrap_or(&Map::new())),
+            180
+        );
+    }
+
+    #[test]
+    fn build_workflow_trigger_email_redacts_workflow_secret_key_case_insensitively() {
+        let secret = "AbCdEf12-3456-7890-aBcD-Ef1234567890";
+        let payload = json!({
+            "emailFrom": "alerts@vendor.example",
+            "emailTo": format!("workflow-{}@inbound.example", secret.to_ascii_lowercase()),
+            "emailSubject": format!("Trigger {}", secret.to_ascii_uppercase()),
+            "emailBody": format!("Sent to workflow-{secret}@inbound.example"),
+            "emailHeaders": { "Delivered-To": format!("workflow-{secret}@inbound.example") }
+        });
+        let out = build_workflow_trigger_email(&payload, secret, Utc::now());
+        let serialized = out.to_string();
+        assert!(!serialized
+            .to_ascii_lowercase()
+            .contains(&secret.to_ascii_lowercase()));
+        assert!(serialized.contains("[REDACTED]"));
+        assert_eq!(out["from"], "alerts@vendor.example");
     }
 }

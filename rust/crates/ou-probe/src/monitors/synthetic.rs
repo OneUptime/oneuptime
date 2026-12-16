@@ -151,6 +151,9 @@ pub struct BrowserRunnerJobRequest {
     /// The screenshot bytes this run may keep: its share of the check's budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_screenshot_bytes: Option<u64>,
+    /// One-time code (TOTP) secrets the script may request via `oneuptime.getTotpCode(name)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub totp_secrets: BTreeMap<String, TotpSecretSpec>,
 }
 
 /// JSON response payload returned by `oneuptime-browser-runner` `POST /run`.
@@ -175,6 +178,10 @@ pub struct BrowserRunnerJobResponse {
     /// Sidecar-measured execution duration in ms.
     #[serde(rename = "executionTimeInMS", default)]
     pub execution_time_in_ms: f64,
+    /// Optional TOTP codes issued by the runner via `oneuptime.getTotpCode` so the probe
+    /// redacts them alongside any pre-filled codes.
+    #[serde(default)]
+    pub issued_totp_codes: Vec<String>,
 }
 
 /// What each check sent to the browser runner carries to show it comes from this probe: the
@@ -471,6 +478,9 @@ impl BrowserRunnerClient {
                         .to_string(),
                 ),
             );
+        }
+        if let Err(key_err) = self.key.current() {
+            return (false, Some(key_err));
         }
         let (ready, err) = self.limiter.runner_health();
         (ready.unwrap_or(true), err)
@@ -803,6 +813,7 @@ impl BrowserRunnerClient {
             allow_private_networks: self.allow_private_networks,
             private_network_hint: self.private_network_hint.clone(),
             max_screenshot_bytes: Some(max_screenshot_bytes),
+            totp_secrets: totp.secrets().clone(),
         };
 
         let transport_timeout = timeout + RUNNER_TIME_ALLOWANCE;
@@ -828,6 +839,9 @@ impl BrowserRunnerClient {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         match dispatch_res {
             Ok(runner_resp) => {
+                if !runner_resp.issued_totp_codes.is_empty() {
+                    totp.record_issued_codes(&runner_resp.issued_totp_codes);
+                }
                 // The runner keeps a run to its share; one that kept more keeps no more here.
                 let screenshots = runner_resp.screenshots.map(|map| {
                     let mut kept = BTreeMap::new();
@@ -841,6 +855,21 @@ impl BrowserRunnerClient {
                     }
                     kept
                 });
+                let captured_metrics = runner_resp
+                    .captured_metrics
+                    .into_iter()
+                    .map(|mut m| {
+                        m.name = totp.redact_str(&m.name);
+                        if let Some(attrs) = m.attributes.take() {
+                            let mut clean = serde_json::Map::new();
+                            for (k, v) in attrs {
+                                clean.insert(totp.redact_str(&k), totp.redact_value(&v));
+                            }
+                            m.attributes = Some(clean);
+                        }
+                        m
+                    })
+                    .collect();
                 (
                     SyntheticMonitorResponse {
                         result: runner_resp.result.map(|v| totp.redact_value(&v)),
@@ -850,7 +879,7 @@ impl BrowserRunnerClient {
                             .iter()
                             .map(|m| totp.redact_str(m))
                             .collect(),
-                        captured_metrics: runner_resp.captured_metrics,
+                        captured_metrics,
                         execution_time_in_ms: if runner_resp.execution_time_in_ms > 0.0 {
                             runner_resp.execution_time_in_ms
                         } else {
@@ -1057,6 +1086,7 @@ mod tests {
             allow_private_networks: false,
             private_network_hint: None,
             max_screenshot_bytes: None,
+            totp_secrets: BTreeMap::new(),
         }
     }
 
