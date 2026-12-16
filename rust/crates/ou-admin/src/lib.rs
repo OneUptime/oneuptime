@@ -37,6 +37,7 @@ pub mod clock;
 pub mod custom_domain_allowed;
 pub mod health_catalogue;
 pub mod health_findings;
+pub mod health_history;
 pub mod ingress_certificates;
 pub mod master_admin_auth;
 pub mod probe_scheduling;

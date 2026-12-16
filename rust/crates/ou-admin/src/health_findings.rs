@@ -72,6 +72,39 @@ pub const CHECKS_MADE: &[&str] = &[
     "global-probes",
 ];
 
+/// The queues whose workers OneUptime Health looks for: on-call paging, the
+/// notifications, and the rest of the background work (`MONITORED_QUEUES`).
+pub const MONITORED_QUEUES: [&str; 3] = [PAGING_QUEUE, NOTIFICATIONS_QUEUE, "Worker"];
+
+/// Each kind of finding this release's checks find, and the check that finds
+/// it. A check that ran and did not find a kind says it is gone; a kind no
+/// check of this release finds - one Node's checks found - is never said gone
+/// by this release's checks (the record of findings,
+/// `crate::health_history`).
+const CHECK_OF_FINDING: &[(&str, &str)] = &[
+    ("postgres", "postgres"),
+    ("clickhouse", "clickhouse"),
+    ("valkey", "valkey"),
+    ("clickhouse-disk", "clickhouse-disk"),
+    ("migrations-pending", "migrations"),
+    ("database-newer-than-app", "migrations"),
+    ("queue-backlog", "queues"),
+    ("background-jobs-failing", "queue-job-failures"),
+    ("no-queue-workers", "queue-workers"),
+    ("scheduled-jobs-overdue", "queue-workers"),
+    ("self-heartbeat-not-taken", "self-heartbeat"),
+    ("global-probe-disconnected", "global-probes"),
+];
+
+/// The check of this release that finds a finding of `kind` (its
+/// `InstallationHealthFindingId`), or `None` when none does.
+pub fn check_of_finding(kind: &str) -> Option<&'static str> {
+    CHECK_OF_FINDING
+        .iter()
+        .find(|(finding, _)| *finding == kind)
+        .map(|(_, check)| *check)
+}
+
 /// Cached record of the latest `SelfHeartbeat:Send` attempt (`SelfHeartbeatHealth.ts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1491,5 +1524,34 @@ impl InstallationHealthFindings for PgInstallationHealthFindings {
     async fn findings(&self) -> Result<Vec<InstallationHealthFinding>, String> {
         let report = self.evaluate_detailed().await;
         Ok(report.to_status_findings())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_this_release_finds_is_found_by_a_check_it_makes() {
+        let catalogue = catalogue();
+        for (kind, check) in CHECK_OF_FINDING {
+            assert!(
+                catalogue.findings.contains_key(*kind),
+                "{kind} is a finding of OneUptime Health"
+            );
+            assert!(CHECKS_MADE.contains(check), "{check} is made by this release");
+            assert_eq!(check_of_finding(kind), Some(*check));
+        }
+        // What Node's checks alone found is found by none of this release's.
+        assert_eq!(check_of_finding("postgres-wraparound"), None);
+        assert_eq!(check_of_finding("update-available"), None);
+    }
+
+    #[test]
+    fn the_monitored_queues_are_pagings_notifications_and_the_rest() {
+        assert_eq!(
+            MONITORED_QUEUES,
+            ["WorkerCritical", "WorkerNotifications", "Worker"]
+        );
     }
 }

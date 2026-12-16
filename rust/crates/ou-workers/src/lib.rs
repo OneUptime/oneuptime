@@ -28,6 +28,8 @@ pub mod executors {
     pub mod ai_and_platform;
     pub mod domain_jobs;
     pub mod domain_sweeps;
+    pub mod finding_alerts;
+    pub mod health_record;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod monitors;
@@ -51,7 +53,8 @@ pub use crate::cron::{
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
-    BrandingSource, ExecutorDeps, OneUptimeBranding, RecordOnCallPolicyStarter,
+    BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
+    RecordOnCallPolicyStarter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;

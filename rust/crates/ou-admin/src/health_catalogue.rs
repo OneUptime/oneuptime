@@ -251,6 +251,15 @@ fn own_words(by_kind: &BTreeMap<String, String>, install_kind: InstallKind) -> O
         .cloned()
 }
 
+/// The kind of finding a key is (`getInstallationHealthFindingKind`): the
+/// longest finding id it is, or starts with followed by `-` -
+/// `"global-probe-disconnected-<probe>"` is a `"global-probe-disconnected"`.
+/// A key that starts with none, a step of the server setup checklist
+/// (`"setup-email"`), is a kind of its own.
+pub fn finding_kind(key: &str) -> String {
+    catalogue_id(catalogue(), key).map_or_else(|| key.to_string(), str::to_string)
+}
+
 /// The finding id a key is, or is one of: the longest id it equals or starts
 /// with followed by `-` (`InstallationHealthUtil.getCatalogueId`).
 fn catalogue_id<'a>(catalogue: &'a Catalogue, key: &str) -> Option<&'a str> {
@@ -721,6 +730,22 @@ mod tests {
             );
         }
         assert_eq!(catalogue.preset_title("everything"), Some("Everything"));
+    }
+
+    #[test]
+    fn a_key_is_of_the_longest_finding_id_it_starts_with() {
+        assert_eq!(finding_kind("valkey"), "valkey");
+        assert_eq!(
+            finding_kind("global-probe-disconnected-0b1c"),
+            "global-probe-disconnected"
+        );
+        // Longest first: a `valkey-memory-queue` is a `valkey-memory`, not a `valkey`.
+        assert!(catalogue().findings.contains_key("valkey-memory"));
+        assert_eq!(finding_kind("valkey-memory-queue"), "valkey-memory");
+        // A prefix that is no id followed by `-` is not its kind.
+        assert_eq!(finding_kind("valkeyish"), "valkeyish");
+        // A step of the server setup checklist is a kind of its own.
+        assert_eq!(finding_kind("setup-email"), "setup-email");
     }
 
     #[test]
