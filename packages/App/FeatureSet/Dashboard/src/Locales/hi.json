@@ -70255,5 +70255,21 @@
   "Reminder": "रिमाइंडर",
   "Sent Once Key": "एक बार भेजने की कुंजी",
   "Sent To": "किसे भेजा गया",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "किसी Enterprise लाइसेंस के ग्राहक को भेजे गए ईमेल, और ग्राहक ने अपने लाइसेंस पेज पर क्या किया।"
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "किसी Enterprise लाइसेंस के ग्राहक को भेजे गए ईमेल, और ग्राहक ने अपने लाइसेंस पेज पर क्या किया।",
+  "Allow Subscribers to Choose Incident Categories": "सब्सक्राइबर को घटना की श्रेणियाँ चुनने दें",
+  "Assign this label to incidents. Visitors see the public category name.": "यह लेबल घटनाओं को दें। विज़िटर सार्वजनिक श्रेणी का नाम देखेंगे।",
+  "Can subscribers choose which incident categories to receive?": "क्या सब्सक्राइबर चुन सकते हैं कि उन्हें घटना की कौन-सी श्रेणियाँ मिलें?",
+  "Choose Incident Categories": "घटना की श्रेणियाँ चुनें",
+  "Copy incident filter URL": "घटना फ़िल्टर URL कॉपी करें",
+  "Could not copy the URL. Select it in the table and copy it manually.": "URL कॉपी नहीं हो सका। इसे तालिका में चुनें और मैन्युअल रूप से कॉपी करें।",
+  "Incident Categories": "घटना की श्रेणियाँ",
+  "Incident Category": "घटना की श्रेणी",
+  "Incident Filter URL": "घटना फ़िल्टर URL",
+  "Incidents from this template use these status pages. If they affect monitors, only pages listing those monitors can show them.": "इस टेम्पलेट से बनी घटनाएँ इन स्थिति पृष्ठ का इस्तेमाल करती हैं। अगर वे मॉनिटर को प्रभावित करती हैं, तो केवल उन मॉनिटर को सूचीबद्ध करने वाले पेज ही उन्हें दिखा सकते हैं।",
+  "Internal Label": "आंतरिक लेबल",
+  "Leave empty to use every status page that lists the affected monitors. If there are no monitors, pick the pages to publish on.": "प्रभावित मॉनिटर वाली सभी स्थिति पृष्ठ इस्तेमाल करने के लिए इसे खाली छोड़ें। अगर कोई मॉनिटर नहीं है, तो प्रकाशित करने के लिए पेज चुनें।",
+  "Map internal incident labels to public category names and manage subscriber choices.": "आंतरिक घटना लेबल को सार्वजनिक श्रेणी नामों से जोड़ें और सब्सक्राइबर की पसंद प्रबंधित करें।",
+  "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "इस्तेमाल करने के लिए स्थिति पृष्ठ चुनें। अगर घटना मॉनिटर को प्रभावित करती है, तो केवल उन मॉनिटर को सूचीबद्ध करने वाले पेज ही इसे दिखा सकते हैं।",
+  "Public Description": "सार्वजनिक विवरण",
+  "Public Name": "सार्वजनिक नाम"
 }

@@ -70255,5 +70255,21 @@
   "Reminder": "Lembrete",
   "Sent Once Key": "Chave de envio único",
   "Sent To": "Enviado para",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Os e-mails enviados ao cliente de uma licença Enterprise e o que ele fez na página da licença."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Os e-mails enviados ao cliente de uma licença Enterprise e o que ele fez na página da licença.",
+  "Allow Subscribers to Choose Incident Categories": "Permitir que assinantes escolham categorias de incidentes",
+  "Assign this label to incidents. Visitors see the public category name.": "Atribua este rótulo aos incidentes. Os visitantes verão o nome público da categoria.",
+  "Can subscribers choose which incident categories to receive?": "Os assinantes podem escolher quais categorias de incidentes receber?",
+  "Choose Incident Categories": "Escolher categorias de incidentes",
+  "Copy incident filter URL": "Copiar URL do filtro de incidentes",
+  "Could not copy the URL. Select it in the table and copy it manually.": "Não foi possível copiar o URL. Selecione-o na tabela e copie manualmente.",
+  "Incident Categories": "Categorias de incidentes",
+  "Incident Category": "Categoria de incidente",
+  "Incident Filter URL": "URL do filtro de incidentes",
+  "Incidents from this template use these status pages. If they affect monitors, only pages listing those monitors can show them.": "Os incidentes deste modelo usam estas páginas de status. Se afetarem monitores, somente as páginas que listam esses monitores poderão exibi-los.",
+  "Internal Label": "Rótulo interno",
+  "Leave empty to use every status page that lists the affected monitors. If there are no monitors, pick the pages to publish on.": "Deixe em branco para usar todas as páginas de status que listam os monitores afetados. Se não houver monitores, escolha as páginas onde publicar.",
+  "Map internal incident labels to public category names and manage subscriber choices.": "Associe rótulos internos de incidentes a nomes públicos de categorias e gerencie as escolhas dos assinantes.",
+  "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "Escolha quais páginas de status usar. Se o incidente afetar monitores, somente as páginas que listam esses monitores poderão exibi-lo.",
+  "Public Description": "Descrição pública",
+  "Public Name": "Nome público"
 }

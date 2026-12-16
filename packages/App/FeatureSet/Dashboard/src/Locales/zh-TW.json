@@ -70255,5 +70255,21 @@
   "Reminder": "提醒",
   "Sent Once Key": "防重複寄送鍵",
   "Sent To": "寄送至",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。"
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。",
+  "Allow Subscribers to Choose Incident Categories": "允許訂閱者選擇事件類別",
+  "Assign this label to incidents. Visitors see the public category name.": "將此標籤指派給事件。訪客會看到公開類別名稱。",
+  "Can subscribers choose which incident categories to receive?": "訂閱者可以選擇接收哪些事件類別嗎？",
+  "Choose Incident Categories": "選擇事件類別",
+  "Copy incident filter URL": "複製事件篩選 URL",
+  "Could not copy the URL. Select it in the table and copy it manually.": "無法複製 URL。請在表格中選取並手動複製。",
+  "Incident Categories": "事件類別",
+  "Incident Category": "事件類別",
+  "Incident Filter URL": "事件篩選 URL",
+  "Incidents from this template use these status pages. If they affect monitors, only pages listing those monitors can show them.": "使用此範本建立的事件會使用這些狀態頁面。如果事件影響監測器，則只有列出這些監測器的頁面才能顯示它們。",
+  "Internal Label": "內部標籤",
+  "Leave empty to use every status page that lists the affected monitors. If there are no monitors, pick the pages to publish on.": "留空以使用所有列出受影響監測器的狀態頁面。如果沒有監測器，請選擇要發布的頁面。",
+  "Map internal incident labels to public category names and manage subscriber choices.": "將內部事件標籤對應至公開類別名稱，並管理訂閱者的選擇。",
+  "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "選擇要使用的狀態頁面。如果事件影響監測器，則只有列出這些監測器的頁面才能顯示該事件。",
+  "Public Description": "公開描述",
+  "Public Name": "公開名稱"
 }

@@ -337,8 +337,17 @@
         "pickedEventTypes": "Du får bara uppdateringar om de händelsetyper du har valt.",
         "pickedResourcesAndEventTypes": "Du får bara uppdateringar om de resurser och händelsetyper du har valt.",
         "noResources": "Du har inte valt några resurser än.",
-        "noEventTypes": "Du har inte valt några händelsetyper än."
+        "noEventTypes": "Du har inte valt några händelsetyper än.",
+        "pickedIncidentCategories": "Du får uppdateringar om kategorierna du valt och incidenter utan kategori.",
+        "noIncidentCategories": "Du får endast incidentuppdateringar för incidenter utan kategori."
       }
+    },
+    "incidentCategories": {
+      "group": "Incidentkategorier",
+      "all": "Alla incidentkategorier",
+      "allDescription": "Få incidentuppdateringar från alla kategorier.",
+      "select": "Välj incidentkategorier",
+      "selectDescription": "Incidenter utan kategori inkluderas automatiskt."
     }
   },
   "accounts": {

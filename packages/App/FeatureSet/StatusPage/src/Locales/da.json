@@ -337,8 +337,17 @@
         "pickedEventTypes": "Du får kun opdateringer om de hændelsestyper, du har valgt.",
         "pickedResourcesAndEventTypes": "Du får kun opdateringer om de ressourcer og hændelsestyper, du har valgt.",
         "noResources": "Du har ikke valgt nogen ressourcer endnu.",
-        "noEventTypes": "Du har ikke valgt nogen hændelsestyper endnu."
+        "noEventTypes": "Du har ikke valgt nogen hændelsestyper endnu.",
+        "pickedIncidentCategories": "Du får opdateringer om de kategorier, du har valgt, og hændelser uden en kategori.",
+        "noIncidentCategories": "Du får kun hændelsesopdateringer for hændelser uden en kategori."
       }
+    },
+    "incidentCategories": {
+      "group": "Hændelseskategorier",
+      "all": "Alle hændelseskategorier",
+      "allDescription": "Modtag hændelsesopdateringer fra alle kategorier.",
+      "select": "Vælg hændelseskategorier",
+      "selectDescription": "Hændelser uden en kategori medtages automatisk."
     }
   },
   "accounts": {

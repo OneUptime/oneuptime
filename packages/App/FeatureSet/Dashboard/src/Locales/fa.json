@@ -70255,5 +70255,21 @@
   "Reminder": "یادآوری",
   "Sent Once Key": "کلید ارسال یک‌باره",
   "Sent To": "ارسال‌شده به",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است.",
+  "Allow Subscribers to Choose Incident Categories": "اجازه به مشترکان برای انتخاب دسته‌های حادثه",
+  "Assign this label to incidents. Visitors see the public category name.": "این برچسب را به حوادث اختصاص دهید. بازدیدکنندگان نام عمومی دسته را می‌بینند.",
+  "Can subscribers choose which incident categories to receive?": "آیا مشترکان می‌توانند دسته‌های حادثه‌ای را که دریافت می‌کنند انتخاب کنند؟",
+  "Choose Incident Categories": "انتخاب دسته‌های حادثه",
+  "Copy incident filter URL": "کپی نشانی اینترنتی فیلتر حادثه",
+  "Could not copy the URL. Select it in the table and copy it manually.": "کپی نشانی اینترنتی ممکن نشد. آن را در جدول انتخاب و دستی کپی کنید.",
+  "Incident Categories": "دسته‌های حادثه",
+  "Incident Category": "دستهٔ حادثه",
+  "Incident Filter URL": "نشانی اینترنتی فیلتر حادثه",
+  "Incidents from this template use these status pages. If they affect monitors, only pages listing those monitors can show them.": "حوادث این الگو از این صفحات وضعیت استفاده می‌کنند. اگر روی مانیتورها اثر بگذارند، فقط صفحاتی که آن مانیتورها را فهرست می‌کنند می‌توانند آن‌ها را نشان دهند.",
+  "Internal Label": "برچسب داخلی",
+  "Leave empty to use every status page that lists the affected monitors. If there are no monitors, pick the pages to publish on.": "برای استفاده از همهٔ صفحات وضعیتی که مانیتورهای تحت‌تأثیر را فهرست می‌کنند، خالی بگذارید. اگر مانیتوری وجود ندارد، صفحه‌هایی را برای انتشار انتخاب کنید.",
+  "Map internal incident labels to public category names and manage subscriber choices.": "برچسب‌های داخلی حادثه را به نام‌های عمومی دسته‌ها پیوند دهید و انتخاب‌های مشترکان را مدیریت کنید.",
+  "Pick which status pages to use. If the incident affects monitors, only pages that list those monitors can show it.": "صفحات وضعیت موردنظر را انتخاب کنید. اگر حادثه روی مانیتورها اثر می‌گذارد، فقط صفحاتی که آن مانیتورها را فهرست می‌کنند می‌توانند آن را نشان دهند.",
+  "Public Description": "توضیح عمومی",
+  "Public Name": "نام عمومی"
 }
