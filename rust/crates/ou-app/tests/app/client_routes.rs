@@ -91,7 +91,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/telemetry/scrub-rule-value-counts", "#14411"),
     ("POST", "/api/telemetry/scrub-rules-hiding-addresses", "#14411"),
     ("POST", "/api/telemetry/traces/drop-filter-impact", "#14411"),
-    ("POST", "/api/workflow-variable/{}/refresh-oauth-token", "#14411"),
     ("GET", "/api/workspace-ask-to-connect/MicrosoftTeams", "#14411"),
     ("POST", "/api/workspace-ask-to-connect/MicrosoftTeams", "#14411"),
     ("GET", "/api/workspace-ask-to-connect/Slack", "#14411"),
