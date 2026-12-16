@@ -48,6 +48,12 @@ pub enum ConfigError {
     },
 }
 
+/// The key stored secrets are encrypted with (`EnvSource::encryption_secret`).
+pub const ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET";
+
+/// The key a rotation of `ENCRYPTION_SECRET` replaces (`EnvSource::previous_encryption_secret`).
+pub const PREVIOUS_ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET_PREVIOUS";
+
 /// A non-fatal configuration fallback warning (matches `ENVIRONMENT_CONFIG_WARNINGS`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigWarning {
@@ -199,6 +205,34 @@ impl EnvSource {
         self.get(key)
             .map(str::trim)
             .filter(|v| !v.is_empty())
+            .map(ToString::to_string)
+    }
+
+    /// `ENCRYPTION_SECRET`, the key stored secrets are encrypted with and
+    /// hashes are made with, or `None` when it is unset or empty.
+    ///
+    /// Read as the Node server read it (`process.env["ENCRYPTION_SECRET"]`):
+    /// as it is set, spaces and line breaks included, so a key that ends in
+    /// one still opens what Node encrypted with it. From the file
+    /// `ENCRYPTION_SECRET_FILE` names when that is set: `expand_secret_files`
+    /// reads it, trimmed, as Node's `SecretFiles.ts` did. Every reader of the
+    /// key reads it here, so one key opens every stored secret.
+    pub fn encryption_secret(&self) -> Option<String> {
+        self.get_as_set(ENCRYPTION_SECRET)
+    }
+
+    /// `ENCRYPTION_SECRET_PREVIOUS`, the key a rotation replaces while it is
+    /// under way, or `None` when it is unset or empty: read as it is set,
+    /// as [`Self::encryption_secret`] reads the key itself.
+    pub fn previous_encryption_secret(&self) -> Option<String> {
+        self.get_as_set(PREVIOUS_ENCRYPTION_SECRET)
+    }
+
+    /// The value of `key` as it is set, or `None` when it is unset or empty
+    /// (JavaScript's `process.env[key] || null`).
+    fn get_as_set(&self, key: &str) -> Option<String> {
+        self.get(key)
+            .filter(|value| !value.is_empty())
             .map(ToString::to_string)
     }
 
@@ -1088,6 +1122,57 @@ mod tests {
         // Exercise from_process_env
         let proc_env = EnvSource::from_process_env()?;
         let _ = format!("{proc_env:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn encryption_secret_is_read_as_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
+        // Node read process.env["ENCRYPTION_SECRET"] as it is: a key that ends
+        // in a space or a line break is that key, and opens what Node
+        // encrypted with it.
+        let env = EnvSource::from_pairs([
+            (ENCRYPTION_SECRET, " key with spaces \n"),
+            (PREVIOUS_ENCRYPTION_SECRET, "\told key "),
+        ]);
+        assert_eq!(
+            env.encryption_secret().as_deref(),
+            Some(" key with spaces \n")
+        );
+        assert_eq!(
+            env.previous_encryption_secret().as_deref(),
+            Some("\told key ")
+        );
+
+        // Unset or empty is no key; white space alone is a key, as in Node.
+        assert_eq!(EnvSource::new().encryption_secret(), None);
+        assert_eq!(EnvSource::new().previous_encryption_secret(), None);
+        let empty =
+            EnvSource::from_pairs([(ENCRYPTION_SECRET, ""), (PREVIOUS_ENCRYPTION_SECRET, "")]);
+        assert_eq!(empty.encryption_secret(), None);
+        assert_eq!(empty.previous_encryption_secret(), None);
+        let blank = EnvSource::from_pairs([(ENCRYPTION_SECRET, " ")]);
+        assert_eq!(blank.encryption_secret().as_deref(), Some(" "));
+
+        // From a file, trimmed, as SecretFiles.ts reads one.
+        let dir = tempdir()?;
+        let current = dir.path().join("encryption-secret");
+        let previous = dir.path().join("previous-encryption-secret");
+        fs::write(&current, "file-key\n")?;
+        fs::write(&previous, "  old-file-key  \r\n")?;
+        let mut from_files = EnvSource::from_pairs([
+            (ENCRYPTION_SECRET, "replaced".to_string()),
+            ("ENCRYPTION_SECRET_FILE", current.display().to_string()),
+            (
+                "ENCRYPTION_SECRET_PREVIOUS_FILE",
+                previous.display().to_string(),
+            ),
+        ]);
+        from_files.expand_secret_files()?;
+        assert_eq!(from_files.encryption_secret().as_deref(), Some("file-key"));
+        assert_eq!(
+            from_files.previous_encryption_secret().as_deref(),
+            Some("old-file-key")
+        );
         Ok(())
     }
 

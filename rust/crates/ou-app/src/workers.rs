@@ -338,7 +338,7 @@ pub async fn start_with_auth(
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
     let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secrets(
         crate::keys::encryption_secret(&composition.env),
-        composition.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        composition.env.previous_encryption_secret(),
     ));
     let runbook_signing_key = crate::keys::token_signing_key(&pool, env)
         .await
@@ -442,6 +442,10 @@ pub async fn start_with_auth(
             composition.datastores.clickhouse.database(),
         ),
         ai_service as Arc<dyn ProjectLlm>,
+        Arc::new(
+            ou_ai::PgAiRunLimitsReader::new(pool.clone())
+                .with_dashboard_url(Some(format!("{}/dashboard", composition.config.base_url()))),
+        ),
     );
 
     // Start the local 1-minute `ServerAlerts:Standby` failover timer outside
@@ -513,6 +517,15 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         &composition.database,
         Some(Arc::clone(&cache)),
     ));
+    // OneUptime Health's checks, as the Admin Dashboard makes them, for the
+    // Workers' record of what they find (`InstanceHealth:RecordFindings`).
+    let installation_health = Arc::new(ou_admin::server_health_evaluator(
+        composition.datastores.postgres.clone(),
+        &composition.env,
+        composition.edition.is_enterprise(),
+        Some(Arc::new(composition.datastores.clickhouse.clone())),
+        Some(Arc::clone(&cache)),
+    ));
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -522,6 +535,8 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_branding(branding)
     .with_env(composition.env.clone())
     .with_billing_enabled(crate::billing_enabled(&composition.env))
+    .with_enterprise_edition(composition.edition.is_enterprise())
+    .with_installation_health(installation_health)
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
@@ -906,6 +921,7 @@ pub fn register_live_ai_investigation_consumer(
     pool: PgPool,
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     project_llm: Arc<dyn ProjectLlm>,
+    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
 ) {
     let ai_timeout = u64::try_from(
         QueueName::AIInvestigation
@@ -918,6 +934,7 @@ pub fn register_live_ai_investigation_consumer(
         pool,
         clickhouse,
         project_llm,
+        run_limits,
         shutdown_begun: runtime.shutdown_begun(),
     });
     let dict = runtime.dictionary();
@@ -935,6 +952,8 @@ struct LiveAiInvestigationConsumer {
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     /// Every model call of a queued run goes through the project's AI service (#14462).
     project_llm: Arc<dyn ProjectLlm>,
+    /// Each run keeps to its project's limits per run (#14466).
+    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
     shutdown_begun: watch::Receiver<bool>,
 }
 
@@ -1144,6 +1163,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                         &self.pool,
                         self.clickhouse.clone(),
                         Arc::clone(&self.project_llm),
+                        Arc::clone(&self.run_limits),
                         Some(rid),
                         security_case_id,
                         project_id_hint,
@@ -1162,6 +1182,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 &self.pool,
                 self.clickhouse.clone(),
                 Arc::clone(&self.project_llm),
+                Arc::clone(&self.run_limits),
                 Some(rid),
                 security_case_id,
                 project_id_hint,
@@ -1195,6 +1216,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 &self.pool,
                 self.clickhouse.clone(),
                 Arc::clone(&self.project_llm),
+                Arc::clone(&self.run_limits),
                 None,
                 Some(sc_id),
                 project_id_hint,
@@ -2283,7 +2305,7 @@ impl VideoCallJobExecutor {
         VideoCallOAuthTokenStore::new(
             oauth,
             crate::keys::encryption_secret(&self.env),
-            self.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            self.env.previous_encryption_secret(),
         )
     }
 
@@ -2318,7 +2340,7 @@ impl VideoCallJobExecutor {
         let transcript_provider = PgTranscriptProvider::new(
             self.pool.clone(),
             crate::keys::encryption_secret(&self.env),
-            self.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            self.env.previous_encryption_secret(),
         );
 
         let mut fetched = 0u64;

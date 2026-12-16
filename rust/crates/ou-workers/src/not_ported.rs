@@ -688,11 +688,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
-        "IncidentSla:SendNoteReminders",
-        14513,
-        "Posts reminder notes on schedule with their placeholders unfilled, tells owners about them, and always tells subscribers about public ones.",
-    ),
-    partial(
         "IncomingCallPolicyOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
@@ -703,34 +698,19 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
     ),
     not_run(
-        "InstanceHealth:EvaluatePostgresHealth",
-        14399,
-        "Checked PostgreSQL storage, connections, transaction-ID wraparound and replication slots, recorded health and emailed master admins; the job here recorded nothing.",
-    ),
-    not_run(
-        "InstanceHealth:EvaluateRedisHealth",
-        14399,
-        "Checked Valkey memory, connections, evictions and persistence, recorded health and emailed admins; the job here recorded nothing.",
-    ),
-    not_run(
         "InstanceHealth:EvaluateServedCertificate",
         14399,
         "Opened a TLS connection to the host, read the served certificate and failed orders, and emailed master admins; the job here only read the stored expiry.",
     ),
-    not_run(
+    partial(
         "InstanceHealth:RecordFindings",
         14399,
-        "Built the installation's health from live facts and opened and closed finding periods; the job here recorded a complete check over a table nothing writes.",
+        "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
     ),
-    not_run(
+    partial(
         "InstanceHealth:WeeklyHealthDigest",
         14399,
-        "Sent master admins a weekly digest of findings and forecasts when there were any; with no findings recorded here it would email zeros.",
-    ),
-    not_run(
-        "InstanceUpdate:CheckForNewVersion",
-        14399,
-        "Fetched GitHub releases and security advisories, stored them for the update notice and emailed owners about advisories; the job here only stamped a time.",
+        "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
     partial(
         "IoTFleetOwner:SendOwnerAddedNotification",
@@ -930,12 +910,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Refreshes rosters and time logs, but sends a plain email whatever the person's on-call notification settings say.",
-    ),
-    partial(
-        "OnCallDutySchedule:RefreshHolidayCalendars",
-        14513,
-        "Replaces imported holidays, then fails to refresh the rosters of the schedules that use the calendar.",
+        "Refreshes rosters and time logs, but tells people of their shifts by a plain email filed under event names Node does not have, so their notification settings are never read: no text, call, push or WhatsApp, not once per policy that pages the schedule, and nothing in the policy's feed or channels.",
     ),
     partial(
         "OnCallDutySchedule:SendShiftReminders",
@@ -1227,15 +1202,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Only adds fetched values, to every list, once a day; Node replaced the values of URL-sourced lists on their own schedule.",
     ),
-    not_run(
+    partial(
         "ServerAlerts:Standby",
         14399,
-        "Ran Tell master admins in place when it had not run for seven minutes; it is not run while Tell master admins is not ported.",
+        "Runs Tell master admins in place when it has not run for seven minutes, which tells only of OneUptime Health's findings here.",
     ),
-    not_run(
+    partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Read sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups and alerted master admins; the job here read none of them.",
+        "Tells master admins what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups, and through alert destinations.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",

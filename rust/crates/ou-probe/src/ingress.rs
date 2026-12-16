@@ -47,6 +47,7 @@ const FORWARD_FAILED: &str = "probe ingress forward transport error";
 pub struct NetworkDevicePollTracker {
     in_flight: Arc<AtomicUsize>,
     queued: Arc<AtomicUsize>,
+    waiting: Arc<AtomicUsize>,
     limit: usize,
 }
 
@@ -70,8 +71,42 @@ impl NetworkDevicePollTracker {
         Self {
             in_flight: Arc::new(AtomicUsize::new(0)),
             queued: Arc::new(AtomicUsize::new(0)),
+            waiting: Arc::new(AtomicUsize::new(0)),
             limit: limit.max(1),
         }
+    }
+
+    /// Marks one poll waiting for a slot.
+    pub fn inc_waiting(&self) {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Marks one poll no longer waiting for a slot.
+    pub fn dec_waiting(&self) {
+        let _ = self
+            .waiting
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
+    }
+
+    /// Polls waiting now for a slot.
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Reads the polls running, the most that may run at once, and the polls waiting for
+    /// a slot as OneUptime's own metrics (`probe.network_device.poll.slots.*`).
+    pub fn observe_slots(&self) {
+        use ou_runtime::app_metrics::probe;
+        let in_use = self.clone();
+        probe::NETWORK_DEVICE_POLL_SLOTS_IN_USE
+            .observe(move || vec![(in_use.snapshot().in_flight as f64, Vec::new())]);
+        let limit = self.limit as f64;
+        probe::NETWORK_DEVICE_POLL_SLOTS_CAPACITY.observe(move || vec![(limit, Vec::new())]);
+        let waiting = self.clone();
+        probe::NETWORK_DEVICE_POLL_SLOTS_WAITING
+            .observe(move || vec![(waiting.waiting() as f64, Vec::new())]);
     }
 
     /// Marks one poll active.

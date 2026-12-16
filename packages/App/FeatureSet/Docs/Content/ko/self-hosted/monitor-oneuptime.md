@@ -494,6 +494,8 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 이 메트릭은 프로브가 기록합니다. 단, `probe.scheduling.*`, `probe.dispatch.lag`, `probe.monitor_test.wait` 메트릭은 프로브에 일을 나눠 주는 `app` 서버가 기록합니다.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | 카운터 | `1` | `monitor.type`, `outcome` | 실행된 모니터 검사, `monitor.type`과 `outcome`별 |
@@ -504,6 +506,9 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `probe.network_device.poll.slots.in_use` | 게이지 | `1` | — | 지금 실행 중인 네트워크 디바이스 폴링 |
 | `probe.network_device.poll.slots.capacity` | 게이지 | `1` | — | 한 번에 실행할 수 있는 최대 수(`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | 게이지 | `1` | — | 지금 슬롯을 기다리는 폴링 |
+| `probe.certificate_revocation.cache.lookup.count` | 카운터 | `1` | `cache`, `result` | 인증서 폐기 캐시 조회, `cache`(`ocsp` 또는 `crl`)와 `result`별 |
+| `probe.certificate_revocation.crl_cache.size` | 게이지 | `1` | — | 지금 보관 중인 인증서 폐기 목록 |
+| `probe.certificate_revocation.crl_cache.bytes` | 게이지 | `By` | — | 그 목록이 차지하는 메모리. `PROBE_CRL_CACHE_MAX_MB`로 제한됨 |
 | `probe.ingest.batch.count` | 카운터 | `1` | `outcome` | OneUptime으로 보낸 검사 결과 배치, `outcome`별 |
 | `probe.ingest.batch.duration` | 히스토그램 | `ms` | `outcome` | 각 배치를 보내는 데 걸린 시간 |
 | `probe.ingest.batch.size` | 히스토그램 | `1` | `outcome` | 각 배치의 검사 결과 수 |

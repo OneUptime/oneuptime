@@ -640,6 +640,109 @@ jobs:
           cargo check --workspace --target x86_64-unknown-linux-gnu
           cargo check --workspace --target aarch64-unknown-linux-gnu
 
+  # The host agent (rust/bins/oneuptime-agent) on the other systems it is
+  # published for: release.yml's oneuptime-agent-build compiles it for each
+  # target below, and before this job nothing else did, so a crate it depends
+  # on that named errors only Unix has would have broken the Windows agent on
+  # release day (#14564). Each system's own target is linted, so the code only
+  # that system builds (cfg(windows), cfg(target_os = "macos")) is too; its
+  # other architecture is compiled.
+  agent-platforms:
+    name: Rust Agent (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            lint: "true"
+          - target: aarch64-pc-windows-msvc
+            runner: windows-latest
+            lint: "false"
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            lint: "true"
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            lint: "false"
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-D warnings"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # As oneuptime-agent-build sets it up.
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-${{ matrix.target }}-agent-platforms-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-agent-platforms-
+
+      - name: Lint the agent and its tests
+        if: matrix.lint == 'true'
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo clippy --locked -p oneuptime-agent --all-targets --target "$TARGET" -- -D warnings
+
+      - name: Compile the agent
+        if: matrix.lint != 'true'
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo check --locked -p oneuptime-agent --target "$TARGET"
+
+  # The server, its tests included, compiles on macOS, where contributors work
+  # (#14400): an error only Linux has, such as errno constants macOS lacks,
+  # fails here and not on a contributor's Mac (#14564).
+  macos-workspace:
+    name: Rust Workspace (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-cargo-workspace-check-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-workspace-check-
+
+      - name: Compile the workspace and its tests
+        working-directory: rust
+        run: cargo check --locked --workspace --all-targets
+
   # The oneuptime image as installs run it (rust/Dockerfile.oneuptime), its
   # probe pinging a Ping monitor rather than checking it over TCP port 80
   # (#13955, rust/scripts/check_image_probe_pings.py): with Docker's defaults;

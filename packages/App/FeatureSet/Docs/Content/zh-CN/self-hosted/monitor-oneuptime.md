@@ -494,6 +494,8 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 这些指标由探测器记录，但 `probe.scheduling.*`、`probe.dispatch.lag` 和 `probe.monitor_test.wait` 指标除外，它们由给探测器分派工作的 `app` 服务器记录。
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | 计数器 | `1` | `monitor.type`、`outcome` | 已运行的监视器检查，按 `monitor.type` 和 `outcome` 区分 |
@@ -504,6 +506,9 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 | `probe.network_device.poll.slots.in_use` | 仪表 | `1` | — | 当前正在运行的网络设备轮询 |
 | `probe.network_device.poll.slots.capacity` | 仪表 | `1` | — | 可同时运行的最大数量（`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`） |
 | `probe.network_device.poll.slots.waiting` | 仪表 | `1` | — | 当前正在等待槽位的轮询 |
+| `probe.certificate_revocation.cache.lookup.count` | 计数器 | `1` | `cache`、`result` | 证书吊销缓存的查找，按 `cache`（`ocsp` 或 `crl`）和 `result` 区分 |
+| `probe.certificate_revocation.crl_cache.size` | 仪表 | `1` | — | 当前保留的证书吊销列表 |
+| `probe.certificate_revocation.crl_cache.bytes` | 仪表 | `By` | — | 它们占用的内存，上限为 `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | 计数器 | `1` | `outcome` | 发送到 OneUptime 的检查结果批次，按 `outcome` 区分 |
 | `probe.ingest.batch.duration` | 直方图 | `ms` | `outcome` | 发送每个批次所用的时间 |
 | `probe.ingest.batch.size` | 直方图 | `1` | `outcome` | 每个批次中的检查结果数 |

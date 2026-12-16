@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### Byg Rust-serveren
+
+Serveren er skrevet i Rust: dens crates ligger i `rust/`, og Enterprise Editions i `ee/Rust/`. Udviklingsstakken bygger den fra dit checkout i en Linux-container (`rust/Dockerfile.app`), også på macOS.
+
+Brug Linux for at bygge den med `cargo` uden for containerne. På Debian eller Ubuntu installerer du `build-essential`, `pkg-config` og `libssl-dev` og Rust med rustup, som tager versionen fra `rust/rust-toolchain.toml`. På macOS kører du `cargo` i en Linux-VM eller en Linux-container: `cargo build` direkte på macOS virker ikke endnu ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### Databasemigreringer
 
 | Database | Sådan tilføjer du en migrering |

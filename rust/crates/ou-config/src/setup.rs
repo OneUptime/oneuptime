@@ -265,9 +265,12 @@ impl SetupConfig {
         };
         let trimmed = |key: &str| js::trim(&or(key, "")).to_string();
 
-        let secret = or("ENCRYPTION_SECRET", "secret");
-        let previous = Some(or("ENCRYPTION_SECRET_PREVIOUS", ""))
-            .filter(|previous| !previous.is_empty() && *previous != secret);
+        let secret = env
+            .encryption_secret()
+            .unwrap_or_else(|| "secret".to_string());
+        let previous = env
+            .previous_encryption_secret()
+            .filter(|previous| *previous != secret);
         let is_insecure = env.get("ENCRYPTION_SECRET").is_none_or(|raw| {
             let value = js::trim(raw);
             value.is_empty() || value == "secret" || value.starts_with("please-change-this")

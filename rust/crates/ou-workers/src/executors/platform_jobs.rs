@@ -5,11 +5,11 @@
 //! missing, and the server neither schedules nor runs those it says are not
 //! run.
 
-use crate::cron::{HandlerError, WorkerJobContext, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY};
+use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
 use ou_i18n::to_reader_language;
@@ -32,7 +32,6 @@ const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const WEEK_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const TELEGRAM_OFFSET_KEY: &str = "telegram-poll-updates-offset";
-const SERVER_ALERT_STATE_KEY: &str = "server-alert-active-findings";
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
 const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
@@ -108,7 +107,7 @@ pub async fn encrypt_credentials_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.get_non_empty("ENCRYPTION_SECRET") else {
+    let Some(secret) = deps.env.encryption_secret() else {
         return Ok(0);
     };
 
@@ -696,11 +695,8 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let encryption_secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
+    let previous_secret = deps.env.previous_encryption_secret();
     let cfg = load_server_telephony_config_with_pool(
         &deps.pool,
         &|k| deps.env.get(k).map(str::to_owned),
@@ -822,69 +818,52 @@ pub async fn send_sign_in_settings_cleared_email(
     }
 }
 
-/// `InstanceUpdate:CheckForNewVersion` (`run_on_startup: true`) &
-/// `InstanceCheckIn:CheckIn`: respects `DISABLE_UPDATE_CHECK`,
 /// Where every self-hosted install checks in once a day (Node's
 /// `Common/Server/Utils/InstanceCheckIn.ts::INSTANCE_CHECK_IN_URL`).
 const INSTANCE_CHECK_IN_URL: &str = "https://oneuptime.com/api/open-source-deployment/check-in";
 
-/// `InstanceUpdate:CheckForUpdates` / `InstanceCheckIn:CheckIn`: honors `DISABLE_UPDATE_CHECK`,
-/// `DISABLE_INSTANCE_CHECK_IN`, and `billing_enabled`, recording state in cache
-/// and sending the daily check-in payload to `INSTANCE_CHECK_IN_URL`.
-pub async fn check_instance_update_or_checkin(
+/// `InstanceCheckIn:CheckIn`: honors `DISABLE_INSTANCE_CHECK_IN` and
+/// `billing_enabled`, recording state in cache and sending the daily
+/// check-in payload to `INSTANCE_CHECK_IN_URL`. (The update check,
+/// `InstanceUpdate:CheckForNewVersion`, is [`crate::update_check`].)
+pub async fn instance_check_in(
     deps: &ExecutorDeps,
-    is_checkin: bool,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
     let now = Utc::now();
-    if is_checkin {
-        let disabled = deps.billing_enabled
-            || deps
-                .env
-                .get_non_empty("DISABLE_INSTANCE_CHECK_IN")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-        if disabled {
-            return Ok(0);
-        }
-        let version = deps
+    let disabled = deps.billing_enabled
+        || deps
             .env
-            .get_non_empty("APP_VERSION")
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .timeout(Duration::from_secs(15))
-            .build();
-        if let Ok(c) = client {
-            let _ = c
-                .post(INSTANCE_CHECK_IN_URL)
-                .json(&json!({
-                    "instanceUrl": deps.public_base_url(),
-                    "oneuptimeVersion": version,
-                }))
-                .send()
-                .await;
-            let _ = deps
-                .cache
-                .set("instance-check-in-last-run", now.to_rfc3339(), DAY_TTL)
-                .await;
-            return Ok(1);
-        }
-        return Ok(0);
-    }
-
-    let disabled = deps
-        .env
-        .get_non_empty("DISABLE_UPDATE_CHECK")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            .get_non_empty("DISABLE_INSTANCE_CHECK_IN")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
     if disabled {
         return Ok(0);
     }
-    let _ = deps
-        .cache
-        .set("instance-update-last-checked", now.to_rfc3339(), DAY_TTL)
-        .await;
+    let version = deps
+        .env
+        .get_non_empty("APP_VERSION")
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .timeout(Duration::from_secs(15))
+        .build();
+    if let Ok(c) = client {
+        let _ = c
+            .post(INSTANCE_CHECK_IN_URL)
+            .json(&json!({
+                "instanceUrl": deps.public_base_url(),
+                "oneuptimeVersion": version,
+            }))
+            .send()
+            .await;
+        let _ = deps
+            .cache
+            .set("instance-check-in-last-run", now.to_rfc3339(), DAY_TTL)
+            .await;
+        return Ok(1);
+    }
     Ok(0)
 }
 
@@ -2472,236 +2451,6 @@ pub async fn evaluate_clickhouse_pruning(
     Ok(u64::try_from(dropped_partitions.len()).unwrap_or(0))
 }
 
-/// `InstanceHealth:WeeklyHealthDigest`: reads 7-day `InstanceHealthFindingPeriod`
-/// history and emails active master admins (deduped once per ISO week).
-pub async fn send_weekly_health_digest(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let enabled: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("isWeeklyHealthDigestOn", TRUE)
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?
-    .unwrap_or(true);
-    if !enabled {
-        return Ok(0);
-    }
-
-    let now = Utc::now();
-    let iso = now.iso_week();
-    let dedupe_key = format!("weekly-health-digest:{}-W{:02}", iso.year(), iso.week());
-    if deps.cache.get(&dedupe_key).await.ok().flatten().is_some() {
-        return Ok(0);
-    }
-
-    let since = now - ChronoDuration::days(7);
-    let counts = sqlx::query(
-        r#"SELECT
-               COUNT(*) FILTER (WHERE "closedAt" IS NULL AND "level" = 'fix') AS open_fix,
-               COUNT(*) FILTER (WHERE "closedAt" IS NULL AND "level" = 'warn') AS open_warn,
-               COUNT(*) FILTER (WHERE "closedAt" IS NOT NULL AND "closedAt" >= $1) AS resolved_week
-           FROM "InstanceHealthFindingPeriod"
-           WHERE "deletedAt" IS NULL"#,
-    )
-    .bind(since)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let open_fix: i64 = counts.try_get("open_fix").unwrap_or(0);
-    let open_warn: i64 = counts.try_get("open_warn").unwrap_or(0);
-    let resolved_week: i64 = counts.try_get("resolved_week").unwrap_or(0);
-
-    let admins: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT "_id", "email"
-           FROM "User"
-           WHERE "deletedAt" IS NULL
-             AND "isMasterAdmin" = TRUE
-             AND COALESCE("isDisabled", FALSE) = FALSE
-             AND COALESCE("isBlocked", FALSE) = FALSE
-             AND "email" IS NOT NULL
-           ORDER BY "_id" ASC"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if admins.is_empty() {
-        return Ok(0);
-    }
-
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let mut sent = 0u64;
-    let subj = format!(
-        "Weekly OneUptime Health Digest: {open_fix} fix, {open_warn} warning, {resolved_week} resolved"
-    );
-    let body_text = format!(
-        "Over the past 7 days: {open_fix} open fix finding(s), {open_warn} open warning(s), and {resolved_week} finding(s) resolved. Open Admin Health for details: {}/admin/health",
-        deps.public_base_url().trim_end_matches('/')
-    );
-    for (uid, email) in admins {
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(subj));
-        vars.insert("message".to_string(), json!(body_text));
-        let env = EmailEnvelope {
-            subject: subj.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        };
-        let about = NotificationAbout {
-            user_id: Some(uid),
-            ..NotificationAbout::default()
-        };
-        if dispatcher.send_email(&email, env, &about, None).await.sent {
-            sent += 1;
-        }
-    }
-    if sent > 0 {
-        let _ = deps
-            .cache
-            .set(&dedupe_key, now.to_rfc3339(), WEEK_TTL)
-            .await;
-    }
-    Ok(sent)
-}
-
-/// `ServerAlerts:TellMasterAdmins` & `ServerAlerts:Standby`: evaluates open
-/// fix-level `InstanceHealthFindingPeriod` rows, diffs against cached/stored
-/// `serverAlertState`, emails active master admins on newly opened or resolved
-/// critical server alerts, and stamps `OWN_CHECK_SERVER_ALERTS_KEY`.
-pub async fn tell_master_admins_server_alerts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let open_keys: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "findingKey"
-           FROM "InstanceHealthFindingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "level" = 'fix'
-           ORDER BY "findingKey" ASC
-           LIMIT 200"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let prev_raw = deps.cache.get(SERVER_ALERT_STATE_KEY).await.ok().flatten();
-    let prev_keys: HashSet<String> = prev_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let current_set: HashSet<String> = open_keys.iter().cloned().collect();
-
-    let newly_opened: Vec<&String> = open_keys
-        .iter()
-        .filter(|k| !prev_keys.contains(*k))
-        .collect();
-    let newly_resolved: Vec<&String> = prev_keys
-        .iter()
-        .filter(|k| !current_set.contains(*k))
-        .collect();
-
-    let mut notified = 0u64;
-    if !newly_opened.is_empty() || !newly_resolved.is_empty() {
-        let admins: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT "_id", "email"
-               FROM "User"
-               WHERE "deletedAt" IS NULL
-                 AND "isMasterAdmin" = TRUE
-                 AND COALESCE("isDisabled", FALSE) = FALSE
-                 AND COALESCE("isBlocked", FALSE) = FALSE
-                 AND "email" IS NOT NULL"#,
-        )
-        .fetch_all(&deps.pool)
-        .await
-        .unwrap_or_default();
-
-        let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-        let subj = if !newly_opened.is_empty() {
-            format!(
-                "OneUptime Server Alert: {} new critical health finding(s)",
-                newly_opened.len()
-            )
-        } else {
-            format!(
-                "OneUptime Server Alert Resolved: {} health finding(s) cleared",
-                newly_resolved.len()
-            )
-        };
-        let msg = format!(
-            "Opened: {:?}. Resolved: {:?}. Check Admin Health at {}/admin/health",
-            newly_opened,
-            newly_resolved,
-            deps.public_base_url().trim_end_matches('/')
-        );
-        for (uid, email) in admins {
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), json!(subj));
-            vars.insert("message".to_string(), json!(msg));
-            let env = EmailEnvelope {
-                subject: subj.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
-            };
-            let about = NotificationAbout {
-                user_id: Some(uid),
-                ..NotificationAbout::default()
-            };
-            if dispatcher.send_email(&email, env, &about, None).await.sent {
-                notified += 1;
-            }
-        }
-    }
-
-    let state_json = json!(open_keys);
-    let _ = deps
-        .cache
-        .set(SERVER_ALERT_STATE_KEY, state_json.to_string(), WEEK_TTL)
-        .await;
-    let _ = sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "serverAlertState" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .bind(&state_json)
-    .execute(&deps.pool)
-    .await;
-
-    // Stamp OwnCheckRuns dead-man's-switch so ServerAlerts:Standby sees this run.
-    let _ = deps
-        .cache
-        .set(
-            OWN_CHECK_SERVER_ALERTS_KEY,
-            now.to_rfc3339(),
-            OWN_CHECK_RUN_TTL,
-        )
-        .await;
-
-    Ok(notified)
-}
-
 /// `AI:EvaluateAdaptiveAutonomy`: evaluates 30-day rolling `AutoRemediationSuggestion`
 /// verification failure rates per `FullAuto` `AutoRemediationRule`, demoting
 /// chronically failing rules (>=3 executions and >=50% failed) to `'Suggest'`.
@@ -3032,11 +2781,8 @@ pub async fn poll_telegram_updates(
     let Some((Some(true), Some(raw_token))) = cfg else {
         return Ok(0);
     };
-    let secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let prev = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let prev = deps.env.previous_encryption_secret();
     let token = if raw_token.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
         ou_crypto::decrypt_with_rotation(&raw_token, &secret, prev.as_deref()).unwrap_or(raw_token)
     } else {

@@ -20,6 +20,7 @@ pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
 pub mod self_heartbeat;
+pub mod update_check;
 pub mod user_notifications;
 
 /// The executors of the catalog's jobs, organized by domain under
@@ -32,6 +33,8 @@ pub mod executors {
     pub mod code_fix_queue;
     pub mod domain_jobs;
     pub mod domain_sweeps;
+    pub mod finding_alerts;
+    pub mod health_record;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod monitors;
@@ -55,7 +58,8 @@ pub use crate::cron::{
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
-    BrandingSource, ExecutorDeps, OneUptimeBranding, RecordOnCallPolicyStarter,
+    BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
+    RecordOnCallPolicyStarter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
