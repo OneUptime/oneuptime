@@ -246,7 +246,7 @@ async fn a_scan_no_probe_claims_says_why_once() -> TestResult {
     assert_eq!(offline_row["status"], "Pending", "it stays runnable");
     assert_eq!(
         offline_row["statusMessage"],
-        json!(format!("Not started yet: Probe \"Warehouse\" is not connected to OneUptime, so it has not picked this scan up. It was last seen 6\u{a0}hours ago. The scan will run on its own as soon as the probe reconnects."))
+        json!("Not started yet: Probe \"Warehouse\" is not connected to OneUptime, so it has not picked this scan up. It was last seen 6\u{a0}hours ago. The scan will run on its own as soon as the probe reconnects.")
     );
     assert_eq!(
         scan_row(&pool, waiting_idle).await?["statusMessage"],

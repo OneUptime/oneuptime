@@ -1402,7 +1402,7 @@ pub async fn recompute_rollups(
         }
     }
     // The deepest first; sites at one depth in the order they came.
-    depth_of.sort_by(|a, b| b.1.cmp(&a.1));
+    depth_of.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut run = SiteRollupRun::default();
     for (index, (site_id, _)) in depth_of.iter().enumerate() {
         if out_of_time() {
@@ -1522,7 +1522,10 @@ mod tests {
         let pending =
             rollup_state_for_group(&probe_group(None, false, false, 9), None, None, now());
         let stale = rollup_state_for_group(&probe_group(None, true, true, 1), None, None, now());
-        assert_eq!(worst_status(&[up.clone()], &ladder, 0, now()), Some(id(1)));
+        assert_eq!(
+            worst_status(std::slice::from_ref(&up), &ladder, 0, now()),
+            Some(id(1))
+        );
         assert_eq!(
             worst_status(&[up.clone(), down], &ladder, 0, now()),
             Some(id(3))
@@ -1531,7 +1534,10 @@ mod tests {
             worst_status(&[up.clone(), stale], &ladder, 0, now()),
             Some(id(3))
         );
-        assert_eq!(worst_status(&[pending.clone()], &ladder, 0, now()), None);
+        assert_eq!(
+            worst_status(std::slice::from_ref(&pending), &ladder, 0, now()),
+            None
+        );
         // Nothing votes, but devices are held back by maintenance: operational.
         assert_eq!(worst_status(&[pending], &ladder, 2, now()), Some(id(1)));
         let stamped = DeviceHealthGroup {

@@ -331,7 +331,7 @@ async fn explain_unclaimed_scans(
         if busy.contains(&probe_id) {
             continue;
         }
-        if !probes.contains_key(&probe_id) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = probes.entry(probe_id) {
             let probe = sqlx::query(
                 r#"SELECT "name", "connectionStatus", "lastAlive" FROM "Probe"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -357,7 +357,7 @@ async fn explain_unclaimed_scans(
                     last_alive_at: None,
                 },
             };
-            probes.insert(probe_id, state);
+            slot.insert(state);
         }
         let Some(state) = probes.get(&probe_id) else {
             continue;
