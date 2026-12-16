@@ -4641,12 +4641,21 @@ async fn sweep_stale_tool_imports(
 
 /// `ToolImport:RunToolImport` reads a tool or makes what was chosen, which
 /// `ou-domain-platform` does (`tool_import::worker`, registered over this
-/// default by the server). A worker without it refuses the job rather than
+/// default by the server). A job naming no run has nothing to do; a worker
+/// without the platform's executor refuses a job naming one rather than
 /// claiming a run it did not do.
 async fn run_tool_import(
     _deps: &ExecutorDeps,
-    _ctx: &WorkerJobContext,
+    ctx: &WorkerJobContext,
 ) -> Result<u64, HandlerError> {
+    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+    let names_a_run = data
+        .get("runId")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|id| Uuid::parse_str(id).is_ok());
+    if !names_a_run {
+        return Ok(0);
+    }
     Err(HandlerError::Failed(
         "This worker cannot read tools or import from them: ToolImport:RunToolImport is run by the platform's executor."
             .to_string(),
