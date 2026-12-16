@@ -5,17 +5,22 @@
 //!   when opened in those stages, calculates SLA targets (`acknowledgeDueAt`, `containDueAt`,
 //!   `nextDueAt`, `nextTargetCheckAt`, `nextStepCheckAt`), and atomically allocates
 //!   `caseNumber` and `caseNumberWithPrefix` via `Project.securityCaseCounter`.
-//! - `on_create_success`: writes the initial `SecurityCaseFeed` timeline entry and
+//! - `on_create_success`: queues the notices of a new case - to the people whose chosen
+//!   priority it reaches, and to whoever it was opened assigned to
+//!   (`security_case_notifications`) - writes the initial `SecurityCaseFeed` timeline entry and
 //!   launches matching enabled `SecurityPlaybook`s (`trigger = 'Case Opened'`).
-//! - `on_before_update` / `on_update_success`: tracks status, priority, and assignee
+//! - `on_before_update` / `on_update_success`: tracks status, priority, assignee and team
 //!   changes, stamping `acknowledgedAt`, `containedAt`, `closedAt`, `closedByUserId`,
-//!   updating SLA target due times, and writing `SecurityCaseFeed` timeline lines.
+//!   updating SLA target due times, writing `SecurityCaseFeed` timeline lines, and queueing
+//!   the notices of a rise in priority and of an assignment.
 
 use super::common::{
-    date_of, date_text, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
-    SecurityDataHookDeps,
+    date_of, date_text, enqueue, id_of, now, object, person_of, select, table, text_of,
+    truthy_text_of, SecurityDataHookDeps,
 };
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
+use crate::security_case_notifications::{case_assigned_job, case_reached_priority_job};
+use crate::security_case_values::CaseValues;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{
@@ -40,6 +45,17 @@ const STATUS_KEYS: [&str; 2] = ["securityCaseStatusId", "securityCaseStatus"];
 const PRIORITY_KEYS: [&str; 2] = ["securityCasePriorityId", "securityCasePriority"];
 const ASSIGNEE_KEYS: [&str; 2] = ["assignedToUserId", "assignedToUser"];
 const ASSIGNED_TEAM_KEYS: [&str; 2] = ["assignedToTeamId", "assignedToTeam"];
+/// What an update a playbook made carries as its name (`SECURITY_CASE_PLAYBOOK_NAME_KEY`).
+pub const PLAYBOOK_NAME_KEY: &str = "playbookName";
+/// Where an update carries OneUptime's stamps from `on_before_update` to `on_update_permitted`.
+const STAMPS_KEY: &str = "securityCaseStamps";
+
+/// Stamps `key` with `value` unless the update writes it already.
+fn stamp_once(data: &PgRow, stamps: &mut Map<String, Value>, key: &str, value: Value) {
+    if !data.contains_key(key) {
+        stamps.entry(key.to_string()).or_insert(value);
+    }
+}
 const LIMIT_PER_PROJECT: u32 = 200;
 
 /// Metadata of a project's `SecurityCaseStatus` row.
@@ -153,9 +169,11 @@ fn format_case_number_with_prefix(prefix: Option<&str>, counter: i64) -> String 
     }
 }
 
+/// The setup test's case, which nobody is told about and whose targets are never set
+/// (`isSetupTestCase`): the one grouped by the setup test's documentation address.
 fn is_setup_test_case(record: &PgRow) -> bool {
     truthy_text_of(record, "groupingKey")
-        .is_some_and(|key| key.starts_with("setup-test:") || key == "security-setup-test")
+        .is_some_and(crate::security_case_notifications::is_setup_test_grouping_key)
 }
 
 async fn load_project_statuses(
@@ -312,8 +330,12 @@ struct CaseUpdateCarry {
     prior_rows: Vec<PgRow>,
     new_status_name: Option<String>,
     new_priority_name: Option<String>,
+    new_priority_id: Option<String>,
     new_assignee_id: Option<Option<String>>,
+    new_team_id: Option<Option<String>>,
     actor_user_id: Option<String>,
+    /// Who made the update, as Node's `props.userId` names them: who is not told of it.
+    notified_actor_id: Option<String>,
 }
 
 /// Model hooks for `SecurityCase` (`SecurityCaseService.ts`).
@@ -353,6 +375,113 @@ impl SecurityCaseHooks {
                 Ok((c, formatted))
             }
             None => Ok((1, "#1".to_string())),
+        }
+    }
+
+    /// Queues the case's notice that it reached somebody's priority, a moment from now
+    /// (`SecurityCaseNotifications.caseReachedPriority`). Never fails the write.
+    async fn queue_reached_priority(&self, project_id: &str, case_id: &str, actor: Option<&str>) {
+        let job = case_reached_priority_job(project_id, case_id, actor);
+        let what = format!(
+            "SecurityCaseNotifications: could not queue a PriorityReached notification for case {case_id}:"
+        );
+        enqueue(self.deps.postgres.as_ref(), &job, &what).await;
+    }
+
+    /// Queues the case's notice that it was assigned to `user_id`, `team_id` or both
+    /// (`SecurityCaseNotifications.caseAssigned`). Never fails the write.
+    async fn queue_assigned(
+        &self,
+        project_id: &str,
+        case_id: &str,
+        user_id: Option<&str>,
+        team_id: Option<&str>,
+        actor: Option<&str>,
+        playbook_name: Option<&str>,
+    ) {
+        let Some(job) =
+            case_assigned_job(project_id, case_id, user_id, team_id, actor, playbook_name)
+        else {
+            return;
+        };
+        let what = format!(
+            "SecurityCaseNotifications: could not queue an Assigned notification for case {case_id}:"
+        );
+        enqueue(self.deps.postgres.as_ref(), &job, &what).await;
+    }
+
+    /// One updated case's notices (`recordChanges`): its priority went up - it may reach
+    /// somebody's chosen priority now, where a fall tells nobody - and it went to another
+    /// person or team, who are told.
+    async fn queue_notices(
+        &self,
+        prior: &PgRow,
+        project_id: &str,
+        case_id: &str,
+        carry: &CaseUpdateCarry,
+        playbook_name: Option<&str>,
+        values_by_project: &mut std::collections::HashMap<String, CaseValues>,
+    ) {
+        let actor = carry.notified_actor_id.as_deref();
+        let same = |a: Option<&str>, b: Option<&str>| {
+            a.map(str::to_ascii_lowercase) == b.map(str::to_ascii_lowercase)
+        };
+        let uuid = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let old_priority = id_of(prior, "securityCasePriorityId");
+        if let Some(new_priority) = carry.new_priority_id.as_deref() {
+            if !same(Some(new_priority), old_priority.as_deref()) {
+                if let (Some(pool), Some(project)) =
+                    (self.deps.postgres.as_ref(), uuid(Some(project_id)))
+                {
+                    if !values_by_project.contains_key(project_id) {
+                        match CaseValues::read(pool, project).await {
+                            Ok(values) => {
+                                values_by_project.insert(project_id.to_string(), values);
+                            }
+                            Err(error) => tracing::error!(
+                                %error,
+                                "SecurityCaseService: could not read the case priorities of project {project_id}"
+                            ),
+                        }
+                    }
+                    let rose = values_by_project.get(project_id).is_some_and(|values| {
+                        values
+                            .is_more_urgent(uuid(Some(new_priority)), uuid(old_priority.as_deref()))
+                    });
+                    if rose {
+                        self.queue_reached_priority(project_id, case_id, actor)
+                            .await;
+                    }
+                }
+            }
+        }
+        let old_user = id_of(prior, "assignedToUserId");
+        let old_team = id_of(prior, "assignedToTeamId");
+        let user_changed = carry
+            .new_assignee_id
+            .as_ref()
+            .is_some_and(|new| !same(new.as_deref(), old_user.as_deref()));
+        let team_changed = carry
+            .new_team_id
+            .as_ref()
+            .is_some_and(|new| !same(new.as_deref(), old_team.as_deref()));
+        if user_changed || team_changed {
+            // Told: the person it now is, or the team it moved to.
+            let user = carry
+                .new_assignee_id
+                .clone()
+                .flatten()
+                .filter(|_| user_changed);
+            let team = carry.new_team_id.clone().flatten().filter(|_| team_changed);
+            self.queue_assigned(
+                project_id,
+                case_id,
+                user.as_deref(),
+                team.as_deref(),
+                actor,
+                playbook_name,
+            )
+            .await;
         }
     }
 }
@@ -597,6 +726,24 @@ impl ModelHooks for SecurityCaseHooks {
         let Some(case_id) = id_of(&created, "_id") else {
             return Ok(created);
         };
+        // Whoever's chosen priority the new case reaches is told, a moment from now, and
+        // whoever it was opened assigned to. The person who opened it is not told about it, and
+        // nobody is told about the setup test's case.
+        if !is_setup_test_case(&created) {
+            let actor = on_create.create_by.props.user_id.clone();
+            self.queue_reached_priority(&project_id, &case_id, actor.as_deref())
+                .await;
+            self.queue_assigned(
+                &project_id,
+                &case_id,
+                id_of(&created, "assignedToUserId").as_deref(),
+                id_of(&created, "assignedToTeamId").as_deref(),
+                actor.as_deref(),
+                None,
+            )
+            .await;
+        }
+
         // A case the detection ingest opened has its first detection attached right after: the
         // ingest - not this hook - writes its line and starts the Case Opened playbooks, once
         // the case has the detection their conditions read (`openedByDetection`).
@@ -688,7 +835,25 @@ impl ModelHooks for SecurityCaseHooks {
             None
         };
 
-        if new_status_id.is_none() && new_priority_id.is_none() && new_assignee_id.is_none() {
+        let team_written = update_by.data.contains_key("assignedToTeamId")
+            || update_by.data.contains_key("assignedToTeam");
+        let new_team_id = if team_written {
+            let tid = relation_id::read_consistent(&update_by.data, &ASSIGNED_TEAM_KEYS, "Team")?;
+            update_by.data.insert(
+                "assignedToTeamId".to_string(),
+                tid.as_ref().map_or(Value::Null, |t| json!(t)),
+            );
+            update_by.data.remove("assignedToTeam");
+            Some(tid)
+        } else {
+            None
+        };
+
+        if new_status_id.is_none()
+            && new_priority_id.is_none()
+            && new_assignee_id.is_none()
+            && new_team_id.is_none()
+        {
             return Ok(OnUpdate::new(update_by));
         }
 
@@ -699,6 +864,7 @@ impl ModelHooks for SecurityCaseHooks {
             "securityCaseStatusId",
             "securityCasePriorityId",
             "assignedToUserId",
+            "assignedToTeamId",
             "acknowledgedAt",
             "containedAt",
             "closedAt",
@@ -713,6 +879,10 @@ impl ModelHooks for SecurityCaseHooks {
         };
 
         let current_now = now();
+        // What OneUptime stamps on the case: written once the update has passed the checks a
+        // person's write goes through (`on_update_permitted`), which refuse a person's write
+        // of these columns - as Node wrote them after the update.
+        let mut stamps: Map<String, Value> = Map::new();
         let mut new_status_name = None;
         let mut new_priority_name = None;
 
@@ -728,42 +898,41 @@ impl ModelHooks for SecurityCaseHooks {
                     .any(|r| r.get("containedAt").is_none_or(Value::is_null));
 
                 if (st.is_acknowledged || st.is_contained || st.is_closed) && any_unacked {
-                    update_by
-                        .data
-                        .entry("acknowledgedAt".to_string())
-                        .or_insert_with(|| json!(date_text(current_now)));
+                    stamp_once(
+                        &update_by.data,
+                        &mut stamps,
+                        "acknowledgedAt",
+                        json!(date_text(current_now)),
+                    );
                 }
                 if (st.is_contained || st.is_closed) && any_uncontained {
-                    update_by
-                        .data
-                        .entry("containedAt".to_string())
-                        .or_insert_with(|| json!(date_text(current_now)));
+                    stamp_once(
+                        &update_by.data,
+                        &mut stamps,
+                        "containedAt",
+                        json!(date_text(current_now)),
+                    );
                 }
                 if st.is_closed {
-                    update_by
-                        .data
-                        .entry("closedAt".to_string())
-                        .or_insert_with(|| json!(date_text(current_now)));
+                    stamp_once(
+                        &update_by.data,
+                        &mut stamps,
+                        "closedAt",
+                        json!(date_text(current_now)),
+                    );
                     if let Some(uid) = person_of(&update_by.props) {
-                        update_by
-                            .data
-                            .entry("closedByUserId".to_string())
-                            .or_insert_with(|| json!(uid));
+                        stamp_once(&update_by.data, &mut stamps, "closedByUserId", json!(uid));
                     }
-                    update_by.data.insert("nextDueAt".to_string(), Value::Null);
-                    update_by
-                        .data
-                        .insert("nextTargetCheckAt".to_string(), Value::Null);
+                    stamps.insert("nextDueAt".to_string(), Value::Null);
+                    stamps.insert("nextTargetCheckAt".to_string(), Value::Null);
                 } else {
                     // Reopening clears closedAt.
                     let any_was_closed = prior_rows
                         .iter()
                         .any(|r| r.get("closedAt").is_some_and(|v| !v.is_null()));
                     if any_was_closed {
-                        update_by.data.insert("closedAt".to_string(), Value::Null);
-                        update_by
-                            .data
-                            .insert("closedByUserId".to_string(), Value::Null);
+                        stamps.insert("closedAt".to_string(), Value::Null);
+                        stamps.insert("closedByUserId".to_string(), Value::Null);
                     }
                 }
             }
@@ -774,10 +943,12 @@ impl ModelHooks for SecurityCaseHooks {
                 .iter()
                 .any(|r| r.get("acknowledgedAt").is_none_or(Value::is_null));
             if any_unacked {
-                update_by
-                    .data
-                    .entry("acknowledgedAt".to_string())
-                    .or_insert_with(|| json!(date_text(current_now)));
+                stamp_once(
+                    &update_by.data,
+                    &mut stamps,
+                    "acknowledgedAt",
+                    json!(date_text(current_now)),
+                );
             }
         }
 
@@ -791,19 +962,19 @@ impl ModelHooks for SecurityCaseHooks {
                         .get("createdAt")
                         .and_then(date_of)
                         .unwrap_or(current_now);
-                    let ack_at = update_by
-                        .data
+                    let ack_at = stamps
                         .get("acknowledgedAt")
+                        .or_else(|| update_by.data.get("acknowledgedAt"))
                         .and_then(date_of)
                         .or_else(|| row.get("acknowledgedAt").and_then(date_of));
-                    let contain_at = update_by
-                        .data
+                    let contain_at = stamps
                         .get("containedAt")
+                        .or_else(|| update_by.data.get("containedAt"))
                         .and_then(date_of)
                         .or_else(|| row.get("containedAt").and_then(date_of));
-                    let close_at = update_by
-                        .data
+                    let close_at = stamps
                         .get("closedAt")
+                        .or_else(|| update_by.data.get("closedAt"))
                         .and_then(date_of)
                         .or_else(|| row.get("closedAt").and_then(date_of));
                     let targets = compute_case_targets(
@@ -814,28 +985,28 @@ impl ModelHooks for SecurityCaseHooks {
                         contain_at,
                         close_at,
                     );
-                    update_by.data.insert(
+                    stamps.insert(
                         "acknowledgeDueAt".to_string(),
                         targets
                             .acknowledge_due_at
                             .map(|d| json!(date_text(d)))
                             .unwrap_or(Value::Null),
                     );
-                    update_by.data.insert(
+                    stamps.insert(
                         "containDueAt".to_string(),
                         targets
                             .contain_due_at
                             .map(|d| json!(date_text(d)))
                             .unwrap_or(Value::Null),
                     );
-                    update_by.data.insert(
+                    stamps.insert(
                         "nextDueAt".to_string(),
                         targets
                             .next_due_at
                             .map(|d| json!(date_text(d)))
                             .unwrap_or(Value::Null),
                     );
-                    update_by.data.insert(
+                    stamps.insert(
                         "nextTargetCheckAt".to_string(),
                         targets
                             .next_target_check_at
@@ -846,17 +1017,37 @@ impl ModelHooks for SecurityCaseHooks {
             }
         }
 
+        if !stamps.is_empty() {
+            update_by
+                .misc_data_props
+                .insert(STAMPS_KEY.to_string(), Value::Object(stamps));
+        }
         let actor_user_id = person_of(&update_by.props).map(ToString::to_string);
+        let notified_actor_id = update_by.props.user_id.clone();
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(CaseUpdateCarry {
                 prior_rows,
                 new_status_name,
                 new_priority_name,
+                new_priority_id,
                 new_assignee_id,
+                new_team_id,
                 actor_user_id,
+                notified_actor_id,
             }),
         ))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(Value::Object(stamps)) = update_by.misc_data_props.remove(STAMPS_KEY) {
+            update_by.data.extend(stamps);
+        }
+        Ok(())
     }
 
     async fn on_update_success(
@@ -868,12 +1059,31 @@ impl ModelHooks for SecurityCaseHooks {
         let Some(carry) = on_update.carry_forward.take::<CaseUpdateCarry>() else {
             return Ok(());
         };
+        let playbook_name = on_update
+            .update_by
+            .misc_data_props
+            .get(PLAYBOOK_NAME_KEY)
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        // Each project's priorities, read once for the update's cases, to tell a rise.
+        let mut values_by_project: std::collections::HashMap<String, CaseValues> =
+            std::collections::HashMap::new();
 
         for row in &carry.prior_rows {
             let (Some(project_id), Some(case_id)) = (id_of(row, "projectId"), id_of(row, "_id"))
             else {
                 continue;
             };
+            self.queue_notices(
+                row,
+                &project_id,
+                &case_id,
+                &carry,
+                playbook_name.as_deref(),
+                &mut values_by_project,
+            )
+            .await;
             if let Some(ref st_name) = carry.new_status_name {
                 create_security_case_feed_item(
                     ctx.service,
