@@ -125,6 +125,8 @@ pub struct HealthSettings {
     pub server_products: String,
     /// `DISABLE_TELEMETRY_INGESTION`.
     pub is_telemetry_ingestion_stopped: bool,
+    /// The chart's migrate Job, when the app does not run the migrations at boot.
+    pub migrate_job: Option<health_findings::MigrateJob>,
 }
 
 impl Default for HealthSettings {
@@ -135,6 +137,7 @@ impl Default for HealthSettings {
             is_update_check_disabled: false,
             server_products: String::new(),
             is_telemetry_ingestion_stopped: false,
+            migrate_job: None,
         }
     }
 }
@@ -159,6 +162,7 @@ impl HealthSettings {
                 false,
                 &mut warnings,
             ),
+            migrate_job: health_findings::MigrateJob::from_env(env),
         }
     }
 }
@@ -463,7 +467,12 @@ impl AdminState {
             .with_monitored_queues(self.monitored_queues.clone())
             .with_self_heartbeat_host(self.self_heartbeat_host.clone())
             .with_install_kind(self.health_settings.install_kind)
-            .with_enterprise_edition(self.health_settings.is_enterprise_edition);
+            .with_enterprise_edition(self.health_settings.is_enterprise_edition)
+            .with_migration_fix_on(health_findings::migration_fix_on(
+                self.health_settings.install_kind,
+                self.health_settings.migrate_job.as_ref(),
+                &self.app_version,
+            ));
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

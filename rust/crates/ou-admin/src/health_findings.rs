@@ -411,6 +411,7 @@ pub struct PgInstallationHealthFindings {
     self_heartbeat_host: Option<String>,
     install_kind: InstallKind,
     known_migrations: Option<Arc<BTreeSet<String>>>,
+    migration_fix_on: MigrationFixOn,
     is_enterprise_edition: Option<bool>,
 }
 
@@ -439,6 +440,7 @@ impl PgInstallationHealthFindings {
             self_heartbeat_host: None,
             install_kind: InstallKind::Unknown,
             known_migrations: baseline_migrations(),
+            migration_fix_on: MigrationFixOn::default(),
             is_enterprise_edition: None,
         }
     }
@@ -487,6 +489,13 @@ impl PgInstallationHealthFindings {
 
     /// The migrations this release's database holds (the baseline's TypeORM
     /// migrations): the migrations check compares the database's with them.
+    /// The install whose steps a migration finding's fix names, and the
+    /// values it fills them with (`getMigrationFixOn`).
+    pub fn with_migration_fix_on(mut self, fix_on: MigrationFixOn) -> Self {
+        self.migration_fix_on = fix_on;
+        self
+    }
+
     pub fn with_known_migrations(mut self, migrations: Option<Arc<BTreeSet<String>>>) -> Self {
         self.known_migrations = migrations;
         self
@@ -876,10 +885,11 @@ impl PgInstallationHealthFindings {
         .ok()
         .flatten();
 
-        let applied: Result<Vec<String>, sqlx::Error> =
-            sqlx::query_scalar(r#"SELECT "name" FROM "migrations" ORDER BY "id" ASC"#)
-                .fetch_all(&self.pool)
-                .await;
+        let applied: Result<Vec<(String, Option<i64>)>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT "name", "timestamp"::bigint FROM "migrations" ORDER BY "id" ASC"#,
+        )
+        .fetch_all(&self.pool)
+        .await;
         let own_count: u64 =
             sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "ou_schema_migrations""#)
                 .fetch_one(&self.pool)
@@ -901,44 +911,69 @@ impl PgInstallationHealthFindings {
 
         match self.known_migrations.as_ref() {
             Some(known) => {
-                let applied_set: BTreeSet<&str> = applied.iter().map(String::as_str).collect();
+                let applied_set: BTreeSet<&str> =
+                    applied.iter().map(|(name, _)| name.as_str()).collect();
                 let pending = known
                     .iter()
                     .filter(|name| !applied_set.contains(name.as_str()))
                     .count();
-                let ahead = applied
+                // Ahead: applied, unknown to this release, and newer than its newest
+                // migration (`readSchemaMigrationsAhead`): not one it dropped long ago.
+                let newest_known = known
                     .iter()
-                    .filter(|name| !known.contains(name.as_str()))
-                    .count();
+                    .filter_map(|name| migration_timestamp(name, None))
+                    .max();
+                let ahead = newest_known.map_or(0, |newest| {
+                    applied
+                        .iter()
+                        .filter(|(name, timestamp)| {
+                            !known.contains(name.as_str())
+                                && migration_timestamp(name, *timestamp).is_some_and(|t| t > newest)
+                        })
+                        .count()
+                });
                 let catalogue = catalogue();
                 if pending > 0 {
+                    let fix_on = &self.migration_fix_on;
+                    let mut built = finding(
+                        "migrations-pending",
+                        InstallationHealthLevel::Warn,
+                        fix_on.install_kind.unwrap_or(self.install_kind),
+                    )
+                    .value("count", pending.to_string());
+                    for (key, value) in &fix_on.values {
+                        built = built.value(key, value.clone());
+                    }
                     checks.push(
-                        finding(
-                            "migrations-pending",
-                            InstallationHealthLevel::Warn,
-                            self.install_kind,
-                        )
-                        .value("count", pending.to_string())
-                        .admin_path(catalogue.admin_path("migrations"))
-                        .guide_path(catalogue.guide("runMigrationsAgain"))
-                        .build(),
+                        built
+                            .admin_path(catalogue.admin_path("migrations"))
+                            .guide_path(catalogue.guide("runMigrationsAgain"))
+                            .build(),
                     );
                 }
                 if ahead > 0 {
-                    checks.push(
-                        finding(
-                            "database-newer-than-app",
-                            InstallationHealthLevel::Warn,
-                            self.install_kind,
-                        )
-                        .plural(
-                            "migrations",
-                            catalogue.plural("migrations", u64::try_from(ahead).unwrap_or(0)),
-                        )
-                        .admin_path(catalogue.admin_path("migrations"))
-                        .guide_path(catalogue.guide("upgrading"))
-                        .build(),
-                    );
+                    let migrated_by = match newest_known {
+                        Some(newest) => self.read_migrated_by(newest).await,
+                        None => None,
+                    };
+                    let mut built = finding(
+                        "database-newer-than-app",
+                        InstallationHealthLevel::Warn,
+                        self.install_kind,
+                    )
+                    .plural(
+                        "migrations",
+                        catalogue.plural("migrations", u64::try_from(ahead).unwrap_or(0)),
+                    )
+                    .admin_path(catalogue.admin_path("migrations"))
+                    .guide_path(catalogue.guide("upgrading"));
+                    if let Some((version, at)) = migrated_by {
+                        built = built
+                            .words(catalogue.sentence("databaseMigratedBy"))
+                            .value("version", version)
+                            .time("time", at);
+                    }
+                    checks.push(built.build());
                 }
             }
             None => checks.failed(
@@ -952,9 +987,37 @@ impl PgInstallationHealthFindings {
             applied_count: u64::try_from(applied.len())
                 .unwrap_or(0)
                 .saturating_add(own_count),
-            latest_migration: applied.last().cloned(),
+            latest_migration: applied.last().map(|(name, _)| name.clone()),
             last_migrated_version,
         }
+    }
+
+    /// The newer release that migrated this database, and when, as it
+    /// recorded itself in `DataMigrations` (`readMigratedByAhead`): a record
+    /// `MigratedBy:<its newest migration>:<version>` newer than `newest_known`.
+    async fn read_migrated_by(&self, newest_known: i64) -> Option<(String, DateTime<Utc>)> {
+        let rows: Vec<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "name", "executedAt" FROM "DataMigrations"
+               WHERE "executed" = true AND "name" LIKE 'MigratedBy:%'"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .ok()?;
+        rows.into_iter()
+            .filter_map(|(name, executed_at)| {
+                let (timestamp, version) = name.strip_prefix("MigratedBy:")?.split_once(':')?;
+                let is_timestamp =
+                    timestamp.len() >= 10 && timestamp.bytes().all(|b| b.is_ascii_digit());
+                let version_trimmed = version.trim();
+                let is_recorded = !version_trimmed.is_empty()
+                    && !version_trimmed.eq_ignore_ascii_case("unknown")
+                    && !version.contains(['\r', '\n']);
+                (is_timestamp
+                    && is_recorded
+                    && timestamp.parse::<i64>().is_ok_and(|t| t > newest_known))
+                .then_some((version.to_string(), executed_at?))
+            })
+            .max_by_key(|(_, at)| *at)
     }
 
     /// The queues: the one furthest behind (`queueFindings`), the queues no
@@ -1463,6 +1526,116 @@ impl PgInstallationHealthFindings {
 
 /// The TypeORM migrations this release's baseline holds: what a database
 /// this release migrated has applied (`ou_db_pg::Baseline`).
+/// A migration's timestamp: its row's, else the digits that end its name
+/// (`timestampOf`).
+fn migration_timestamp(name: &str, row_timestamp: Option<i64>) -> Option<i64> {
+    if let Some(timestamp) = row_timestamp.filter(|t| *t > 0) {
+        return Some(timestamp);
+    }
+    let digits: String = name
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (digits.len() >= 10)
+        .then(|| digits.parse::<i64>().ok())
+        .flatten()
+        .filter(|t| *t > 0)
+}
+
+/// The install whose steps a migration finding's fix names, and the values
+/// it fills them with (`MigrationFixOn`): this install's, unless it runs on
+/// Kubernetes with no migrate Job it can name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MigrationFixOn {
+    /// The install kind whose fix to name, or this server's when `None`.
+    pub install_kind: Option<InstallKind>,
+    /// `release`, `namespace` and `chartVersion` on Kubernetes.
+    pub values: Vec<(String, String)>,
+}
+
+/// The chart's migrate Job, when the app does not run the migrations at boot
+/// (`getMigrateJob`): its Helm release and namespace, when they read as
+/// Kubernetes names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MigrateJob {
+    /// `HELM_RELEASE_NAME`.
+    pub release: Option<String>,
+    /// `POD_NAMESPACE`.
+    pub namespace: Option<String>,
+}
+
+impl MigrateJob {
+    /// The migrate Job `RUN_DATABASE_MIGRATIONS_ON_BOOT=false` says runs the
+    /// migrations, as `env` names it; `None` when the app runs them.
+    pub fn from_env(env: &ou_config::EnvSource) -> Option<Self> {
+        if env.get("RUN_DATABASE_MIGRATIONS_ON_BOOT") != Some("false") {
+            return None;
+        }
+        Some(Self {
+            release: kubernetes_name(env.get("HELM_RELEASE_NAME")),
+            namespace: kubernetes_name(env.get("POD_NAMESPACE")),
+        })
+    }
+}
+
+/// A Kubernetes object name, or nothing (`readKubernetesName`).
+fn kubernetes_name(value: Option<&str>) -> Option<String> {
+    let name = value.unwrap_or_default().trim();
+    let bytes = name.as_bytes();
+    let is_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let is_name = !bytes.is_empty()
+        && bytes.len() <= 253
+        && bytes.first().copied().is_some_and(is_edge)
+        && bytes.last().copied().is_some_and(is_edge)
+        && bytes.iter().all(|&b| is_edge(b) || b == b'-' || b == b'.');
+    is_name.then(|| name.to_string())
+}
+
+/// Whose fix a migration finding names (`getMigrationFixOn`).
+pub fn migration_fix_on(
+    install_kind: InstallKind,
+    migrate_job: Option<&MigrateJob>,
+    version: &str,
+) -> MigrationFixOn {
+    if install_kind != InstallKind::Kubernetes {
+        return MigrationFixOn {
+            install_kind: Some(install_kind),
+            values: Vec::new(),
+        };
+    }
+    let Some(job) = migrate_job else {
+        return MigrationFixOn {
+            install_kind: Some(InstallKind::Unknown),
+            values: Vec::new(),
+        };
+    };
+    let or = |value: Option<&String>, unknown: &str| {
+        value.map_or_else(|| unknown.to_string(), Clone::clone)
+    };
+    MigrationFixOn {
+        install_kind: Some(InstallKind::Kubernetes),
+        values: vec![
+            ("release".to_string(), or(job.release.as_ref(), "<release>")),
+            (
+                "namespace".to_string(),
+                or(job.namespace.as_ref(), "<namespace>"),
+            ),
+            (
+                "chartVersion".to_string(),
+                if version.is_empty() {
+                    "<chart version>".to_string()
+                } else {
+                    version.to_string()
+                },
+            ),
+        ],
+    }
+}
+
 fn baseline_migrations() -> Option<Arc<BTreeSet<String>>> {
     static KNOWN: OnceLock<Option<Arc<BTreeSet<String>>>> = OnceLock::new();
     KNOWN
@@ -1491,5 +1664,86 @@ impl InstallationHealthFindings for PgInstallationHealthFindings {
     async fn findings(&self) -> Result<Vec<InstallationHealthFinding>, String> {
         let report = self.evaluate_detailed().await;
         Ok(report.to_status_findings())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_config::EnvSource;
+
+    #[test]
+    fn a_migration_is_dated_by_its_row_else_by_the_digits_its_name_ends_with() {
+        assert_eq!(
+            migration_timestamp("AddThing1717171717171", None),
+            Some(1_717_171_717_171)
+        );
+        assert_eq!(
+            migration_timestamp("AddThing1717171717171", Some(1_800_000_000_000)),
+            Some(1_800_000_000_000)
+        );
+        assert_eq!(
+            migration_timestamp("AddThing1717171717171", Some(0)),
+            Some(1_717_171_717_171)
+        );
+        assert_eq!(migration_timestamp("AddThing123", None), None);
+        assert_eq!(migration_timestamp("NoDigits", None), None);
+    }
+
+    #[test]
+    fn a_migration_fix_names_the_migrate_job_only_on_kubernetes_with_one() {
+        let compose = migration_fix_on(InstallKind::DockerCompose, None, "18.8.0");
+        assert_eq!(compose.install_kind, Some(InstallKind::DockerCompose));
+        assert!(compose.values.is_empty());
+
+        // On Kubernetes without a migrate Job, the fix for any install.
+        let no_job = migration_fix_on(InstallKind::Kubernetes, None, "18.8.0");
+        assert_eq!(no_job.install_kind, Some(InstallKind::Unknown));
+
+        let env = EnvSource::from_pairs([
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("HELM_RELEASE_NAME", "oneuptime"),
+            ("POD_NAMESPACE", "Not A Name"),
+        ]);
+        let job = MigrateJob::from_env(&env);
+        assert_eq!(
+            job,
+            Some(MigrateJob {
+                release: Some("oneuptime".to_string()),
+                namespace: None,
+            })
+        );
+        let with_job = migration_fix_on(InstallKind::Kubernetes, job.as_ref(), "18.8.0");
+        assert_eq!(with_job.install_kind, Some(InstallKind::Kubernetes));
+        assert_eq!(
+            with_job.values,
+            vec![
+                ("release".to_string(), "oneuptime".to_string()),
+                ("namespace".to_string(), "<namespace>".to_string()),
+                ("chartVersion".to_string(), "18.8.0".to_string()),
+            ]
+        );
+        // Its fix has every placeholder filled.
+        let built = finding(
+            "migrations-pending",
+            InstallationHealthLevel::Warn,
+            InstallKind::Kubernetes,
+        )
+        .value("count", "2")
+        .value("release", "oneuptime")
+        .value("namespace", "<namespace>")
+        .value("chartVersion", "18.8.0")
+        .build();
+        assert!(built.fix_sentence.is_some_and(|fix| !fix.contains("{{")));
+
+        // The app runs the migrations itself unless told it does not.
+        assert_eq!(
+            MigrateJob::from_env(&EnvSource::from_pairs([(
+                "RUN_DATABASE_MIGRATIONS_ON_BOOT",
+                "FALSE"
+            )])),
+            None
+        );
+        assert_eq!(MigrateJob::from_env(&EnvSource::new()), None);
     }
 }

@@ -627,6 +627,43 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert_eq!(sh_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(sh_body["status"], "degraded");
 
+    // 5. A database a newer release migrated: its migrations newer than this
+    // release's newest count, one it dropped long ago does not, and the
+    // release that migrated it is named (`readSchemaMigrationsAhead`).
+    sqlx::query(
+        r#"INSERT INTO "migrations" ("timestamp", "name")
+           VALUES (9999999999990, 'FromANewerRelease9999999999990'),
+                  (1500000000000, 'DroppedLongAgo1500000000000')"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataMigrations" ("_id", "name", "executed", "executedAt", "createdAt", "updatedAt", "version")
+           VALUES (gen_random_uuid(), 'MigratedBy:9999999999990:19.0.0', true, '2026-12-01T10:00:00Z', NOW(), NOW(), 1)"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (_, _, ahead_body) = send(
+        &make_router(Arc::clone(&clickhouse)),
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let ahead = ahead_body["findings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|f| f["id"] == "database-newer-than-app"))
+        .ok_or("expected database-newer-than-app")?;
+    assert_eq!(ahead["values"]["migrations"], "1 migration");
+    assert_eq!(ahead["values"]["version"], "19.0.0");
+    assert!(
+        ahead["sentence"]
+            .as_str()
+            .is_some_and(|s| s.contains("19.0.0")),
+        "{ahead}"
+    );
+
     Ok(())
 }
 
