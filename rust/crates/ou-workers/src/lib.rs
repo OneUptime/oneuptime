@@ -19,6 +19,7 @@ pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
 pub mod self_heartbeat;
+pub mod update_check;
 pub mod user_notifications;
 
 /// The real executors of the catalog's jobs, organized by domain under
