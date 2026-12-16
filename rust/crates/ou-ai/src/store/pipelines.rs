@@ -929,6 +929,70 @@ pub struct CodeFixClaimer {
     pub pushes_with_run_tokens: bool,
 }
 
+/// Which worker a repository's AI work runs on (Node's `CodeRepositoryRunnerDecision`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepositoryRunnerDecision {
+    /// The Runner the repository picks.
+    Custom(String),
+    /// The project's default Runner, which a repository that picks none follows.
+    ProjectDefault(String),
+    /// A global Runner: the repository picks none, and the project uses them.
+    Global,
+    /// Nothing: the project uses no global Runners.
+    NoRunner,
+}
+
+impl RepositoryRunnerDecision {
+    /// Decides as Node's `decideForRepository`: the Runner the repository picks; for one
+    /// that picks none (and not the Global Runner), the project's default Runner; else a
+    /// global Runner while the project uses them.
+    pub fn decide(
+        runner_id: Option<String>,
+        is_global_runner_picked: Option<bool>,
+        project_default_runner_id: Option<String>,
+        project_uses_global_runners: bool,
+    ) -> Self {
+        if let Some(runner_id) = runner_id {
+            return Self::Custom(runner_id);
+        }
+        if is_global_runner_picked != Some(true) {
+            if let Some(default_runner) = project_default_runner_id {
+                return Self::ProjectDefault(default_runner);
+            }
+        }
+        if project_uses_global_runners {
+            Self::Global
+        } else {
+            Self::NoRunner
+        }
+    }
+
+    /// Whether the worker `kind`, `worker_id` works in the repository
+    /// (`mayWorkInCodeRepository`). A server that does not authenticate its workers
+    /// decides nothing.
+    pub fn lets_work(&self, kind: CodeWorkerKind, worker_id: Option<&str>) -> bool {
+        let is_worker = |runner_id: &str| {
+            kind == CodeWorkerKind::ProjectRunner
+                && worker_id.is_some_and(|id| id.trim().eq_ignore_ascii_case(runner_id.trim()))
+        };
+        match (self, kind) {
+            (_, CodeWorkerKind::Unauthenticated) => true,
+            (Self::Custom(runner_id), _) => is_worker(runner_id),
+            (Self::ProjectDefault(runner_id), _) => {
+                is_worker(runner_id) || kind == CodeWorkerKind::ProjectAgent
+            }
+            (Self::Global, _) => {
+                matches!(kind, CodeWorkerKind::GlobalRunner | CodeWorkerKind::ProjectAgent)
+            }
+            (Self::NoRunner, _) => kind == CodeWorkerKind::ProjectAgent,
+        }
+    }
+}
+
+/// What a worker the repository does not pick is told (`CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL`),
+/// without naming the Runner it picks.
+pub const CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL: &str = "This repository's AI work runs on the Runner its settings in Code pick - the project's default Runner when they pick none - and that is not this Runner, so it was not given access to the repository. Start the task again: it goes to the repository's Runner.";
+
 /// Registered AI agent or Runner credential record loaded from `"AIAgent"` or `"Runner"`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AiAgentRecord {
@@ -1327,6 +1391,16 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     async fn count_claimable_code_fix_runs(&self, claimer: &CodeFixClaimer)
         -> Result<u64, DbError>;
 
+    /// Which worker the repository's AI work runs on, or `None` where the store keeps no
+    /// Runner choice (the in-memory store) or has no such repository.
+    async fn repository_runner_decision(
+        &self,
+        repository_id: &str,
+    ) -> Result<Option<RepositoryRunnerDecision>, DbError> {
+        let _ = repository_id;
+        Ok(None)
+    }
+
     /// Takes the oldest queued code fix `claimer` may take now (Node's
     /// `claimNextQueuedCodeFixRun`): `Queued` -> `Running` once, whoever else asks at
     /// the same moment, never before its next attempt is due, and only where the
@@ -1604,5 +1678,54 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     /// Returns `(encryption_secret, previous_encryption_secret)` if configured on this store.
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PICKED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const OTHER: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    #[test]
+    fn a_repository_works_on_the_runner_it_picks_else_the_default_else_a_global_one() {
+        let decide = |runner: Option<&str>, global_picked: Option<bool>, default: Option<&str>, uses_global: bool| {
+            RepositoryRunnerDecision::decide(
+                runner.map(ToString::to_string),
+                global_picked,
+                default.map(ToString::to_string),
+                uses_global,
+            )
+        };
+        assert_eq!(
+            decide(Some(PICKED), Some(true), Some(OTHER), true),
+            RepositoryRunnerDecision::Custom(PICKED.to_string())
+        );
+        assert_eq!(
+            decide(None, None, Some(OTHER), true),
+            RepositoryRunnerDecision::ProjectDefault(OTHER.to_string())
+        );
+        assert_eq!(decide(None, Some(true), Some(OTHER), true), RepositoryRunnerDecision::Global);
+        assert_eq!(decide(None, None, None, false), RepositoryRunnerDecision::NoRunner);
+    }
+
+    #[test]
+    fn only_the_worker_the_repository_picks_works_in_it() {
+        use CodeWorkerKind::{GlobalRunner, ProjectAgent, ProjectRunner, Unauthenticated};
+        let custom = RepositoryRunnerDecision::Custom(PICKED.to_string());
+        assert!(custom.lets_work(ProjectRunner, Some(&PICKED.to_uppercase())));
+        assert!(!custom.lets_work(ProjectRunner, Some(OTHER)));
+        assert!(!custom.lets_work(ProjectAgent, Some(PICKED)));
+        assert!(!custom.lets_work(GlobalRunner, Some(PICKED)));
+        let default = RepositoryRunnerDecision::ProjectDefault(PICKED.to_string());
+        assert!(default.lets_work(ProjectRunner, Some(PICKED)));
+        assert!(default.lets_work(ProjectAgent, Some(OTHER)));
+        assert!(!default.lets_work(GlobalRunner, None));
+        assert!(RepositoryRunnerDecision::Global.lets_work(GlobalRunner, None));
+        assert!(!RepositoryRunnerDecision::Global.lets_work(ProjectRunner, Some(PICKED)));
+        assert!(RepositoryRunnerDecision::NoRunner.lets_work(ProjectAgent, None));
+        assert!(!RepositoryRunnerDecision::NoRunner.lets_work(GlobalRunner, None));
+        assert!(RepositoryRunnerDecision::NoRunner.lets_work(Unauthenticated, None));
     }
 }

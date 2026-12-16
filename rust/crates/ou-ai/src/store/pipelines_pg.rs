@@ -30,6 +30,7 @@ use crate::store::pipelines::{
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
     CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
+    RepositoryRunnerDecision,
     CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
     SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
@@ -2768,6 +2769,54 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .map_err(failed("AIRun"))?;
         let count: i64 = row.try_get(0).map_err(failed("AIRun"))?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn repository_runner_decision(
+        &self,
+        repository_id: &str,
+    ) -> Result<Option<RepositoryRunnerDecision>, DbError> {
+        let Some(repository_id) = parse_lookup_uuid(repository_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(&format!(
+            r#"SELECT "repository"."runnerId",
+                      "repository"."isGlobalRunnerPicked",
+                      (SELECT "defaultRunner"."_id" FROM "Runner" AS "defaultRunner"
+                       WHERE "defaultRunner"."projectId" = "repository"."projectId"
+                         AND {}
+                       ORDER BY "defaultRunner"."createdAt" ASC
+                       LIMIT 1) AS "defaultRunnerId",
+                      COALESCE("project"."useGlobalRunners", false) AS "useGlobalRunners"
+               FROM "CodeRepository" AS "repository"
+               LEFT JOIN "Project" AS "project"
+                 ON "project"."_id" = "repository"."projectId" AND "project"."deletedAt" IS NULL
+               WHERE "repository"."_id" = $1 AND "repository"."deletedAt" IS NULL"#,
+            project_default_runner_is("$2")
+        ))
+        .bind(repository_id)
+        .bind(KUBERNETES_AGENT_RUNNER_NAME_PATTERN)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("CodeRepository"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let runner_id: Option<Uuid> = row.try_get("runnerId").map_err(failed("CodeRepository"))?;
+        let is_global_runner_picked: Option<bool> = row
+            .try_get("isGlobalRunnerPicked")
+            .map_err(failed("CodeRepository"))?;
+        let default_runner_id: Option<Uuid> = row
+            .try_get("defaultRunnerId")
+            .map_err(failed("CodeRepository"))?;
+        let uses_global_runners: bool = row
+            .try_get("useGlobalRunners")
+            .map_err(failed("CodeRepository"))?;
+        Ok(Some(RepositoryRunnerDecision::decide(
+            runner_id.map(|id| id.to_string()),
+            is_global_runner_picked,
+            default_runner_id.map(|id| id.to_string()),
+            uses_global_runners,
+        )))
     }
 
     async fn claim_next_code_fix_run(

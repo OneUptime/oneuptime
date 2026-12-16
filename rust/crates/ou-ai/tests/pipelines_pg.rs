@@ -15,8 +15,8 @@ use ou_ai::store::{
     AppendRunEventInput, ApprovalDecisionInput, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixClaimer, CodeWorkerKind, CompleteInvestigationInput, CreateConversationMessageInput,
-    PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput,
+    PgAiPipelinesStore, PullRequestRecord, RepositoryRunnerDecision, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -1141,11 +1141,30 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
         .bind(project_id)
         .execute(&pool)
         .await?;
+    // Who works in each repository, for its token and its pull request.
+    assert_eq!(
+        store
+            .repository_runner_decision(&picks_runner.to_string())
+            .await?,
+        Some(RepositoryRunnerDecision::Custom(picked.to_string()))
+    );
+    assert_eq!(
+        store
+            .repository_runner_decision(&picks_none.to_string())
+            .await?,
+        Some(RepositoryRunnerDecision::Global)
+    );
     // While the project has a default Runner, the repositories that pick none follow it.
     sqlx::query(r#"UPDATE "Runner" SET "isProjectDefault" = true WHERE "_id" = $1"#)
         .bind(other)
         .execute(&pool)
         .await?;
+    assert_eq!(
+        store
+            .repository_runner_decision(&picks_none.to_string())
+            .await?,
+        Some(RepositoryRunnerDecision::ProjectDefault(other.to_string()))
+    );
     assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 0);
     assert_eq!(store.count_claimable_code_fix_runs(&other_runner).await?, 2);
     sqlx::query(r#"UPDATE "Runner" SET "isProjectDefault" = false WHERE "_id" = $1"#)

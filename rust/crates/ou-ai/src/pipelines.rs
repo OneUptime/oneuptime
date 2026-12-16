@@ -53,7 +53,7 @@ use crate::store::{
     AiPipelineStore, AiRunRecord, AppendRunEventInput, ApprovalDecisionInput,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
     CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
-    CreateConversationMessageInput,
+    CreateConversationMessageInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, ProjectAiStore,
     PullRequestRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
@@ -4671,6 +4671,45 @@ async fn code_fix_alive(
     })))
 }
 
+/// Which kind of worker `agent` is (`CodeFixAgentAuth.getCodeWorker`).
+fn code_worker_kind(agent: Option<&AiAgentRecord>) -> CodeWorkerKind {
+    match agent {
+        None => CodeWorkerKind::Unauthenticated,
+        Some(identity) if identity.project_id.is_none() => CodeWorkerKind::GlobalRunner,
+        Some(identity) if identity.source == CodeFixAgentSource::Runner => {
+            CodeWorkerKind::ProjectRunner
+        }
+        Some(_) => CodeWorkerKind::ProjectAgent,
+    }
+}
+
+/// Refuses a worker the repository's Runner setting in Code does not pick
+/// (`CodeRepositoryRunnerChoice.mayWorkInRepository`): the Runner it picks, or - for one
+/// that picks none - the project's default Runner, else a global Runner while the project
+/// uses them; a project's own AI agent wherever no Runner is picked.
+async fn ensure_worker_works_in_repository(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    repository_id: &str,
+) -> Result<(), AiError> {
+    let Some(decision) = state
+        .pipeline_store
+        .repository_runner_decision(repository_id)
+        .await?
+    else {
+        return Ok(());
+    };
+    if decision.lets_work(
+        code_worker_kind(agent),
+        agent.map(|identity| identity.id.as_str()),
+    ) {
+        return Ok(());
+    }
+    Err(AiError::BadData(
+        CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL.to_string(),
+    ))
+}
+
 /// Who asks for queued code fixes, as the claim reads it (`CodeFixAgentAuth.getCodeWorker`
 /// and the request's `supportedTaskTypes` and `codeFixCapabilities`). A Runner that names
 /// no recipes is handed `unnamed_task_types`.
@@ -4681,14 +4720,7 @@ fn code_fix_claimer(
     body: &Map<String, Value>,
     unnamed_task_types: Vec<CodeFixTaskType>,
 ) -> CodeFixClaimer {
-    let kind = match agent {
-        None => CodeWorkerKind::Unauthenticated,
-        Some(identity) if identity.project_id.is_none() => CodeWorkerKind::GlobalRunner,
-        Some(identity) if identity.source == CodeFixAgentSource::Runner => {
-            CodeWorkerKind::ProjectRunner
-        }
-        Some(_) => CodeWorkerKind::ProjectAgent,
-    };
+    let kind = code_worker_kind(agent);
     let claimable_task_types =
         CodeFixTaskType::read_supported_task_types(body.get("supportedTaskTypes"))
             .unwrap_or(unnamed_task_types)
@@ -5272,6 +5304,9 @@ async fn code_fix_get_repository_token(
                 "Code repository '{code_repository_id}' not found in this project."
             ))
         })?;
+    // Only the worker the repository picks works in it, whatever handed it the run: the
+    // token is the only way into the repository.
+    ensure_worker_works_in_repository(&state, agent.as_ref(), &repo.id).await?;
 
     // Link before checking the PR cap so cap-stopped runs still show on the repo page.
     let _ = state
@@ -5384,6 +5419,7 @@ async fn code_fix_open_pr(
             ASKED_IN_ANOTHER_REPOSITORY_MESSAGE.to_string(),
         ));
     }
+    ensure_worker_works_in_repository(&state, agent.as_ref(), &repository.id).await?;
     if request.head_ref_name == request.base_ref_name
         || !is_branch_of_run(&request.head_ref_name, &run.id)
     {
