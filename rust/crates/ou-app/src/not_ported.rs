@@ -807,9 +807,9 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
         table: "OnCallDutyPolicyUserOverride",
         when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
+        gap: Gap::Partial,
         issue: 14525,
-        missing: "Checked override times, people and team permissions, refused overlapping overrides, protected past ones, posted feed and Slack or Teams messages and refreshed the roster at once.",
+        missing: "Posted each add, edit and removal to Slack and Microsoft Teams, sent the handoff notices of the rosters it refreshed, told the people's schedules, calendar feeds and shift reminders of the change, decided adds and edits one after another so two that overlap could not both be saved, and ran End Now as an edit, with its feed entry, its roster refresh and the team rule.",
     },
     NotPortedHook {
         table: "OpenStackCloudCheck",

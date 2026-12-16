@@ -19,6 +19,7 @@ mod public_notes;
 mod records;
 mod shift_reminder_logs;
 mod state_lists;
+mod user_overrides;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
@@ -39,6 +40,15 @@ pub use public_notes::{
 };
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
+pub use user_overrides::{
+    GLOBAL_USER_OVERRIDE_ADD_REFUSAL, GLOBAL_USER_OVERRIDE_DELETE_REFUSAL,
+    GLOBAL_USER_OVERRIDE_EDIT_REFUSAL, USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
+    USER_OVERRIDE_ENDED_REFUSAL, USER_OVERRIDE_END_IN_PAST_REFUSAL,
+    USER_OVERRIDE_STARTED_REFUSAL, USER_OVERRIDE_START_IN_PAST_REFUSAL,
+    USER_OVERRIDE_TEAM_AWAY_REFUSAL, USER_OVERRIDE_TEAM_COVER_REFUSAL,
+    USER_OVERRIDE_TEAM_DELETE_REFUSAL, USER_OVERRIDE_TEAM_EDIT_REFUSAL,
+    USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL, USER_OVERRIDE_TEAM_PERMISSION,
+};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
@@ -172,6 +182,7 @@ pub fn register_model_hooks(
     incidents::register(registry, deps)?;
     oncall::register(registry, deps)?;
     paging::register(registry, deps)?;
+    user_overrides::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
     shift_reminder_logs::register(registry)?;
