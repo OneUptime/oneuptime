@@ -118,6 +118,16 @@ const MAX_CALLER_LEVELS: number = 2;
 
 type Values = Array<string> | null;
 
+/*
+ * The values a URL expression has where a function is called from, and the
+ * methods that place sends the URL the function returns with: null when the
+ * URL is not what the function returns, or the place does not say.
+ */
+export interface CallSiteReading {
+  values: Array<string>;
+  methods: Array<ClientRouteMethod> | null;
+}
+
 interface ObjectValue {
   // An object literal, or a JSX element's attributes (a component's props).
   node: ts.ObjectLiteralExpression | ts.JsxAttributes;
@@ -2150,22 +2160,53 @@ export class ClientRouteReader {
   ): Values {
     const values: Set<string> = new Set();
 
-    for (const bindings of this.bindingsAtCallSites(fn, file, levels)) {
-      const found: Values = this.evaluate(node, {
-        file,
-        bindings,
-        depth: 0,
-        missing: new Set(),
+    for (const reading of this.readingsAtCallSites(node, fn, file, levels)) {
+      reading.values.forEach((value: string) => {
+        values.add(value);
       });
-
-      if (found) {
-        found.forEach((value: string) => {
-          values.add(value);
-        });
-      }
     }
 
     return values.size > 0 ? Array.from(values) : null;
+  }
+
+  /*
+   * What `node`, inside `fn`, is at each place the client sources call `fn`
+   * from: its values there, and, when `fn` returns the URL `node` builds, the
+   * methods that place sends it with.
+   */
+  public readingsAtCallSites(
+    node: ts.Expression,
+    fn: FunctionNode,
+    file: SourceFileInfo,
+    levels: number = MAX_CALLER_LEVELS,
+  ): Array<CallSiteReading> {
+    const readings: Array<CallSiteReading> = [];
+    const returned: boolean = isReturnedBy(node, fn);
+
+    for (const site of this.callSitesOf(fn, file)) {
+      const methods: Array<ClientRouteMethod> | null =
+        returned && ts.isCallExpression(site.call)
+          ? methodsOf(site.call)
+          : null;
+
+      for (const bindings of this.bindingsAtCallSite(fn, site, levels)) {
+        const found: Values = this.evaluate(node, {
+          file,
+          bindings,
+          depth: 0,
+          missing: new Set(),
+        });
+
+        if (found) {
+          readings.push({
+            values: found,
+            methods: methods && !methods.includes("ANY") ? methods : null,
+          });
+        }
+      }
+    }
+
+    return readings;
   }
 
   // The bindings of `fn`'s parameters at each place it is called from.
@@ -2174,37 +2215,44 @@ export class ClientRouteReader {
     file: SourceFileInfo,
     levels: number,
   ): Array<Map<string, Binding>> {
-    const all: Array<Map<string, Binding>> = [];
+    return this.callSitesOf(fn, file).flatMap(
+      (site: CallSite): Array<Map<string, Binding>> => {
+        return this.bindingsAtCallSite(fn, site, levels);
+      },
+    );
+  }
 
-    for (const site of this.callSitesOf(fn, file)) {
-      const scope: Scope = this.scope(site.file);
-      const bindings: Map<string, Binding> = this.bindAt(fn, site.call, scope);
-      const missing: ts.ParameterDeclaration | undefined = Array.from(
-        scope.missing,
-      )[0];
-      const caller: ts.Node | undefined = missing ? missing.parent : undefined;
+  /*
+   * The bindings of `fn`'s parameters where `site` calls it: one, or, when
+   * an argument there is a parameter of the caller, one for each place the
+   * caller is called from.
+   */
+  private bindingsAtCallSite(
+    fn: FunctionNode,
+    site: CallSite,
+    levels: number,
+  ): Array<Map<string, Binding>> {
+    const scope: Scope = this.scope(site.file);
+    const bindings: Map<string, Binding> = this.bindAt(fn, site.call, scope);
+    const missing: ts.ParameterDeclaration | undefined = Array.from(
+      scope.missing,
+    )[0];
+    const caller: ts.Node | undefined = missing ? missing.parent : undefined;
 
-      if (levels > 1 && caller && isFunctionNode(caller)) {
-        for (const outer of this.bindingsAtCallSites(
-          caller,
-          site.file,
-          levels - 1,
-        )) {
-          all.push(
-            this.bindAt(fn, site.call, {
-              file: site.file,
-              bindings: outer,
-              depth: 0,
-              missing: new Set(),
-            }),
-          );
-        }
-      } else {
-        all.push(bindings);
-      }
+    if (!(levels > 1 && caller && isFunctionNode(caller))) {
+      return [bindings];
     }
 
-    return all;
+    return this.bindingsAtCallSites(caller, site.file, levels - 1).map(
+      (outer: Map<string, Binding>): Map<string, Binding> => {
+        return this.bindAt(fn, site.call, {
+          file: site.file,
+          bindings: outer,
+          depth: 0,
+          missing: new Set(),
+        });
+      },
+    );
   }
 
   private bindAt(
@@ -2361,17 +2409,13 @@ const methodProperty: (
 };
 
 /*
- * The methods the URL `node` builds is sent with: read from the call it is
- * handed to (API.post({ url }), apiClient.get(url)), directly or through the
- * variable it is kept in; ANY when that is not in the sources.
+ * The whole of the URL expression `node` is a part of: through the calls
+ * that only add a query or write it out (toString, addQueryParam,
+ * URL.fromString), which do not change where it is sent.
  */
-export const methodsOf: (
+const outermostUrl: (node: ts.Expression) => ts.Node = (
   node: ts.Expression,
-  depth?: number,
-) => Array<ClientRouteMethod> = (
-  node: ts.Expression,
-  depth: number = 0,
-): Array<ClientRouteMethod> => {
+): ts.Node => {
   let current: ts.Node = node;
 
   for (;;) {
@@ -2407,9 +2451,49 @@ export const methodsOf: (
       continue;
     }
 
-    break;
+    return current;
+  }
+};
+
+// Whether `fn` returns the URL `node` builds.
+const isReturnedBy: (node: ts.Expression, fn: FunctionNode) => boolean = (
+  node: ts.Expression,
+  fn: FunctionNode,
+): boolean => {
+  const whole: ts.Node = outermostUrl(node);
+  const parent: ts.Node = whole.parent;
+
+  if (parent === fn) {
+    // An arrow function whose body is the URL.
+    return true;
   }
 
+  if (!ts.isReturnStatement(parent)) {
+    return false;
+  }
+
+  let enclosing: ts.Node = parent.parent;
+
+  while (enclosing && !ts.isFunctionLike(enclosing)) {
+    enclosing = enclosing.parent;
+  }
+
+  return enclosing === fn;
+};
+
+/*
+ * The methods the URL `node` builds is sent with: read from the call it is
+ * handed to (API.post({ url }), apiClient.get(url)), directly or through the
+ * variable it is kept in; ANY when that is not in the sources.
+ */
+export const methodsOf: (
+  node: ts.Expression,
+  depth?: number,
+) => Array<ClientRouteMethod> = (
+  node: ts.Expression,
+  depth: number = 0,
+): Array<ClientRouteMethod> => {
+  const current: ts.Node = outermostUrl(node);
   const parent: ts.Node = current.parent;
 
   if (ts.isCallExpression(parent) && parent.arguments[0] === current) {
@@ -2695,13 +2779,15 @@ export const readTypeScriptSource: (
     return `${info.relativePath}:${line}: ${node.getText().replace(/\s+/g, " ")}`;
   };
 
-  const record: (node: ts.Expression, values: Array<string>) => void = (
+  const record: (node: ts.Expression, reading: CallSiteReading) => void = (
     node: ts.Expression,
-    values: Array<string>,
+    reading: CallSiteReading,
   ): void => {
-    const methods: Array<ClientRouteMethod> = methodsOf(node);
+    const own: Array<ClientRouteMethod> = methodsOf(node);
+    const methods: Array<ClientRouteMethod> =
+      own.includes("ANY") && reading.methods ? reading.methods : own;
 
-    for (const value of values) {
+    for (const value of reading.values) {
       const routePath: string = pathOf(value);
 
       if (!isApiPath(routePath)) {
@@ -2719,22 +2805,27 @@ export const readTypeScriptSource: (
     }
   };
 
-  // The values of `node`, following a parameter it needs to its callers.
-  const read: (node: ts.Expression) => Values = (
+  /*
+   * The values of `node`, following a parameter it needs to its callers:
+   * none when they cannot be read.
+   */
+  const read: (node: ts.Expression) => Array<CallSiteReading> = (
     node: ts.Expression,
-  ): Values => {
+  ): Array<CallSiteReading> => {
     const scope: Scope = reader.scope(info);
     const values: Values = reader.evaluate(node, scope);
 
     if (values) {
-      return values;
+      return [{ values, methods: null }];
     }
 
     const parameter: ts.ParameterDeclaration | undefined = Array.from(
       scope.missing,
     )[0];
     const fn: ts.Node | undefined = parameter ? parameter.parent : undefined;
-    return fn && isFunctionNode(fn) ? reader.atCallSites(node, fn, info) : null;
+    return fn && isFunctionNode(fn)
+      ? reader.readingsAtCallSites(node, fn, info)
+      : [];
   };
 
   const visit: (node: ts.Node) => void = (node: ts.Node): void => {
@@ -2744,11 +2835,13 @@ export const readTypeScriptSource: (
       node.expression.name.text === "addRoute" &&
       isLastAddRoute(node)
     ) {
-      const values: Values = read(node);
+      const readings: Array<CallSiteReading> = read(node);
 
-      if (values) {
-        record(node, values);
-      } else if (startsAtApiBase(reader, node, info)) {
+      for (const reading of readings) {
+        record(node, reading);
+      }
+
+      if (readings.length === 0 && startsAtApiBase(reader, node, info)) {
         unresolved.push(where(node));
       }
     } else if (
@@ -2767,11 +2860,13 @@ export const readTypeScriptSource: (
         head.startsWith("/") ||
         (ts.isTemplateExpression(node) && head === "")
       ) {
-        const values: Values = read(node);
+        const readings: Array<CallSiteReading> = read(node);
 
-        if (values) {
-          record(node, values);
-        } else if (isApiPath(pathOf(head))) {
+        for (const reading of readings) {
+          record(node, reading);
+        }
+
+        if (readings.length === 0 && isApiPath(pathOf(head))) {
           unresolved.push(where(node));
         }
       }

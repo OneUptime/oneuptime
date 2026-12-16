@@ -112,6 +112,29 @@ describe("the routes the clients call", () => {
     ).toEqual(["GET /api/label/{}/usage", "GET /api/monitor/{}/usage"]);
   });
 
+  test("a URL a helper returns is read with the method each caller sends it with", () => {
+    expect(
+      routesOf([
+        ...BASES,
+        "const getUrl = (route: string): URL => {",
+        "  return URL.fromString(APP_API_URL.toString()).addRoute(",
+        "    new Route(`/workspace-user-group${route}`),",
+        "  );",
+        "};",
+        "export const available = async (): Promise<void> => {",
+        '  const url: URL = getUrl("/available").addQueryParam("q", "x");',
+        "  await API.get({ url });",
+        "};",
+        "export const sync = async (id: ObjectID): Promise<void> => {",
+        "  await API.post({ url: getUrl(`/sync/${id.toString()}`), data: {} });",
+        "};",
+      ]).routes,
+    ).toEqual([
+      "GET /api/workspace-user-group/available",
+      "POST /api/workspace-user-group/sync/{}",
+    ]);
+  });
+
   test("a table's entries, a string's placeholder and a typed property are read", () => {
     expect(
       routesOf([
