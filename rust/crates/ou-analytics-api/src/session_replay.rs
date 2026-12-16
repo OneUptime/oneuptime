@@ -1174,9 +1174,15 @@ pub(crate) async fn exceptions_hashed_address_search(
 // ============================================================================
 
 /// Derives every HMAC-SHA256 `identifiedUserKey` for `(project_id, user_ref)` under
-/// `ENCRYPTION_SECRET` (and `ENCRYPTION_SECRET_PREVIOUS` during key rotation), matching
-/// Node's `SessionReplayIdentity.buildUserKeys` and `ou-ingest`'s `derive_identified_user_key`.
-pub fn build_identified_user_keys(secret: &str, project_id: &str, user_ref: &str) -> Vec<String> {
+/// `ENCRYPTION_SECRET` (and `previous`, `ENCRYPTION_SECRET_PREVIOUS`, during key
+/// rotation), matching Node's `SessionReplayIdentity.buildUserKeys` and `ou-ingest`'s
+/// `derive_identified_user_key`. Both keys are used as they are set, as Node used them.
+pub fn build_identified_user_keys(
+    secret: &str,
+    previous: Option<&str>,
+    project_id: &str,
+    user_ref: &str,
+) -> Vec<String> {
     let trimmed = user_ref.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -1186,13 +1192,10 @@ pub fn build_identified_user_keys(secret: &str, project_id: &str, user_ref: &str
         hex::encode(hmac_sha256(project_key.as_bytes(), trimmed.as_bytes()))
     };
     let mut keys = vec![derive(secret)];
-    if let Ok(prev) = std::env::var("ENCRYPTION_SECRET_PREVIOUS") {
-        let prev = prev.trim();
-        if !prev.is_empty() && prev != secret {
-            let k = derive(prev);
-            if !keys.contains(&k) {
-                keys.push(k);
-            }
+    if let Some(prev) = previous.filter(|prev| !prev.is_empty() && *prev != secret) {
+        let k = derive(prev);
+        if !keys.contains(&k) {
+            keys.push(k);
         }
     }
     keys
@@ -1604,7 +1607,13 @@ pub(crate) async fn rum_replay_list(
                 ));
             } else {
                 let secret = state.encryption_secret();
-                user_keys.extend(build_identified_user_keys(&secret, &project_id, raw_ref));
+                let previous = state.previous_encryption_secret();
+                user_keys.extend(build_identified_user_keys(
+                    &secret,
+                    previous.as_deref(),
+                    &project_id,
+                    raw_ref,
+                ));
             }
         }
     }
@@ -3177,7 +3186,13 @@ pub(crate) async fn rum_replay_user_flow(
             ));
         }
         let secret = state.encryption_secret();
-        FlowScope::User(build_identified_user_keys(&secret, &project_id, uref))
+        let previous = state.previous_encryption_secret();
+        FlowScope::User(build_identified_user_keys(
+            &secret,
+            previous.as_deref(),
+            &project_id,
+            uref,
+        ))
     } else if let Some(ukey) = filters
         .get("identifiedUserKey")
         .and_then(Value::as_str)

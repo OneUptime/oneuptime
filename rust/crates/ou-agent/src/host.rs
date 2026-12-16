@@ -2693,26 +2693,40 @@ impl Collector for HostCollector {
 /// - Linux: uses `reader` (`/proc` & `/etc`, honoring `HOST_PROC`).
 /// - macOS: uses native `sysctl`, `vm_stat`, `top`, `df -kP`, `ps`, `sw_vers`, and `hostname`.
 /// - Windows: uses PowerShell CIM (`Win32_*`) queries and `COMPUTERNAME`.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn collect_platform_report(
     reader: &LinuxMetricsReader,
     secret_key: &str,
     agent_version: &str,
     watched: Option<&WatchedProcesses>,
 ) -> ServerMonitorReport {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = reader;
-        return collect_macos_report(secret_key, agent_version, watched);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = reader;
-        return collect_windows_report(secret_key, agent_version, watched);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        reader.collect_report(secret_key, agent_version, watched)
-    }
+    reader.collect_report(secret_key, agent_version, watched)
+}
+
+/// Collects a platform-appropriate [`ServerMonitorReport`]: on macOS, from
+/// native `sysctl`, `vm_stat`, `top`, `df -kP`, `ps`, `sw_vers`, and
+/// `hostname` (`reader`, Linux's `/proc`, is not read).
+#[cfg(target_os = "macos")]
+pub fn collect_platform_report(
+    _reader: &LinuxMetricsReader,
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    collect_macos_report(secret_key, agent_version, watched)
+}
+
+/// Collects a platform-appropriate [`ServerMonitorReport`]: on Windows, from
+/// PowerShell CIM (`Win32_*`) queries and `COMPUTERNAME` (`reader`, Linux's
+/// `/proc`, is not read).
+#[cfg(target_os = "windows")]
+pub fn collect_platform_report(
+    _reader: &LinuxMetricsReader,
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    collect_windows_report(secret_key, agent_version, watched)
 }
 
 #[cfg(target_os = "macos")]
