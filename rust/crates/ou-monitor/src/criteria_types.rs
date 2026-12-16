@@ -2794,9 +2794,13 @@ fn judge_metric_filter(response: &Value, filter: &Map<String, Value>) -> Option<
         .and_then(Value::as_str)
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| dt.timestamp_millis());
+    // How long one data point stands for: the width of the time buckets the response was read
+    // in (`dataPointIntervalMs`, `MetricWindowCoverage.getDataPointMs`).
     let bucket_ms = response
-        .get("bucketSizeInMs")
+        .get("dataPointIntervalMs")
+        .or_else(|| response.get("bucketSizeInMs"))
         .and_then(Value::as_i64)
+        .filter(|ms| *ms > 0)
         .unwrap_or(60_000);
 
     // Anomaly conditions (`Anomalously High`, `Anomalously Low`, `Anomalous`).

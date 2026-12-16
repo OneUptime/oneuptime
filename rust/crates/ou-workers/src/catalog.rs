@@ -517,6 +517,24 @@ impl DomainJobExecutor for NoRustExecutor {
     }
 }
 
+/// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
+/// registering its own executor for each of them by name: `ou_domain_core`'s cloud savings
+/// stop and start machines in customers' clouds, and `ou_domain_incidents`' reminders follow
+/// the reminder rules it matches. The domain's executor here refuses them, and a registry
+/// without the domain crate's executors neither schedules nor takes them.
+pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
+    "AlertOwner:SendUnresolvedReminderNotification",
+    "CloudSavings:RunOffHoursSchedules",
+    "CloudSavings:StepActions",
+    "IncidentOwner:SendUnresolvedReminderNotification",
+    "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+];
+
+/// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].
+pub fn is_run_by_a_domain_crate(job_name: &str) -> bool {
+    RUN_BY_A_DOMAIN_CRATE.contains(&job_name)
+}
+
 /// Routes job execution to per-job overrides, per-domain executors, or the default fallback.
 pub struct DomainExecutorRegistry {
     default_executor: Arc<dyn DomainJobExecutor>,
@@ -604,11 +622,12 @@ impl DomainExecutorRegistry {
     }
 
     /// Whether an executor is registered for `spec` or its domain, or the
-    /// default runs jobs, whatever the register says of the job.
+    /// default runs jobs, whatever the register says of the job. A domain's
+    /// executor is none for the jobs a domain crate runs ([`RUN_BY_A_DOMAIN_CRATE`]).
     pub fn has_executor(&self, spec: &JobSpec) -> bool {
         self.default_runs
             || self.by_job.contains_key(spec.name)
-            || self.by_domain.contains_key(&spec.domain)
+            || (self.by_domain.contains_key(&spec.domain) && !is_run_by_a_domain_crate(spec.name))
     }
 
     /// Registers an executor override for all jobs in `domain`.
@@ -632,13 +651,16 @@ impl DomainExecutorRegistry {
         names
     }
 
-    /// Resolves the executor for `spec` (job override -> domain override -> default).
+    /// Resolves the executor for `spec` (job override -> domain override -> default); a job a
+    /// domain crate runs ([`RUN_BY_A_DOMAIN_CRATE`]) skips the domain override.
     pub fn resolve(&self, spec: &JobSpec) -> Arc<dyn DomainJobExecutor> {
         if let Some(exec) = self.by_job.get(spec.name) {
             return Arc::clone(exec);
         }
-        if let Some(exec) = self.by_domain.get(&spec.domain) {
-            return Arc::clone(exec);
+        if !is_run_by_a_domain_crate(spec.name) {
+            if let Some(exec) = self.by_domain.get(&spec.domain) {
+                return Arc::clone(exec);
+            }
         }
         Arc::clone(&self.default_executor)
     }

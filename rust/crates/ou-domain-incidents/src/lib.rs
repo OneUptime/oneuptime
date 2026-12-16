@@ -17,6 +17,7 @@ pub mod live_transcripts;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
 pub mod oncall_api;
+pub mod owner_reminders;
 pub mod page_links;
 pub mod pg;
 pub mod policy_runs;
