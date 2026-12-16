@@ -1494,7 +1494,7 @@ fn ai(
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
     );
-    let code_state = ou_ai::code_task::CodeTaskApiState::new(
+    let code_state = Arc::new(ou_ai::code_task::CodeTaskApiState::new(
         Arc::clone(&resolver),
         context.database.service(),
         context.datastores.postgres.clone(),
@@ -1502,13 +1502,13 @@ fn ai(
         ai_core.store.clone(),
         ai_core.usage.clone(),
         ai_core.billing.clone(),
-    );
+    ));
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
         not_served_yet(Router::new().nest(
             "/api",
-            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state)),
         )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
@@ -1589,10 +1589,25 @@ fn ai(
     );
     let pipeline_state = Arc::new(state_builder);
     // The approval inbox, each kind of approval decided through its own engine (#14411).
-    let approval_inbox = crate::approval_inbox::approval_inbox_router(
+    let inbox_parts = approval_inbox_parts(context);
+    let products = inbox_parts.products.clone();
+    let approvals = Arc::new(crate::approval_inbox::approval_inbox_state(
         Arc::clone(&pipeline_state),
-        approval_inbox_parts(context),
-    );
+        inbox_parts,
+    ));
+    let approval_inbox =
+        ou_ai::unified_approval::build_unified_approval_router(Arc::clone(&approvals));
+    // The closed loop's overview on AI Insights, its approvals the inbox's own (#14411).
+    let closed_loop = ou_ai::closed_loop::build_closed_loop_router(Arc::new(
+        ou_ai::closed_loop::ClosedLoopState::new(
+            Arc::clone(&pipeline_state),
+            approvals,
+            code_state,
+            context.database.service(),
+            context.datastores.cache_backend(),
+        )
+        .with_server_products(products),
+    ));
     // How the project's Ask AI answers were rated (#14462).
     let ask_ai_ratings = ou_ai::ask_ai_ratings::build_ask_ai_ratings_router(Arc::new(
         ou_ai::ask_ai_ratings::AskAiRatingsState::new(
@@ -1606,7 +1621,8 @@ fn ai(
         not_served_yet(
             ou_ai::build_app_pipelines_router(pipeline_state)
                 .merge(approval_inbox)
-                .merge(ask_ai_ratings),
+                .merge(ask_ai_ratings)
+                .merge(closed_loop),
         ),
     );
     if !ai_core.has_charger {

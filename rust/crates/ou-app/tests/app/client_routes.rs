@@ -123,8 +123,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("GET", "/notification/server-aws-identity", "#14411"),
     ("POST", "/notification/sms/test", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
-    ("POST", "/api/closed-loop-overview/autonomy", "#14411"),
-    ("POST", "/api/closed-loop-overview/summary", "#14411"),
     ("ANY", "/api/service-knowledge/{}", "#14411"),
     ("POST", "/api/telemetry-ai/fix", "#14411"),
     ("POST", "/api/telemetry-ai/fix-suggestion", "#14411"),
