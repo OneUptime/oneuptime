@@ -838,7 +838,7 @@ describe("the cards people set", () => {
     expect(() => {
       return prepare(item);
     }).toThrow("Enter one destination");
-    item.link = undefined;
+    delete item.link;
     const prepared: StatusPageHeaderLink = await prepare(item);
     expect(prepared.navigationPath).toBe("/incidents?category=security");
     expect(prepared.link).toBeNull();

@@ -105,6 +105,38 @@ describe("public status page navigation views", () => {
     expect(screen.queryByRole("link", { name: "Security" })).toBeNull();
   });
 
+  test("highlights only the first tab when destinations repeat", () => {
+    render(
+      <MemoryRouter initialEntries={["/incidents?category=security"]}>
+        <StatusPageNav
+          showIncidents={true}
+          links={[
+            {
+              _id: "first",
+              title: "First",
+              navigationPath: "/incidents?category=security",
+            },
+            {
+              _id: "second",
+              title: "Second",
+              navigationPath: "/incidents?category=security",
+            },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: "First" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("link", { name: "Second" })).not.toHaveAttribute(
+      "aria-current",
+    );
+    expect(
+      screen.getByRole("link", { name: "nav.incidents" }),
+    ).not.toHaveAttribute("aria-current");
+  });
+
   test("supports each unfiltered destination and keeps the built-in section active on detail pages", () => {
     render(
       <MemoryRouter initialEntries={["/incidents/incident-id"]}>
