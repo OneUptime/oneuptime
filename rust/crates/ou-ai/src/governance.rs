@@ -1068,6 +1068,81 @@ impl AIAgentRunLimits {
             },
         }
     }
+
+    /// Why a call past a limit is refused, naming the setting (`getRefusal`).
+    pub fn refusal(&self, reason: AIRunStopReason) -> String {
+        let sentence = match reason {
+            AIRunStopReason::TimeLimit => format!(
+                "This run has reached its time limit of {}, so it may make no more calls.",
+                plural(self.time_limit_in_minutes(), "minute", "minutes")
+            ),
+            AIRunStopReason::ModelCalls => format!(
+                "This run has made {}, this project's limit per run, so it may make no more.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "This run has made {}, this project's limit per run, so it may make no more.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "This run has used this project's limit of {} per run, so it may make no more calls.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => {
+                "This run kept repeating calls that showed it nothing new, so it was stopped."
+                    .to_string()
+            }
+        };
+        match self.setting_location(reason) {
+            Some(location) => format!("{sentence} Change it in {location}."),
+            None => sentence,
+        }
+    }
+
+    /// A run's limits from what its project set, for a run of no lane (`fromSettings`): the
+    /// caps it set, and its time limit, else the default. A value the server would never have
+    /// saved is no cap, and a time limit is held between a minute and a day.
+    pub fn from_project_settings(
+        max_model_calls: Option<i64>,
+        max_tool_calls: Option<i64>,
+        max_tokens: Option<i64>,
+        time_limit_in_minutes: Option<i64>,
+    ) -> Self {
+        // `normalizeTimeLimitInMinutes`: a whole number of minutes above 0, at most a day.
+        let minutes = time_limit_in_minutes
+            .and_then(|minutes| u64::try_from(minutes).ok())
+            .filter(|minutes| *minutes > 0)
+            .map(|minutes| {
+                minutes.clamp(
+                    MIN_AI_RUN_TIME_LIMIT_IN_MINUTES,
+                    MAX_AI_RUN_TIME_LIMIT_IN_MINUTES,
+                )
+            });
+        Self {
+            max_llm_calls: normalize_cap(max_model_calls),
+            max_tool_calls: normalize_cap(max_tool_calls),
+            max_tokens: normalize_cap(max_tokens),
+            max_wall_clock_ms: minutes.unwrap_or(DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES)
+                * MILLISECONDS_IN_A_MINUTE,
+            time_limit_source: if minutes.is_some() {
+                AIRunTimeLimitSource::Project
+            } else {
+                AIRunTimeLimitSource::Default
+            },
+        }
+    }
+}
+
+/// Node's `MIN_AI_RUN_TIME_LIMIT_IN_MINUTES`.
+const MIN_AI_RUN_TIME_LIMIT_IN_MINUTES: u64 = 1;
+/// Node's `MAX_AI_RUN_TIME_LIMIT_IN_MINUTES`: a day.
+const MAX_AI_RUN_TIME_LIMIT_IN_MINUTES: u64 = 24 * 60;
+
+/// A cap a project set, as stored (`normalizeCap`): a whole number of at least 1, or none.
+pub fn normalize_cap(value: Option<i64>) -> Option<u64> {
+    value
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| *value >= 1)
 }
 
 // ============================================================================

@@ -12,6 +12,10 @@ use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use crate::billing::AiBilling;
+use crate::code_fix::agent_completion::{
+    answer_limits, evaluate_run_limits, legacy_budget, CodeAgentLimitDecision, CodeAgentRunUsage,
+    CodeRunLimits,
+};
 use crate::code_fix::github_review::{
     parse_review_comments, GitHubTaskContext, BODY_REQUIRED_MESSAGE, MAX_REVIEW_BODY_LENGTH,
     NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
@@ -63,7 +67,8 @@ use crate::store::{
     CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
     CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
     LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    RunCompletionUsage, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -5986,12 +5991,33 @@ async fn code_fix_llm_completion(
         .ok_or_else(|| AiError::BadData("projectId or taskId is required".to_string()))?;
     authorize_agent_project(agent.as_ref(), Some(&project_id))?;
 
+    // The run's limits and what it has used (`CodeFixAgentCompletion.execute`): a call past a
+    // cap, or long past the run's time, is refused; one past its time is served as its answer,
+    // without tools.
+    let hold = match &run {
+        Some(run) => Some(CodeRunHold::read(&state, run).await?),
+        None => None,
+    };
+    let answer_only = match hold
+        .as_ref()
+        .map(|hold| hold.decision(Utc::now().timestamp_millis()))
+    {
+        Some(CodeAgentLimitDecision::Refused(reason)) => return Err(AiError::BadData(reason)),
+        Some(CodeAgentLimitDecision::AnswerWithoutTools) => true,
+        Some(CodeAgentLimitDecision::Allowed) | None => false,
+    };
+
     state
         .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
         .await?;
     let started_at = Utc::now();
     let messages = parse_runner_llm_messages(&body);
-    let tools = parse_runner_llm_tools(&body, agent.as_ref());
+    // A run whose time is up gets its answer, not more tools.
+    let tools = if answer_only {
+        None
+    } else {
+        parse_runner_llm_tools(&body, agent.as_ref())
+    };
     if let Some(project_llm) = &state.project_llm {
         // Node's `CodeFixAgentCompletion.execute`: the project's provider through the AI
         // service, logged against the run and its incident or alert, the prompt kept out of the
@@ -6038,10 +6064,24 @@ async fn code_fix_llm_completion(
                 .touch_run_heartbeat(&run.id, Utc::now())
                 .await;
         }
-        return Ok(Json(code_fix_completion_answer(
-            answer.content,
-            answer.tool_calls.unwrap_or_default(),
-        )));
+        let log = &answer.llm_log;
+        let call_tokens = count_ai_tokens(&AiTokenUsageSum {
+            model_name: log.model_name.clone(),
+            total_tokens: u64::try_from(log.total_tokens).unwrap_or(0),
+            cached_input_tokens: u64::try_from(log.cached_input_tokens).unwrap_or(0),
+            cache_creation_tokens: u64::try_from(log.cache_creation_tokens).unwrap_or(0),
+        });
+        let output_tokens = u64::try_from(log.completion_tokens).unwrap_or(0);
+        let tool_calls = if answer_only {
+            Vec::new()
+        } else {
+            answer.tool_calls.unwrap_or_default()
+        };
+        let mut reply = code_fix_completion_answer(answer.content, tool_calls);
+        if let Some(hold) = &hold {
+            hold.tell(&mut reply, call_tokens, output_tokens);
+        }
+        return Ok(Json(reply));
     }
     let req = LLMCompletionRequest {
         messages,
@@ -6085,10 +6125,106 @@ async fn code_fix_llm_completion(
             .touch_run_heartbeat(&run.id, Utc::now())
             .await;
     }
-    Ok(Json(code_fix_completion_answer(
-        resp.content,
-        resp.tool_calls.unwrap_or_default(),
-    )))
+    let call_tokens = count_ai_tokens(&AiTokenUsageSum {
+        model_name: resp.model_name.clone(),
+        total_tokens: usage.total_tokens,
+        cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
+        cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
+    });
+    let tool_calls = if answer_only {
+        Vec::new()
+    } else {
+        resp.tool_calls.unwrap_or_default()
+    };
+    let mut reply = code_fix_completion_answer(resp.content, tool_calls);
+    if let Some(hold) = &hold {
+        hold.tell(&mut reply, call_tokens, usage.completion_tokens);
+    }
+    Ok(Json(reply))
+}
+
+/// A run a model call is about, held to its limits (`CodeFixAgentCompletion.execute`): what its
+/// project set, what it had used before the call, and when it was claimed.
+#[derive(Debug)]
+struct CodeRunHold {
+    limits: CodeRunLimits,
+    usage: RunCompletionUsage,
+    started_at: Option<DateTime<Utc>>,
+    /// The production telemetry calls the server ran for it (`toolCallCount`).
+    tool_calls: u64,
+}
+
+impl CodeRunHold {
+    /// Reads `run`'s limits (`AIRunLimitsReader.read`: a project that cannot be read runs with
+    /// the defaults) and its usage, from its own AI Logs (`getRunCompletionUsage`); a server
+    /// without an AI Log store (a test's) counts none.
+    async fn read(state: &AiState, run: &AiRunRecord) -> Result<Self, AiError> {
+        let settings = match (&state.project_store, Uuid::parse_str(run.project_id.trim())) {
+            (Some(store), Ok(project_id)) => {
+                match store.project_run_limit_settings(project_id).await {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        tracing::error!(
+                            %project_id,
+                            %error,
+                            "AI: could not read the run limits of the project; running with the defaults"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let usage = match (&state.log_store, Uuid::parse_str(run.id.trim())) {
+            (Some(store), Ok(run_id)) => store.run_completion_usage(run_id).await?,
+            _ => RunCompletionUsage::default(),
+        };
+        Ok(Self {
+            limits: CodeRunLimits::from_settings(settings.as_ref()),
+            usage,
+            started_at: run.started_at,
+            tool_calls: u64::try_from(run.tool_call_count).unwrap_or(0),
+        })
+    }
+
+    /// Whether the run may make one more model call at `now_ms`.
+    fn decision(&self, now_ms: i64) -> CodeAgentLimitDecision {
+        evaluate_run_limits(
+            &self.limits.run,
+            self.usage.completion_calls,
+            self.usage.tokens(),
+            now_ms,
+            self.limits.deadline_at_ms(self.started_at),
+        )
+    }
+
+    /// Tells the worker, on `reply`, the run's limits and what it has used with this call, which
+    /// counted `call_tokens` and wrote `call_output_tokens` (`limits`), and the same for a Runner
+    /// from before the run limits (`budget`).
+    fn tell(&self, reply: &mut Value, call_tokens: u64, call_output_tokens: u64) {
+        let usage = CodeAgentRunUsage::after_call(&self.usage, self.tool_calls, call_tokens);
+        let Some(reply) = reply.as_object_mut() else {
+            return;
+        };
+        reply.insert(
+            "limits".to_string(),
+            answer_limits(
+                &self.limits,
+                self.started_at,
+                &usage,
+                Utc::now().timestamp_millis(),
+            ),
+        );
+        reply.insert(
+            "budget".to_string(),
+            legacy_budget(
+                &self.limits.run,
+                usage.model_calls_used,
+                self.usage.output_tokens.saturating_add(call_output_tokens),
+                self.tool_calls,
+            ),
+        );
+    }
 }
 
 /// The most output tokens one completion of the coding agent may ask for
@@ -6121,7 +6257,10 @@ fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> 
             "role": "assistant",
             "content": content,
             "toolCalls": tool_calls,
-        }
+        },
+        // How many tokens one request to the model may hold: this server cannot tell yet
+        // (Node's `LLMContextWindow`), so the worker keeps its default size.
+        "contextWindowTokens": null,
     })
 }
 

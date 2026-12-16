@@ -1141,6 +1141,7 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
 
     let events = store.list_run_events(&task_id.to_string()).await?;
     assert!(events.iter().any(|e| e.event_type == "ProgressLog"));
+
     Ok(())
 }
 
@@ -1545,5 +1546,261 @@ async fn an_ai_review_is_posted_on_the_runs_own_pull_request_or_refused() -> Tes
         reply["message"],
         json!("This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub.")
     );
+    Ok(())
+}
+
+/// What the coding agent sends for one model call of `run_id`: the conversation so far, and
+/// the tools it may call.
+fn completion_request(runner_id: Uuid, runner_key: &str, run_id: Uuid) -> Value {
+    json!({
+        "aiAgentId": runner_id,
+        "aiAgentKey": runner_key,
+        "taskId": run_id,
+        "messages": [
+            { "role": "system", "content": "You fix code." },
+            { "role": "user", "content": "Fix the divide by zero." }
+        ],
+        "tools": [
+            { "name": "read_file", "description": "Reads a file.", "inputSchema": { "type": "object" } }
+        ]
+    })
+}
+
+#[tokio::test]
+async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_answer(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "unit-test-encryption-secret-run-limits";
+
+    // A project that allows 2 model calls and 30 minutes per run, and 15 minutes per command.
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents",
+                                  "aiRunMaxModelCalls", "aiRunTimeLimitInMinutes", "aiRunCommandTimeLimitInMinutes")
+           VALUES ($1, 1, 'Run limits', $2, true, 10000, 2, 30, 15)"#,
+    )
+    .bind(project_id)
+    .bind(format!("run-limits-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let provider_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "name", "slug", "llmType", "modelName", "isGlobalLlm", "isDefault")
+           VALUES ($1, 1, 'Global model', $2, 'OpenAI', 'gpt-4o-mini', true, true)"#,
+    )
+    .bind(provider_id)
+    .bind(format!("global-model-{provider_id}"))
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "run-limits-runner-key-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, secret))
+    .execute(&pool)
+    .await?;
+    // A project's Runner works for the repositories that pick it.
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', $4)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("repo-{repository_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+
+    let pipelines =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(secret, None));
+    let run_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        run_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Running",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.ai_agent_id = Some(runner_id.to_string());
+    run.started_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+    pipelines.create_run(run).await?;
+
+    // Every call through the project's AI service, logged against the run, as the server runs it.
+    let crud = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            hooks: ou_db_pg::PgHookRegistry::new(),
+            ..ou_db_pg::PgServiceConfig::default()
+        },
+    ));
+    let ai_store = Arc::new(ou_ai::store::pg::PgAiStore::new(pool.clone(), crud));
+    let usage = ou_ai::usage::AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let ai_billing = ou_ai::billing::AiBilling::new(
+        ai_store.clone(),
+        ou_ai::billing::RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let model = Arc::new(RecordingLlm::default());
+    let service = Arc::new(AiService::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        usage,
+        ai_billing.clone(),
+        model.clone(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        model.clone(),
+        pipelines.clone(),
+    )
+    .with_project_llm(service)
+    .with_log_store(ai_store.clone())
+    .with_live_billing(ai_billing, ai_store.clone());
+    let app = build_app_pipelines_router(Arc::new(state));
+    let started_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar(r#"SELECT "startedAt" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?;
+
+    // 1. The first call is answered with the run's limits and what it has used: this call.
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["toolCalls"][0]["name"], json!("read_file"));
+    let limits = &reply["limits"];
+    assert_eq!(limits["maxModelCalls"], json!(2));
+    assert_eq!(limits["maxToolCalls"], Value::Null);
+    assert_eq!(limits["maxTokens"], Value::Null);
+    assert_eq!(limits["timeLimitInMinutes"], json!(30));
+    assert_eq!(limits["timeLimitSource"], json!("Project"));
+    assert_eq!(limits["commandTimeLimitInMinutes"], json!(15));
+    assert_eq!(limits["modelCallsUsed"], json!(1));
+    assert_eq!(limits["toolCallsUsed"], json!(0));
+    assert_eq!(limits["tokensUsed"], json!(140));
+    assert_eq!(limits["lastCallTokens"], json!(140));
+    let deadline = (started_at + chrono::Duration::minutes(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(limits["deadlineAt"], json!(deadline));
+    let time_left = limits["timeLeftMs"].as_i64().ok_or("timeLeftMs")?;
+    assert!(
+        (27 * 60_000..=29 * 60_000).contains(&time_left),
+        "{time_left}"
+    );
+    // A Runner from before the run limits winds down on its old budget, or the project's cap.
+    assert_eq!(
+        reply["budget"],
+        json!({
+            "completionCallsUsed": 1,
+            "maxCompletionCalls": 2,
+            "outputTokensUsed": 40,
+            "maxOutputTokens": 100_000,
+            "toolCallsUsed": 0,
+            "maxToolCalls": 12,
+        })
+    );
+    assert_eq!(reply["contextWindowTokens"], Value::Null);
+    let logged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog" WHERE "aiRunId" = $1"#)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(logged, 1, "the call is the run's own AI Log");
+
+    // 2. The second is counted from the run's AI Logs, not from what the worker says.
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["limits"]["modelCallsUsed"], json!(2));
+    assert_eq!(reply["limits"]["tokensUsed"], json!(280));
+    assert_eq!(reply["budget"]["outputTokensUsed"], json!(80));
+
+    // 3. A third is past the project's cap: refused, naming the setting, and the model is not asked.
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This run has made 2 model calls, this project's limit per run, so it may make no more. Change it in Project Settings → AI → AI Features → More settings → Limits per run.")
+    );
+    assert_eq!(model.seen_tools.lock().len(), 2);
+
+    // 4. With no cap, a run whose time is up is served its answer: without tools, and the
+    //    model's tool calls are dropped.
+    sqlx::query(r#"UPDATE "Project" SET "aiRunMaxModelCalls" = NULL WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "startedAt" = now() - interval '31 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(
+        model.seen_tools.lock().last().cloned(),
+        Some(Vec::<String>::new())
+    );
+    assert_eq!(reply["toolCalls"], json!([]));
+    assert_eq!(reply["stopReason"], json!("stop"));
+    assert_eq!(reply["limits"]["maxModelCalls"], Value::Null);
+    assert_eq!(reply["limits"]["modelCallsUsed"], json!(3));
+    assert_eq!(reply["limits"]["timeLeftMs"], json!(0));
+
+    // 5. Five minutes past its time, the run may make no more calls.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "startedAt" = now() - interval '36 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This run has reached its time limit of 30 minutes, so it may make no more calls. Change it in Project Settings → AI → AI Features → More settings → Limits per run.")
+    );
+    assert_eq!(model.seen_tools.lock().len(), 3);
     Ok(())
 }
