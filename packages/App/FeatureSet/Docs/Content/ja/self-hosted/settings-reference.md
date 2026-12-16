@@ -625,7 +625,6 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `CEPH_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_INSTANCE_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `DOCKER_SWARM_INVENTORY_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `FORM_CNAME_RECORD` |  | text |  |  | npm start / helm upgrade |
@@ -941,26 +940,12 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `SMS_HIGH_RISK_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.smsHighRiskValueInCents` | npm start / helm upgrade |
 | `WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` | `billing.whatsAppTextDefaultValueInCents` | npm start / helm upgrade |
 | `CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE` |  | a whole number, 0 or more | `0` | `billing.callHighRiskValueInCentsPerMinute` | npm start / helm upgrade |
-| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | Average telemetry row sizes in bytes used to estimate usage when reporting to the billing provider. | a number, more than 0 | `1024` | `billing.telemetry.averageSpanRowSizeInBytes` | npm start / helm upgrade |
-| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageLogRowSizeInBytes` | npm start / helm upgrade |
-| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageMetricRowSizeInBytes` | npm start / helm upgrade |
-| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` | `billing.telemetry.averageExceptionRowSizeInBytes` | npm start / helm upgrade |
 | `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` | This is the number of active monitors allowed in the free plan. | a whole number, 0 or more | `10` | `billing.allowedActiveMonitorCountInFreePlan` | npm start / helm upgrade |
-| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | What Data Observability's watched tables cost. | a number, 0 or more |  | `billing.watchedTables.includedPerProject` | npm start / helm upgrade |
-| `WATCHED_TABLE_PRICE_IN_USD` | What each table past those costs a month, in USD. | a number, 0 or more |  | `billing.watchedTables.pricePerTableInUSD` | npm start / helm upgrade |
-| `WATCHED_TABLE_VOLUME_THRESHOLD` | Past this many tables, each further table costs WATCHED_TABLE_VOLUME_PRICE_IN_USD. | a number, 0 or more |  | `billing.watchedTables.volumeThreshold` | npm start / helm upgrade |
-| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` |  | a number, 0 or more |  | `billing.watchedTables.volumePricePerTableInUSD` | npm start / helm upgrade |
 | `WATCHED_TABLE_STRIPE_PRICE_ID` | The Stripe price watched tables bill against. | text |  | `billing.watchedTables.stripePriceId` | npm start / helm upgrade |
 | `ANALYTICS_KEY` |  | text |  | `analytics.key` | npm start / helm upgrade |
 | `ANALYTICS_HOST` |  | text |  | `analytics.host` | npm start / helm upgrade |
 | `GOOGLE_TAG_MANAGER_ENABLED` | Google Tag Manager. | true or false | `true` | `analytics.googleTagManager.enabled` | npm start / helm upgrade |
-| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | Google Analytics Measurement Protocol API secret (OneUptime Cloud only). | a secret |  | `analytics.googleAnalytics.measurementProtocolApiSecret` | npm start / helm upgrade |
-| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | Open Source Deployment Webhook This webhook is called when a new self-hosted open source deployment registers. | a secret |  | `openSourceDeployment.webhookUrl` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | Notifications Webhook (Slack) This webhook notifies slack when the new user signs up or is created. | a secret |  | `notifications.webhooks.slack.onCreateUser` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | This webhook notifies slack when the new project is created. | a secret |  | `notifications.webhooks.slack.onCreateProject` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it. | a secret |  | `notifications.webhooks.slack.onDeleteProject` | npm start / helm upgrade |
 | `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE` | This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin. | a secret |  | `notifications.webhooks.slack.onSubscriptionUpdate` | npm start / helm upgrade |
-| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of... | a secret |  | `notifications.webhooks.slack.onAiFeedback` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_ACCESS_KEY_ID` | Cloud marketplaces (OneUptime Cloud only - billing must be enabled) Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google Cloud... | a secret |  | `cloudMarketplace.aws.accessKeyId` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_SECRET_ACCESS_KEY` |  | a secret |  | `cloudMarketplace.aws.secretAccessKey` | npm start / helm upgrade |
 | `AWS_MARKETPLACE_PRODUCT_CODE` |  | text |  | `cloudMarketplace.aws.productCode` | npm start / helm upgrade |
@@ -969,9 +954,6 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `AZURE_MARKETPLACE_CLIENT_ID` |  | text |  | `cloudMarketplace.azure.clientId` | npm start / helm upgrade |
 | `AZURE_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.azure.clientSecret` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID` | Google Cloud Marketplace (integrated SaaS). | text |  | `cloudMarketplace.googleCloud.providerId` | npm start / helm upgrade |
-| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` |  | a secret |  | `cloudMarketplace.googleCloud.serviceAccountKey` | npm start / helm upgrade |
-| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` |  | text |  | `cloudMarketplace.googleCloud.serviceName` | npm start / helm upgrade |
-| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` |  | text |  | `cloudMarketplace.googleCloud.usageMetric` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL` |  | text |  | `cloudMarketplace.googleCloud.pubSubServiceAccountEmail` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE` | Optional. | text |  | `cloudMarketplace.googleCloud.signupAudience` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE` |  | text |  | `cloudMarketplace.googleCloud.pubSubAudience` | npm start / helm upgrade |
@@ -982,8 +964,6 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
 | `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `100` |  | npm start / helm upgrade |
 | `ALLOW_BILLING_WITHOUT_ENTERPRISE` |  | true or false | `false` |  | npm start / helm upgrade |
-| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `1024` |  | npm start / helm upgrade |
-| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` |  | a number, more than 0 | `512` |  | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` |  | npm start / helm upgrade |
 
@@ -1125,8 +1105,14 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `AIRTABLE_BASE_ID` | Nothing in OneUptime uses Airtable. |  | 18.7.0 |
 | `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` | OneUptime keeps no recordings of AI investigations, so there is nothing to sample. |  | 18.7.0 |
 | `AUDIT_LOG_WRITE_IN_QUEUE` | OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch. |  | 18.7.0 |
+| `AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES` | OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set. | `billing.telemetry.averageExceptionRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_LOG_ROW_SIZE_IN_BYTES` | OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set. | `billing.telemetry.averageLogRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_METRIC_ROW_SIZE_IN_BYTES` | OneUptime meters metric usage from ClickHouse's own size of each data point, so there is no average to set. | `billing.telemetry.averageMetricRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_PROFILE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set. | `billing.telemetry.averageProfileRowSizeInBytes` | 18.7.0 |
+| `AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES` | OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set. | `billing.telemetry.averageProfileSampleRowSizeInBytes` | 18.7.0 |
 | `AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES` | OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set. |  | 18.7.0 |
 | `AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES` | OneUptime meters session replay usage from each recording's size, so there is no average to set. |  | 18.7.0 |
+| `AVERAGE_SPAN_ROW_SIZE_IN_BYTES` | OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set. | `billing.telemetry.averageSpanRowSizeInBytes` | 18.7.0 |
 | `BILLING_METERED_REPORT_CONCURRENCY` | OneUptime reports each project's usage to Stripe one at a time, and does not report several at once yet (#14693). |  | 18.7.0 |
 | `BILLING_STRIPE_MIN_INTERVAL_MS` | OneUptime does not pace its calls to Stripe yet (#14693). |  | 18.7.0 |
 | `CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS` | OneUptime does not hear cache-generation announcements yet, so it reads the generations again each second (#14065). |  | 18.7.0 |
@@ -1134,6 +1120,7 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
 | `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
 | `CLOUD_APP_RETENTION_DAYS` | OneUptime does not delete cloud apps that stopped reporting yet (#14468). |  | 18.7.0 |
+| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440). |  | 18.7.0 |
 | `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` | OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690). |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
 | `DATABASE_SERVER_MIN_CALLS` | OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440). |  | 18.7.0 |
@@ -1143,6 +1130,10 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `EXIT_ON_UNCAUGHT_EXCEPTION` | OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again. |  | 18.7.0 |
 | `EXIT_ON_UNHANDLED_REJECTION` | OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on. |  | 18.7.0 |
 | `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |
+| `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` | OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512). | `cloudMarketplace.googleCloud.serviceAccountKey`, `cloudMarketplace.googleCloud.existingSecret.name` | 18.7.0 |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.serviceName` | 18.7.0 |
+| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.usageMetric` | 18.7.0 |
 | `INBOUND_EMAIL_PROVIDER` | SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose. | `inboundEmail.provider` | 18.7.0 |
 | `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` | OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207). |  | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
@@ -1156,7 +1147,12 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `MQTT_BATCH_MAX_PENDING_MIB` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
 | `MQTT_BATCH_MAX_WAIT_MS` | OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688). |  | 18.7.0 |
 | `NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS` | OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size. |  | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK` | OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onAiFeedback` | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` | OneUptime does not post new projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateProject` | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` | OneUptime does not post new users to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onCreateUser` | 18.7.0 |
+| `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` | OneUptime does not post deleted projects to this Slack webhook yet (#14691). | `notifications.webhooks.slack.onDeleteProject` | 18.7.0 |
 | `OPENTELEMETRY_TRACE_PROPAGATION_HOSTS` | OneUptime's server sends no traces of its own, so there are no trace headers to propagate. |  | 18.7.0 |
+| `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` | OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695). | `openSourceDeployment.webhookUrl` | 18.7.0 |
 | `PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS` | OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
@@ -1194,4 +1190,8 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
 | `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead. |  | 18.7.0 |
 | `TELEMETRY_USAGE_TRACKER_FLUSH_MS` | OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517). |  | 18.7.0 |
+| `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
+| `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
+| `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |
+| `WATCHED_TABLE_VOLUME_THRESHOLD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumeThreshold` | 18.7.0 |
 | `WORKFLOW_QUOTA_CACHE_TTL_SECONDS` | OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693). |  | 18.7.0 |

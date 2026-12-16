@@ -795,9 +795,8 @@ pub mod probe {
 
     /// Those this release does not record: no probe holds a monitor to one check at a time
     /// yet (#12298), so a monitor handed out again while its check runs is checked again,
-    /// uncounted; and no `app` server asks a probe's connection to reconnect.
-    pub static NOT_RECORDED: [&Metric; 2] =
-        [&MONITOR_CHECK_OVERLAP_COUNT, &SCHEDULING_RECONNECT_COUNT];
+    /// uncounted.
+    pub static NOT_RECORDED: [&Metric; 1] = [&MONITOR_CHECK_OVERLAP_COUNT];
 }
 
 #[cfg(test)]
