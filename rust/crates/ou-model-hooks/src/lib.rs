@@ -190,19 +190,43 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
                 "onCallDutyPolicyScheduleLayerId",
             ])),
         ),
-        ("StatusPage", Arc::new(resource_defaults::StatusPageHooks)),
+        (
+            "StatusPage",
+            Arc::new(resource_defaults::StatusPageHooks::new(
+                deps.billing_enabled,
+            )),
+        ),
         (
             "StatusPageGroup",
-            Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
-                "statusPageId",
-            ])),
+            Arc::new(resource_defaults::StatusPageGroupHooks),
         ),
         (
             "StatusPageResource",
-            Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
-                "statusPageId",
-                "statusPageGroupId",
-            ])),
+            Arc::new(resource_defaults::StatusPageResourceHooks),
+        ),
+        (
+            "StatusPagePrivateUser",
+            Arc::new(resource_defaults::PrivateUserHooks::new(
+                resource_defaults::PrivateUserTableKind::StatusPage,
+            )),
+        ),
+        (
+            "DashboardPrivateUser",
+            Arc::new(resource_defaults::PrivateUserHooks::new(
+                resource_defaults::PrivateUserTableKind::Dashboard,
+            )),
+        ),
+        (
+            "FormPrivateUser",
+            Arc::new(resource_defaults::PrivateUserHooks::new(
+                resource_defaults::PrivateUserTableKind::Form,
+            )),
+        ),
+        (
+            "StatusPageSubscriber",
+            Arc::new(resource_defaults::StatusPageSubscriberHooks::new(
+                deps.billing_enabled,
+            )),
         ),
         (
             "IncidentCustomField",
@@ -304,6 +328,10 @@ mod tests {
             "StatusPage",
             "StatusPageGroup",
             "StatusPageResource",
+            "StatusPagePrivateUser",
+            "DashboardPrivateUser",
+            "FormPrivateUser",
+            "StatusPageSubscriber",
             "IncidentCustomField",
             "WorkspaceNotificationRule",
             "StatusPageDomain",

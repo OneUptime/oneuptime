@@ -362,6 +362,12 @@ impl PgPlatformStore {
                       COALESCE(NULLIF(TRIM(sp."pageTitle"), ''), sp."name", 'Status Page') AS "pageTitle",
                       COALESCE(sp."isArchived", false) AS "isArchived",
                       COALESCE(p."isBlocked", false) AS "isProjectBlocked",
+                      COALESCE(sp."showSubscriberPageOnStatusPage", true) AS "showSubscriberPageOnStatusPage",
+                      COALESCE(sp."isPublicStatusPage", true) AS "isPublicStatusPage",
+                      sp."logoFileId",
+                      sp."smtpConfigId",
+                      COALESCE(sp."enableCustomSubscriberEmailNotificationFooterText", false) AS "enableCustomFooter",
+                      sp."subscriberEmailNotificationFooterText",
                       COALESCE(sp."enableEmailSubscribers", true) AS "enableEmailSubscribers",
                       COALESCE(sp."enableSmsSubscribers", false) AS "enableSmsSubscribers",
                       COALESCE(sp."enableSlackSubscribers", false) AS "enableSlackSubscribers",
@@ -419,7 +425,24 @@ impl PgPlatformStore {
         let id_str = id_text(&row, "_id").map_err(failed)?;
         let status_page_url = match custom_domain {
             Some(dom) if !dom.trim().is_empty() => format!("https://{}", dom.trim()),
-            _ => format!("/status-page/{id_str}"),
+            // Leave empty when no custom domain is configured so handlers resolve
+            // the full `{http_protocol}://{host}/status-page/{id}` URL from config.
+            _ => String::new(),
+        };
+        let logo_file_id: Option<Uuid> = row.try_get("logoFileId").map_err(failed)?;
+        let logo_url = logo_file_id.map(|_| format!("/status-page-api/logo/{id_str}"));
+        let smtp_config_id = row
+            .try_get::<Option<Uuid>, _>("smtpConfigId")
+            .map_err(failed)?
+            .map(|u| u.to_string());
+        let enable_custom_footer: bool = row.try_get("enableCustomFooter").map_err(failed)?;
+        let custom_footer_text = if enable_custom_footer {
+            row.try_get::<Option<String>, _>("subscriberEmailNotificationFooterText")
+                .map_err(failed)?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
         };
         let subscriber_count: i64 = row.try_get("subscriberCount").map_err(failed)?;
 
@@ -430,6 +453,13 @@ impl PgPlatformStore {
             status_page_url,
             is_archived: row.try_get("isArchived").map_err(failed)?,
             is_project_blocked: row.try_get("isProjectBlocked").map_err(failed)?,
+            show_subscriber_page_on_status_page: row
+                .try_get("showSubscriberPageOnStatusPage")
+                .map_err(failed)?,
+            is_public_status_page: row.try_get("isPublicStatusPage").map_err(failed)?,
+            logo_url,
+            smtp_config_id,
+            custom_footer_text,
             enable_email_subscribers: row.try_get("enableEmailSubscribers").map_err(failed)?,
             enable_sms_subscribers: row.try_get("enableSmsSubscribers").map_err(failed)?,
             enable_slack_subscribers: row.try_get("enableSlackSubscribers").map_err(failed)?,

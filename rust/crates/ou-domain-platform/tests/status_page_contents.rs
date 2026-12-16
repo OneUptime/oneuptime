@@ -847,6 +847,14 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         assert_eq!(ov["statusPageHistoryChartBarColorRules"].as_array().map(Vec::len), Some(1));
         assert_eq!(ov["monitorsInGroup"][&mon_group_id][0], oid(&grp_mon_id));
         assert_eq!(ov["monitorGroupCurrentStatuses"][&mon_group_id], oid(&op_status));
+        // MonitorStatusTimeline entries are included on overview for status page rendering (#14445 / StatusPagePublic).
+        let timelines = ov["monitorStatusTimelines"]
+            .as_array()
+            .ok_or("monitorStatusTimelines array")?;
+        assert!(
+            timelines.iter().any(|row| row["monitorId"] == oid(&mon_id)),
+            "expected monitorStatusTimelines to contain monitor {mon_id}, got {timelines:?}"
+        );
         // Uptime daily aggregates populated from MonitorStatusTimeline!
         let mon_agg = ov["uptimeDailyAggregate"]["monitors"]
             .as_array()

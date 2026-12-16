@@ -4,6 +4,7 @@
 use crate::state::StoredFile;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
 
 /// Raster images, shown in the page (Node's `SAFE_IMAGE_MIME_TYPES`).
 const SAFE_IMAGE_MIME_TYPES: &[&str] = &[
@@ -204,6 +205,96 @@ pub fn parse_byte_range(range: Option<&str>, total: usize) -> ByteRange {
 /// A header value from text that is visible ASCII by construction.
 fn ascii_value(text: &str) -> HeaderValue {
     HeaderValue::from_str(text).unwrap_or(HeaderValue::from_static(""))
+}
+
+/// Minimal valid 1x1 green (`#2ab57d`) PNG used as the default status page
+/// favicon when a page has not uploaded one (matching Node's fallback to
+/// `status-green.png`).
+pub const DEFAULT_STATUS_GREEN_FAVICON_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0x50, 0xD2, 0x76, 0x03,
+    0x00, 0x01, 0x20, 0x01, 0x5D, 0x8F, 0xAA, 0xF8, 0x4B, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// Computes a quoted 32-hex SHA-256 ETag matching Node's `Response.sendCachedFileResponse`
+/// and `StatusPageAPI` badge/image caching.
+pub fn compute_etag(bytes: &[u8]) -> String {
+    let digest = hex::encode(Sha256::digest(bytes));
+    format!("\"{}\"", &digest[..32])
+}
+
+/// Returns `true` when `If-None-Match` carries `*` or a tag matching `etag`
+/// (stripping optional weak `W/` prefix as RFC 9110 weak comparison requires).
+pub fn is_etag_matched(request_headers: &HeaderMap, etag: &str) -> bool {
+    let Some(raw) = request_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    fn normalize(tag: &str) -> &str {
+        let t = tag.trim();
+        t.strip_prefix("W/")
+            .or_else(|| t.strip_prefix("w/"))
+            .unwrap_or(t)
+    }
+    let target = normalize(etag);
+    raw.split(',').any(|part| {
+        let p = part.trim();
+        p == "*" || normalize(p) == target
+    })
+}
+
+/// Resolves a safe image `Content-Type` for branding assets (`logo`, `dark-theme-logo`,
+/// `cover-image`, `favicon`), permitting SVG (`image/svg+xml`) alongside raster image
+/// types (always sandboxed with `Content-Security-Policy` and `X-Content-Type-Options: nosniff`).
+pub fn safe_image_content_type(raw: Option<&str>, fallback: &'static str) -> &'static str {
+    let Some(stored) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    let safe = safe_file_type(stored);
+    if SAFE_IMAGE_MIME_TYPES.contains(&safe) || safe == "image/svg+xml" {
+        safe
+    } else {
+        fallback
+    }
+}
+
+/// Serves a branding image (`favicon`, `logo`, `dark-theme-logo`, `cover-image`)
+/// with dynamic safe `Content-Type`, SHA-256 `ETag`, conditional `304 Not Modified`,
+/// `Cache-Control`, `X-Content-Type-Options: nosniff`, and sandbox CSP
+/// (`Response.sendCachedFileResponse`).
+pub fn cached_image_response(
+    bytes: Vec<u8>,
+    file_type: Option<&str>,
+    fallback_content_type: &'static str,
+    cache_control: &'static str,
+    request_headers: &HeaderMap,
+) -> Response {
+    let ct = safe_image_content_type(file_type, fallback_content_type);
+    let etag = compute_etag(&bytes);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(header::ETAG, ascii_value(&etag));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(FILE_CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if is_etag_matched(request_headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, headers, Vec::new()).into_response();
+    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+    (StatusCode::OK, headers, bytes).into_response()
 }
 
 /// `file` as an attachment route sends it: Node's no-cache headers; its

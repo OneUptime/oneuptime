@@ -422,7 +422,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -564,7 +564,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -643,7 +643,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -712,7 +712,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -870,7 +870,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -996,7 +996,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -1131,7 +1131,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -1332,7 +1332,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -1527,7 +1527,7 @@ impl LiveDataSourceExecutor {
             } else {
                 "TimeSeries".to_string()
             },
-            data: shaped,
+            result: shaped,
             narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -2281,6 +2281,40 @@ fn parse_prom_sample(pair: &Value) -> Option<(DateTime<Utc>, f64)> {
     Some((dt, val))
 }
 
+/// Converts a Prometheus `metric` label map into `AggregatedModel.attributes`,
+/// matching Node's `PrometheusConnector.metricToAttributes`:
+/// strips `__name__`; when stripping `__name__` leaves no other labels but
+/// `__name__` was non-empty, keeps `{ "__name__": metricName }` so the series
+/// still has a readable title; otherwise returns `None`.
+fn prometheus_metric_to_attributes(
+    metric: Option<&Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    let labels = metric?;
+    let mut attrs = Map::new();
+    for (k, v) in labels {
+        if k == "__name__" {
+            continue;
+        }
+        let s = match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        attrs.insert(k.clone(), Value::String(s));
+    }
+    if !attrs.is_empty() {
+        return Some(attrs);
+    }
+    if let Some(name) = labels
+        .get("__name__")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        attrs.insert("__name__".to_string(), Value::String(name.to_string()));
+        return Some(attrs);
+    }
+    None
+}
+
 fn parse_prometheus_range_series(
     data: &Map<String, Value>,
     series_labels: Option<&Map<String, Value>>,
@@ -2296,6 +2330,7 @@ fn parse_prometheus_range_series(
         .ok_or_else(|| "Prometheus data missing result field.".to_string())?;
 
     let mut points: Vec<Value> = Vec::new();
+    let mut truncated = false;
     match result_type {
         "matrix" => {
             let items = result
@@ -2311,14 +2346,17 @@ fn parse_prometheus_range_series(
                     continue;
                 }
                 if series_count >= max_series {
+                    truncated = true;
                     break;
                 }
                 series_count += 1;
+                let attrs = prometheus_metric_to_attributes(metric);
                 let Some(values) = obj.get("values").and_then(Value::as_array) else {
                     continue;
                 };
                 for pair in values {
                     if points.len() >= max_points {
+                        truncated = true;
                         break;
                     }
                     let Some((dt, val)) = parse_prom_sample(pair) else {
@@ -2327,12 +2365,8 @@ fn parse_prometheus_range_series(
                     let mut row = Map::new();
                     row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
                     row.insert("value".to_string(), json!(val));
-                    if let Some(labels) = metric {
-                        for (k, v) in labels {
-                            if k != "timestamp" && k != "value" {
-                                row.insert(k.clone(), v.clone());
-                            }
-                        }
+                    if let Some(ref a) = attrs {
+                        row.insert("attributes".to_string(), Value::Object(a.clone()));
                     }
                     points.push(Value::Object(row));
                 }
@@ -2345,7 +2379,8 @@ fn parse_prometheus_range_series(
             let items = result
                 .as_array()
                 .ok_or_else(|| "Prometheus vector result must be an array.".to_string())?;
-            for item in items.iter().take(max_series) {
+            let mut series_count = 0usize;
+            for item in items {
                 let Some(obj) = item.as_object() else {
                     continue;
                 };
@@ -2353,6 +2388,11 @@ fn parse_prometheus_range_series(
                 if !metric_matches_series_labels(metric, series_labels) {
                     continue;
                 }
+                if series_count >= max_series || points.len() >= max_points {
+                    truncated = true;
+                    break;
+                }
+                series_count += 1;
                 let Some(pair) = obj.get("value") else {
                     continue;
                 };
@@ -2362,12 +2402,8 @@ fn parse_prometheus_range_series(
                 let mut row = Map::new();
                 row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
                 row.insert("value".to_string(), json!(val));
-                if let Some(labels) = metric {
-                    for (k, v) in labels {
-                        if k != "timestamp" && k != "value" {
-                            row.insert(k.clone(), v.clone());
-                        }
-                    }
+                if let Some(attrs) = prometheus_metric_to_attributes(metric) {
+                    row.insert("attributes".to_string(), Value::Object(attrs));
                 }
                 points.push(Value::Object(row));
             }
@@ -2387,7 +2423,10 @@ fn parse_prometheus_range_series(
         }
     }
 
-    Ok(Value::Array(points))
+    Ok(json!({
+        "data": points,
+        "truncated": truncated,
+    }))
 }
 
 fn parse_prometheus_instant_table(
@@ -2571,6 +2610,7 @@ fn parse_elasticsearch_time_series(
         })?;
     let mut points = Vec::new();
     let mut series_seen = BTreeSet::new();
+    let mut truncated = false;
     collect_es_buckets(
         aggs,
         None,
@@ -2578,8 +2618,12 @@ fn parse_elasticsearch_time_series(
         max_series,
         max_points,
         &mut points,
+        &mut truncated,
     );
-    Ok(Value::Array(points))
+    Ok(json!({
+        "data": points,
+        "truncated": truncated,
+    }))
 }
 
 fn collect_es_buckets(
@@ -2589,9 +2633,11 @@ fn collect_es_buckets(
     max_series: usize,
     max_points: usize,
     points: &mut Vec<Value>,
+    truncated: &mut bool,
 ) {
     for (agg_name, agg_val) in aggs {
         if points.len() >= max_points {
+            *truncated = true;
             return;
         }
         let Some(agg_obj) = agg_val.as_object() else {
@@ -2602,6 +2648,7 @@ fn collect_es_buckets(
         };
         for bucket in buckets {
             if points.len() >= max_points {
+                *truncated = true;
                 return;
             }
             let Some(b_obj) = bucket.as_object() else {
@@ -2638,6 +2685,7 @@ fn collect_es_buckets(
                 let series_key = series_label.unwrap_or(agg_name).to_string();
                 if !series_seen.contains(&series_key) {
                     if series_seen.len() >= max_series {
+                        *truncated = true;
                         continue;
                     }
                     series_seen.insert(series_key.clone());
@@ -2646,7 +2694,9 @@ fn collect_es_buckets(
                 row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
                 row.insert("value".to_string(), json!(num));
                 if let Some(label) = series_label {
-                    row.insert("series".to_string(), json!(label));
+                    let mut attrs = Map::new();
+                    attrs.insert("series".to_string(), json!(label));
+                    row.insert("attributes".to_string(), Value::Object(attrs));
                 }
                 points.push(Value::Object(row));
             } else if let Some(term_key) = b_obj.get("key").and_then(|v| match v {
@@ -2662,6 +2712,7 @@ fn collect_es_buckets(
                     max_series,
                     max_points,
                     points,
+                    truncated,
                 );
             }
         }
@@ -2736,6 +2787,7 @@ fn shape_json_rows_to_time_series(
     label_fields: &[String],
     max_rows: usize,
 ) -> Result<Value, String> {
+    let truncated = rows.len() > max_rows;
     let mut points = Vec::new();
     for item in rows.iter().take(max_rows) {
         let Some(obj) = item.as_object() else {
@@ -2766,27 +2818,39 @@ fn shape_json_rows_to_time_series(
         let mut row = Map::new();
         row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
         row.insert("value".to_string(), json!(num));
+        let mut attrs = Map::new();
         if let Some(sf) = series_field {
             if let Some(sv) = obj.get(sf) {
-                row.insert("series".to_string(), sv.clone());
+                attrs.insert("series".to_string(), sv.clone());
             }
         }
         if !label_fields.is_empty() {
             for lf in label_fields {
                 if let Some(lv) = obj.get(lf) {
-                    row.insert(lf.clone(), lv.clone());
+                    attrs.insert(lf.clone(), lv.clone());
                 }
             }
         } else {
             for (k, v) in obj {
-                if k != ts_key && k != val_key && k != "timestamp" && k != "value" {
-                    row.insert(k.clone(), v.clone());
+                if k != ts_key
+                    && k != val_key
+                    && k != "timestamp"
+                    && k != "value"
+                    && series_field != Some(k.as_str())
+                {
+                    attrs.insert(k.clone(), v.clone());
                 }
             }
         }
+        if !attrs.is_empty() {
+            row.insert("attributes".to_string(), Value::Object(attrs));
+        }
         points.push(Value::Object(row));
     }
-    Ok(Value::Array(points))
+    Ok(json!({
+        "data": points,
+        "truncated": truncated,
+    }))
 }
 
 fn parse_flexible_timestamp(val: &Value) -> Option<DateTime<Utc>> {

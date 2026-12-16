@@ -109,6 +109,8 @@ pub enum Filter {
     AtOrBeforeOrUnset(&'static str, DateTime<Utc>),
     /// The column is after this moment, or not set (`QueryHelper.greaterThanOrNull`).
     AfterOrUnset(&'static str, DateTime<Utc>),
+    /// The column is at or after this moment, or not set (`QueryHelper.greaterThanEqualToOrNull`).
+    AtOrAfterOrUnset(&'static str, DateTime<Utc>),
     /// The column is within these moments, both included (`QueryHelper.inBetween`).
     Within(&'static str, DateTime<Utc>, DateTime<Utc>),
     /// Node's `IncidentStatusPageScope` filter in SQL (applied before `LIMIT`):

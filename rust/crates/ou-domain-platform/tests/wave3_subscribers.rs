@@ -610,3 +610,219 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
     drop(db);
     Ok(())
 }
+
+#[tokio::test]
+async fn subscriber_envelopes_languages_urls_and_empty_update_refusal() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(
+        platform.with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>),
+    );
+    let router = common::router(Arc::clone(&state));
+
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let res_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Nordic Cloud".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_status_page_content(
+        &page_id,
+        StatusPageContent {
+            resources: vec![json!({ "_id": res_id, "displayName": "API" })],
+            ..StatusPageContent::default()
+        },
+    );
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "Nordic Cloud".to_string(),
+        status_page_url: String::new(),
+        enable_email_subscribers: true,
+        show_subscriber_page_on_status_page: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // 1. `{ "data": { ... } }` envelope + OneUptime typed Email + Node 18-language code ("da").
+    let sub_resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "data": {
+                "subscriberEmail": { "_type": "Email", "value": "signe@nordic.test" },
+                "language": "da",
+                "statusPageResources": [{ "_id": res_id }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(sub_resp.status, StatusCode::OK, "{}", sub_resp.text()?);
+    let sub_id = sub_resp.json()?["subscriberId"]
+        .as_str()
+        .ok_or("subscriberId")?
+        .to_string();
+
+    // Confirmation link must be a full absolute URL (never bare `/status-page/...`).
+    let msgs = notifier.messages();
+    assert_eq!(msgs.len(), 1);
+    assert!(
+        msgs[0].action_url.starts_with("https://")
+            && msgs[0].action_url.contains(&format!(
+                "/status-page/{page_id}/confirm-subscription/{sub_id}"
+            )),
+        "unexpected action_url: {}",
+        msgs[0].action_url
+    );
+    assert_eq!(msgs[0].language.as_deref(), Some("da"));
+
+    // Non-Node language codes (e.g. "pl", "tr", "vi") are rejected, while "zh-TW" and "nb" -> "no" succeed.
+    let bad_lang = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "data": { "subscriberEmail": "pl@nordic.test", "language": "pl" } }),
+    )
+    .await?;
+    assert_eq!(bad_lang.status, StatusCode::BAD_REQUEST);
+
+    // 2. get-subscription returns `statusPageResources`, `isSubscriptionConfirmed`, and `no-store`.
+    let stored = store
+        .get_subscriber_full(&sub_id)
+        .await?
+        .ok_or("missing sub")?;
+    let token = stored.record.unsubscribe_token.clone();
+    let get_sub = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/get-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(get_sub.status, StatusCode::OK);
+    assert!(get_sub
+        .header("cache-control")
+        .unwrap_or("")
+        .contains("no-store"));
+    let get_body = get_sub.json()?;
+    assert_eq!(get_body["statusPageResources"][0]["_id"], res_id);
+    assert_eq!(get_body["isSubscriptionConfirmed"], false);
+
+    // 3. update-subscription with `{ "data": { ... } }` envelope applies changes,
+    //    while an empty/unrecognized payload is refused with 400 (never silent no-op).
+    let empty_upd = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({ "data": { "unknownField": true } }),
+    )
+    .await?;
+    assert_eq!(empty_upd.status, StatusCode::BAD_REQUEST);
+
+    let ok_upd = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({
+            "data": {
+                "isSubscribedToAllResources": false,
+                "statusPageResources": [{ "_id": res_id }],
+                "language": "nb-NO"
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(ok_upd.status, StatusCode::OK, "{}", ok_upd.text()?);
+    let updated = store
+        .get_subscriber_full(&sub_id)
+        .await?
+        .ok_or("missing updated sub")?;
+    assert_eq!(updated.language.as_deref(), Some("no"));
+
+    // 4. `showSubscriberPageOnStatusPage = false` refuses subscribe & manage-subscription.
+    let disabled_page = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: disabled_page.clone(),
+        project_id: project_id.clone(),
+        name: "Closed Subs".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: disabled_page.clone(),
+        project_id: project_id.clone(),
+        page_title: "Closed Subs".to_string(),
+        show_subscriber_page_on_status_page: false,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let closed_resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{disabled_page}"),
+        &[],
+        &json!({ "data": { "subscriberEmail": "a@nordic.test" } }),
+    )
+    .await?;
+    assert_eq!(closed_resp.status, StatusCode::BAD_REQUEST);
+
+    // 5. Private status page `/resources/:page/:sub/:token` works with subscriber token alone
+    //    WITHOUT a private status page session cookie (#14445 Finding 5)!
+    let priv_page = Uuid::new_v4().to_string();
+    let priv_sub_id = Uuid::new_v4().to_string();
+    let priv_token = "b".repeat(64);
+    store.seed_status_page(StatusPageRecord {
+        id: priv_page.clone(),
+        project_id: project_id.clone(),
+        name: "Private Subs Page".to_string(),
+        is_public: false,
+        ..StatusPageRecord::default()
+    });
+    store.seed_status_page_content(
+        &priv_page,
+        StatusPageContent {
+            resources: vec![json!({ "_id": res_id, "displayName": "Private API" })],
+            ..StatusPageContent::default()
+        },
+    );
+    store
+        .upsert_subscriber_full(StatusPageSubscriberFull::from_record(
+            StatusPageSubscriberRecord {
+                id: priv_sub_id.clone(),
+                status_page_id: priv_page.clone(),
+                project_id,
+                subscriber_email: Some("member@nordic.test".to_string()),
+                unsubscribe_token: priv_token.clone(),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: vec![res_id.clone()],
+            },
+        ))
+        .await?;
+    let priv_res_resp = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/resources/{priv_page}/{priv_sub_id}/{priv_token}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(priv_res_resp.status, StatusCode::OK);
+    assert!(priv_res_resp
+        .header("cache-control")
+        .unwrap_or("")
+        .contains("no-store"));
+    let priv_res_body = priv_res_resp.json()?;
+    assert_eq!(priv_res_body["count"], 1);
+    assert_eq!(priv_res_body["data"][0]["_id"], res_id);
+
+    Ok(())
+}

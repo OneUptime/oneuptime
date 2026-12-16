@@ -95,6 +95,14 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
             .iter()
             .map(|name| (name.to_string(), name.as_bytes().to_vec()))
             .collect(),
+        asset_file_types: ["favicon", "logo", "dark-theme-logo", "cover-image"]
+            .iter()
+            .map(|name| (name.to_string(), "image/png".to_string()))
+            .collect(),
+        default_language: Some("en".to_string()),
+        theme: Some("Light".to_string()),
+        visual_theme: Some("Modern".to_string()),
+        ..StatusPageRecord::default()
     };
     store.seed_status_page(page.clone()).await?;
     let plain = StatusPageRecord {
@@ -102,6 +110,9 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
         project_id: project.clone(),
         name: "Plain".to_string(),
         is_public: true,
+        default_language: Some("en".to_string()),
+        theme: Some("Light".to_string()),
+        visual_theme: Some("Modern".to_string()),
         ..StatusPageRecord::default()
     };
     store.seed_status_page(plain.clone()).await?;

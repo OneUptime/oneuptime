@@ -20,15 +20,19 @@ use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
     DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow,
-    ProjectScopedReference, UpdateBy,
+    PlanType, ProjectScopedReference, UpdateBy,
 };
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use url::Url;
 use uuid::Uuid;
 
 const LIMIT_PER_PROJECT: u32 = 10_000;
@@ -2797,15 +2801,142 @@ async fn attach_picked_owners(
     }
 }
 
+/// Maximum private-user session ceiling in hours (1 year, `MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS`).
+pub const MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS: i64 = 24 * 365;
+pub const PRIVATE_USER_SESSION_LENGTH_PROBLEM: &str = "Sign readers out after must be a whole number of hours from 1 to 8760, or left empty for no limit.";
+pub const STATUS_PAGE_THEMES: &[&str] = &["Light", "Dark", "System"];
+pub const STATUS_PAGE_THEME_PROBLEM: &str = "Theme must be Light, Dark or System.";
+pub const STATUS_PAGE_VISUAL_THEMES: &[&str] = &["Modern", "Bold", "Minimal", "Compact"];
+pub const STATUS_PAGE_VISUAL_THEME_PROBLEM: &str =
+    "Visual theme must be Modern, Bold, Minimal or Compact.";
+pub const FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE: &str =
+    "You have reached the maximum allowed status page limit for the free plan. Please upgrade your plan to add more status pages.";
+pub const UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE: &str =
+    "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more status pages.";
+pub const ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN: u64 = 1;
+
+fn is_valid_email_domain_entry(domain: &str) -> bool {
+    if domain.is_empty()
+        || domain.len() > 253
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+/// Validates and normalizes `StatusPage` write columns (`privateUserSessionLengthInHours`,
+/// `theme`, `visualTheme`, and `allowedSubscriberEmailDomains`) on create and update.
+pub fn validate_status_page_write(data: &mut PgRow) -> Result<(), DbError> {
+    if let Some(session_len) = data.get("privateUserSessionLengthInHours") {
+        if !session_len.is_null() {
+            let valid_int = session_len
+                .as_i64()
+                .filter(|&v| (1..=MAX_PRIVATE_USER_SESSION_LENGTH_IN_HOURS).contains(&v));
+            if valid_int.is_none() {
+                return Err(DbError::BadData(
+                    PRIVATE_USER_SESSION_LENGTH_PROBLEM.to_string(),
+                ));
+            }
+        }
+    }
+
+    if let Some(theme_val) = data.get("theme") {
+        if !theme_val.is_null() {
+            let Some(theme_str) = theme_val.as_str() else {
+                return Err(DbError::BadData(STATUS_PAGE_THEME_PROBLEM.to_string()));
+            };
+            if !STATUS_PAGE_THEMES.contains(&theme_str) {
+                return Err(DbError::BadData(STATUS_PAGE_THEME_PROBLEM.to_string()));
+            }
+        }
+    }
+
+    if let Some(visual_val) = data.get("visualTheme") {
+        if !visual_val.is_null() {
+            let Some(visual_str) = visual_val.as_str() else {
+                return Err(DbError::BadData(
+                    STATUS_PAGE_VISUAL_THEME_PROBLEM.to_string(),
+                ));
+            };
+            if !STATUS_PAGE_VISUAL_THEMES.contains(&visual_str) {
+                return Err(DbError::BadData(
+                    STATUS_PAGE_VISUAL_THEME_PROBLEM.to_string(),
+                ));
+            }
+        }
+    }
+
+    if let Some(domains_val) = data.get("allowedSubscriberEmailDomains") {
+        if !domains_val.is_null() {
+            let Some(raw) = domains_val.as_str() else {
+                return Err(DbError::BadData(
+                    "Allowed subscriber email domains must be a string.".to_string(),
+                ));
+            };
+            let mut normalized: Vec<String> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            for part in raw.split(['\n', ',', ';']) {
+                let cleaned = part.trim().trim_start_matches('@').to_ascii_lowercase();
+                if cleaned.is_empty() {
+                    continue;
+                }
+                if !is_valid_email_domain_entry(&cleaned) {
+                    return Err(DbError::BadData(format!(
+                        "Invalid email domain \"{cleaned}\" in allowedSubscriberEmailDomains."
+                    )));
+                }
+                if seen.insert(cleaned.clone()) {
+                    normalized.push(cleaned);
+                }
+            }
+            if normalized.is_empty() {
+                data.insert("allowedSubscriberEmailDomains".to_string(), Value::Null);
+            } else {
+                data.insert(
+                    "allowedSubscriberEmailDomains".to_string(),
+                    Value::String(normalized.join("\n")),
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// `StatusPage` hooks (`StatusPageService`):
-/// - On create: defaults `downtimeMonitorStatuses` to every non-operational `MonitorStatus` of
+/// - On create: validates write settings (`privateUserSessionLengthInHours`, `theme`,
+///   `visualTheme`, `allowedSubscriberEmailDomains`), enforces billing unpaid & Free-plan
+///   limits, defaults `downtimeMonitorStatuses` to every non-operational `MonitorStatus` of
 ///   the project so new status pages count outages accurately (`#14443`), fills default bar color,
 ///   theme (`System`), visual theme (`Modern`), and subscriber footer text, and checks picked
 ///   `miscDataProps.ownerUsers` / `ownerTeams`.
+/// - On update: validates write settings (`privateUserSessionLengthInHours`, `theme`,
+///   `visualTheme`, `allowedSubscriberEmailDomains`).
 /// - On create success: seeds recommended `StatusPageHistoryChartBarColorRule` rows when
 ///   `miscDataProps.addRecommendedBarColorRules == true` (all-or-none) and attaches picked owners.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct StatusPageHooks;
+pub struct StatusPageHooks {
+    billing_enabled: bool,
+}
+
+impl StatusPageHooks {
+    /// Creates `StatusPageHooks` configured with whether billing limits are enabled.
+    pub const fn new(billing_enabled: bool) -> Self {
+        Self { billing_enabled }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for StatusPageHooks {
@@ -2819,6 +2950,71 @@ impl ModelHooks for StatusPageHooks {
                 "The status page has no project.".to_string(),
             ));
         };
+
+        validate_status_page_write(&mut create_by.data)?;
+
+        let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
+        if billing_enabled && !create_by.props.is_root && !create_by.props.is_master_admin {
+            let mut is_free_plan = create_by.props.current_plan == Some(PlanType::Free);
+            if let Some(project_table) = find_table("Project") {
+                let mut pq = Map::new();
+                pq.insert("_id".to_string(), Value::String(project_id.clone()));
+                let mut psel = Map::new();
+                psel.insert("planName".to_string(), Value::Bool(true));
+                psel.insert(
+                    "paymentProviderSubscriptionStatus".to_string(),
+                    Value::Bool(true),
+                );
+                if let Some(project) = ctx
+                    .service
+                    .find_by(
+                        project_table,
+                        pq,
+                        Some(&psel),
+                        None,
+                        0,
+                        1,
+                        &root_no_hooks(),
+                        false,
+                    )
+                    .await?
+                    .rows
+                    .into_iter()
+                    .next()
+                {
+                    let sub_status = project
+                        .get("paymentProviderSubscriptionStatus")
+                        .and_then(Value::as_str)
+                        .map(str::to_ascii_lowercase);
+                    if matches!(sub_status.as_deref(), Some("unpaid" | "past_due")) {
+                        return Err(DbError::BadData(
+                            UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE.to_string(),
+                        ));
+                    }
+                    if project
+                        .get("planName")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("Free"))
+                    {
+                        is_free_plan = true;
+                    }
+                }
+            }
+            if is_free_plan {
+                let mut count_q = Map::new();
+                count_q.insert("projectId".to_string(), Value::String(project_id.clone()));
+                let count = ctx
+                    .service
+                    .count_by(ctx.table, count_q, None, &root_no_hooks(), false)
+                    .await?
+                    .count;
+                if count >= ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN {
+                    return Err(DbError::BadData(
+                        FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
 
         check_owners_picked_on_create(
             ctx,
@@ -3006,6 +3202,1944 @@ impl ModelHooks for StatusPageHooks {
         .await;
 
         Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        validate_status_page_write(&mut update_by.data)?;
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+// ============================================================================
+// Shared relation-key helper & StatusPageResourceHooks (#14443 Finding 9)
+// ============================================================================
+
+/// Reads an ID from either the ID column (`id_key`) or relation key (`rel_key`),
+/// rejecting disagreement when both are present and non-null, and normalizing
+/// into `id_key`.
+fn read_consistent_relation_into(
+    data: &mut PgRow,
+    id_key: &str,
+    rel_key: &str,
+    label: &str,
+) -> Result<(bool, Option<String>), DbError> {
+    let touched = data.contains_key(id_key) || data.contains_key(rel_key);
+    let from_id = data.get(id_key).and_then(ou_db_pg::relation_id::read);
+    let from_rel = data.get(rel_key).and_then(ou_db_pg::relation_id::read);
+    if let (Some(a), Some(b)) = (&from_id, &from_rel) {
+        if !a.eq_ignore_ascii_case(b) {
+            return Err(DbError::BadData(format!(
+                "{label} ID mismatch between {id_key} and {rel_key}."
+            )));
+        }
+    }
+    let resolved = from_id.or(from_rel);
+    if let Some(ref id) = resolved {
+        data.insert(id_key.to_string(), Value::String(id.clone()));
+    }
+    Ok((touched, resolved))
+}
+
+pub const STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE: &str =
+    "A status page resource shows a monitor or a monitor group, not both. Send one of them.";
+pub const STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE: &str =
+    "A status page resource needs a monitor or a monitor group to show, and this one has neither. Send the monitor or the monitor group it shows.";
+pub const STATUS_PAGE_RESOURCE_TARGET_CLEARED_MESSAGE: &str =
+    "A status page resource needs a monitor or a monitor group to show, and this change leaves it with neither. Send the monitor or the monitor group it shows in the same change.";
+
+fn duplicate_status_page_resource_error(is_monitor: bool) -> DbError {
+    let thing = if is_monitor {
+        "monitor"
+    } else {
+        "monitor group"
+    };
+    DbError::BadData(format!(
+        "This {thing} is already added to this status page. A {thing} can only be added once so it is not shown twice to your customers."
+    ))
+}
+
+/// Validates target exclusivity & presence for a `StatusPageResource` create write.
+pub fn validate_status_page_resource_targets_on_create(
+    data: &mut PgRow,
+) -> Result<(Option<String>, Option<String>), DbError> {
+    let (_, monitor_id) = read_consistent_relation_into(data, "monitorId", "monitor", "Monitor")?;
+    let (_, monitor_group_id) =
+        read_consistent_relation_into(data, "monitorGroupId", "monitorGroup", "Monitor Group")?;
+    if monitor_id.is_some() && monitor_group_id.is_some() {
+        return Err(DbError::BadData(
+            STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string(),
+        ));
+    }
+    if monitor_id.is_none() && monitor_group_id.is_none() {
+        return Err(DbError::BadData(
+            STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE.to_string(),
+        ));
+    }
+    Ok((monitor_id, monitor_group_id))
+}
+
+/// `StatusPageResource` hooks (`StatusPageResourceService`):
+/// - Enforces single target (monitor XOR monitor group), rejects duplicates per status page,
+///   appends `order` on create, prevents clearing targets on update, and requires `_id` on
+///   non-root delete.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatusPageResourceHooks;
+
+#[async_trait]
+impl ModelHooks for StatusPageResourceHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let (_, status_page_id) = read_consistent_relation_into(
+            &mut create_by.data,
+            "statusPageId",
+            "statusPage",
+            "Status Page",
+        )?;
+        let Some(status_page_id) = status_page_id else {
+            return Err(DbError::BadData(
+                "Status Page Resource statusPageId is required".to_string(),
+            ));
+        };
+
+        let (monitor_id, monitor_group_id) =
+            validate_status_page_resource_targets_on_create(&mut create_by.data)?;
+
+        let mut dup_q = Map::new();
+        dup_q.insert(
+            "statusPageId".to_string(),
+            Value::String(status_page_id.clone()),
+        );
+        let is_monitor = if let Some(ref mid) = monitor_id {
+            dup_q.insert("monitorId".to_string(), Value::String(mid.clone()));
+            true
+        } else if let Some(ref mgid) = monitor_group_id {
+            dup_q.insert("monitorGroupId".to_string(), Value::String(mgid.clone()));
+            false
+        } else {
+            true
+        };
+        let mut sel = Map::new();
+        sel.insert("_id".to_string(), Value::Bool(true));
+        let existing = ctx
+            .service
+            .find_by(
+                ctx.table,
+                dup_q,
+                Some(&sel),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows;
+        if !existing.is_empty() {
+            return Err(duplicate_status_page_resource_error(is_monitor));
+        }
+
+        if order_is_unset(&create_by.data) {
+            let mut scope = Map::new();
+            scope.insert("statusPageId".to_string(), Value::String(status_page_id));
+            if let Some(group_id) = create_by
+                .data
+                .get("statusPageGroupId")
+                .or_else(|| create_by.data.get("statusPageGroup"))
+                .and_then(ou_db_pg::relation_id::read)
+            {
+                scope.insert("statusPageGroupId".to_string(), Value::String(group_id));
+            }
+            if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
+                scope.insert("projectId".to_string(), Value::String(pid));
+            }
+            let order = next_append_order(ctx, scope).await?;
+            create_by.data.insert("order".to_string(), json!(order));
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let (touched_monitor, new_monitor_id) =
+            read_consistent_relation_into(&mut update_by.data, "monitorId", "monitor", "Monitor")?;
+        let (touched_group, new_group_id) = read_consistent_relation_into(
+            &mut update_by.data,
+            "monitorGroupId",
+            "monitorGroup",
+            "Monitor Group",
+        )?;
+        if new_monitor_id.is_some() && new_group_id.is_some() {
+            return Err(DbError::BadData(
+                STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string(),
+            ));
+        }
+        // Switching target kind clears the opposite target column automatically.
+        if new_monitor_id.is_some() {
+            update_by
+                .data
+                .insert("monitorGroupId".to_string(), Value::Null);
+            update_by.data.remove("monitorGroup");
+        } else if new_group_id.is_some() {
+            update_by.data.insert("monitorId".to_string(), Value::Null);
+            update_by.data.remove("monitor");
+        }
+
+        if touched_monitor || touched_group {
+            let mut sel = Map::new();
+            sel.insert("_id".to_string(), Value::Bool(true));
+            sel.insert("statusPageId".to_string(), Value::Bool(true));
+            sel.insert("monitorId".to_string(), Value::Bool(true));
+            sel.insert("monitorGroupId".to_string(), Value::Bool(true));
+            let rows = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    update_by.query.clone(),
+                    Some(&sel),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            for row in rows {
+                let row_id = row
+                    .get("_id")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default();
+                let page_id = row
+                    .get("statusPageId")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default();
+                let effective_monitor = if new_monitor_id.is_some() {
+                    new_monitor_id.clone()
+                } else if new_group_id.is_some() || touched_monitor {
+                    None
+                } else {
+                    row.get("monitorId").and_then(ou_db_pg::relation_id::read)
+                };
+                let effective_group = if new_group_id.is_some() {
+                    new_group_id.clone()
+                } else if new_monitor_id.is_some() || touched_group {
+                    None
+                } else {
+                    row.get("monitorGroupId")
+                        .and_then(ou_db_pg::relation_id::read)
+                };
+                if effective_monitor.is_none() && effective_group.is_none() {
+                    return Err(DbError::BadData(
+                        STATUS_PAGE_RESOURCE_TARGET_CLEARED_MESSAGE.to_string(),
+                    ));
+                }
+                if !page_id.is_empty() {
+                    let mut dup_q = Map::new();
+                    dup_q.insert("statusPageId".to_string(), Value::String(page_id));
+                    let is_monitor = if let Some(ref mid) = effective_monitor {
+                        dup_q.insert("monitorId".to_string(), Value::String(mid.clone()));
+                        true
+                    } else if let Some(ref mgid) = effective_group {
+                        dup_q.insert("monitorGroupId".to_string(), Value::String(mgid.clone()));
+                        false
+                    } else {
+                        continue;
+                    };
+                    let mut dup_sel = Map::new();
+                    dup_sel.insert("_id".to_string(), Value::Bool(true));
+                    let dups = ctx
+                        .service
+                        .find_by(
+                            ctx.table,
+                            dup_q,
+                            Some(&dup_sel),
+                            None,
+                            0,
+                            10,
+                            &root_no_hooks(),
+                            false,
+                        )
+                        .await?
+                        .rows;
+                    if dups.iter().any(|d| {
+                        d.get("_id")
+                            .and_then(ou_db_pg::relation_id::read)
+                            .is_some_and(|id| !id.eq_ignore_ascii_case(&row_id))
+                    }) {
+                        return Err(duplicate_status_page_resource_error(is_monitor));
+                    }
+                }
+            }
+        }
+
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root && !delete_by.query.contains_key("_id") {
+            return Err(DbError::BadData(
+                "_id should be present when deleting status page resource. Please try the delete with objectId"
+                    .to_string(),
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+// ============================================================================
+// StatusPageGroupHooks (#14443 Finding 9)
+// ============================================================================
+
+pub const STATUS_PAGE_GROUP_MAX_NESTING_DEPTH: usize = 10;
+pub const STATUS_PAGE_GROUP_AGGREGATIONS: &[&str] =
+    &["Worst Status", "Partial Outage", "Threshold", "Best Status"];
+
+/// Validates `statusAggregation` and `offlineThresholdPercent` on `StatusPageGroup` writes.
+pub fn validate_status_page_group_aggregation(data: &PgRow) -> Result<(), DbError> {
+    if let Some(agg) = data.get("statusAggregation") {
+        if !agg.is_null() {
+            let valid = agg
+                .as_str()
+                .is_some_and(|s| STATUS_PAGE_GROUP_AGGREGATIONS.contains(&s));
+            if !valid {
+                return Err(DbError::BadData(format!(
+                    "Status Aggregation must be one of: {}.",
+                    STATUS_PAGE_GROUP_AGGREGATIONS.join(", ")
+                )));
+            }
+        }
+    }
+    if let Some(thresh) = data.get("offlineThresholdPercent") {
+        if !thresh.is_null() {
+            let valid_num = match thresh {
+                Value::Number(n) => n.as_i64().filter(|&v| (1..=100).contains(&v)),
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        trimmed
+                            .parse::<i64>()
+                            .ok()
+                            .filter(|&v| (1..=100).contains(&v))
+                    }
+                }
+                _ => None,
+            };
+            if valid_num.is_none() {
+                return Err(DbError::BadData(
+                    "Offline Threshold (%) must be a whole number between 1 and 100.".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Pure parent-chain cycle and nesting-depth check matching `StatusPageGroupService.assertParentIsValid`.
+pub fn validate_group_parent_chain(
+    group_id: Option<&str>,
+    parent_id: &str,
+    groups_on_page: &[(String, Option<String>)],
+) -> Result<(), DbError> {
+    if group_id.is_some_and(|gid| gid.eq_ignore_ascii_case(parent_id)) {
+        return Err(DbError::BadData(
+            "A group cannot be its own parent group.".to_string(),
+        ));
+    }
+    let parent_by_id: HashMap<String, Option<String>> = groups_on_page
+        .iter()
+        .map(|(id, p)| {
+            (
+                id.to_ascii_lowercase(),
+                p.as_ref().map(|s| s.to_ascii_lowercase()),
+            )
+        })
+        .collect();
+    let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+    for (id, parent) in &parent_by_id {
+        if let Some(p) = parent {
+            children_by_parent
+                .entry(p.clone())
+                .or_default()
+                .push(id.clone());
+        }
+    }
+
+    // Walk ancestors of `parent_id` (stopping on cycle to prevent infinite loop).
+    let parent_lower = parent_id.to_ascii_lowercase();
+    let group_lower = group_id.map(str::to_ascii_lowercase);
+    let mut ancestors: Vec<String> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    visited.insert(parent_lower.clone());
+    let mut cursor = parent_by_id.get(&parent_lower).and_then(Clone::clone);
+    while let Some(anc) = cursor {
+        if !visited.insert(anc.clone()) {
+            break;
+        }
+        ancestors.push(anc.clone());
+        cursor = parent_by_id.get(&anc).and_then(Clone::clone);
+    }
+
+    if let Some(ref gl) = group_lower {
+        if ancestors.iter().any(|a| a == gl) {
+            return Err(DbError::BadData(
+                "This group cannot be nested under one of its own sub groups.".to_string(),
+            ));
+        }
+    }
+
+    // Compute deepest descendant offset of `group_id` if moving an existing group.
+    let mut deepest_descendant_offset: usize = 0;
+    if let Some(ref gl) = group_lower {
+        let mut stack: Vec<(String, usize)> = vec![(gl.clone(), 0)];
+        let mut seen_desc: HashSet<String> = HashSet::new();
+        seen_desc.insert(gl.clone());
+        while let Some((node, offset)) = stack.pop() {
+            deepest_descendant_offset = deepest_descendant_offset.max(offset);
+            if let Some(kids) = children_by_parent.get(&node) {
+                for kid in kids {
+                    if seen_desc.insert(kid.clone()) {
+                        stack.push((kid.clone(), offset + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    let depth_of_new_parent = ancestors.len() + 1;
+    if depth_of_new_parent + deepest_descendant_offset >= STATUS_PAGE_GROUP_MAX_NESTING_DEPTH {
+        return Err(DbError::BadData(format!(
+            "Status page groups can only be nested {STATUS_PAGE_GROUP_MAX_NESTING_DEPTH} levels deep."
+        )));
+    }
+    Ok(())
+}
+
+/// `StatusPageGroup` hooks (`StatusPageGroupService`):
+/// - Validates `statusAggregation` and `offlineThresholdPercent`.
+/// - Validates `parentStatusPageGroupId` (not self, exists on same status page, no cycle,
+///   depth < 10 levels including moved subtree).
+/// - Appends `order` on create and requires `_id` on non-root delete.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatusPageGroupHooks;
+
+impl StatusPageGroupHooks {
+    async fn assert_parent_valid(
+        ctx: HookContext<'_>,
+        group_id: Option<&str>,
+        parent_id: &str,
+        status_page_id: &str,
+    ) -> Result<(), DbError> {
+        if group_id.is_some_and(|gid| gid.eq_ignore_ascii_case(parent_id)) {
+            return Err(DbError::BadData(
+                "A group cannot be its own parent group.".to_string(),
+            ));
+        }
+        let mut pq = Map::new();
+        pq.insert("_id".to_string(), Value::String(parent_id.to_string()));
+        let mut psel = Map::new();
+        psel.insert("_id".to_string(), Value::Bool(true));
+        psel.insert("statusPageId".to_string(), Value::Bool(true));
+        let parent = ctx
+            .service
+            .find_by(
+                ctx.table,
+                pq,
+                Some(&psel),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| DbError::BadData("Parent group not found.".to_string()))?;
+
+        let parent_page_id = parent
+            .get("statusPageId")
+            .and_then(ou_db_pg::relation_id::read)
+            .unwrap_or_default();
+        if !parent_page_id.eq_ignore_ascii_case(status_page_id) {
+            return Err(DbError::BadData(
+                "Parent group must belong to the same status page.".to_string(),
+            ));
+        }
+
+        let mut gq = Map::new();
+        gq.insert(
+            "statusPageId".to_string(),
+            Value::String(status_page_id.to_string()),
+        );
+        let mut gsel = Map::new();
+        gsel.insert("_id".to_string(), Value::Bool(true));
+        gsel.insert("parentStatusPageGroupId".to_string(), Value::Bool(true));
+        let rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                gq,
+                Some(&gsel),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows;
+        let pairs: Vec<(String, Option<String>)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
+                let pid = row
+                    .get("parentStatusPageGroupId")
+                    .and_then(ou_db_pg::relation_id::read);
+                Some((id, pid))
+            })
+            .collect();
+        validate_group_parent_chain(group_id, parent_id, &pairs)
+    }
+}
+
+#[async_trait]
+impl ModelHooks for StatusPageGroupHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let (_, status_page_id) = read_consistent_relation_into(
+            &mut create_by.data,
+            "statusPageId",
+            "statusPage",
+            "Status Page",
+        )?;
+        let Some(status_page_id) = status_page_id else {
+            return Err(DbError::BadData(
+                "Status Page Group statusPageId is required".to_string(),
+            ));
+        };
+
+        validate_status_page_group_aggregation(&create_by.data)?;
+
+        let (_, parent_id) = read_consistent_relation_into(
+            &mut create_by.data,
+            "parentStatusPageGroupId",
+            "parentStatusPageGroup",
+            "Parent Group",
+        )?;
+        if let Some(ref pid) = parent_id {
+            Self::assert_parent_valid(ctx, None, pid, &status_page_id).await?;
+        }
+
+        if order_is_unset(&create_by.data) {
+            let mut scope = Map::new();
+            scope.insert("statusPageId".to_string(), Value::String(status_page_id));
+            if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
+                scope.insert("projectId".to_string(), Value::String(pid));
+            }
+            let order = next_append_order(ctx, scope).await?;
+            create_by.data.insert("order".to_string(), json!(order));
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        validate_status_page_group_aggregation(&update_by.data)?;
+        let (_, new_parent_id) = read_consistent_relation_into(
+            &mut update_by.data,
+            "parentStatusPageGroupId",
+            "parentStatusPageGroup",
+            "Parent Group",
+        )?;
+        if let Some(ref parent_id) = new_parent_id {
+            let mut sel = Map::new();
+            sel.insert("_id".to_string(), Value::Bool(true));
+            sel.insert("statusPageId".to_string(), Value::Bool(true));
+            let rows = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    update_by.query.clone(),
+                    Some(&sel),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            for row in rows {
+                let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read);
+                let page_id = row
+                    .get("statusPageId")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default();
+                if !page_id.is_empty() {
+                    Self::assert_parent_valid(ctx, row_id.as_deref(), parent_id, &page_id).await?;
+                }
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root && !delete_by.query.contains_key("_id") {
+            return Err(DbError::BadData(
+                "_id should be present when deleting status page group. Please try the delete with objectId"
+                    .to_string(),
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+// ============================================================================
+// PrivateUserHooks for StatusPagePrivateUser, DashboardPrivateUser, FormPrivateUser
+// (#14443 Finding 10)
+// ============================================================================
+
+pub const MINIMUM_PASSWORD_LENGTH: usize = 15;
+pub const MAXIMUM_PASSWORD_LENGTH: usize = 100;
+const PRIVATE_USER_RESET_LINK_LIFETIME_DAYS: i64 = 1;
+
+fn is_valid_email_str(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+/// Normalizes `data["email"]` (plain string or `{ "_type": "Email", "value": ... }`) to
+/// trimmed lowercase, rejecting malformed non-empty email strings.
+pub fn normalize_private_user_email(data: &mut PgRow) -> Result<Option<String>, DbError> {
+    let Some(val) = data.get("email") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = extract_str(Some(val)) else {
+        return Err(DbError::BadData("Invalid email address.".to_string()));
+    };
+    let normalized = raw.trim().to_ascii_lowercase();
+    if !is_valid_email_str(&normalized) {
+        return Err(DbError::BadData("Invalid email address.".to_string()));
+    }
+    data.insert("email".to_string(), Value::String(normalized.clone()));
+    Ok(Some(normalized))
+}
+
+fn is_already_hashed_password(val: &Value) -> bool {
+    match val {
+        Value::String(s) => {
+            s.starts_with("scrypt$") || (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
+        Value::Object(obj) => {
+            obj.get("isHashed").and_then(Value::as_bool) == Some(true)
+                || obj
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.starts_with("scrypt$"))
+        }
+        _ => false,
+    }
+}
+
+fn is_predictable_password(password: &str) -> bool {
+    if password.trim().is_empty() {
+        return true;
+    }
+    let lower = password.to_lowercase();
+    let stripped: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+    let comparable = if stripped.is_empty() {
+        lower
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    } else {
+        stripped
+    };
+    if comparable.is_empty() {
+        return true;
+    }
+    // Check simple repeated unit pattern (`^(.{1,14})\1+$`).
+    let chars: Vec<char> = comparable.chars().collect();
+    for unit_len in 1..=14usize.min(chars.len() / 2) {
+        if chars.len().is_multiple_of(unit_len)
+            && chars
+                .chunks(unit_len)
+                .all(|chunk| chunk == &chars[..unit_len])
+        {
+            return true;
+        }
+    }
+    let without_trailing_digits = comparable.trim_end_matches(|c: char| c.is_ascii_digit());
+    const COMMON: &[&str] = &[
+        "password",
+        "oneuptime",
+        "letmein",
+        "iloveyou",
+        "welcome",
+        "admin",
+        "changeme",
+    ];
+    if COMMON.contains(&without_trailing_digits) {
+        return true;
+    }
+    const SEQUENCES: &[&str] = &[
+        "0123456789",
+        "abcdefghijklmnopqrstuvwxyz",
+        "qwertyuiopasdfghjklzxcvbnm",
+    ];
+    for seq in SEQUENCES {
+        let fwd = seq.repeat(10);
+        let rev: String = seq.chars().rev().collect::<String>().repeat(10);
+        if fwd.contains(&comparable) || rev.contains(&comparable) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates a new plaintext password against Node's `NewPasswordRule` (`Types/Password.ts`).
+/// Already-hashed values and absent/null passwords pass unchanged.
+pub fn validate_new_password(value: Option<&Value>) -> Result<(), DbError> {
+    let Some(val) = value else {
+        return Ok(());
+    };
+    if val.is_null() || is_already_hashed_password(val) {
+        return Ok(());
+    }
+    let raw = match val {
+        Value::String(s) => s.as_str(),
+        Value::Object(obj) => match obj.get("value").and_then(Value::as_str) {
+            Some(s) => s,
+            None => return Err(DbError::BadData("Password must be a string.".to_string())),
+        },
+        _ => return Err(DbError::BadData("Password must be a string.".to_string())),
+    };
+    if raw.is_empty() {
+        return Ok(());
+    }
+    if raw.trim().is_empty() {
+        return Err(DbError::BadData("Password cannot be blank.".to_string()));
+    }
+    let len = raw.chars().count();
+    if len < MINIMUM_PASSWORD_LENGTH {
+        return Err(DbError::BadData(format!(
+            "Password must be at least {MINIMUM_PASSWORD_LENGTH} characters."
+        )));
+    }
+    if len > MAXIMUM_PASSWORD_LENGTH {
+        return Err(DbError::BadData(format!(
+            "Password cannot be more than {MAXIMUM_PASSWORD_LENGTH} characters."
+        )));
+    }
+    if is_predictable_password(raw) {
+        return Err(DbError::BadData(
+            "Choose a less predictable password. Try a few unrelated words.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Which private-user table [`PrivateUserHooks`] is attached to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateUserTableKind {
+    StatusPage,
+    Dashboard,
+    Form,
+}
+
+impl PrivateUserTableKind {
+    const fn parent_keys(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::StatusPage => ("statusPageId", "statusPage", "Status Page"),
+            Self::Dashboard => ("dashboardId", "dashboard", "Dashboard"),
+            Self::Form => ("formId", "form", "Form"),
+        }
+    }
+
+    const fn parent_table(self) -> &'static str {
+        match self {
+            Self::StatusPage => "StatusPage",
+            Self::Dashboard => "Dashboard",
+            Self::Form => "Form",
+        }
+    }
+
+    const fn session_table(self) -> &'static str {
+        match self {
+            Self::StatusPage => "StatusPagePrivateUserSession",
+            Self::Dashboard => "DashboardPrivateUserSession",
+            Self::Form => "FormPrivateUserSession",
+        }
+    }
+
+    const fn session_user_fk(self) -> &'static str {
+        match self {
+            Self::StatusPage => "statusPagePrivateUserId",
+            Self::Dashboard => "dashboardPrivateUserId",
+            Self::Form => "formPrivateUserId",
+        }
+    }
+
+    const fn has_password_column(self) -> bool {
+        matches!(self, Self::Dashboard | Self::Form)
+    }
+
+    const fn has_magic_link_columns(self) -> bool {
+        matches!(self, Self::StatusPage)
+    }
+
+    const fn already_invited_message(self) -> &'static str {
+        match self {
+            Self::StatusPage => "This user is already invited to this status page.",
+            Self::Dashboard => "This person is already a private user of this dashboard.",
+            Self::Form => "This person is already a private user of this form.",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PrivateUserUpdateCarry {
+    password_changed: bool,
+}
+
+/// Shared lifecycle hooks for `StatusPagePrivateUser`, `DashboardPrivateUser`, and
+/// `FormPrivateUser` (`#14443 Finding 10`):
+/// - Normalizes `email` to lowercase and rejects duplicate emails per parent resource.
+/// - Enforces `NewPasswordRule` when a plaintext password is provided.
+/// - Stamps `hasPassword` on `DashboardPrivateUser` / `FormPrivateUser`.
+/// - On create success (when `!isSsoUser` and parent does not require SSO), generates a
+///   CSPRNG invite/set-password token, hashes it with `legacy_hash_bare` (matching
+///   `ou-auth::account_links::hash_link_token`), and persists `resetPasswordToken` &
+///   `resetPasswordExpires` (+1 day).
+/// - Clears reset/magic tokens when email or password changes, and revokes active
+///   private sessions on password change or user deletion.
+#[derive(Debug, Clone, Copy)]
+pub struct PrivateUserHooks {
+    kind: PrivateUserTableKind,
+}
+
+impl PrivateUserHooks {
+    pub const fn new(kind: PrivateUserTableKind) -> Self {
+        Self { kind }
+    }
+
+    async fn revoke_sessions_for_users(
+        &self,
+        ctx: HookContext<'_>,
+        user_ids: &[Uuid],
+        reason: &str,
+    ) {
+        if user_ids.is_empty() {
+            return;
+        }
+        let Some(session_table) = find_table(self.kind.session_table()) else {
+            return;
+        };
+        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        for user_id in user_ids {
+            let mut q = Map::new();
+            q.insert(
+                self.kind.session_user_fk().to_string(),
+                Value::String(user_id.to_string()),
+            );
+            q.insert("isRevoked".to_string(), Value::Bool(false));
+            let mut upd = PgRow::new();
+            upd.insert("isRevoked".to_string(), Value::Bool(true));
+            upd.insert("revokedAt".to_string(), Value::String(now_iso.clone()));
+            upd.insert(
+                "revokedReason".to_string(),
+                Value::String(reason.to_string()),
+            );
+            let _ = ctx
+                .service
+                .update_by(session_table, UpdateBy::new(q, upd, root_no_hooks()))
+                .await;
+        }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for PrivateUserHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let email = normalize_private_user_email(&mut create_by.data)?;
+        validate_new_password(create_by.data.get("password"))?;
+
+        let (id_key, rel_key, label) = self.kind.parent_keys();
+        let (_, parent_id) =
+            read_consistent_relation_into(&mut create_by.data, id_key, rel_key, label)?;
+
+        if let (Some(email_norm), Some(pid)) = (email, parent_id) {
+            let mut q = Map::new();
+            q.insert(id_key.to_string(), Value::String(pid));
+            let mut sel = Map::new();
+            sel.insert("_id".to_string(), Value::Bool(true));
+            sel.insert("email".to_string(), Value::Bool(true));
+            let existing = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    q,
+                    Some(&sel),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            if existing.iter().any(|row| {
+                extract_str(row.get("email"))
+                    .is_some_and(|e| e.trim().eq_ignore_ascii_case(&email_norm))
+            }) {
+                return Err(DbError::BadData(
+                    self.kind.already_invited_message().to_string(),
+                ));
+            }
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        if self.kind.has_password_column() {
+            let has_pw = !is_missing_str(on_create.create_by.data.get("password"));
+            on_create
+                .create_by
+                .data
+                .insert("hasPassword".to_string(), Value::Bool(has_pw));
+        }
+        Ok(())
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let is_sso = created
+            .get("isSsoUser")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                on_create
+                    .create_by
+                    .data
+                    .get("isSsoUser")
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        if is_sso {
+            return Ok(created);
+        }
+        let Some(user_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+        let (id_key, _, _) = self.kind.parent_keys();
+        let Some(parent_id) = created
+            .get(id_key)
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| {
+                on_create
+                    .create_by
+                    .data
+                    .get(id_key)
+                    .and_then(ou_db_pg::relation_id::read)
+            })
+        else {
+            return Ok(created);
+        };
+
+        // Only mint an invite/set-password token when the parent resource allows password login.
+        let mut require_sso = false;
+        if let Some(parent_table) = find_table(self.kind.parent_table()) {
+            let mut pq = Map::new();
+            pq.insert("_id".to_string(), Value::String(parent_id));
+            let mut psel = Map::new();
+            psel.insert("requireSsoForLogin".to_string(), Value::Bool(true));
+            if let Some(parent_row) = ctx
+                .service
+                .find_by(
+                    parent_table,
+                    pq,
+                    Some(&psel),
+                    None,
+                    0,
+                    1,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows
+                .into_iter()
+                .next()
+            {
+                require_sso = parent_row
+                    .get("requireSsoForLogin")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            }
+        }
+        if require_sso {
+            return Ok(created);
+        }
+
+        // Only mint a fresh invite token if the create did not already supply one.
+        if is_missing_str(created.get("resetPasswordToken"))
+            && is_missing_str(on_create.create_by.data.get("resetPasswordToken"))
+        {
+            let raw_token = Uuid::new_v4().to_string();
+            let token_hash = legacy_hash_bare(&raw_token, ctx.service.encryption_secret());
+            let expires_iso = (Utc::now()
+                + ChronoDuration::days(PRIVATE_USER_RESET_LINK_LIFETIME_DAYS))
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+
+            let mut uq = Map::new();
+            uq.insert("_id".to_string(), Value::String(user_id));
+            let mut upd = PgRow::new();
+            upd.insert(
+                "resetPasswordToken".to_string(),
+                Value::String(token_hash.clone()),
+            );
+            upd.insert(
+                "resetPasswordExpires".to_string(),
+                Value::String(expires_iso.clone()),
+            );
+            if ctx
+                .service
+                .update_by(ctx.table, UpdateBy::new(uq, upd, root_no_hooks()))
+                .await
+                .is_ok()
+            {
+                created.insert("resetPasswordToken".to_string(), Value::String(token_hash));
+                created.insert(
+                    "resetPasswordExpires".to_string(),
+                    Value::String(expires_iso),
+                );
+            }
+        }
+
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let new_email = normalize_private_user_email(&mut update_by.data)?;
+        validate_new_password(update_by.data.get("password"))?;
+        let password_changed = !is_missing_str(update_by.data.get("password"));
+
+        let (id_key, _, _) = self.kind.parent_keys();
+        if let Some(ref email_norm) = new_email {
+            let mut sel = Map::new();
+            sel.insert("_id".to_string(), Value::Bool(true));
+            sel.insert(id_key.to_string(), Value::Bool(true));
+            sel.insert("email".to_string(), Value::Bool(true));
+            let targets = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    update_by.query.clone(),
+                    Some(&sel),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            let mut email_actually_changed = false;
+            for target in targets {
+                let target_id = target
+                    .get("_id")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .unwrap_or_default();
+                let prev_email = extract_str(target.get("email"));
+                if prev_email
+                    .as_deref()
+                    .is_none_or(|e| !e.trim().eq_ignore_ascii_case(email_norm))
+                {
+                    email_actually_changed = true;
+                }
+                if let Some(parent_id) = target.get(id_key).and_then(ou_db_pg::relation_id::read) {
+                    let mut dup_q = Map::new();
+                    dup_q.insert(id_key.to_string(), Value::String(parent_id));
+                    let mut dup_sel = Map::new();
+                    dup_sel.insert("_id".to_string(), Value::Bool(true));
+                    dup_sel.insert("email".to_string(), Value::Bool(true));
+                    let peers = ctx
+                        .service
+                        .find_by(
+                            ctx.table,
+                            dup_q,
+                            Some(&dup_sel),
+                            None,
+                            0,
+                            LIMIT_PER_PROJECT,
+                            &root_no_hooks(),
+                            false,
+                        )
+                        .await?
+                        .rows;
+                    if peers.iter().any(|p| {
+                        p.get("_id")
+                            .and_then(ou_db_pg::relation_id::read)
+                            .is_some_and(|pid| !pid.eq_ignore_ascii_case(&target_id))
+                            && extract_str(p.get("email"))
+                                .is_some_and(|e| e.trim().eq_ignore_ascii_case(email_norm))
+                    }) {
+                        return Err(DbError::BadData(
+                            self.kind.already_invited_message().to_string(),
+                        ));
+                    }
+                }
+            }
+            if email_actually_changed {
+                update_by
+                    .data
+                    .insert("resetPasswordToken".to_string(), Value::Null);
+                update_by
+                    .data
+                    .insert("resetPasswordExpires".to_string(), Value::Null);
+                if self.kind.has_magic_link_columns() {
+                    update_by
+                        .data
+                        .insert("magicLinkToken".to_string(), Value::Null);
+                    update_by
+                        .data
+                        .insert("magicLinkExpires".to_string(), Value::Null);
+                }
+            }
+        }
+
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(PrivateUserUpdateCarry { password_changed }),
+        ))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if !is_missing_str(update_by.data.get("password")) {
+            update_by
+                .data
+                .insert("resetPasswordToken".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("resetPasswordExpires".to_string(), Value::Null);
+            if self.kind.has_magic_link_columns() {
+                update_by
+                    .data
+                    .insert("magicLinkToken".to_string(), Value::Null);
+                update_by
+                    .data
+                    .insert("magicLinkExpires".to_string(), Value::Null);
+            }
+            if self.kind.has_password_column() {
+                update_by
+                    .data
+                    .insert("hasPassword".to_string(), Value::Bool(true));
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let password_changed = on_update
+            .carry_forward
+            .take::<PrivateUserUpdateCarry>()
+            .is_some_and(|c| c.password_changed);
+        if password_changed {
+            self.revoke_sessions_for_users(ctx, updated_ids, "Password changed")
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.revoke_sessions_for_users(ctx, deleted_ids, "User deleted")
+            .await;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// StatusPageSubscriberHooks (#14445 Finding 3)
+// ============================================================================
+
+pub const SUBSCRIBER_SUPPORTED_LANGUAGES: &[&str] = &[
+    "en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN", "zh-TW",
+    "hi", "fa", "ar",
+];
+pub const SUBSCRIBER_FREE_PLAN_LIMIT: u64 = 100;
+const SUBSCRIBER_CONFIRMATION_TTL_HOURS: i64 = 24;
+
+/// Normalizes a `StatusPageSubscriber.language` value against Node's exact 18
+/// `READER_LANGUAGE_CODES`, rejecting unknown codes.
+pub fn normalize_subscriber_hook_language(
+    value: Option<&Value>,
+) -> Result<Option<String>, DbError> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = val.as_str() else {
+        return Err(DbError::BadData(
+            "Unsupported subscriber language.".to_string(),
+        ));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
+    if normalized == "zh-tw"
+        || normalized == "zh-hk"
+        || normalized == "zh-mo"
+        || normalized.starts_with("zh-hant")
+    {
+        return Ok(Some("zh-TW".to_string()));
+    }
+    if normalized == "zh" || normalized.starts_with("zh-") {
+        return Ok(Some("zh-CN".to_string()));
+    }
+    let primary = normalized.split('-').next().unwrap_or_default();
+    let canonical = match primary {
+        "nb" | "nn" | "no" => "no",
+        other => other,
+    };
+    if SUBSCRIBER_SUPPORTED_LANGUAGES.contains(&canonical) {
+        Ok(Some(canonical.to_string()))
+    } else {
+        Err(DbError::BadData(
+            "Unsupported subscriber language.".to_string(),
+        ))
+    }
+}
+
+fn is_valid_subscriber_phone(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.len() < 7 || trimmed.len() > 30 {
+        return false;
+    }
+    let digits = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
+    digits >= 7
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')'))
+}
+
+fn is_valid_subscriber_slack_webhook(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("hooks.slack.com"))
+        && url.path().starts_with("/services/")
+        && url.path().len() > "/services/".len()
+}
+
+fn is_valid_subscriber_teams_webhook(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    host.ends_with(".webhook.office.com")
+        || host.ends_with(".logic.azure.com")
+        || host.ends_with(".environment.api.powerplatform.com")
+        || host.ends_with(".office365.com")
+}
+
+fn validate_subscriber_generic_webhook(raw: &str) -> Result<(), DbError> {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return Err(DbError::BadData(
+            "Invalid subscriber webhook URL.".to_string(),
+        ));
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(DbError::BadData(
+            "Invalid subscriber webhook URL.".to_string(),
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(DbError::BadData(
+            "Invalid subscriber webhook URL.".to_string(),
+        ));
+    };
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if is_forbidden_hostname(host_unbracketed) {
+        return Err(DbError::BadData("Webhook URL is not allowed.".to_string()));
+    }
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        if classify_ip(ip) != AddressTier::Public {
+            return Err(DbError::BadData("Webhook URL is not allowed.".to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn subscriber_holds_contact(row: &PgRow, now: DateTime<Utc>) -> bool {
+    if row.get("isUnsubscribed").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if row.get("isSubscriptionConfirmed").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    match parse_timestamp(row.get("createdAt")) {
+        Some(created_at) => {
+            created_at + ChronoDuration::hours(SUBSCRIBER_CONFIRMATION_TTL_HOURS) > now
+        }
+        None => true,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SubscriberCreateCarry {
+    replaced_ids: Vec<String>,
+}
+
+/// `StatusPageSubscriber` CRUD model hooks (`StatusPageSubscriberService`, `#14445 Finding 3`):
+/// - Validates status page existence, archived/blocked status, channel formats,
+///   `limitSubscribersToPrivateUsers`, `allowedSubscriberEmailDomains`, resource ownership,
+///   language normalization, billing limits, and active/pending duplicate contacts.
+/// - Mints 64-hex `unsubscribeToken` and `subscriptionConfirmationToken` on create, applies
+///   auto-confirm defaults for team-added / non-email subscribers, defaults
+///   `sendYouHaveSubscribedMessage = true`, and soft-deletes replaced stale rows on create success.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatusPageSubscriberHooks {
+    billing_enabled: bool,
+}
+
+impl StatusPageSubscriberHooks {
+    pub const fn new(billing_enabled: bool) -> Self {
+        Self { billing_enabled }
+    }
+
+    async fn validate_resources_belong_to_page(
+        ctx: HookContext<'_>,
+        status_page_id: &str,
+        data: &PgRow,
+    ) -> Result<(), DbError> {
+        let Some(raw_resources) = data.get("statusPageResources") else {
+            return Ok(());
+        };
+        if raw_resources.is_null() {
+            return Ok(());
+        }
+        let ids: Vec<String> = raw_resources
+            .as_array()
+            .map(|arr| arr.iter().filter_map(ou_db_pg::relation_id::read).collect())
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let Some(res_table) = find_table("StatusPageResource") else {
+            return Ok(());
+        };
+        let mut rq = Map::new();
+        rq.insert(
+            "statusPageId".to_string(),
+            Value::String(status_page_id.to_string()),
+        );
+        let mut rsel = Map::new();
+        rsel.insert("_id".to_string(), Value::Bool(true));
+        let page_resources = ctx
+            .service
+            .find_by(
+                res_table,
+                rq,
+                Some(&rsel),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows;
+        let valid_ids: HashSet<String> = page_resources
+            .into_iter()
+            .filter_map(|r| r.get("_id").and_then(ou_db_pg::relation_id::read))
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        if ids
+            .iter()
+            .any(|id| !valid_ids.contains(&id.to_ascii_lowercase()))
+        {
+            return Err(DbError::BadData(
+                "One or more selected resources do not belong to this status page.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ModelHooks for StatusPageSubscriberHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let (_, status_page_id) = read_consistent_relation_into(
+            &mut create_by.data,
+            "statusPageId",
+            "statusPage",
+            "Status Page",
+        )?;
+        let Some(status_page_id) = status_page_id else {
+            return Err(DbError::BadData("Status Page ID is required.".to_string()));
+        };
+
+        // Validate language if present.
+        if create_by.data.contains_key("language") {
+            let lang = normalize_subscriber_hook_language(create_by.data.get("language"))?;
+            match lang {
+                Some(code) => {
+                    create_by
+                        .data
+                        .insert("language".to_string(), Value::String(code));
+                }
+                None => {
+                    create_by.data.insert("language".to_string(), Value::Null);
+                }
+            }
+        }
+
+        // Load status page & owning project policy.
+        let Some(sp_table) = find_table("StatusPage") else {
+            return Err(DbError::BadData("Status Page not found".to_string()));
+        };
+        let mut spq = Map::new();
+        spq.insert("_id".to_string(), Value::String(status_page_id.clone()));
+        let mut spsel = Map::new();
+        for col in [
+            "_id",
+            "projectId",
+            "isArchived",
+            "limitSubscribersToPrivateUsers",
+            "allowedSubscriberEmailDomains",
+        ] {
+            spsel.insert(col.to_string(), Value::Bool(true));
+        }
+        let status_page = ctx
+            .service
+            .find_by(
+                sp_table,
+                spq,
+                Some(&spsel),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| DbError::BadData("Status Page not found".to_string()))?;
+
+        if status_page.get("isArchived").and_then(Value::as_bool) == Some(true) {
+            return Err(DbError::BadData(
+                "This status page is archived and cannot accept new subscribers.".to_string(),
+            ));
+        }
+
+        let project_id = status_page
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| project_id_of(&create_by.data, &create_by.props))
+            .ok_or_else(|| DbError::BadData("Status Page has no project.".to_string()))?;
+        create_by
+            .data
+            .insert("projectId".to_string(), Value::String(project_id.clone()));
+
+        let mut is_free_plan = create_by.props.current_plan == Some(PlanType::Free);
+        let mut is_unpaid = false;
+        if let Some(proj_table) = find_table("Project") {
+            let mut pq = Map::new();
+            pq.insert("_id".to_string(), Value::String(project_id.clone()));
+            let mut psel = Map::new();
+            psel.insert("isBlocked".to_string(), Value::Bool(true));
+            psel.insert("planName".to_string(), Value::Bool(true));
+            psel.insert(
+                "paymentProviderSubscriptionStatus".to_string(),
+                Value::Bool(true),
+            );
+            if let Some(proj) = ctx
+                .service
+                .find_by(
+                    proj_table,
+                    pq,
+                    Some(&psel),
+                    None,
+                    0,
+                    1,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows
+                .into_iter()
+                .next()
+            {
+                if proj.get("isBlocked").and_then(Value::as_bool) == Some(true) {
+                    return Err(DbError::BadData(
+                        "This project cannot accept new status page subscribers.".to_string(),
+                    ));
+                }
+                if proj
+                    .get("planName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("Free"))
+                {
+                    is_free_plan = true;
+                }
+                if proj
+                    .get("paymentProviderSubscriptionStatus")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| {
+                        matches!(s.to_ascii_lowercase().as_str(), "unpaid" | "past_due")
+                    })
+                {
+                    is_unpaid = true;
+                }
+            }
+        }
+
+        let email = extract_str(create_by.data.get("subscriberEmail"))
+            .map(|e| e.trim().to_ascii_lowercase());
+        if let Some(ref e) = email {
+            if !is_valid_email_str(e) {
+                return Err(DbError::BadData("Invalid email address.".to_string()));
+            }
+            create_by
+                .data
+                .insert("subscriberEmail".to_string(), Value::String(e.clone()));
+        }
+        let phone = extract_str(create_by.data.get("subscriberPhone"));
+        if let Some(ref p) = phone {
+            if !is_valid_subscriber_phone(p) {
+                return Err(DbError::BadData("Invalid phone number.".to_string()));
+            }
+        }
+        let slack = extract_str(create_by.data.get("slackIncomingWebhookUrl"));
+        if let Some(ref s) = slack {
+            if !is_valid_subscriber_slack_webhook(s) {
+                return Err(DbError::BadData(
+                    "Invalid Slack Incoming Webhook URL.".to_string(),
+                ));
+            }
+        }
+        let teams = extract_str(create_by.data.get("microsoftTeamsIncomingWebhookUrl"));
+        if let Some(ref t) = teams {
+            if !is_valid_subscriber_teams_webhook(t) {
+                return Err(DbError::BadData(
+                    "Invalid Microsoft Teams Incoming Webhook URL.".to_string(),
+                ));
+            }
+        }
+        let webhook = extract_str(create_by.data.get("subscriberWebhook"));
+        if let Some(ref w) = webhook {
+            validate_subscriber_generic_webhook(w)?;
+        }
+
+        if email.is_none()
+            && phone.is_none()
+            && slack.is_none()
+            && teams.is_none()
+            && webhook.is_none()
+        {
+            return Err(DbError::BadData(
+                "Please provide an email address, phone number, Slack webhook, Microsoft Teams webhook, or webhook URL."
+                    .to_string(),
+            ));
+        }
+
+        // Private-user restriction & allowed email domains.
+        let limit_to_private = status_page
+            .get("limitSubscribersToPrivateUsers")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if limit_to_private {
+            if phone.is_some()
+                || slack.is_some()
+                || teams.is_some()
+                || webhook.is_some()
+                || email.is_none()
+            {
+                return Err(DbError::BadData(
+                    "Only private users with an email address can subscribe to this status page."
+                        .to_string(),
+                ));
+            }
+            if let (Some(ref addr), Some(pu_table)) = (&email, find_table("StatusPagePrivateUser"))
+            {
+                let mut puq = Map::new();
+                puq.insert(
+                    "statusPageId".to_string(),
+                    Value::String(status_page_id.clone()),
+                );
+                let mut pusel = Map::new();
+                pusel.insert("email".to_string(), Value::Bool(true));
+                let private_users = ctx
+                    .service
+                    .find_by(
+                        pu_table,
+                        puq,
+                        Some(&pusel),
+                        None,
+                        0,
+                        LIMIT_PER_PROJECT,
+                        &root_no_hooks(),
+                        false,
+                    )
+                    .await?
+                    .rows;
+                let found = private_users.iter().any(|u| {
+                    extract_str(u.get("email")).is_some_and(|e| e.trim().eq_ignore_ascii_case(addr))
+                });
+                if !found {
+                    return Err(DbError::BadData(
+                        "Only private users of this status page can subscribe.".to_string(),
+                    ));
+                }
+            }
+        }
+
+        if let Some(ref addr) = email {
+            if let Some(allowed_raw) = status_page
+                .get("allowedSubscriberEmailDomains")
+                .and_then(Value::as_str)
+            {
+                let allowed: Vec<String> = allowed_raw
+                    .split(['\n', ',', ';'])
+                    .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !allowed.is_empty() {
+                    let domain = addr
+                        .rsplit_once('@')
+                        .map(|(_, d)| d.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if !allowed.iter().any(|a| a == &domain) {
+                        return Err(DbError::BadData(format!(
+                            "Only email addresses from allowed domains ({}) can subscribe to this status page.",
+                            allowed.join(", ")
+                        )));
+                    }
+                }
+            }
+        }
+
+        Self::validate_resources_belong_to_page(ctx, &status_page_id, &create_by.data).await?;
+
+        let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
+        if billing_enabled && !create_by.props.is_root && !create_by.props.is_master_admin {
+            if is_unpaid {
+                return Err(DbError::BadData(
+                    "Your subscription is unpaid. Please update your payment method and to add subscribers."
+                        .to_string(),
+                ));
+            }
+            if is_free_plan {
+                let mut cq = Map::new();
+                cq.insert("projectId".to_string(), Value::String(project_id.clone()));
+                let count = ctx
+                    .service
+                    .count_by(ctx.table, cq, None, &root_no_hooks(), false)
+                    .await?
+                    .count;
+                if count >= SUBSCRIBER_FREE_PLAN_LIMIT {
+                    return Err(DbError::BadData(
+                        "You have reached the maximum allowed subscriber limit for the free plan. Please upgrade your plan to add more subscribers."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        // Duplicate contact check (`holdsItsContact`) + stale replacement collection.
+        let mut exq = Map::new();
+        exq.insert(
+            "statusPageId".to_string(),
+            Value::String(status_page_id.clone()),
+        );
+        let mut exsel = Map::new();
+        for col in [
+            "_id",
+            "subscriberEmail",
+            "subscriberPhone",
+            "slackIncomingWebhookUrl",
+            "microsoftTeamsIncomingWebhookUrl",
+            "subscriberWebhook",
+            "isUnsubscribed",
+            "isSubscriptionConfirmed",
+            "createdAt",
+        ] {
+            exsel.insert(col.to_string(), Value::Bool(true));
+        }
+        let existing_rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                exq,
+                Some(&exsel),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows;
+        let now = Utc::now();
+        let mut replaced_ids: Vec<String> = Vec::new();
+        for row in &existing_rows {
+            let matches = email.as_deref().is_some_and(|e| {
+                extract_str(row.get("subscriberEmail"))
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
+            }) || phone.as_deref().is_some_and(|p| {
+                extract_str(row.get("subscriberPhone")).is_some_and(|v| v.trim() == p.trim())
+            }) || slack.as_deref().is_some_and(|s| {
+                extract_str(row.get("slackIncomingWebhookUrl"))
+                    .is_some_and(|v| v.trim() == s.trim())
+            }) || teams.as_deref().is_some_and(|t| {
+                extract_str(row.get("microsoftTeamsIncomingWebhookUrl"))
+                    .is_some_and(|v| v.trim() == t.trim())
+            }) || webhook.as_deref().is_some_and(|w| {
+                extract_str(row.get("subscriberWebhook")).is_some_and(|v| v.trim() == w.trim())
+            });
+            if matches {
+                if subscriber_holds_contact(row, now) {
+                    return Err(DbError::BadData(
+                        "You are already subscribed to this status page.".to_string(),
+                    ));
+                }
+                if let Some(old_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
+                    replaced_ids.push(old_id);
+                }
+            }
+        }
+
+        // Confirmation default (matches StatusPageSubscriberService.ts):
+        // Email subscribers start unconfirmed unless explicitly confirmed already;
+        // team-added SMS, Slack, Teams, and Webhook subscribers start confirmed.
+        let explicit_confirmed = create_by
+            .data
+            .get("isSubscriptionConfirmed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let final_confirmed = email.is_none() || explicit_confirmed;
+        create_by.data.insert(
+            "isSubscriptionConfirmed".to_string(),
+            Value::Bool(final_confirmed),
+        );
+
+        if create_by
+            .data
+            .get("sendYouHaveSubscribedMessage")
+            .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "sendYouHaveSubscribedMessage".to_string(),
+                Value::Bool(true),
+            );
+        }
+
+        if is_missing_str(create_by.data.get("unsubscribeToken")) {
+            create_by.data.insert(
+                "unsubscribeToken".to_string(),
+                Value::String(generate_password_salt()),
+            );
+        }
+        if is_missing_str(create_by.data.get("subscriptionConfirmationToken")) {
+            create_by.data.insert(
+                "subscriptionConfirmationToken".to_string(),
+                Value::String(generate_password_salt()),
+            );
+        }
+
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(SubscriberCreateCarry { replaced_ids }),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(carry) = on_create.carry_forward.take::<SubscriberCreateCarry>() {
+            for old_id in &carry.replaced_ids {
+                let mut dq = Map::new();
+                dq.insert("_id".to_string(), Value::String(old_id.clone()));
+                let _ = ctx
+                    .service
+                    .delete_by(ctx.table, DeleteBy::new(dq, root_no_hooks()))
+                    .await;
+            }
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("language") {
+            let lang = normalize_subscriber_hook_language(update_by.data.get("language"))?;
+            match lang {
+                Some(code) => {
+                    update_by
+                        .data
+                        .insert("language".to_string(), Value::String(code));
+                }
+                None => {
+                    update_by.data.insert("language".to_string(), Value::Null);
+                }
+            }
+        }
+        if let Some(e) = extract_str(update_by.data.get("subscriberEmail")) {
+            let norm = e.trim().to_ascii_lowercase();
+            if !is_valid_email_str(&norm) {
+                return Err(DbError::BadData("Invalid email address.".to_string()));
+            }
+            update_by
+                .data
+                .insert("subscriberEmail".to_string(), Value::String(norm));
+        }
+        if let Some(p) = extract_str(update_by.data.get("subscriberPhone")) {
+            if !is_valid_subscriber_phone(&p) {
+                return Err(DbError::BadData("Invalid phone number.".to_string()));
+            }
+        }
+        if let Some(s) = extract_str(update_by.data.get("slackIncomingWebhookUrl")) {
+            if !is_valid_subscriber_slack_webhook(&s) {
+                return Err(DbError::BadData(
+                    "Invalid Slack Incoming Webhook URL.".to_string(),
+                ));
+            }
+        }
+        if let Some(t) = extract_str(update_by.data.get("microsoftTeamsIncomingWebhookUrl")) {
+            if !is_valid_subscriber_teams_webhook(&t) {
+                return Err(DbError::BadData(
+                    "Invalid Microsoft Teams Incoming Webhook URL.".to_string(),
+                ));
+            }
+        }
+        if let Some(w) = extract_str(update_by.data.get("subscriberWebhook")) {
+            validate_subscriber_generic_webhook(&w)?;
+        }
+
+        if update_by.data.contains_key("statusPageResources") {
+            let mut sel = Map::new();
+            sel.insert("statusPageId".to_string(), Value::Bool(true));
+            let rows = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    update_by.query.clone(),
+                    Some(&sel),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            for row in rows {
+                if let Some(page_id) = row
+                    .get("statusPageId")
+                    .and_then(ou_db_pg::relation_id::read)
+                {
+                    Self::validate_resources_belong_to_page(ctx, &page_id, &update_by.data).await?;
+                }
+            }
+        }
+
+        Ok(OnUpdate::new(update_by))
     }
 }
 
@@ -3756,5 +5890,191 @@ mod tests {
 
         let unnamed_many = custom_role_delete_workflows_message(&[], &[], 3);
         assert!(unnamed_many.starts_with("3 workflows run as this custom role."));
+    }
+
+    #[test]
+    fn status_page_write_validation_checks_session_theme_visual_and_domains() {
+        let mut ok_row = PgRow::new();
+        ok_row.insert("privateUserSessionLengthInHours".to_string(), json!(24));
+        ok_row.insert("theme".to_string(), json!("Dark"));
+        ok_row.insert("visualTheme".to_string(), json!("Compact"));
+        ok_row.insert(
+            "allowedSubscriberEmailDomains".to_string(),
+            json!("@Acme.COM\n sub.example.org , acme.com \n"),
+        );
+        assert!(validate_status_page_write(&mut ok_row).is_ok());
+        assert_eq!(
+            ok_row["allowedSubscriberEmailDomains"],
+            json!("acme.com\nsub.example.org")
+        );
+
+        let mut blank_domains = PgRow::new();
+        blank_domains.insert("allowedSubscriberEmailDomains".to_string(), json!("  \n "));
+        assert!(validate_status_page_write(&mut blank_domains).is_ok());
+        assert_eq!(blank_domains["allowedSubscriberEmailDomains"], Value::Null);
+
+        for bad_session in [json!(0), json!(8761), json!("24"), json!(12.5), json!(true)] {
+            let mut row = PgRow::new();
+            row.insert("privateUserSessionLengthInHours".to_string(), bad_session);
+            assert!(validate_status_page_write(&mut row).is_err());
+        }
+
+        let mut bad_theme = PgRow::new();
+        bad_theme.insert("theme".to_string(), json!("Sepia"));
+        assert!(validate_status_page_write(&mut bad_theme).is_err());
+
+        let mut bad_visual = PgRow::new();
+        bad_visual.insert("visualTheme".to_string(), json!("Classic"));
+        assert!(validate_status_page_write(&mut bad_visual).is_err());
+
+        let mut bad_domain = PgRow::new();
+        bad_domain.insert(
+            "allowedSubscriberEmailDomains".to_string(),
+            json!("not-a-domain"),
+        );
+        assert!(validate_status_page_write(&mut bad_domain).is_err());
+    }
+
+    #[test]
+    fn status_page_resource_target_validation_enforces_exclusive_target() {
+        let mut neither = PgRow::new();
+        assert_eq!(
+            validate_status_page_resource_targets_on_create(&mut neither),
+            Err(DbError::BadData(
+                STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE.to_string()
+            ))
+        );
+
+        let mut both = PgRow::new();
+        both.insert("monitorId".to_string(), json!("m-1"));
+        both.insert("monitorGroupId".to_string(), json!("mg-1"));
+        assert_eq!(
+            validate_status_page_resource_targets_on_create(&mut both),
+            Err(DbError::BadData(
+                STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string()
+            ))
+        );
+
+        let mut rel_only = PgRow::new();
+        rel_only.insert("monitor".to_string(), json!({ "_id": "m-2" }));
+        assert_eq!(
+            validate_status_page_resource_targets_on_create(&mut rel_only),
+            Ok((Some("m-2".to_string()), None))
+        );
+        assert_eq!(rel_only["monitorId"], json!("m-2"));
+
+        let mut mismatch = PgRow::new();
+        mismatch.insert("monitorId".to_string(), json!("m-1"));
+        mismatch.insert("monitor".to_string(), json!({ "_id": "m-2" }));
+        assert!(validate_status_page_resource_targets_on_create(&mut mismatch).is_err());
+    }
+
+    #[test]
+    fn status_page_group_aggregation_cycle_and_depth_validation() {
+        let mut valid = PgRow::new();
+        valid.insert("statusAggregation".to_string(), json!("Threshold"));
+        valid.insert("offlineThresholdPercent".to_string(), json!(50));
+        assert!(validate_status_page_group_aggregation(&valid).is_ok());
+
+        let mut bad_agg = PgRow::new();
+        bad_agg.insert("statusAggregation".to_string(), json!("Median"));
+        assert!(validate_status_page_group_aggregation(&bad_agg).is_err());
+
+        for bad_thresh in [json!(0), json!(101), json!(50.5), json!(true), json!("")] {
+            let mut row = PgRow::new();
+            row.insert("offlineThresholdPercent".to_string(), bad_thresh);
+            assert!(validate_status_page_group_aggregation(&row).is_err());
+        }
+
+        // Self-parent refused.
+        let pairs = vec![
+            ("g1".to_string(), None),
+            ("g2".to_string(), Some("g1".to_string())),
+            ("g3".to_string(), Some("g2".to_string())),
+        ];
+        assert!(validate_group_parent_chain(Some("g1"), "g1", &pairs).is_err());
+        // Moving g1 under its own descendant g3 creates a cycle and is refused.
+        assert!(validate_group_parent_chain(Some("g1"), "g3", &pairs).is_err());
+        // Valid nesting under g3 for a new group is allowed.
+        assert!(validate_group_parent_chain(None, "g3", &pairs).is_ok());
+
+        // Depth limit: chain of 9 levels (g0..g8) + placing new child under g8 = depth 9 < 10 ok,
+        // chain of 10 levels (g0..g9) + placing new child under g9 = depth 10 >= 10 refused.
+        let deep_chain: Vec<(String, Option<String>)> = (0..10)
+            .map(|i| {
+                (
+                    format!("g{i}"),
+                    if i == 0 {
+                        None
+                    } else {
+                        Some(format!("g{}", i - 1))
+                    },
+                )
+            })
+            .collect();
+        assert!(validate_group_parent_chain(None, "g8", &deep_chain).is_ok());
+        assert!(validate_group_parent_chain(None, "g9", &deep_chain).is_err());
+        // Moving a 2-node subtree (x -> y) under g8 exceeds max depth (9 + 1 >= 10).
+        let mut with_subtree = deep_chain;
+        with_subtree.push(("x".to_string(), None));
+        with_subtree.push(("y".to_string(), Some("x".to_string())));
+        assert!(validate_group_parent_chain(Some("x"), "g8", &with_subtree).is_err());
+    }
+
+    #[test]
+    fn private_user_email_normalization_and_password_rule() {
+        let mut row = PgRow::new();
+        row.insert(
+            "email".to_string(),
+            json!({ "_type": "Email", "value": "  Alice.Admin@Example.COM  " }),
+        );
+        assert_eq!(
+            normalize_private_user_email(&mut row),
+            Ok(Some("alice.admin@example.com".to_string()))
+        );
+        assert_eq!(row["email"], json!("alice.admin@example.com"));
+
+        let mut bad_email = PgRow::new();
+        bad_email.insert("email".to_string(), json!("not-an-email"));
+        assert!(normalize_private_user_email(&mut bad_email).is_err());
+
+        // NewPasswordRule checks:
+        assert!(validate_new_password(Some(&json!("short"))).is_err());
+        assert!(validate_new_password(Some(&json!("               "))).is_err());
+        assert!(validate_new_password(Some(&json!("aaaaaaaaaaaaaaaa"))).is_err());
+        assert!(validate_new_password(Some(&json!("abcdefghijklmnop"))).is_err());
+        assert!(validate_new_password(Some(&json!("correct-horse-battery-staple"))).is_ok());
+        // Already-hashed passwords pass untouched.
+        assert!(validate_new_password(Some(&json!("scrypt$N=16384,r=8,p=1$abcd"))).is_ok());
+        assert!(validate_new_password(Some(&json!({ "isHashed": true, "value": "abc" }))).is_ok());
+    }
+
+    #[test]
+    fn subscriber_hook_language_matches_node_18_reader_languages() {
+        for (input, expected) in [
+            ("en-US", Some("en")),
+            ("de-AT", Some("de")),
+            ("da", Some("da")),
+            ("nb-NO", Some("no")),
+            ("nn", Some("no")),
+            ("fa-IR", Some("fa")),
+            ("zh", Some("zh-CN")),
+            ("zh-Hans-CN", Some("zh-CN")),
+            ("zh-TW", Some("zh-TW")),
+            ("zh-Hant-HK", Some("zh-TW")),
+            ("   ", None),
+        ] {
+            assert_eq!(
+                normalize_subscriber_hook_language(Some(&json!(input))).ok(),
+                Some(expected.map(str::to_string)),
+                "input={input}"
+            );
+        }
+        for bad in ["pl", "tr", "vi", "xx"] {
+            assert!(
+                normalize_subscriber_hook_language(Some(&json!(bad))).is_err(),
+                "expected refusal for {bad}"
+            );
+        }
     }
 }

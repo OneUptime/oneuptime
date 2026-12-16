@@ -2104,6 +2104,26 @@ pub struct SortedFormAnswers {
     pub submitter_email: Option<String>,
     /// Form's own question answers for the private note (`(label, display_value, is_markdown)`).
     pub note_questions: Vec<(String, String, bool)>,
+    /// Stored `File._id` UUIDs for the form's own file questions, attached to the internal note.
+    pub note_attachment_file_ids: Vec<Uuid>,
+}
+
+fn collect_stored_file_ids(value: &Value, out: &mut Vec<Uuid>) {
+    match value {
+        Value::Object(obj) => {
+            if let Some(id) = obj.get("fileId").and_then(Value::as_str).and_then(id_of) {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_stored_file_ids(item, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Sorts validated answers into target fields, custom fields, submitter info, and note questions.
@@ -2150,6 +2170,9 @@ pub fn sort_form_answers(
                 }
             }
             FormFieldBinding::Question { label, field_type } => {
+                if matches!(field_type.as_str(), "File" | "MultipleFiles") {
+                    collect_stored_file_ids(val, &mut sorted.note_attachment_file_ids);
+                }
                 let display = format_answer_display_value(field, val);
                 if !display.trim().is_empty() {
                     let is_markdown = field_type == "Markdown";
@@ -2314,6 +2337,147 @@ fn merge_uuids(first: Vec<Uuid>, second: Vec<Uuid>) -> Vec<Uuid> {
         }
     }
     out
+}
+
+/// Applies Node's `IncidentService` template fallback rule: the template's list
+/// (labels, monitors, on-call policies) is used ONLY when neither the submitter's
+/// answers nor the form's `targetSettings` produced any usable IDs.
+pub fn resolve_template_fallback_ids(explicit: Vec<Uuid>, template: Vec<Uuid>) -> Vec<Uuid> {
+    if explicit.is_empty() {
+        template
+    } else {
+        explicit
+    }
+}
+
+async fn pg_delete_stored_files(pool: &PgPool, project_uuid: Uuid, file_ids: &[Uuid]) {
+    if file_ids.is_empty() {
+        return;
+    }
+    let _ = sqlx::query(r#"DELETE FROM "File" WHERE "projectId" = $1 AND "_id" = ANY($2)"#)
+        .bind(project_uuid)
+        .bind(file_ids)
+        .execute(pool)
+        .await;
+}
+
+async fn pg_store_one_submission_file(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    entry: &Value,
+) -> Result<Option<(Value, Uuid)>, PlatformError> {
+    let Some(obj) = entry.as_object() else {
+        return Ok(None);
+    };
+    if obj.get("fileId").and_then(Value::as_str).is_some() {
+        return Ok(None);
+    }
+    let Some(data_b64) = obj.get("data").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("attachment");
+    let file_type = obj
+        .get("fileType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream");
+    let decoded = BASE64_STANDARD.decode(data_b64).map_err(|_| {
+        PlatformError::BadData("Uploaded file data could not be decoded.".to_string())
+    })?;
+    let file_uuid = Uuid::new_v4();
+    let slug = slug_of(name, "file");
+    sqlx::query(
+        r#"INSERT INTO "File" (
+               "_id", "projectId", "name", "fileType", "file", "slug",
+               "isPublic", "createdByUserId", "version", "createdByActorType",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $4, $5, $6, FALSE, NULL, 1, $7, NOW(), NOW())"#,
+    )
+    .bind(file_uuid)
+    .bind(project_uuid)
+    .bind(name)
+    .bind(file_type)
+    .bind(&decoded)
+    .bind(slug)
+    .bind(SYSTEM_ACTOR)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+
+    let stored = json!({
+        "fileId": file_uuid.to_string(),
+        "name": name,
+        "fileType": file_type,
+        "sizeInBytes": decoded.len(),
+    });
+    Ok(Some((stored, file_uuid)))
+}
+
+/// Decodes and inserts every uploaded file answer into `"File"`, replacing the
+/// base64 payload in `answers` with Node's `CustomFieldFile` metadata.
+async fn pg_store_submission_files(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    fields: &[PublicFormField],
+    answers: &Map<String, Value>,
+) -> Result<(Map<String, Value>, Vec<Uuid>), PlatformError> {
+    let mut rewritten = answers.clone();
+    let mut stored_ids: Vec<Uuid> = Vec::new();
+    for field in fields {
+        if !field.is_file_field {
+            continue;
+        }
+        let Some(raw) = answers.get(&field.id) else {
+            continue;
+        };
+        let result: Result<Value, PlatformError> = match raw {
+            Value::Array(items) => {
+                let mut replaced = Vec::with_capacity(items.len());
+                let mut err_out = None;
+                for item in items {
+                    match pg_store_one_submission_file(pool, project_uuid, item).await {
+                        Ok(Some((val, fid))) => {
+                            stored_ids.push(fid);
+                            replaced.push(val);
+                        }
+                        Ok(None) => replaced.push(item.clone()),
+                        Err(err) => {
+                            err_out = Some(err);
+                            break;
+                        }
+                    }
+                }
+                match err_out {
+                    Some(err) => Err(err),
+                    None => Ok(Value::Array(replaced)),
+                }
+            }
+            other => match pg_store_one_submission_file(pool, project_uuid, other).await {
+                Ok(Some((val, fid))) => {
+                    stored_ids.push(fid);
+                    Ok(val)
+                }
+                Ok(None) => Ok(other.clone()),
+                Err(err) => Err(err),
+            },
+        };
+        match result {
+            Ok(val) => {
+                rewritten.insert(field.id.clone(), val);
+            }
+            Err(err) => {
+                pg_delete_stored_files(pool, project_uuid, &stored_ids).await;
+                return Err(err);
+            }
+        }
+    }
+    Ok((rewritten, stored_ids))
 }
 
 fn default_option_values_for_form(form: &FormRecord) -> HashMap<String, String> {
@@ -2696,27 +2860,57 @@ pub async fn create_form_target_and_submission(
         });
     };
 
-    let (record_uuid, reference, title) = match target_type {
+    let (stored_answers, stored_file_ids) =
+        pg_store_submission_files(pool, project_uuid, &built.all_fields, answers).await?;
+    let effective_sorted = if stored_file_ids.is_empty() {
+        None
+    } else {
+        Some(sort_form_answers(built, &stored_answers))
+    };
+    let active_sorted = effective_sorted.as_ref().unwrap_or(sorted);
+    let submission_answers = if stored_file_ids.is_empty() {
+        submission_answers
+    } else {
+        Value::Array(build_submission_answers_array(
+            &built.all_fields,
+            &stored_answers,
+        ))
+    };
+
+    let created_res = match target_type {
         FormTargetType::Incident => {
-            pg_create_incident(pool, project_uuid, form, sorted, &note_body).await?
+            pg_create_incident(pool, project_uuid, form, active_sorted, &note_body).await
         }
         FormTargetType::ScheduledMaintenance => {
-            let (starts_at, ends_at) = sm_window.ok_or_else(|| {
-                PlatformError::BadData("Starts At and Ends At are required.".to_string())
-            })?;
+            let (starts_at, ends_at) = match sm_window {
+                Some(w) => w,
+                None => {
+                    pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
+                    return Err(PlatformError::BadData(
+                        "Starts At and Ends At are required.".to_string(),
+                    ));
+                }
+            };
             pg_create_scheduled_maintenance(
                 pool,
                 project_uuid,
                 form,
-                sorted,
+                active_sorted,
                 starts_at,
                 ends_at,
                 &note_body,
             )
-            .await?
+            .await
         }
         FormTargetType::Alert => {
-            pg_create_alert(pool, project_uuid, form, sorted, &note_body).await?
+            pg_create_alert(pool, project_uuid, form, active_sorted, &note_body).await
+        }
+    };
+    let (record_uuid, reference, title) = match created_res {
+        Ok(res) => res,
+        Err(err) => {
+            pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
+            return Err(err);
         }
     };
 
@@ -2807,16 +3001,27 @@ async fn pg_create_incident(
 
     let mut tpl_severity: Option<Uuid> = None;
     let mut tpl_state: Option<Uuid> = None;
+    let mut tpl_change_monitor_status: Option<Uuid> = None;
+    let mut tpl_is_scoped_to_status_pages = false;
     let mut tpl_description: Option<String> = None;
     let mut tpl_custom_fields: Map<String, Value> = Map::new();
     let mut tpl_label_ids: Vec<Uuid> = Vec::new();
     let mut tpl_monitor_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_policy_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_status_page_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_host_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_k8s_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_docker_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_podman_ids: Vec<Uuid> = Vec::new();
+    let mut tpl_service_ids: Vec<Uuid> = Vec::new();
     let mut tpl_owner_users: Vec<Uuid> = Vec::new();
     let mut tpl_owner_teams: Vec<Uuid> = Vec::new();
 
     if let Some(tid) = template_id {
         if let Some(row) = sqlx::query(
-            r#"SELECT "incidentSeverityId", "initialIncidentStateId", "description", "customFields"
+            r#"SELECT "incidentSeverityId", "initialIncidentStateId", "changeMonitorStatusToId",
+                      COALESCE("isScopedToStatusPages", FALSE) AS "isScopedToStatusPages",
+                      "description", "customFields"
                FROM "IncidentTemplate"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
@@ -2828,6 +3033,8 @@ async fn pg_create_incident(
         {
             tpl_severity = row.try_get("incidentSeverityId").map_err(failed)?;
             tpl_state = row.try_get("initialIncidentStateId").map_err(failed)?;
+            tpl_change_monitor_status = row.try_get("changeMonitorStatusToId").map_err(failed)?;
+            tpl_is_scoped_to_status_pages = row.try_get("isScopedToStatusPages").map_err(failed)?;
             tpl_description = row
                 .try_get::<Option<String>, _>("description")
                 .map_err(failed)?
@@ -2848,6 +3055,55 @@ async fn pg_create_incident(
         .map_err(failed)?;
         tpl_monitor_ids = sqlx::query_scalar(
             r#"SELECT "monitorId" FROM "IncidentTemplateMonitor" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_policy_ids = sqlx::query_scalar(
+            r#"SELECT "onCallDutyPolicyId" FROM "IncidentTemplateOnCallDutyPolicy" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_status_page_ids = sqlx::query_scalar(
+            r#"SELECT "statusPageId" FROM "IncidentTemplateStatusPage" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_host_ids = sqlx::query_scalar(
+            r#"SELECT "hostId" FROM "IncidentTemplateHost" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_k8s_ids = sqlx::query_scalar(
+            r#"SELECT "kubernetesClusterId" FROM "IncidentTemplateKubernetesCluster" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_docker_ids = sqlx::query_scalar(
+            r#"SELECT "dockerHostId" FROM "IncidentTemplateDockerHost" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_podman_ids = sqlx::query_scalar(
+            r#"SELECT "podmanHostId" FROM "IncidentTemplatePodmanHost" WHERE "incidentTemplateId" = $1"#,
+        )
+        .bind(tid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        tpl_service_ids = sqlx::query_scalar(
+            r#"SELECT "serviceId" FROM "IncidentTemplateService" WHERE "incidentTemplateId" = $1"#,
         )
         .bind(tid)
         .fetch_all(pool)
@@ -2966,25 +3222,40 @@ async fn pg_create_incident(
     let (incident_number, prefix) = counter_row.unwrap_or((1, None));
     let number_with_prefix = format_number_with_prefix(prefix.as_deref(), incident_number);
 
+    let valid_change_monitor_status = match tpl_change_monitor_status {
+        Some(ms) => pg_filter_project_ids(pool, "MonitorStatus", project_uuid, &[ms])
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let final_status_pages =
+        pg_filter_project_ids(pool, "StatusPage", project_uuid, &tpl_status_page_ids).await?;
+    let is_scoped_to_status_pages = !final_status_pages.is_empty() || tpl_is_scoped_to_status_pages;
+
     let incident_uuid = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Incident" (
                "_id", "projectId", "title", "description", "slug",
                "createdByUserId", "currentIncidentStateId", "incidentSeverityId",
+               "changeMonitorStatusToId",
                "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
                "subscriberNotificationStatusOnIncidentCreated",
                "customFields", "createdIncidentTemplateId",
                "incidentNumber", "incidentNumberWithPrefix",
-               "isVisibleOnStatusPage", "isPrivate", "declaredAt", "impactStartedAt",
+               "isVisibleOnStatusPage", "isScopedToStatusPages", "isPrivate",
+               "declaredAt", "impactStartedAt",
                "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES (
                $1, $2, $3, $4, $5,
                NULL, $6, $7,
+               $8,
                FALSE, 'Skipped',
-               $8, $9,
-               $10, $11,
-               FALSE, FALSE, NOW(), $12,
-               1, $13, NOW(), NOW()
+               $9, $10,
+               $11, $12,
+               FALSE, $13, FALSE,
+               NOW(), $14,
+               1, $15, NOW(), NOW()
            )"#,
     )
     .bind(incident_uuid)
@@ -2994,10 +3265,12 @@ async fn pg_create_incident(
     .bind(slug_of(&title, "incident"))
     .bind(state_id)
     .bind(severity_id)
+    .bind(valid_change_monitor_status)
     .bind(Value::Object(merged_custom_fields))
     .bind(template_id.map(|u| u.to_string()))
     .bind(incident_number)
     .bind(&number_with_prefix)
+    .bind(is_scoped_to_status_pages)
     .bind(impact_started_at)
     .bind(SYSTEM_ACTOR)
     .execute(pool)
@@ -3021,15 +3294,25 @@ async fn pg_create_incident(
     .await
     .map_err(failed)?;
 
-    // Attach merged project-scoped labels, monitors, on-call policies, and owners.
-    let all_labels = merge_uuids(
-        merge_uuids(
+    // Attach project-scoped labels, monitors, and on-call policies: the
+    // template's list applies ONLY when answers + form targetSettings yield none
+    // (`IncidentFormTarget.create` + `IncidentService.onBeforeCreate` template branch).
+    let explicit_labels = pg_filter_project_ids(
+        pool,
+        "Label",
+        project_uuid,
+        &merge_uuids(
             answer_uuids(sorted.target_fields.get("labels")),
             target_setting_uuids(settings, "labelIds"),
         ),
-        tpl_label_ids,
-    );
-    for lid in pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await? {
+    )
+    .await?;
+    let template_labels = if explicit_labels.is_empty() {
+        pg_filter_project_ids(pool, "Label", project_uuid, &tpl_label_ids).await?
+    } else {
+        Vec::new()
+    };
+    for lid in resolve_template_fallback_ids(explicit_labels, template_labels) {
         sqlx::query(
             r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
@@ -3041,14 +3324,22 @@ async fn pg_create_incident(
         .map_err(failed)?;
     }
 
-    let all_monitors = merge_uuids(
-        merge_uuids(
+    let explicit_monitors = pg_filter_project_ids(
+        pool,
+        "Monitor",
+        project_uuid,
+        &merge_uuids(
             answer_uuids(sorted.target_fields.get("monitors")),
             target_setting_uuids(settings, "monitorIds"),
         ),
-        tpl_monitor_ids,
-    );
-    for mid in pg_filter_project_ids(pool, "Monitor", project_uuid, &all_monitors).await? {
+    )
+    .await?;
+    let template_monitors = if explicit_monitors.is_empty() {
+        pg_filter_project_ids(pool, "Monitor", project_uuid, &tpl_monitor_ids).await?
+    } else {
+        Vec::new()
+    };
+    for mid in resolve_template_fallback_ids(explicit_monitors, template_monitors) {
         sqlx::query(
             r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
@@ -3060,14 +3351,93 @@ async fn pg_create_incident(
         .map_err(failed)?;
     }
 
-    let policy_ids = target_setting_uuids(settings, "onCallDutyPolicyIds");
-    for pid in pg_filter_project_ids(pool, "OnCallDutyPolicy", project_uuid, &policy_ids).await? {
+    let explicit_policies = pg_filter_project_ids(
+        pool,
+        "OnCallDutyPolicy",
+        project_uuid,
+        &target_setting_uuids(settings, "onCallDutyPolicyIds"),
+    )
+    .await?;
+    let template_policies = if explicit_policies.is_empty() {
+        pg_filter_project_ids(pool, "OnCallDutyPolicy", project_uuid, &tpl_policy_ids).await?
+    } else {
+        Vec::new()
+    };
+    for pid in resolve_template_fallback_ids(explicit_policies, template_policies) {
         sqlx::query(
             r#"INSERT INTO "IncidentOnCallDutyPolicy" ("incidentId", "onCallDutyPolicyId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
         )
         .bind(incident_uuid)
         .bind(pid)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+
+    for spid in final_status_pages {
+        sqlx::query(
+            r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(incident_uuid)
+        .bind(spid)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+
+    for hid in pg_filter_project_ids(pool, "Host", project_uuid, &tpl_host_ids).await? {
+        sqlx::query(
+            r#"INSERT INTO "IncidentHost" ("incidentId", "hostId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(incident_uuid)
+        .bind(hid)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+    for kid in pg_filter_project_ids(pool, "KubernetesCluster", project_uuid, &tpl_k8s_ids).await? {
+        sqlx::query(
+            r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(incident_uuid)
+        .bind(kid)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+    for did in pg_filter_project_ids(pool, "DockerHost", project_uuid, &tpl_docker_ids).await? {
+        sqlx::query(
+            r#"INSERT INTO "IncidentDockerHost" ("incidentId", "dockerHostId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(incident_uuid)
+        .bind(did)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+    for phid in pg_filter_project_ids(pool, "PodmanHost", project_uuid, &tpl_podman_ids).await? {
+        sqlx::query(
+            r#"INSERT INTO "IncidentPodmanHost" ("incidentId", "podmanHostId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(incident_uuid)
+        .bind(phid)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+    for sid in pg_filter_project_ids(pool, "Service", project_uuid, &tpl_service_ids).await? {
+        sqlx::query(
+            r#"INSERT INTO "IncidentService" ("incidentId", "serviceId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(incident_uuid)
+        .bind(sid)
         .execute(pool)
         .await
         .map_err(failed)?;
@@ -3115,14 +3485,15 @@ async fn pg_create_incident(
         .map_err(failed)?;
     }
 
-    // Add private internal note.
+    // Add private internal note + any uploaded file question attachments.
+    let note_uuid = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "IncidentInternalNote" (
                "_id", "projectId", "incidentId", "createdByUserId", "note",
                "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, NULL, $4, NOW(), 1, $5, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(note_uuid)
     .bind(project_uuid)
     .bind(incident_uuid)
     .bind(note_body)
@@ -3130,6 +3501,18 @@ async fn pg_create_incident(
     .execute(pool)
     .await
     .map_err(failed)?;
+
+    for file_id in &sorted.note_attachment_file_ids {
+        sqlx::query(
+            r#"INSERT INTO "IncidentInternalNoteFile" ("incidentInternalNoteId", "fileId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(note_uuid)
+        .bind(*file_id)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
 
     Ok((incident_uuid, Some(number_with_prefix), title))
 }
@@ -3354,13 +3737,14 @@ async fn pg_create_scheduled_maintenance(
         .map_err(failed)?;
     }
 
+    let note_uuid = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ScheduledMaintenanceInternalNote" (
                "_id", "projectId", "scheduledMaintenanceId", "createdByUserId", "note",
                "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, NULL, $4, NOW(), 1, $5, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(note_uuid)
     .bind(project_uuid)
     .bind(sm_uuid)
     .bind(note_body)
@@ -3368,6 +3752,18 @@ async fn pg_create_scheduled_maintenance(
     .execute(pool)
     .await
     .map_err(failed)?;
+
+    for file_id in &sorted.note_attachment_file_ids {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceInternalNoteFile" ("scheduledMaintenanceInternalNoteId", "fileId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(note_uuid)
+        .bind(*file_id)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
 
     Ok((sm_uuid, Some(number_with_prefix), title))
 }
@@ -3585,13 +3981,14 @@ async fn pg_create_alert(
         .map_err(failed)?;
     }
 
+    let note_uuid = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AlertInternalNote" (
                "_id", "projectId", "alertId", "createdByUserId", "note",
                "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, NULL, $4, NOW(), 1, $5, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(note_uuid)
     .bind(project_uuid)
     .bind(alert_uuid)
     .bind(note_body)
@@ -3600,5 +3997,43 @@ async fn pg_create_alert(
     .await
     .map_err(failed)?;
 
+    for file_id in &sorted.note_attachment_file_ids {
+        sqlx::query(
+            r#"INSERT INTO "AlertInternalNoteFile" ("alertInternalNoteId", "fileId")
+               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(note_uuid)
+        .bind(*file_id)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    }
+
     Ok((alert_uuid, Some(number_with_prefix), title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_template_fallback_ids;
+    use uuid::Uuid;
+
+    #[test]
+    fn template_fallback_ids_only_apply_when_explicit_ids_are_empty() {
+        let settings_label = Uuid::new_v4();
+        let template_label = Uuid::new_v4();
+
+        // Regression test for E2E `Forms.spec.ts:1377`: when `targetSettings` (or form
+        // answers) already supply usable label/monitor/policy IDs, the IncidentTemplate's
+        // IDs must NOT be merged in on top of them.
+        assert_eq!(
+            resolve_template_fallback_ids(vec![settings_label], vec![template_label]),
+            vec![settings_label]
+        );
+
+        // When neither answers nor targetSettings supply any usable ID, template IDs apply.
+        assert_eq!(
+            resolve_template_fallback_ids(Vec::new(), vec![template_label]),
+            vec![template_label]
+        );
+    }
 }
