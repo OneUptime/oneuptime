@@ -592,7 +592,17 @@ pub struct ClickHouseInsertSettings {
     pub max_merged_batch_bytes: usize,
     /// Additional validated ClickHouse HTTP settings appended as query parameters.
     pub additional_settings: BTreeMap<String, String>,
+    /// `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT`: inserts into the
+    /// metric table carry `distributed_foreground_insert = 1`, so a Distributed
+    /// table delivers them to its shards before the insert answers (default
+    /// off: ClickHouse batches the delivery in the background, #11741).
+    pub metrics_distributed_foreground_insert: bool,
 }
+
+/// The table OTLP metrics are kept in, whose inserts
+/// `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` delivers to the shards
+/// as they are made.
+pub const METRIC_TABLE: &str = "MetricItemV3";
 
 impl Default for ClickHouseInsertSettings {
     fn default() -> Self {
@@ -605,6 +615,7 @@ impl Default for ClickHouseInsertSettings {
             max_concurrent_inserts: DEFAULT_MAX_CONCURRENT_INSERTS,
             max_merged_batch_bytes: DEFAULT_MAX_MERGED_BATCH_BYTES,
             additional_settings: BTreeMap::new(),
+            metrics_distributed_foreground_insert: false,
         }
     }
 }
@@ -659,6 +670,12 @@ impl ClickHouseInsertSettings {
             &mut warnings,
         ))
         .unwrap_or(DEFAULT_MAX_MERGED_BATCH_BYTES);
+        let metrics_distributed_foreground_insert = env.parse_switch(
+            "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
+            false,
+            false,
+            &mut warnings,
+        );
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -671,7 +688,19 @@ impl ClickHouseInsertSettings {
             max_concurrent_inserts,
             max_merged_batch_bytes,
             additional_settings: BTreeMap::new(),
+            metrics_distributed_foreground_insert,
         }
+    }
+
+    /// The ClickHouse HTTP query parameters of an insert into `table`: these
+    /// settings, and `distributed_foreground_insert = 1` for the metric table
+    /// when `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` asks for it.
+    pub fn http_query_pairs_for(&self, table: &str) -> Vec<(String, String)> {
+        let mut pairs = self.to_http_query_pairs();
+        if self.metrics_distributed_foreground_insert && table == METRIC_TABLE {
+            pairs.push(("distributed_foreground_insert".to_string(), "1".to_string()));
+        }
+        pairs
     }
 
     /// Returns a synchronous copy (`async_insert = false`) keeping the configured
@@ -732,6 +761,35 @@ impl ClickHouseInsertSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metric_inserts_are_delivered_to_the_shards_as_they_are_made_when_asked() {
+        let pairs = |settings: &ClickHouseInsertSettings, table: &str| {
+            settings
+                .http_query_pairs_for(table)
+                .into_iter()
+                .any(|(key, value)| key == "distributed_foreground_insert" && value == "1")
+        };
+        // Unset: ClickHouse delivers in the background, as Node did by default.
+        let unset = ClickHouseInsertSettings::from_env(&EnvSource::new());
+        assert!(!unset.metrics_distributed_foreground_insert);
+        assert!(!pairs(&unset, METRIC_TABLE));
+        let on = ClickHouseInsertSettings::from_env(&EnvSource::from_pairs([(
+            "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
+            " True ",
+        )]));
+        assert!(pairs(&on, "MetricItemV3"));
+        // The metric table only, and its synchronous retry too.
+        assert!(!pairs(&on, "LogItemV3"));
+        assert!(pairs(&on.synchronous(), METRIC_TABLE));
+        let off = ClickHouseInsertSettings::from_env(&EnvSource::from_pairs([(
+            "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
+            "yes",
+        )]));
+        assert!(!pairs(&off, METRIC_TABLE));
+        assert!(ou_config::invalid_settings()
+            .contains(&"TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT".to_string()));
+    }
 
     #[test]
     fn insert_settings_defaults_and_from_env() {
