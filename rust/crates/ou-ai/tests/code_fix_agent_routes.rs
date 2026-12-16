@@ -94,6 +94,161 @@ async fn post_json(
     Ok((status, parsed))
 }
 
+/// A GitHub of the test's own, on a local port, answering as GitHub's REST API does: an
+/// installation token for any installation but `"gone"`, a pull request opened (or refused,
+/// as `refuse_pull_requests` says), a review posted. Every request it is sent is kept, so a
+/// test reads what OneUptime asked GitHub for.
+mod mock_github {
+    use std::sync::Arc;
+
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, Method, StatusCode, Uri};
+    use axum::response::{IntoResponse, Response};
+    use axum::{Json, Router};
+    use base64::Engine as _;
+    use ou_ai::GitHubApp;
+    use parking_lot::Mutex;
+    use serde_json::{json, Value};
+
+    /// One request GitHub was sent.
+    #[derive(Debug, Clone)]
+    pub struct Seen {
+        pub method: String,
+        pub path: String,
+        pub authorization: String,
+        pub body: Value,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct MockGitHub {
+        seen: Arc<Mutex<Vec<Seen>>>,
+        refuse_pull_requests: bool,
+    }
+
+    fn answer(status: u16, body: Value) -> Response {
+        (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(body),
+        )
+            .into_response()
+    }
+
+    impl MockGitHub {
+        /// A GitHub that refuses every pull request it is asked to open.
+        pub fn refusing_pull_requests() -> Self {
+            Self {
+                refuse_pull_requests: true,
+                ..Self::default()
+            }
+        }
+
+        pub fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().clone()
+        }
+
+        /// The requests to open a pull request or post a review: what makes something on
+        /// GitHub.
+        pub fn writes(&self) -> Vec<Seen> {
+            self.seen()
+                .into_iter()
+                .filter(|seen| seen.method == "POST" && !seen.path.starts_with("/app/"))
+                .collect()
+        }
+
+        fn answer(&self, method: &Method, path: &str, body: &Value) -> Response {
+            let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            match (method.as_str(), segments.as_slice()) {
+                ("POST", ["app", "installations", "gone", "access_tokens"]) => {
+                    answer(404, json!({ "message": "Not Found" }))
+                }
+                ("POST", ["app", "installations", installation, "access_tokens"]) => answer(
+                    201,
+                    json!({ "token": format!("installation-token-{installation}") }),
+                ),
+                ("POST", ["repos", owner, name, "pulls"]) => {
+                    if self.refuse_pull_requests {
+                        return answer(
+                            422,
+                            json!({
+                                "message": "Validation Failed",
+                                "errors": [{ "resource": "PullRequest", "code": "custom", "message": "No commits between main and the branch" }],
+                            }),
+                        );
+                    }
+                    answer(
+                        201,
+                        json!({
+                            "id": 9_000_000_041_i64,
+                            "number": 41,
+                            "html_url": format!("https://github.com/{owner}/{name}/pull/41"),
+                            "title": body["title"],
+                        }),
+                    )
+                }
+                ("POST", ["repos", owner, name, "pulls", number, "reviews"]) => answer(
+                    200,
+                    json!({
+                        "id": 77,
+                        "html_url": format!("https://github.com/{owner}/{name}/pull/{number}#pullrequestreview-77"),
+                    }),
+                ),
+                _ => answer(404, json!({ "message": "Not Found" })),
+            }
+        }
+
+        /// Serves this GitHub, and answers the App that asks it.
+        pub async fn serve(&self) -> Result<GitHubApp, Box<dyn std::error::Error>> {
+            async fn github(
+                State(mock): State<MockGitHub>,
+                method: Method,
+                uri: Uri,
+                headers: HeaderMap,
+                body: Bytes,
+            ) -> Response {
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                mock.seen.lock().push(Seen {
+                    method: method.to_string(),
+                    path: uri.path().to_string(),
+                    authorization: headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string(),
+                    body: body.clone(),
+                });
+                mock.answer(&method, uri.path(), &body)
+            }
+
+            let router = Router::new().fallback(github).with_state(self.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+                .map_err(|_| "could not make an RSA key")?;
+            let der: Pkcs8V1Der<'static> = key.as_der().map_err(|_| "could not encode the key")?;
+            let pem = format!(
+                "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+            );
+            Ok(GitHubApp::new("10001", pem).with_api_base(format!("http://{address}")))
+        }
+    }
+}
+
+use mock_github::MockGitHub;
+
+/// The branch a run pushes: named after it, ending with the first eight characters of its id.
+fn branch_of(run_id: &str) -> String {
+    format!(
+        "oneuptime/fix-{}",
+        run_id.chars().take(8).collect::<String>()
+    )
+}
+
 #[tokio::test]
 async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_restrictions(
 ) -> TestResult {
@@ -176,7 +331,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         build_command: Some("npm run build".to_string()),
         test_command: Some("npm test".to_string()),
         max_open_fix_pull_requests: Some(5),
-        github_app_installation_id: None,
+        github_app_installation_id: Some("4242".to_string()),
         gitlab_project_id: None,
         secret_token: Some("ghs_live_repo_token_xyz".to_string()),
         connection_provider: Some("GitHub".to_string()),
@@ -196,12 +351,12 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         })
         .await?;
 
-    let state = Arc::new(AiState::with_pipeline_store(
-        default_provider(),
-        billing,
-        llm.clone(),
-        store.clone(),
-    ));
+    store.bind_project_github_installation(&project_id, "4242");
+    let github = MockGitHub::default();
+    let state = Arc::new(
+        AiState::with_pipeline_store(default_provider(), billing, llm.clone(), store.clone())
+            .with_github_app(Arc::new(github.serve().await?)),
+    );
     let app = build_app_pipelines_router(state);
 
     // 1. Shipped default secret key ("secret") is rejected before DB lookup.
@@ -446,7 +601,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["allowed"], json!(true));
     assert!(body["output"].is_string());
 
-    // post-github-review records GitHubReviewPosted event.
+    // post-github-review posts only a GitHub review task's review: an exception fix has no
+    // pull request to review, and nothing is posted or claimed.
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/post-github-review",
@@ -459,10 +615,11 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["success"], json!(true));
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!("This task is not a GitHub task."));
+    assert!(github.writes().is_empty(), "{:?}", github.writes());
 
-    // open-pull-request accepts Runner's `headBranch`/`baseBranch`/`body` fields.
+    // open-pull-request opens only from the branch the run pushed.
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/open-pull-request",
@@ -478,12 +635,111 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["repository"], json!("acme/checkout"));
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("OneUptime opens a pull request only from the branch this task pushed, whose name ends with the first eight characters of the task's id, into another branch.")
+    );
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+
+    // From the run's branch, it is opened on GitHub, as the App, with a token for the
+    // repository alone, and what GitHub answered is what is recorded and answered.
+    // The Runner's `headBranch`/`baseBranch`/`body` are taken.
+    let head = branch_of(&task_id);
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/open-pull-request",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": task_id,
+            "codeRepositoryId": repo_id,
+            "headBranch": head,
+            "baseBranch": "main",
+            "title": "Fix checkout null dereference",
+            "body": "Guards null cart before reading items."
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["pullRequestUrl"],
+        json!("https://github.com/acme/checkout/pull/41")
+    );
+    assert_eq!(body["pullRequestNumber"], json!(41));
+    assert_eq!(body["hostPullRequestId"], json!(9_000_000_041_i64));
+    assert_eq!(body["title"], json!("Fix checkout null dereference"));
+    assert_eq!(body["isNew"], json!(true));
+    let seen = github.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].path, "/app/installations/4242/access_tokens");
+    assert_eq!(
+        seen[0].body,
+        json!({
+            "permissions": { "pull_requests": "write", "metadata": "read" },
+            "repositories": ["checkout"],
+        })
+    );
+    assert_eq!(seen[1].method, "POST");
+    assert_eq!(seen[1].path, "/repos/acme/checkout/pulls");
+    assert_eq!(seen[1].authorization, "Bearer installation-token-4242");
+    assert_eq!(
+        seen[1].body,
+        json!({
+            "base": "main",
+            "head": head,
+            "title": "Fix checkout null dereference",
+            "body": "Guards null cart before reading items.",
+            "draft": false,
+        })
+    );
+    let recorded = store.recorded_pull_requests();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(body["pullRequestId"], json!(recorded[0].id));
+    assert_eq!(
+        recorded[0].pull_request_url.as_deref(),
+        Some("https://github.com/acme/checkout/pull/41")
+    );
+    assert_eq!(recorded[0].pull_request_number, Some(41));
+    assert_eq!(recorded[0].pull_request_id, Some(9_000_000_041));
+    assert_eq!(recorded[0].ai_run_id.as_deref(), Some(task_id.as_str()));
+    assert_eq!(recorded[0].ai_agent_id, None, "a Runner is no AIAgent row");
+    assert_eq!(
+        recorded[0].code_repository_id.as_deref(),
+        Some(repo_id.as_str())
+    );
+    assert_eq!(recorded[0].head_ref_name.as_deref(), Some(head.as_str()));
+    assert_eq!(recorded[0].base_ref_name.as_deref(), Some("main"));
+    assert_eq!(recorded[0].repo_organization_name.as_deref(), Some("acme"));
+    assert_eq!(recorded[0].repo_name.as_deref(), Some("checkout"));
+    assert_eq!(recorded[0].pull_request_state, "open");
     let pr_url = body["pullRequestUrl"]
         .as_str()
         .ok_or("expected pullRequestUrl")?
         .to_string();
+
+    // Asked again (an answer the Runner did not get), the one it opened is answered, and
+    // GitHub is not asked again.
+    let (st, again) = post_json(
+        &app,
+        "/api/ai-agent-data/open-pull-request",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": task_id,
+            "codeRepositoryId": repo_id,
+            "headBranch": head,
+            "baseBranch": "main",
+            "title": "Fix checkout null dereference",
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["pullRequestUrl"], json!(pr_url));
+    assert_eq!(again["pullRequestId"], body["pullRequestId"]);
+    assert_eq!(again["isNew"], json!(false));
+    assert_eq!(github.seen().len(), 2);
+    assert_eq!(store.recorded_pull_requests().len(), 1);
 
     // update-task-status accepts InProgress (keeps run Running) then Completed.
     let (st, _) = post_json(
@@ -569,9 +825,17 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     let events = store.list_run_events(&task_id).await?;
     let event_types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
     assert!(event_types.contains(&"ProgressLog"), "{event_types:?}");
-    assert!(
-        event_types.contains(&"GitHubReviewPosted"),
-        "{event_types:?}"
+    let opened = events
+        .iter()
+        .filter(|e| e.event_type == "ActionExecuted")
+        .collect::<Vec<_>>();
+    assert_eq!(opened.len(), 1, "{event_types:?}");
+    assert_eq!(opened[0].tool_name.as_deref(), Some("open_pull_request"));
+    assert_eq!(
+        opened[0].result_summary,
+        Some(json!({
+            "message": format!("Opened pull request: Fix checkout null dereference \u{2014} {pr_url}")
+        }))
     );
     assert!(event_types.contains(&"RunCompleted"), "{event_types:?}");
     Ok(())
@@ -584,8 +848,8 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
 
     let project_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
-           VALUES ($1, 1, 'CodeFix PG', $2, true, 10000)"#,
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents", "gitHubAppInstallationId")
+           VALUES ($1, 1, 'CodeFix PG', $2, true, 10000, '4242')"#,
     )
     .bind(project_id)
     .bind(format!("codefix-pg-{project_id}"))
@@ -646,8 +910,8 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     let repo_id = Uuid::new_v4();
     let repo_token_enc = encrypt("ghp_pg_encrypted_repo_token", enc_secret);
     sqlx::query(
-        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "setupCommand", "runnerId", "secretToken")
-           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', 'cargo fetch', $4, $5)"#,
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "setupCommand", "runnerId", "secretToken", "gitHubAppInstallationId")
+           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', 'cargo fetch', $4, $5, '4242')"#,
     )
     .bind(repo_id)
     .bind(project_id)
@@ -672,12 +936,16 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
 
     let cache = Arc::new(LocalCacheBackend::new(64));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let state = Arc::new(AiState::with_pipeline_store(
-        default_provider(),
-        billing,
-        Arc::new(RecordingLlm::default()),
-        store.clone(),
-    ));
+    let github = MockGitHub::default();
+    let state = Arc::new(
+        AiState::with_pipeline_store(
+            default_provider(),
+            billing,
+            Arc::new(RecordingLlm::default()),
+            store.clone(),
+        )
+        .with_github_app(Arc::new(github.serve().await?)),
+    );
     let app = build_app_pipelines_router(state);
 
     // 1. Kubernetes-agent Runner MUST be rejected even with a matching key!
@@ -751,7 +1019,9 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["token"], json!("ghp_pg_encrypted_repo_token"));
 
-    // 4. Opening a PR as a Runner MUST succeed without violating the FK on AIAgentTaskPullRequest.aiAgentId!
+    // 4. A Runner's pull request is opened on GitHub through the project's installation, and
+    //    what GitHub answered is recorded - without the Runner in the AIAgent foreign key.
+    let head = branch_of(&task_id.to_string());
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/open-pull-request",
@@ -760,32 +1030,99 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
             "aiAgentKey": runner_key_plain,
             "taskId": task_id,
             "codeRepositoryId": repo_id,
-            "headBranch": "fix/div-zero",
+            "headBranch": head,
             "baseBranch": "main",
             "title": "Guard division by zero",
             "body": "Avoids panic when denominator is zero."
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["pullRequestUrl"],
+        json!("https://github.com/acme/billing/pull/41")
+    );
+    let writes = github.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0].path, "/repos/acme/billing/pulls");
+    assert_eq!(writes[0].authorization, "Bearer installation-token-4242");
+    assert_eq!(writes[0].body["head"], json!(head));
+    assert_eq!(writes[0].body["base"], json!("main"));
     let pr_record_id = Uuid::parse_str(
-        body["pullRequestRecordId"]
+        body["pullRequestId"]
             .as_str()
-            .ok_or("missing pullRequestRecordId")?,
+            .ok_or("missing pullRequestId")?,
     )?;
     let pr_row = sqlx::query(
-        r#"SELECT "aiAgentId", "headRefName", "baseRefName" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+        r#"SELECT "aiAgentId", "aiRunId", "codeRepositoryId", "headRefName", "baseRefName",
+                  "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState",
+                  "repoOrganizationName", "repoName", "title"
+           FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
     )
     .bind(pr_record_id)
     .fetch_one(&pool)
     .await?;
     let stored_agent: Option<Uuid> = pr_row.try_get("aiAgentId")?;
-    let head_ref: Option<String> = pr_row.try_get("headRefName")?;
     assert_eq!(
         stored_agent, None,
         "Runner ID must not be written into AIAgent FK"
     );
-    assert_eq!(head_ref.as_deref(), Some("fix/div-zero"));
+    assert_eq!(pr_row.try_get::<Option<Uuid>, _>("aiRunId")?, Some(task_id));
+    assert_eq!(
+        pr_row.try_get::<Option<Uuid>, _>("codeRepositoryId")?,
+        Some(repo_id)
+    );
+    assert_eq!(
+        pr_row
+            .try_get::<Option<String>, _>("headRefName")?
+            .as_deref(),
+        Some(head.as_str())
+    );
+    assert_eq!(
+        pr_row
+            .try_get::<Option<String>, _>("baseRefName")?
+            .as_deref(),
+        Some("main")
+    );
+    assert_eq!(
+        pr_row
+            .try_get::<Option<String>, _>("pullRequestUrl")?
+            .as_deref(),
+        Some("https://github.com/acme/billing/pull/41")
+    );
+    assert_eq!(
+        pr_row.try_get::<Option<i32>, _>("pullRequestNumber")?,
+        Some(41)
+    );
+    assert_eq!(
+        pr_row.try_get::<Option<i64>, _>("pullRequestId")?,
+        Some(9_000_000_041)
+    );
+    assert_eq!(pr_row.try_get::<String, _>("pullRequestState")?, "open");
+    assert_eq!(
+        pr_row
+            .try_get::<Option<String>, _>("repoOrganizationName")?
+            .as_deref(),
+        Some("acme")
+    );
+    assert_eq!(
+        pr_row.try_get::<Option<String>, _>("repoName")?.as_deref(),
+        Some("billing")
+    );
+    assert_eq!(
+        pr_row.try_get::<String, _>("title")?,
+        "Guard division by zero"
+    );
+    let outcome_url: Option<String> = sqlx::query_scalar(
+        r#"SELECT "taskOutcome"->>'pullRequestUrl' FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        outcome_url.as_deref(),
+        Some("https://github.com/acme/billing/pull/41")
+    );
 
     // 5. create-log persists ProgressLog into AIRunEvent & touches AIRun.lastHeartbeatAt.
     let (st, _) = post_json(
@@ -804,5 +1141,409 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
 
     let events = store.list_run_events(&task_id.to_string()).await?;
     assert!(events.iter().any(|e| e.event_type == "ProgressLog"));
+    Ok(())
+}
+
+/// A repository of `project_id`, hosted at `hosted_at`, reached through `installation`.
+fn repository(
+    project_id: &str,
+    hosted_at: &str,
+    installation: Option<&str>,
+) -> CodeFixRepositoryRecord {
+    CodeFixRepositoryRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        name: "web".to_string(),
+        repository_hosted_at: hosted_at.to_string(),
+        organization_name: "acme".to_string(),
+        repository_name: "web".to_string(),
+        repository_url: None,
+        main_branch_name: "main".to_string(),
+        setup_command: None,
+        build_command: None,
+        test_command: None,
+        max_open_fix_pull_requests: None,
+        github_app_installation_id: installation.map(ToString::to_string),
+        gitlab_project_id: None,
+        secret_token: None,
+        connection_provider: None,
+        connection_host_url: None,
+        connection_credentials: None,
+    }
+}
+
+/// A project Runner and the routes it asks, over `store`, with `github_app` as the server's
+/// GitHub App (or none).
+fn runner_app(
+    store: &Arc<InMemoryAiPipelinesStore>,
+    project_id: &str,
+    github_app: Option<ou_ai::GitHubApp>,
+) -> (axum::Router, String, &'static str) {
+    let runner_id = Uuid::new_v4().to_string();
+    let runner_key = "project-runner-key-0123456789abcdefgh";
+    store.register_runner(AiAgentRecord {
+        id: runner_id.clone(),
+        project_id: Some(project_id.to_string()),
+        is_global_ai_agent: false,
+        source: CodeFixAgentSource::Runner,
+        key: runner_key.to_string(),
+    });
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let mut state = AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        Arc::new(RecordingLlm::default()),
+        store.clone(),
+    );
+    if let Some(app) = github_app {
+        state = state.with_github_app(Arc::new(app));
+    }
+    (
+        build_app_pipelines_router(Arc::new(state)),
+        runner_id,
+        runner_key,
+    )
+}
+
+/// A run of `task_type` the Runner `runner_id` claimed and is working.
+async fn running_run(
+    store: &Arc<InMemoryAiPipelinesStore>,
+    project_id: &str,
+    runner_id: &str,
+    task_type: &str,
+    task_context: Option<Value>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let run_id = Uuid::new_v4().to_string();
+    let mut run = AiRunRecord::new(run_id.clone(), project_id.to_string(), "CodeFix", "Running");
+    run.code_fix_task_type = Some(task_type.to_string());
+    run.ai_agent_id = Some(runner_id.to_string());
+    run.task_context = task_context;
+    store.create_run(run).await?;
+    Ok(run_id)
+}
+
+#[tokio::test]
+async fn no_pull_request_is_made_up_where_this_server_cannot_open_one() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+
+    let ask = |run_id: &str, repository_id: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": run_id,
+            "codeRepositoryId": repository_id,
+            "headRefName": branch_of(run_id),
+            "baseRefName": "main",
+            "title": "Fix the checkout",
+            "body": "Guards a null cart.",
+        })
+    };
+    let refused = |reply: &Value| reply["message"].as_str().unwrap_or_default().to_string();
+
+    // A host this server cannot open one on yet: none is opened, none recorded.
+    for (hosted_at, message) in [
+        ("GitLab", "This OneUptime server cannot open a merge request on GitLab yet, so it opened none and recorded none for this task."),
+        ("Forgejo", "This OneUptime server cannot open a pull request on Forgejo yet, so it opened none and recorded none for this task."),
+        ("Git", "A Git repository gets a pushed branch, not a pull request: OneUptime has no API to open one on its server."),
+    ] {
+        let repo = repository(&project_id, hosted_at, None);
+        store.seed_code_repository(repo.clone());
+        let run_id = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+        let (st, reply) =
+            post_json(&app, "/api/ai-agent-data/open-pull-request", ask(&run_id, &repo.id)).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{hosted_at}: {reply}");
+        assert_eq!(refused(&reply), message);
+        assert!(reply.get("pullRequestUrl").is_none(), "{reply}");
+    }
+
+    // A GitHub repository whose installation is not its project's.
+    let unbound = repository(&project_id, "GitHub", Some("9999"));
+    store.seed_code_repository(unbound.clone());
+    let run_id = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/open-pull-request",
+        ask(&run_id, &unbound.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused(&reply),
+        "This repository's GitHub App installation is not connected to its project. Please reconnect the GitHub App from Project Settings."
+    );
+
+    // A task that opens no pull request, and a request from Code in another repository.
+    let bound = repository(&project_id, "GitHub", Some("4242"));
+    store.seed_code_repository(bound.clone());
+    let review = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestReview",
+        None,
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/open-pull-request",
+        ask(&review, &bound.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused(&reply),
+        "This task opens no pull request: it works on one that is open already, or changes nothing."
+    );
+    let request_id = running_run(&store, &project_id, &runner_id, "CodeRequest", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/open-pull-request",
+        ask(&request_id, &bound.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused(&reply),
+        "This task was asked in another repository, and works only there."
+    );
+
+    // A repository of another project.
+    let elsewhere = repository(&Uuid::new_v4().to_string(), "GitHub", Some("4242"));
+    store.seed_code_repository(elsewhere.clone());
+    let run_id = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/open-pull-request",
+        ask(&run_id, &elsewhere.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused(&reply),
+        "OneUptime could not find this code repository in the task's project. Send the codeRepositoryId of one of its repositories."
+    );
+
+    // Its own branch into itself.
+    let mut same_branch = ask(&run_id, &bound.id);
+    same_branch["baseRefName"] = same_branch["headRefName"].clone();
+    let (st, _) = post_json(&app, "/api/ai-agent-data/open-pull-request", same_branch).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // None of these asked GitHub for anything, and nothing was recorded.
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+    assert!(store.recorded_pull_requests().is_empty());
+
+    // GitHub refusing to open it: what GitHub said is answered, and nothing is recorded.
+    let refusing = MockGitHub::refusing_pull_requests();
+    let (refusing_app, refusing_runner, refusing_key) =
+        runner_app(&store, &project_id, Some(refusing.serve().await?));
+    let run_id = running_run(&store, &project_id, &refusing_runner, "FixException", None).await?;
+    let mut refused_ask = ask(&run_id, &bound.id);
+    refused_ask["aiAgentId"] = json!(refusing_runner);
+    refused_ask["aiAgentKey"] = json!(refusing_key);
+    let (st, reply) = post_json(
+        &refusing_app,
+        "/api/ai-agent-data/open-pull-request",
+        refused_ask,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused(&reply),
+        "GitHub did not open the pull request. Validation Failed (No commits between main and the branch)"
+    );
+    assert_eq!(refusing.writes().len(), 1);
+    assert!(store.recorded_pull_requests().is_empty());
+
+    // A server with no GitHub App opens none either - and does not tell the Runner it will.
+    let (bare_app, bare_runner, bare_key) = runner_app(&store, &project_id, None);
+    let run_id = running_run(&store, &project_id, &bare_runner, "FixException", None).await?;
+    let mut bare_ask = ask(&run_id, &bound.id);
+    bare_ask["aiAgentId"] = json!(bare_runner);
+    bare_ask["aiAgentKey"] = json!(bare_key);
+    let (st, reply) =
+        post_json(&bare_app, "/api/ai-agent-data/open-pull-request", bare_ask).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused(&reply),
+        "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub."
+    );
+    assert!(store.recorded_pull_requests().is_empty());
+    let mut tokened = bound.clone();
+    tokened.id = Uuid::new_v4().to_string();
+    tokened.secret_token = Some("ghp_stored_token".to_string());
+    store.seed_code_repository(tokened.clone());
+    let (st, reply) = post_json(
+        &bare_app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "aiAgentId": bare_runner,
+            "aiAgentKey": bare_key,
+            "taskId": run_id,
+            "codeRepositoryId": tokened.id,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["serverOpensPullRequest"], json!(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ai_review_is_posted_on_the_runs_own_pull_request_or_refused() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let repo = repository(&project_id, "GitHub", Some("4242"));
+    store.seed_code_repository(repo.clone());
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let conversation = |command: &str, number: Value, installation: &str| {
+        json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": installation,
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": command,
+                "instruction": "please review",
+                "pullRequestNumber": number,
+            }
+        })
+    };
+    let review = |run_id: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": run_id,
+            "body": "One thing to look at.",
+            "event": "APPROVE",
+            "comments": [
+                { "path": "src/cart.ts", "line": 12, "body": "This can be null." },
+                { "path": "src/cart.ts", "line": 0, "body": "No line: dropped." }
+            ],
+        })
+    };
+
+    // The run's own pull request gets the review, as a comment - whatever the worker asks.
+    let run_id = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestReview",
+        Some(conversation("Review", json!(7), "4242")),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/post-github-review",
+        review(&run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({
+            "success": true,
+            "reviewUrl": "https://github.com/acme/web/pull/7#pullrequestreview-77",
+            "inlineCommentsRequested": 1,
+        })
+    );
+    let writes = github.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0].path, "/repos/acme/web/pulls/7/reviews");
+    assert_eq!(writes[0].authorization, "Bearer installation-token-4242");
+    assert_eq!(
+        writes[0].body,
+        json!({
+            "body": "One thing to look at.",
+            "event": "COMMENT",
+            "comments": [{ "path": "src/cart.ts", "line": 12, "side": "RIGHT", "body": "This can be null." }],
+        })
+    );
+
+    // Not a review: a revision of the pull request, or an issue's fix.
+    let revise = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestRevision",
+        Some(conversation("Revise", json!(7), "4242")),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/post-github-review",
+        review(&revise),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This task is not a pull request review, so it cannot post one.")
+    );
+
+    // An installation that is no longer the project's.
+    let moved = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestReview",
+        Some(conversation("Review", json!(7), "5555")),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/post-github-review",
+        review(&moved),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This repository's GitHub App installation is not connected to its project. Please reconnect the GitHub App from Project Settings.")
+    );
+
+    // A review with nothing to say.
+    let mut empty = review(&run_id);
+    empty["body"] = json!("   ");
+    let (st, reply) = post_json(&app, "/api/ai-agent-data/post-github-review", empty).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(reply["message"], json!("body is required"));
+    assert_eq!(github.writes().len(), 1, "nothing more was posted");
+
+    // A server with no GitHub App posts nothing, and says so.
+    let (bare_app, bare_runner, bare_key) = runner_app(&store, &project_id, None);
+    let bare_run = running_run(
+        &store,
+        &project_id,
+        &bare_runner,
+        "GitHubPullRequestReview",
+        Some(conversation("Review", json!(7), "4242")),
+    )
+    .await?;
+    let mut bare_review = review(&bare_run);
+    bare_review["aiAgentId"] = json!(bare_runner);
+    bare_review["aiAgentKey"] = json!(bare_key);
+    let (st, reply) = post_json(
+        &bare_app,
+        "/api/ai-agent-data/post-github-review",
+        bare_review,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub.")
+    );
     Ok(())
 }

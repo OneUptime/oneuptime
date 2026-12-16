@@ -2,8 +2,10 @@
 //! on Node's queues and schedules in PostgreSQL (#14114), as the Node app's
 //! Workers feature set runs them on BullMQ.
 //!
-//! They start once the boot's steps are done, with all 351 core job executors,
-//! all 6 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
+//! They start once the boot's steps are done, with the executors of the 351
+//! core jobs but those `ou_workers::not_ported` says are not run (which are
+//! neither scheduled nor taken, and are named in the start-up log and
+//! `/api/runtime-info`), all 6 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
 //! `RecordCreatedFollowUp`, `AIInvestigation`, `Telemetry`, `SessionReplay`),
 //! `ou-monitor`'s `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 //! `IncomingRequestMonitor:CheckHeartbeat` sweep, `Workflow` / `Runbook` job
@@ -193,7 +195,8 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 
 /// Starts the background jobs of `composition`'s server on its PostgreSQL job
 /// queue (its tables made: [`ensure_queue`]) and active cache/lock backend:
-/// all 351 core executors, all 6 background queue consumers, `ou-monitor`'s
+/// the core executors but those of the jobs `ou_workers::not_ported` says are
+/// not run, all 6 background queue consumers, `ou-monitor`'s
 /// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
 /// `ValkeyRunRecorder` (or `InMemoryRunRecorder` in single-node mode), the

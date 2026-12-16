@@ -467,12 +467,10 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let auth_hdr = format!("Bearer {master_jwt}");
 
     let thresholds = HealthThresholds {
-        queue_backlog_warn: 2,
-        queue_backlog_fix: 4,
-        dead_letter_fix: 5,
-        disk_warn_percent: 99.0,
-        disk_fix_percent: 99.9,
-        expected_migrated_version: None,
+        queue_backlog: 1,
+        queue_job_failures: 10,
+        disk_warn_free_percent: 0.01,
+        disk_fix_free_percent: 0.001,
     };
 
     // 1. Healthy baseline: PG + ClickHouse + Valkey all reachable, 0 queued jobs -> healthy / 200 ok!
@@ -507,7 +505,49 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert_eq!(ah_body["queues"]["tablePresent"], true);
     assert!(ah_body["system"]["cpuCount"].as_u64().unwrap_or(0) >= 1);
 
-    // 2. Degraded state: enqueue 2 jobs -> hits queue_backlog_warn=2 (Warn, not Fix).
+    // The answer is OneUptime Health's (`InstallationHealthAnswer`): every check
+    // is said as made or not, each by its catalogue id, and nothing is found.
+    assert_eq!(ah_body["findings"], json!([]));
+    assert_eq!(ah_body["addressProof"], Value::Null);
+    let checked: Vec<&str> = ah_body["checked"]
+        .as_array()
+        .ok_or("expected checked")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for check in [
+        "postgres",
+        "clickhouse",
+        "valkey",
+        "migrations",
+        "clickhouse-disk",
+        "queues",
+        "queue-workers",
+        "queue-job-failures",
+        "global-probes",
+    ] {
+        assert!(
+            checked.contains(&check),
+            "expected {check} checked: {ah_body}"
+        );
+    }
+    let unchecked = ah_body["unchecked"]
+        .as_array()
+        .ok_or("expected unchecked")?;
+    assert!(unchecked.iter().any(|u| u["check"] == "tls-certificates"
+        && u["words"] == "Could not be checked: {{error}}"
+        && u["sentence"]
+            == "Could not be checked: this OneUptime release does not make this check yet"
+        && u["title"].as_str().is_some_and(|t| !t.is_empty())));
+    assert!(unchecked
+        .iter()
+        .all(|u| !checked.contains(&u["check"].as_str().unwrap_or_default())));
+    assert_eq!(ah_body["version"]["current"], ou_config::BUILD_VERSION);
+    assert_eq!(ah_body["installKind"], "unknown");
+    assert!(ah_body["products"]["switchableCount"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(ah_body["areScheduledBackupsOn"], false);
+
+    // 2. Degraded state: enqueue 2 jobs -> more than the backlog limit of 1 (worth a look).
     for i in 0..2 {
         jobs.enqueue(&EnqueueJob::new("Workflow", json!({ "n": i })))
             .await?;
@@ -524,34 +564,34 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert_eq!(ah_status, StatusCode::OK);
     assert_eq!(ah_body["status"], "degraded");
     assert_eq!(ah_body["queues"]["queued"], 2);
+    let backlog = ah_body["findings"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["id"] == "queue-backlog"))
+        .ok_or("expected queue-backlog finding")?;
+    assert_eq!(backlog["level"], "warn");
+    assert_eq!(backlog["title"], "Background jobs");
+    assert_eq!(
+        backlog["sentence"],
+        "2 jobs are waiting in the Workflow queue, so the workers are behind."
+    );
+    assert_eq!(backlog["values"]["queue"], "Workflow");
+    assert!(backlog["fixSentence"].is_string());
     // Warn does not fail external /status/health (matches Node judgeStatusHealth).
     let (sh_status, _, sh_body) =
         send(&router_warn, Method::GET, "/status/health", &[], None).await?;
     assert_eq!(sh_status, StatusCode::OK);
     assert_eq!(sh_body["status"], "ok");
 
-    // 3. Unhealthy state: enqueue 2 more jobs (total 4 >= queue_backlog_fix=4) -> Fix -> unhealthy & 503 degraded!
+    // 3. A backlog is worth a look, never something to fix: /status/health stays ok.
     for i in 2..4 {
         jobs.enqueue(&EnqueueJob::new("Workflow", json!({ "n": i })))
             .await?;
     }
-    let router_fix = make_router(Arc::clone(&clickhouse));
-    let (ah_status, _, ah_body) = send(
-        &router_fix,
-        Method::GET,
-        "/api/admin/health",
-        &[("authorization", auth_hdr.as_str())],
-        None,
-    )
-    .await?;
-    assert_eq!(ah_status, StatusCode::OK);
-    assert_eq!(ah_body["status"], "unhealthy");
-    assert_eq!(ah_body["statusHealth"], "degraded");
-
+    let router_more = make_router(Arc::clone(&clickhouse));
     let (sh_status, _, sh_body) =
-        send(&router_fix, Method::GET, "/status/health", &[], None).await?;
-    assert_eq!(sh_status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(sh_body["status"], "degraded");
+        send(&router_more, Method::GET, "/status/health", &[], None).await?;
+    assert_eq!(sh_status, StatusCode::OK);
+    assert_eq!(sh_body["status"], "ok");
 
     // 4. Unreachable ClickHouse -> clickhouse-unreachable Fix finding!
     let mut bad_ch_cfg = ClickHouseConfig::new("http://127.0.0.1:1");
@@ -568,10 +608,86 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     .await?;
     assert_eq!(bad_ch_body["clickhouse"]["reachable"], false);
     assert_eq!(bad_ch_body["status"], "unhealthy");
-    let has_ch_finding = bad_ch_body["findings"]
+    let ch_finding = bad_ch_body["findings"]
         .as_array()
-        .is_some_and(|arr| arr.iter().any(|f| f["id"] == "clickhouse-unreachable"));
-    assert!(has_ch_finding, "expected clickhouse-unreachable finding");
+        .and_then(|arr| arr.iter().find(|f| f["id"] == "clickhouse"))
+        .ok_or("expected clickhouse finding")?;
+    assert_eq!(ch_finding["level"], "fix");
+    assert_eq!(
+        ch_finding["sentence"],
+        "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved."
+    );
+    assert_eq!(ch_finding["adminPath"], "/admin/health/clickhouse");
+    // ClickHouse's disks are not read while it does not answer.
+    assert!(bad_ch_body["unchecked"]
+        .as_array()
+        .is_some_and(|u| u.iter().any(|u| u["check"] == "clickhouse-disk"
+            && u["sentence"] == "Could not be checked, as ClickHouse does not answer.")));
+    let (sh_status, _, sh_body) =
+        send(&router_bad_ch, Method::GET, "/status/health", &[], None).await?;
+    assert_eq!(sh_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sh_body["status"], "degraded");
+
+    // 5. A database a newer release migrated: its migrations newer than this
+    // release's newest count, one it dropped long ago does not, and the
+    // release that migrated it is named (`readSchemaMigrationsAhead`).
+    sqlx::query(
+        r#"INSERT INTO "migrations" ("timestamp", "name")
+           VALUES (9999999999990, 'FromANewerRelease9999999999990'),
+                  (1500000000000, 'DroppedLongAgo1500000000000')"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataMigrations" ("_id", "name", "executed", "executedAt", "createdAt", "updatedAt", "version")
+           VALUES (gen_random_uuid(), 'MigratedBy:9999999999990:19.0.0', true, '2026-12-01T10:00:00Z', NOW(), NOW(), 1)"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (_, _, ahead_body) = send(
+        &make_router(Arc::clone(&clickhouse)),
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let ahead = ahead_body["findings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|f| f["id"] == "database-newer-than-app"))
+        .ok_or("expected database-newer-than-app")?;
+    assert_eq!(ahead["values"]["migrations"], "1 migration");
+    assert_eq!(ahead["values"]["version"], "19.0.0");
+    assert!(
+        ahead["sentence"]
+            .as_str()
+            .is_some_and(|s| s.contains("19.0.0")),
+        "{ahead}"
+    );
+
+    // 6. The update check saw a newer release: the answer says so, worth a look.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "latestReleaseVersion" = '99.0.0'"#)
+        .execute(&pool)
+        .await?;
+    let (_, _, update_body) = send(
+        &make_router(Arc::clone(&clickhouse)),
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(update_body["version"]["latest"], "99.0.0");
+    assert_eq!(update_body["version"]["isUpdateAvailable"], true);
+    let update = update_body["findings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|f| f["id"] == "update-available"))
+        .ok_or("expected update-available")?;
+    assert_eq!(update["level"], "warn");
+    assert_eq!(update["values"]["latest"], "99.0.0");
+    assert!(update_body["checked"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(|c| c == "version")));
 
     Ok(())
 }
@@ -940,7 +1056,7 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     )
     .await?;
     assert_eq!(st_get_key, StatusCode::OK);
-    assert!(get_doc.get("addressProof").is_none());
+    assert_eq!(get_doc["addressProof"], Value::Null);
 
     // 2. POST & GET /api/admin/health/support-bundle (redacts secrets!)
     let (st_sb_post, raw_sb, sb_body) = send(
@@ -1409,23 +1525,110 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(st, StatusCode::OK);
     assert_eq!(net_get["checked"], true);
 
-    // POST /api/admin/health/actions/{kind}
+    // POST /api/admin/health/actions/{kind}: the page's fields, Node's answer.
+    let (st, _, act_refused) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/enable-clickhouse-pruning",
+        &auth_hdr,
+        Some(json!({ "triggerPercent": 80, "targetPercent": 90 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{act_refused}");
+    assert_eq!(
+        act_refused["error"],
+        "The pruning target must be lower than the pruning trigger."
+    );
     let (st, _, act_ok) = send(
         &router,
         Method::POST,
         "/api/admin/health/actions/enable-clickhouse-pruning",
         &auth_hdr,
-        None,
+        Some(json!({ "triggerPercent": "85", "targetPercent": 70 })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(act_ok["ok"], true);
-    let pruning_enabled: bool = sqlx::query_scalar(
-        r#"SELECT "clickhouseDataPruningEnabled" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    assert_eq!(st, StatusCode::OK, "{act_ok}");
+    assert_eq!(act_ok["kind"], "enable-clickhouse-pruning");
+    assert_eq!(act_ok["isDone"], true);
+    assert_eq!(act_ok["values"], json!({ "trigger": "85", "target": "70" }));
+    assert!(act_ok["words"]
+        .as_str()
+        .is_some_and(|w| w.contains("{{trigger}}")));
+    let (pruning_enabled, trigger, target): (bool, Option<i32>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "clickhouseDataPruningEnabled", "clickhouseDataPruningThresholdPercent",
+                  "clickhouseDataPruningTargetPercent"
+           FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
     )
     .fetch_one(&pool)
     .await?;
     assert!(pruning_enabled);
+    assert_eq!((trigger, target), (Some(85), Some(70)));
+    // Recorded in OneUptime Health > Instance Logs.
+    let logged: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "InstanceHealthLog"
+           WHERE "eventType" = 'ClickHousePruningTurnedOn' AND "status" = 'Succeeded'
+             AND "message" LIKE '%turned on automatic pruning of ClickHouse%85%70%'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(logged, 1);
+
+    // Retrying needs the queue, and retries that queue's failed jobs alone.
+    let (st, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/retry-failed-jobs",
+        &auth_hdr,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, retried) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/retry-failed-jobs",
+        &auth_hdr,
+        Some(json!({ "queue": "Worker" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{retried}");
+    assert_eq!(retried["failedJobs"]["queue"], "Worker");
+    assert_eq!(retried["failedJobs"]["action"], "retry");
+    assert_eq!(retried["values"]["queue"], "Worker");
+
+    // A PostgreSQL process named as text, that blocks nobody, is not ended.
+    let (st, _, not_blocking) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/terminate-postgres-backend",
+        &auth_hdr,
+        Some(json!({ "pid": "2147483000" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{not_blocking}");
+    assert_eq!(not_blocking["isDone"], false);
+    assert_eq!(not_blocking["values"]["pid"], "2147483000");
+    assert!(not_blocking["words"].is_string());
+
+    // The fixes this release does not run say so, and what to do instead.
+    for kind in [
+        "send-test-email",
+        "rerun-pending-migrations",
+        "adopt-encryption-secret",
+    ] {
+        let (st, _, refused) = send(
+            &router,
+            Method::POST,
+            &format!("/api/admin/health/actions/{kind}"),
+            &auth_hdr,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{kind}: {refused}");
+        assert!(refused["error"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("This OneUptime release does not")));
+    }
 
     let (st_unknown, _, _) = send(
         &router,

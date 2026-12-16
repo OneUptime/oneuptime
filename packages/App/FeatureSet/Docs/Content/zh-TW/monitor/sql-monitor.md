@@ -157,16 +157,7 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows 整合式驗證
 
-對於 Microsoft SQL Server，在 **驗證** 下選擇 **Windows Integrated Authentication**，即可使用探測器程序的身分開啟受信任的連線。表單隨後會隱藏 **使用者名稱** 和 **密碼**，兩者都不會傳給驅動程式。由於探測器需要一個受你的網域信任的身分，請為這種驗證模式使用自行託管的探測器。
-
-| 探測器執行於 | 需要設定的內容 |
-|---|---|
-| **Windows** | 以一個擁有唯讀 SQL Server 登入的網域帳戶執行探測器服務。 |
-| **Linux 或 macOS** | 為 SQL Server 所在網域設定 Kerberos，並給探測器程序一張有效的票證（例如透過 keytab）。官方的 Linux 探測器映像檔包含 Microsoft ODBC Driver 18、unixODBC 和 Kerberos 用戶端。把 Kerberos 設定和票證快取掛載到容器中，讓探測器程序可以讀取，若它們不在預設位置，請設定 `KRB5_CONFIG` 或 `KRB5CCNAME`。 |
-
-執行探測器的主機上必須安裝 Microsoft ODBC Driver for SQL Server。官方探測器映像檔內含 **ODBC Driver 18**。當你執行自行託管或自訂的探測器時，探測器會自動偵測並使用主機上已註冊的最新版 `ODBC Driver N for SQL Server`（例如已安裝的是 Driver 17 就使用 Driver 17），不一定非得是 Driver 18。若要固定使用某個驅動程式，請在探測器上把環境變數 `SQL_SERVER_ODBC_DRIVER` 設為確切的驅動程式名稱（例如 `ODBC Driver 17 for SQL Server`）。
-
-SQL Server 必須有適當的 `MSSQLSvc` 服務主體名稱，探測器與網域控制站的時鐘必須同步，而且探測器必須能透過該服務主體名稱涵蓋的主機名稱解析並連到 SQL Server。只授予受信任的身分監控查詢所需的資料庫權限。
+對於 Microsoft SQL Server，**驗證** 提供 **Windows Integrated Authentication**，它以探測器程序的身分而不是使用者名稱與密碼開啟受信任的連線。此版本的探測器還不能以這種方式登入：檢查會因 `Windows Integrated Authentication is not available in this probe build` 而失敗；探測器沒有 Kerberos 票證時，會因 `Windows Integrated Authentication requires a valid Kerberos ticket on the probe` 而失敗。在此之前，請在 **使用者名稱與密碼** 下為監測器設定一個唯讀的 SQL Server 登入。
 
 ## 撰寫查詢
 
@@ -274,7 +265,7 @@ OneUptime 會在把設定交給探測器之前，於伺服器端解析密鑰。O
 :::
 
 :::details Windows 整合式驗證失敗
-探測器需要 Microsoft ODBC Driver for SQL Server，以及一個受你的網域信任的身分。執行官方探測器映像檔或安裝該驅動程式，然後依照 [Windows 整合式驗證](#windows-整合式驗證) 檢查設定。
+此版本的探測器還不能用 Windows 帳戶登入 SQL Server：請參閱 [Windows 整合式驗證](#windows-整合式驗證)。請在 **使用者名稱與密碼** 下為監測器設定一個唯讀的 SQL Server 登入。
 :::
 
 ## 後續步驟

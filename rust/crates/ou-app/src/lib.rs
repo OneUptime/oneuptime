@@ -16,6 +16,9 @@
 //! `/api/runtime-info`. So is what a mounted router still keeps in this
 //! process or stands in for (the scheduled runs' history, the incidents
 //! routes' notification dispatcher and AI provider), with what replaces it.
+//! What this server does less of than Node did, job by job, route by route
+//! and table by table, is in the log and at `/api/runtime-info` too, with
+//! the issue that tracks each gap ([`not_ported`]).
 
 pub mod ai_billing;
 pub mod assets;
@@ -37,6 +40,7 @@ pub mod ingest;
 pub mod keys;
 pub mod licensing;
 pub mod mail;
+pub mod not_ported;
 pub mod not_served;
 pub mod platform;
 pub mod probes;

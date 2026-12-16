@@ -595,7 +595,6 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(Arc::clone(&state));
 

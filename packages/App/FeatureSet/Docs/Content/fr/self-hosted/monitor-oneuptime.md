@@ -504,9 +504,6 @@ Les sondes enregistrent celles-ci, sauf les métriques `probe.scheduling.*`, `pr
 | `probe.network_device.poll.slots.in_use` | Jauge | `1` | — | Interrogations d'équipements réseau en cours |
 | `probe.network_device.poll.slots.capacity` | Jauge | `1` | — | Le nombre maximal pouvant s'exécuter à la fois (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Jauge | `1` | — | Interrogations qui attendent en ce moment un emplacement |
-| `probe.certificate_revocation.cache.lookup.count` | Compteur | `1` | `cache`, `result` | Consultations des caches de révocation de certificats, par `cache` (`ocsp` ou `crl`) et `result` |
-| `probe.certificate_revocation.crl_cache.size` | Jauge | `1` | — | Listes de révocation de certificats conservées en ce moment |
-| `probe.certificate_revocation.crl_cache.bytes` | Jauge | `By` | — | La mémoire qu'elles occupent, plafonnée par `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Compteur | `1` | `outcome` | Lots de résultats de vérification envoyés à OneUptime, par `outcome` |
 | `probe.ingest.batch.duration` | Histogramme | `ms` | `outcome` | Le temps mis à envoyer chaque lot |
 | `probe.ingest.batch.size` | Histogramme | `1` | `outcome` | Résultats de vérification dans chaque lot |

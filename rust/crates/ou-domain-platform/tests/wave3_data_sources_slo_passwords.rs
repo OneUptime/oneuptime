@@ -134,7 +134,6 @@ async fn master_password_verifies_and_upgrades_hashes_for_status_pages_and_dashb
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -443,7 +442,6 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(state);
     let project_id_str = project_id.to_string();

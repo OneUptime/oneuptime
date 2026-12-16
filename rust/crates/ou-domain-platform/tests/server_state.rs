@@ -20,8 +20,8 @@ use ou_domain_platform::not_served::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    DataSourceExecutor, DataSourceQueryRequest, DataSourceRecord, HealthProbe, ImporterClient,
-    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, ServerSettings, ToolImportSource,
+    DataSourceExecutor, DataSourceQueryRequest, DataSourceRecord, HealthProbe,
+    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, ServerSettings,
 };
 use ou_domain_platform::{build_router_without_probes, PlatformAuth};
 use ou_security::{
@@ -607,9 +607,9 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         assert!(msg.contains(expected_substring), "{data_source_id}: {msg}");
     }
 
-    // `for_server` mounts `LiveImporterClient`: uploads run the real Uptime Kuma
-    // parser and Grafana OnCall enforces the SSRF egress guard rather than "not served".
-    let bad_upload = send_json(
+    // An upload from a tool no reader is ported for yet is refused, naming
+    // the issue that tracks it, before anything is kept.
+    let refused_upload = send_json(
         &router,
         Method::POST,
         "/api/tool-import/upload",
@@ -617,46 +617,11 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         &json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
     )
     .await?;
-    assert_eq!(bad_upload.status, StatusCode::OK);
-    let bad_upload_json = bad_upload.json()?;
-    assert_eq!(bad_upload_json["status"], "Failed");
+    assert_eq!(refused_upload.status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        bad_upload_json["error"],
-        "This file is not an Uptime Kuma backup: it has no list of monitors."
+        refused_upload.json()?["message"],
+        "OneUptime cannot import from Uptime Kuma yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473."
     );
-
-    let blocked_grafana = send_json(
-        &router,
-        Method::POST,
-        "/api/tool-import/read",
-        &owner,
-        &json!({
-            "source": "GrafanaOnCall",
-            "apiKey": "write-only-secret",
-            "apiUrl": "http://127.0.0.1:9000/oncall"
-        }),
-    )
-    .await?;
-    assert_eq!(blocked_grafana.status, StatusCode::OK);
-    let blocked_grafana_json = blocked_grafana.json()?;
-    assert_eq!(blocked_grafana_json["status"], "Failed");
-    assert!(
-        blocked_grafana_json["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("egress guard"),
-        "{blocked_grafana_json}"
-    );
-
-    let refused = "Importing from other tools is not served by this OneUptime server yet.";
-    let importing = NotServed::default()
-        .import_selected(
-            ToolImportSource::PagerDuty,
-            &["service:1".to_string()],
-            None,
-        )
-        .await;
-    assert_eq!(importing.err().as_deref(), Some(refused));
 
     // Asked directly, `NotServed` still refuses as before.
     let now = Utc::now();

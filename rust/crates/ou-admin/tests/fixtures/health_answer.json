@@ -1,0 +1,237 @@
+{
+  "addressProof": null,
+  "areScheduledBackupsOn": false,
+  "checked": [
+    "postgres",
+    "queues"
+  ],
+  "checkedAt": "2026-12-16T09:30:00.000Z",
+  "findings": [
+    {
+      "adminPath": "/admin/health/postgres",
+      "fix": "Check that PostgreSQL is running, and read its log for the reason.",
+      "fixSentence": "Check that PostgreSQL is running, and read its log for the reason.",
+      "guidePath": "/docs/self-hosted/oneuptime-health#postgresql-does-not-answer",
+      "id": "postgres",
+      "level": "fix",
+      "sentence": "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+      "title": "PostgreSQL",
+      "values": {},
+      "words": "PostgreSQL does not answer, so OneUptime cannot read or save anything."
+    },
+    {
+      "action": {
+        "confirm": "Automatic pruning deletes the oldest telemetry once a ClickHouse disk is as full as the pruning trigger, until it is down to the pruning target.",
+        "kind": "enable-clickhouse-pruning",
+        "label": "Turn On Automatic Pruning"
+      },
+      "adminPath": "/admin/health/clickhouse",
+      "fix": "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "fixSentence": "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+      "guidePath": "/docs/self-hosted/oneuptime-health#clickhouse-disk",
+      "id": "clickhouse-disk",
+      "level": "warn",
+      "sentence": "ClickHouse's disk default has 9.5 GB free of 100 GB. When it fills, ClickHouse stops saving telemetry.",
+      "title": "ClickHouse disk",
+      "values": {
+        "disk": "default",
+        "free": "9.5 GB",
+        "total": "100 GB"
+      },
+      "words": "ClickHouse's disk {{disk}} has {{free}} free of {{total}}. When it fills, ClickHouse stops saving telemetry."
+    },
+    {
+      "adminPath": "/admin/health/queues",
+      "fix": "Start a server that works the queues: one without DISABLE_QUEUE_WORKERS=true, such as the worker containers (COMPOSE_PROFILES=worker) or the worker pods (worker.enabled in the Helm values), and read its log for why it stopped.",
+      "fixSentence": "Start a server that works the queues: one without DISABLE_QUEUE_WORKERS=true, such as the worker containers (COMPOSE_PROFILES=worker) or the worker pods (worker.enabled in the Helm values), and read its log for why it stopped.",
+      "guidePath": "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+      "id": "no-queue-workers",
+      "level": "fix",
+      "sentence": "No server takes jobs from these queues: WorkerCritical, Worker. On-call paging, escalations and heartbeat checks are not running.",
+      "title": "Queue workers",
+      "values": {
+        "queues": "WorkerCritical, Worker"
+      },
+      "words": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running."
+    },
+    {
+      "adminPath": "/admin/health/queues",
+      "fix": "Restart the servers that work the queues, the app or the worker containers or pods, and read their log for \"Queue worker error\".",
+      "fixSentence": "Restart the servers that work the queues, the app or the worker containers or pods, and read their log for \"Queue worker error\".",
+      "guidePath": "/docs/self-hosted/architecture#when-no-server-works-the-queues",
+      "id": "scheduled-jobs-overdue",
+      "level": "warn",
+      "plurals": {
+        "jobs": {
+          "count": 3,
+          "one": "{{count}} scheduled job",
+          "other": "{{count}} scheduled jobs"
+        }
+      },
+      "sentence": "The Worker queue has 3 scheduled jobs due more than five minutes ago, so no server is taking its jobs.",
+      "title": "Scheduled jobs",
+      "values": {
+        "jobs": "3 scheduled jobs",
+        "queue": "Worker"
+      },
+      "words": "The {{queue}} queue has {{jobs}} due more than five minutes ago, so no server is taking its jobs."
+    },
+    {
+      "action": {
+        "confirm": "Retry the failed jobs the {{queue}} queue keeps? Each runs once more, now. Fix what made them fail first, or they fail again.",
+        "kind": "retry-failed-jobs",
+        "label": "Retry Failed Jobs",
+        "values": {
+          "queue": "Worker"
+        }
+      },
+      "adminPath": "/admin/health/queues",
+      "fix": "Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.",
+      "fixSentence": "Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.",
+      "guidePath": "/docs/self-hosted/architecture#when-background-jobs-keep-failing",
+      "id": "background-jobs-failing",
+      "level": "warn",
+      "plurals": {
+        "failures": {
+          "count": 12,
+          "one": "{{count}} job failed",
+          "other": "{{count}} jobs failed"
+        }
+      },
+      "sentence": "12 jobs failed in the Worker queue in the last 15 minutes, and jobs keep failing in WorkerNotifications too. The latest, Monitor:CheckSsl, failed with: connect ECONNREFUSED",
+      "title": "Background jobs",
+      "values": {
+        "failures": "12 jobs failed",
+        "job": "Monitor:CheckSsl",
+        "queue": "Worker",
+        "queues": "WorkerNotifications",
+        "reason": "connect ECONNREFUSED"
+      },
+      "words": "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}"
+    },
+    {
+      "adminPath": "/admin/health/migrations",
+      "fix": "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",
+      "fixSentence": "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",
+      "guidePath": "/docs/installation/upgrading#run-the-migrations-again",
+      "id": "migrations-pending",
+      "level": "warn",
+      "sentence": "Database migrations are still running: 2 left. They run while OneUptime starts.",
+      "title": "Database migrations",
+      "values": {
+        "count": "2"
+      },
+      "words": "Database migrations are still running: {{count}} left. They run while OneUptime starts."
+    },
+    {
+      "adminPath": "/admin/health/migrations",
+      "fix": "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
+      "fixSentence": "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
+      "guidePath": "/docs/installation/upgrading",
+      "id": "database-newer-than-app",
+      "level": "warn",
+      "plurals": {
+        "migrations": {
+          "count": 1,
+          "one": "{{count}} migration",
+          "other": "{{count}} migrations"
+        }
+      },
+      "sentence": "The database was migrated by a newer version of OneUptime than this one: it has 1 migration this version does not know.",
+      "title": "Database migrations",
+      "values": {
+        "migrations": "1 migration"
+      },
+      "words": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know."
+    },
+    {
+      "adminPath": "/admin/settings/probes",
+      "fix": "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
+      "fixSentence": "Start the probe again (its log says why it stopped), or move its monitors to another probe with Move Monitors under Settings > Global Probes, and delete it.",
+      "guidePath": "/docs/self-hosted/oneuptime-health#a-global-probe-stopped-reporting",
+      "id": "global-probe-disconnected-6a0f4c2e-0000-4000-8000-000000000001",
+      "level": "fix",
+      "plurals": {
+        "fewer": {
+          "count": 1,
+          "one": "{{count}} monitor is checked from fewer probes than set",
+          "other": "{{count}} monitors are checked from fewer probes than set"
+        },
+        "unchecked": {
+          "count": 4,
+          "one": "{{count}} monitor is checked by no other probe",
+          "other": "{{count}} monitors are checked by no other probe"
+        }
+      },
+      "sentence": "Global probe Europe has not reported since 2026-12-16 09:30 UTC. 4 monitors are checked by no other probe, and 1 monitor is checked from fewer probes than set.",
+      "times": {
+        "time": "2026-12-16T09:30:00.000Z"
+      },
+      "title": "Global probes",
+      "values": {
+        "fewer": "1 monitor is checked from fewer probes than set",
+        "probe": "Europe",
+        "time": "2026-12-16 09:30 UTC",
+        "unchecked": "4 monitors are checked by no other probe"
+      },
+      "words": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}."
+    },
+    {
+      "adminPath": null,
+      "fix": "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
+      "fixSentence": "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
+      "guidePath": "/docs/installation/kubernetes#watch-oneuptime-from-outside",
+      "id": "self-heartbeat-not-taken",
+      "level": "warn",
+      "sentence": "The heartbeat URL answered 503 at 2026-12-16 09:30 UTC, so whoever watches this server from outside does not hear from it.",
+      "times": {
+        "time": "2026-12-16T09:30:00.000Z"
+      },
+      "title": "Heartbeat",
+      "values": {
+        "status": "503",
+        "time": "2026-12-16 09:30 UTC"
+      },
+      "words": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it."
+    }
+  ],
+  "installKind": "docker-compose",
+  "products": {
+    "isTelemetryIngestionStopped": false,
+    "offByIngestion": [],
+    "onCount": 45,
+    "preset": "everything",
+    "presetTitle": "Everything",
+    "shouldSuggestStoppingIngestion": false,
+    "source": "starting-value",
+    "switchableCount": 45,
+    "switchedOff": [],
+    "unknownNames": []
+  },
+  "unchecked": [
+    {
+      "check": "migrations",
+      "sentence": "Could not be checked, as PostgreSQL does not answer.",
+      "title": "Database migrations",
+      "values": {
+        "datastore": "PostgreSQL"
+      },
+      "words": "Could not be checked, as {{datastore}} does not answer."
+    },
+    {
+      "check": "tls-certificates",
+      "sentence": "Could not be checked: this OneUptime release does not make this check yet",
+      "title": "TLS certificate",
+      "values": {
+        "error": "this OneUptime release does not make this check yet"
+      },
+      "words": "Could not be checked: {{error}}"
+    }
+  ],
+  "version": {
+    "current": "18.8.0",
+    "isUpdateAvailable": true,
+    "isUpdateCheckDisabled": false,
+    "latest": "18.9.0"
+  }
+}
