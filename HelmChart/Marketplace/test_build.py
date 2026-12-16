@@ -1262,46 +1262,101 @@ class EksAddonBuildTest(unittest.TestCase):
 
         self.assertEqual(
             sorted(targets),
-            sorted(
-                [
-                    "collector",
-                    "ebpf",
-                    "kubeStateMetrics",
-                    "opencost",
-                    "prometheus",
-                    "logTailer",
-                    "costAgent",
-                    "aiAgent",
-                ]
-            ),
+            sorted(["collector", "ebpf", "kubeStateMetrics", "opencost", "prometheus", "agent"]),
         )
 
         for entry in plan:
             self.assertTrue(entry["target"].startswith(f"{registry}/"), entry["key"])
             self.assertNotIn(":latest", entry["target"])
 
-        # OneUptime's images at the release, not at the moving tag the chart runs.
-        self.assertEqual(targets["aiAgent"], f"{registry}/kubernetes-ai-agent:14.0.65")
-        self.assertEqual(targets["logTailer"], f"{registry}/kubernetes-log-tailer:14.0.65")
+        # OneUptime's image at the release, not at the moving tag the chart runs.
+        self.assertEqual(targets["agent"], f"{registry}/agent:14.0.65")
         self.assertEqual(
-            {entry["source"] for entry in plan if entry["key"] == "costAgent"},
+            {entry["source"] for entry in plan if entry["key"] == "agent"},
             {"docker.io/oneuptime/agent:14.0.65"},
         )
+
+    def test_ships_the_agent_once_for_the_log_tailer_the_cost_poller_and_the_ai_agent(self) -> None:
+        plan, _ = self.built()
+        [agent] = [entry for entry in plan if entry["key"] == "agent"]
+
+        self.assertEqual(agent["values"], ["logs.api.image", "cost.agent.image", "aiAgent.image"])
+        targets: List[str] = [entry["target"] for entry in plan]
+        self.assertEqual(len(targets), len(set(targets)))
+
+    def test_names_each_repository_as_images_json_does(self) -> None:
+        # aws_catalog.py add-repositories creates the repositories images.json names: the
+        # edition built from this repository's chart must push to those and no others.
+        plan, _ = self.built()
+        addon = build.load_json(build.EKS_ADDON_DIR / "images.json")["images"]
+        registry: str = self.edition["registry"]
+
+        self.assertEqual(
+            {build.split_reference(entry["target"])[0] for entry in plan},
+            {f"{registry}/{image['name']}" for image in addon.values()},
+        )
+
+    def test_gives_the_agent_the_repository_named_after_the_image_the_chart_refuses_no_other(
+        self,
+    ) -> None:
+        # The agent chart refuses to run the removed Node images as the agent, by the
+        # repository's name (deployment-logs-api.yaml, deployment-cost-agent.yaml, ai-agent.yaml).
+        plan, _ = self.built()
+        [agent] = [entry for entry in plan if entry["key"] == "agent"]
+        repository: str = build.split_reference(agent["target"])[0]
+
+        for removed in ("kubernetes-log-tailer", "kubernetes-cost-agent", "kubernetes-ai-agent"):
+            self.assertFalse(repository.endswith(f"/{removed}"), removed)
+
+        self.assertTrue(repository.endswith("/agent"))
+
+    def test_ships_a_release_from_before_the_agent_with_its_node_images_as_before(self) -> None:
+        # 18.7.0's chart, which the Marketplace Release workflow builds the add-on from until a
+        # release with the agent ships, runs a Node image under each path: each keeps the
+        # repository named after it, which the add-on product has had since its first version.
+        values = build.ValuesEditor((build.AGENT_CHART / "values.yaml").read_text())
+        values.set(["logs", "api", "image", "repository"], "oneuptime/kubernetes-log-tailer")
+        values.set(["cost", "agent", "image", "repository"], "oneuptime/kubernetes-cost-agent")
+        values.set(["aiAgent", "image", "repository"], "oneuptime/kubernetes-ai-agent")
+        registry: str = self.edition["registry"]
+
+        plan = build.plan_addon_images("18.7.0", self.edition, values)
+        by_key = {entry["key"]: entry for entry in plan}
+
+        self.assertNotIn("agent", by_key)
+
+        for key, path in (
+            ("kubernetes-log-tailer", "logs.api.image"),
+            ("kubernetes-cost-agent", "cost.agent.image"),
+            ("kubernetes-ai-agent", "aiAgent.image"),
+        ):
+            self.assertEqual(by_key[key]["source"], f"docker.io/oneuptime/{key}:18.7.0")
+            self.assertEqual(by_key[key]["target"], f"{registry}/{key}:18.7.0")
+            self.assertEqual(by_key[key]["values"], [path])
+
+    def test_refuses_two_images_for_one_repository(self) -> None:
+        values = build.ValuesEditor((build.AGENT_CHART / "values.yaml").read_text())
+        values.set(["cost", "agent", "image", "repository"], "registry.example.com/mirror/agent")
+
+        with self.assertRaises(ValueError) as raised:
+            build.plan_addon_images("14.0.65", self.edition, values)
+
+        self.assertIn("agent:14.0.65", str(raised.exception))
 
     def test_takes_each_third_party_image_at_the_version_the_agent_chart_pins(self) -> None:
         plan, _ = self.built()
         chart = build.ValuesEditor((build.AGENT_CHART / "values.yaml").read_text())
 
         for entry in plan:
-            path = entry["values"].split(".")
-            repository: str = chart.get_value(path + ["repository"])
-
-            if entry["key"] in ("logTailer", "costAgent", "aiAgent"):
+            if entry["key"] == "agent":
                 continue
 
-            tag: str = chart.get_value(path + ["tag"])
-            self.assertEqual(entry["source"], f"{build.docker_reference(repository)}:{tag}")
-            self.assertTrue(entry["target"].endswith(f":{tag}"))
+            for values_path in entry["values"]:
+                path = values_path.split(".")
+                repository: str = chart.get_value(path + ["repository"])
+                tag: str = chart.get_value(path + ["tag"])
+                self.assertEqual(entry["source"], f"{build.docker_reference(repository)}:{tag}")
+                self.assertTrue(entry["target"].endswith(f":{tag}"))
 
     def test_names_repositories_the_enterprise_product_does_not_use(self) -> None:
         addon = build.load_json(build.EKS_ADDON_DIR / "images.json")["images"]
@@ -1318,10 +1373,12 @@ class EksAddonBuildTest(unittest.TestCase):
         values = build.ValuesEditor((chart / "values.yaml").read_text())
 
         for entry in plan:
-            path = entry["values"].split(".")
             repository, tag = build.split_reference(entry["target"])
-            self.assertEqual(values.get_value(path + ["repository"]), repository)
-            self.assertEqual(values.get_value(path + ["tag"]), tag)
+
+            for values_path in entry["values"]:
+                path = values_path.split(".")
+                self.assertEqual(values.get_value(path + ["repository"]), repository)
+                self.assertEqual(values.get_value(path + ["tag"]), tag)
 
         text: str = (chart / "values.yaml").read_text()
 
@@ -1416,7 +1473,8 @@ class EksAddonBuildTest(unittest.TestCase):
 
         self.assertEqual(plan["marketplace"], build.EKS_ADDON)
         self.assertEqual(plan["version"], "14.0.65")
-        self.assertEqual(len(plan["images"]), 8)
+        # Five third-party images, and the agent, once for its three values paths.
+        self.assertEqual(len(plan["images"]), 6)
 
     def test_leaves_the_agent_chart_alone(self) -> None:
         before = {
