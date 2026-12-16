@@ -4,7 +4,7 @@
 //! `activeHours` (a `RestrictionTimes` JSON structure: `Daily` or `Weekly`,
 //! accepting both `restrictionType` and legacy `restictionType` spellings)
 //! on the wall-clock of `activeHoursTimezone` (an IANA time zone name such as
-//! `"Europe/Oslo"` or `"America/New_York"`, read via `chrono-tz`).
+//! `"Europe/Oslo"` or `"America/New_York"`, read with `ou-tz`).
 //!
 //! Matching Node's `CriteriaActiveHours.isActive`:
 //! - Unset or `"None"` restriction -> active (`true`).
@@ -12,7 +12,7 @@
 //! - Overnight windows (end minute < start minute) span into the next morning/day.
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 use serde_json::{Map, Value};
 
 const MINUTES_IN_A_DAY: u32 = 24 * 60;
@@ -89,7 +89,7 @@ pub fn is_criteria_active(criteria: &Map<String, Value>, at: DateTime<Utc>) -> b
                 return true;
             }
         },
-        None => chrono_tz::UTC,
+        None => ou_tz::UTC,
     };
 
     let windows = parse_windows(hours, tz);
