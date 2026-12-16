@@ -183,11 +183,26 @@ fn job_err(err: impl fmt::Display) -> HandlerError {
     HandlerError::Failed(err.to_string())
 }
 
+/// The project a queued billing job is for: its `data.projectId`, where the billing hooks put
+/// it when they queue the job (`billing_hooks::enqueue_billing_job`), as Node's job read
+/// `job.data.projectId`.
 fn payload_project_id(ctx: &WorkerJobContext) -> Option<Uuid> {
     ctx.payload
-        .get("projectId")
+        .get("data")
+        .and_then(|data| data.get("projectId"))
         .and_then(serde_json::Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+/// A queued billing job that does not say which project it is for, dropped as Node dropped it
+/// (`ReportActiveMonitorUsage.ts`, `SyncTeamMemberSeats.ts`): it is never run for every project.
+fn dropped_without_project(spec: &JobSpec) -> JobExecutionResult {
+    let job = spec.name;
+    tracing::warn!("{job}: a job that does not say which project it is for was dropped.");
+    JobExecutionResult {
+        records_processed: 0,
+        summary: "dropped: the job does not say which project it is for".to_string(),
+    }
 }
 
 #[async_trait]
@@ -214,9 +229,13 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
 
         let (records, summary) = match spec.name {
             "ActiveMonitoring:ReportUsage" => {
+                let Some(project_id) = payload_project_id(ctx) else {
+                    return Ok(dropped_without_project(spec));
+                };
+                // An error fails the run, and the queue tries it again (Node's BullMQ attempts).
                 let count = billing_store
                     .report_active_monitor_usage_with_provider(
-                        payload_project_id(ctx),
+                        Some(project_id),
                         &billing_service,
                         &payg,
                         now,
@@ -225,7 +244,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     .map_err(job_err)?;
                 (
                     count,
-                    format!("updated active monitor meters for {count} project(s)"),
+                    format!("reported the active monitors of project {project_id}"),
                 )
             }
             "AuditLog:EndSessionsThatRanOut" => {
@@ -486,34 +505,26 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "TeamMember:SyncSubscriptionSeats" => {
-                let project_ids: Vec<Uuid> = match payload_project_id(ctx) {
-                    Some(pid) => vec![pid],
-                    None => sqlx::query_scalar(
-                        r#"SELECT _id FROM "Project" WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC"#,
-                    )
-                    .fetch_all(&self.ctx.pool)
-                    .await
-                    .map_err(job_err)?,
+                let Some(project_id) = payload_project_id(ctx) else {
+                    return Ok(dropped_without_project(spec));
                 };
-                let mut synced = 0u64;
-                for pid in project_ids {
-                    match billing_store
-                        .sync_project_seats_locked(
-                            pid,
-                            self.ctx.billing_provider.as_deref(),
-                            &self.ctx.semaphore,
-                        )
-                        .await
-                    {
-                        Ok(_) => synced += 1,
-                        Err(err) => {
-                            tracing::error!(project_id = %pid, %err, "TeamMember:SyncSubscriptionSeats failed for project; continuing");
-                        }
-                    }
-                }
+                // With billing off the sync does nothing, as Node's did.
+                let Some(provider) = self.ctx.billing_provider.as_deref() else {
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "billing is not enabled: there are no seats to sync".to_string(),
+                    });
+                };
+                // An error fails the run, and the queue tries it again (Node's BullMQ attempts);
+                // a project still out of step after the last attempt is synced by
+                // PaymentProvider:UpdateTeamMembersIfNull.
+                let seats = billing_store
+                    .sync_project_seats_locked(project_id, Some(provider), &self.ctx.semaphore)
+                    .await
+                    .map_err(job_err)?;
                 (
-                    synced,
-                    format!("synced subscription seats for {synced} project(s)"),
+                    1,
+                    format!("synced the seats of project {project_id} to {seats}"),
                 )
             }
             unknown => {

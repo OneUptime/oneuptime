@@ -183,11 +183,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
     ),
     partial(
-        "ActiveMonitoring:ReportUsage",
-        14512,
-        "Reports to Stripe, but reads the project from the wrong place in the job, so every event sweeps every project.",
-    ),
-    partial(
         "AlertEpisodeOwner:SendAlertAddedEmail",
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED,
@@ -306,11 +301,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "CloudResourceOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "CloudSavings:StepActions",
-        14468,
-        "Stops and starts instances and RDS databases; Node also changed volume types, resized instances and databases, deleted volumes, snapshots and images and released addresses, and a change of those kinds fails here.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -618,11 +608,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
     partial(
-        "IncidentEpisode:SendNotificationToSubscribers",
-        14513,
-        "Notifies every status page the member incidents' monitors reach; Node left out the pages a scoped member incident was kept off, and sent each person one email or SMS.",
-    ),
-    partial(
         "IncidentEpisodeOwner:SendCreatedResourceEmail",
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
@@ -646,21 +631,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "IncidentEpisodeOwner:SendsNotePostedEmail",
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentEpisodePublicNote:SendNotificationToSubscribers",
-        14513,
-        "Notifies every status page the member incidents' monitors reach; Node left out the pages a scoped member incident was kept off.",
-    ),
-    partial(
-        "IncidentEpisodePublicNote:SendUpdateNotificationToSubscribers",
-        14513,
-        "Notifies every status page the member incidents' monitors reach; Node left out the pages a scoped member incident was kept off.",
-    ),
-    partial(
-        "IncidentEpisodeStateTimeline:SendNotificationToSubscribers",
-        14513,
-        "Notifies every status page the member incidents' monitors reach; Node left out the pages a scoped member incident was kept off.",
     ),
     partial(
         "IncidentOwner:SendCreatedResourceEmail",
@@ -946,11 +916,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "PodmanHostOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "PostmortemDocument:Settle",
-        14513,
-        "Settles postmortem documents, but a postmortem first published from the editor does not queue the subscriber notification Node queued.",
     ),
     not_run(
         "Probe:NotifyMajorReleaseBehind",
@@ -1281,11 +1246,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "StorageArrayOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "TeamMember:SyncSubscriptionSeats",
-        14512,
-        "Syncs seats to Stripe, but reads the project from the wrong place in the job, so each change syncs every project and errors are not retried.",
     ),
     partial(
         "Telegram:PollUpdates",

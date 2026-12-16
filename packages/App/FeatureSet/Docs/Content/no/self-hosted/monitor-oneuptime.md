@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Angi dem i `config.env`, og kjør deretter `npm start`. Hver tjeneste har sin egen bryter, og hver er `true` i `config.example.env`, så en tjeneste sender ingenting før bryteren dens er `false`.
 :::
@@ -85,7 +84,6 @@ Angi dem i `config.env`, og kjør deretter `npm start`. Hver tjeneste har sin eg
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` og `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, som kjører runbooks og koderettinger |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, nginx-en foran OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, som bare utviklingsoppsett kjører |
 
 OneUptime legger selv `/v1/traces`, `/v1/metrics` og `/v1/logs` til endepunktet. Det sender ingenting uten en header: Skriv hver som `name=value`, og skill flere med `;`. For en collector som ikke ber om noen header, for eksempel en OpenTelemetry Collector, Datadog Agent eller Prometheus, setter du headerne til `none`. Ved oppstart logger OneUptime en advarsel når det ikke sender noe, og sier hvorfor.
 
@@ -440,8 +438,6 @@ Hver OneUptime-prosess registrerer disse. I Prometheus-formatet har `process.run
 | `status.dependency.check.count` | Teller | `1` | `dependency`, `outcome` | Svar på `/status/database`, `/status/analytics-database` og `/status/global-cache`, etter `dependency` og `outcome` |
 | `oneuptime.log.count` | Teller | `1` | `severity` | Linjer OneUptime logget, etter `severity` |
 | `oneuptime.fault.count` | Teller | `1` | `error.class`, `error.type` | Feil OneUptime møtte, etter `error.class` og `error.type`, også de som holdes utenfor listen Problemer |
-| `oneuptime.process.uncaught_exception.count` | Teller | `1` | `outcome` | Feil som ingenting fanget opp, etter `outcome`: `exit` når prosessen avsluttes slik at den startes på nytt, `kept_running` når `EXIT_ON_UNCAUGHT_EXCEPTION=false` eller feilen kommer fra en socket, `shutting_down` når den allerede var i ferd med å stoppe |
-| `oneuptime.process.unhandled_rejection.count` | Teller | `1` | — | Promise-avvisninger som ingenting håndterte; prosessen fortsetter å kjøre med mindre `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Teller | `1` | `error.type` | Logglinjer sendt over OTLP; `error.type` sier `queue_full` eller `export_failed` for dem som gikk tapt |
 | `otel.sdk.processor.log.queue.size` | Måler | `1` | — | Logglinjer som venter på å bli sendt |
 | `otel.sdk.processor.log.queue.capacity` | Måler | `1` | — | Det meste den køen rommer før den forkaster nye linjer |
@@ -494,7 +490,7 @@ Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sin
 
 Sondene registrerer disse, bortsett fra målingene `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som `app`-serverne som deler ut arbeid til sondene, registrerer.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

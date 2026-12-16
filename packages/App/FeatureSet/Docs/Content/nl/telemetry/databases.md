@@ -711,7 +711,6 @@ Self-hosted installaties kunnen de detectie afstemmen met deze omgevingsvariabel
 
 | Variabele | Standaard | Wat hij regelt |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Query's die een endpoint nodig heeft binnen het venster van 15 minuten dat elke run van 10 minuten bekijkt, voordat traces er een database voor aanmaken (verbindingsspans zoals `pg.connect` tellen niet) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Actieve, niet-gearchiveerde gedetecteerde databases die een project kan hebben voordat traces, Kubernetes, Docker, Podman en collectors stoppen met nieuwe aanmaken. Alleen met de hand aangemaakte databases zijn uitgezonderd; `0` zet automatisch aanmaken uit |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dagen zonder waarneming voordat een onaangeroerde gedetecteerde database wordt gearchiveerd (minimaal 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuten stilte van de collector voordat Engine-metrieken Verbinding verbroken toont (minimaal 10): minstens zo lang na de laatste gegevens, en tot ongeveer 12 minuten langer (zie [Levenscyclus](#levenscyclus-archivering-en-bewaring)) |
