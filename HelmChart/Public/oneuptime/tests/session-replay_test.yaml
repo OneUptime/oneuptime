@@ -47,16 +47,17 @@ tests:
           content:
             name: SESSION_REPLAY_TRUSTED_GEO_HEADER
             value: ""
-      - contains:
+      # Nothing reads them, so the chart gives them to no pod (#14400).
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
-            value: "65536"
-      - contains:
+          any: true
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: SESSION_REPLAY_WORKER_CONCURRENCY
-            value: "20"
+          any: true
 
   - it: renders sessionReplay.enabledByDefault false into the app and the worker pods
     templates:
@@ -109,8 +110,6 @@ tests:
       sessionReplay.maxChunksPerProjectPerMinute: 5000
       sessionReplay.debug: true
       sessionReplay.trustedGeoHeader: cf-ipcountry
-      sessionReplay.inlineStagingMaxBytes: 32768
-      sessionReplay.workerConcurrency: 8
     documentSelector:
       path: kind
       value: Deployment
@@ -141,16 +140,28 @@ tests:
           content:
             name: SESSION_REPLAY_TRUSTED_GEO_HEADER
             value: cf-ipcountry
-      - contains:
+
+  # values.schema.json keeps the two as deprecated, so an older values file still validates (#14400).
+  - it: still renders a values file that sets the two values nothing reads any more, and gives no pod either
+    templates:
+      - templates/app.yaml
+    set:
+      sessionReplay.inlineStagingMaxBytes: 32768
+      sessionReplay.workerConcurrency: 8
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
-            value: "32768"
-      - contains:
+          any: true
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: SESSION_REPLAY_WORKER_CONCURRENCY
-            value: "8"
+          any: true
 
   - it: still renders a values file written before the block existed
     templates:

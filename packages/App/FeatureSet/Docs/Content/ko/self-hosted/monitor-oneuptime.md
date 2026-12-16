@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 `config.env`에 설정한 다음 `npm start`를 실행하세요. 서비스마다 자체 스위치가 있고 `config.example.env`에서는 모두 `true`이므로, 스위치가 `false`가 될 때까지 서비스는 아무것도 보내지 않습니다.
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1`과 `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | 런북과 코드 수정을 실행하는 `global-runner` |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | OneUptime 앞단의 nginx인 `ingress` |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | 개발 환경에서만 실행하는 `test-server` |
 
 OneUptime은 엔드포인트에 `/v1/traces`, `/v1/metrics`, `/v1/logs`를 직접 붙입니다. 헤더가 없으면 아무것도 보내지 않습니다. 각 헤더는 `name=value`로 쓰고, 여러 개는 `;`로 구분하세요. OpenTelemetry Collector, Datadog Agent, Prometheus처럼 헤더를 요구하지 않는 수집기라면 헤더를 `none`으로 설정하세요. OneUptime은 시작할 때 아무것도 보내지 않으면 경고를 로그에 남기고 이유를 알려 줍니다.
 
@@ -440,8 +438,6 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 | `status.dependency.check.count` | 카운터 | `1` | `dependency`, `outcome` | `/status/database`, `/status/analytics-database`, `/status/global-cache`에 대한 응답, `dependency`와 `outcome`별 |
 | `oneuptime.log.count` | 카운터 | `1` | `severity` | OneUptime이 남긴 로그 줄, `severity`별 |
 | `oneuptime.fault.count` | 카운터 | `1` | `error.class`, `error.type` | OneUptime이 만난 오류, `error.class`와 `error.type`별. 이슈 목록에서 빠진 것도 포함 |
-| `oneuptime.process.uncaught_exception.count` | 카운터 | `1` | `outcome` | 아무것도 잡지 않은 오류, `outcome`별: 다시 시작되도록 프로세스가 끝나면 `exit`, `EXIT_ON_UNCAUGHT_EXCEPTION=false`이거나 소켓의 오류면 `kept_running`, 이미 멈추는 중이었으면 `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | 카운터 | `1` | — | 아무것도 처리하지 않은 Promise 거부. `EXIT_ON_UNHANDLED_REJECTION=true`가 아니면 프로세스는 계속 실행됨 |
 | `otel.sdk.processor.log.processed` | 카운터 | `1` | `error.type` | OTLP로 보낸 로그 줄. 잃은 줄은 `error.type`이 `queue_full` 또는 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | 게이지 | `1` | — | 보내기를 기다리는 로그 줄 |
 | `otel.sdk.processor.log.queue.capacity` | 게이지 | `1` | — | 그 큐가 새 줄을 버리기 전까지 담을 수 있는 최대 줄 수 |
@@ -494,7 +490,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 이 메트릭은 프로브가 기록합니다. 단, `probe.scheduling.*`, `probe.dispatch.lag`, `probe.monitor_test.wait` 메트릭은 프로브에 일을 나눠 주는 `app` 서버가 기록합니다.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

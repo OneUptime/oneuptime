@@ -1923,9 +1923,9 @@ exit 0
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        store
-            .add_custom_channels_to_everyones_rules(Utc::now())
-            .await?,
+        ou_ee::custom_channel_rules::add_custom_channels_to_everyones_rules(&pool, Utc::now())
+            .await?
+            .finished,
         1
     );
     hook_srv.abort();

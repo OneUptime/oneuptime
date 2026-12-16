@@ -809,7 +809,7 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
 
     let state = Arc::new(WorkflowState {
         cluster_key: "cluster-key".to_string(),
-        workflows_product_enabled: true,
+        server_products: None,
         store: Arc::clone(&wf_store) as Arc<dyn WorkflowStore>,
         queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
         model_store: Arc::clone(&model_store) as Arc<dyn BaseModelStore>,
