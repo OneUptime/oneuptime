@@ -676,33 +676,6 @@ impl PullRequestRecord {
     }
 }
 
-/// Input to atomically check the per-repo open PR cap and record a new open PR.
-#[derive(Debug, Clone)]
-pub struct OpenPullRequestInput {
-    /// Optional project UUID (required on PostgreSQL).
-    pub project_id: Option<String>,
-    /// Optional `AIRun` UUID.
-    pub ai_run_id: Option<String>,
-    /// Optional AI agent UUID.
-    pub ai_agent_id: Option<String>,
-    /// Optional code repository UUID.
-    pub code_repository_id: Option<String>,
-    /// Repository organization name.
-    pub repo_organization_name: String,
-    /// Repository name.
-    pub repo_name: String,
-    /// Pull request title (`varchar(100)`).
-    pub title: String,
-    /// Optional PR description.
-    pub description: Option<String>,
-    /// Optional head branch ref.
-    pub head_ref_name: Option<String>,
-    /// Optional base branch ref.
-    pub base_ref_name: Option<String>,
-    /// Optional external provider PR ID (`bigint` -> `i64`).
-    pub pull_request_id: Option<i64>,
-}
-
 // ============================================================================
 // AI Insights (`AIInsight`)
 // ============================================================================
@@ -1410,13 +1383,39 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         pr: PullRequestRecord,
     ) -> Result<PullRequestRecord, DbError>;
 
-    /// Atomically verifies `open_count < max_open_prs` for the repository and records a new open PR.
-    /// Returns `Ok(None)` when the repository is already at or above `max_open_prs`.
-    async fn open_pull_request_if_under_cap(
+    /// Records a pull request a code host opened for a run, once
+    /// (`CodeFixPullRequestRecord.record`): when the run recorded this pull request (its
+    /// repository and number) already, that row is answered with `false` and nothing is
+    /// written; else the row is written, the run's `taskOutcome` names it and the run is
+    /// linked to the repository if it names none, and it is answered with `true`.
+    ///
+    /// Only what the host answered is recorded here: no pull request is ever made up.
+    async fn record_opened_pull_request(
         &self,
-        input: OpenPullRequestInput,
-        max_open_prs: usize,
-    ) -> Result<Option<PullRequestRecord>, DbError>;
+        pr: PullRequestRecord,
+    ) -> Result<(PullRequestRecord, bool), DbError>;
+
+    /// The pull request a run recorded in a repository, if it recorded one
+    /// (`CodeFixPullRequestOpener.findRecordedPullRequest`): a run opens one per repository.
+    async fn find_recorded_pull_request(
+        &self,
+        ai_run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<Option<PullRequestRecord>, DbError> {
+        let _ = (ai_run_id, code_repository_id);
+        Ok(None)
+    }
+
+    /// The GitHub App installation the project is bound to (`Project.gitHubAppInstallationId`,
+    /// `GitHubInstallationBinding.getBoundInstallationId`), if any: the one installation
+    /// OneUptime acts through for the project's repositories.
+    async fn project_github_installation_id(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, DbError> {
+        let _ = project_id;
+        Ok(None)
+    }
 
     /// Updates `pullRequestState` on `"AIAgentTaskPullRequest"` (e.g. `"closed"`, `"merged"`).
     async fn update_pull_request_state(
