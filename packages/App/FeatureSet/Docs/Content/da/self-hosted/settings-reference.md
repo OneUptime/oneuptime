@@ -1191,3 +1191,11 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `ONEUPTIME_RUNNER_...` | The Runner's own settings, which Docker Compose sets from `GLOBAL_RUNNER_...` and the Helm chart from globalRunner. |
 | `COMPOSE_...` | Docker Compose's own settings, such as COMPOSE_PROFILES and COMPOSE_FILE, which npm start passes to it. |
 | `DOCKER_...` | The docker command's own settings, such as DOCKER_HOST, which npm start passes to it. |
+
+## Settings OneUptime no longer reads
+
+Nothing reads these any more, so they do nothing: delete them where you set them. OneUptime names each one it finds set when it starts, and so do `npm start`, `npm run doctor`, `oneuptime doctor` and the Helm chart; `npm run update` comments out a line still at a value a release shipped.
+
+| Setting | Why it does nothing | Helm value it had | Last in |
+| --- | --- | --- | --- |
+| `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |

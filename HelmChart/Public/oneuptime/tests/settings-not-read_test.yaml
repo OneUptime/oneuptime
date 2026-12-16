@@ -1,0 +1,57 @@
+# What the values set that OneUptime no longer reads (#14400): an extraEnv
+# entry naming a setting nothing reads, or a value the chart no longer has.
+# files/settings-not-read.txt lists each, with why (npm run generate-settings
+# makes it from Scripts/Settings/Config/NoLongerRead.ts and the code that
+# reads settings). NOTES.txt names each with why, and the chart-findings
+# ConfigMap gives them to OneUptime Health; the server names such a setting
+# as it starts too.
+suite: what the values set that OneUptime no longer reads
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: names an extraEnv entry that sets a setting nothing reads, with where it is set and why
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: FLUENT_LOGS_CONCURRENCY
+          value: "100"
+      probes:
+        one:
+          extraEnv:
+            - name: FLUENT_LOGS_CONCURRENCY
+              value: "100"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  FLUENT_LOGS_CONCURRENCY \(extraEnv\): Nothing in OneUptime read it\.\n  FLUENT_LOGS_CONCURRENCY \(probes\.one\.extraEnv\): Nothing in OneUptime read it\.\n\nDelete each from the values \(extraEnv included\), and run helm upgrade\.'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'extraEnv names a setting OneUptime does not read'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: FLUENT_LOGS_CONCURRENCY \(extraEnv\): Nothing in OneUptime read it\. FLUENT_LOGS_CONCURRENCY \(probes\.one\.extraEnv\): Nothing in OneUptime read it\.\|Delete each from the values'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'unknown-extra-env'
+
+  - it: says nothing when the values set only what OneUptime reads
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'
