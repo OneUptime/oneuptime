@@ -742,11 +742,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
-    not_run(
-        "MicrosoftTeams:CheckApp",
-        14510,
-        "Checked the Microsoft Teams app's sign-in when due and recorded its health; the job here always failed and overwrote that health.",
-    ),
     partial(
         "MicrosoftTeams:SyncReactionNotes",
         14510,
@@ -1226,11 +1221,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "StorageArrayOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "Telegram:PollUpdates",
-        14510,
-        "Links a chat to any row with the code; Node checked the person was a member, used the code once, added default rules and replied.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
