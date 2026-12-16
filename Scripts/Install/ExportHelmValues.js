@@ -687,12 +687,6 @@ const SETTINGS = {
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.username", always: true },
   },
-  VALKEY_IP_FAMILY: {
-    store: "valkey",
-    fallback: ["REDIS_IP_FAMILY"],
-    bundled: { reason: OWN_VALKEY },
-    external: { path: "externalValkey.ipFamily" },
-  },
   VALKEY_TLS_CA: {
     store: "valkey",
     fallback: ["REDIS_TLS_CA"],
@@ -1472,7 +1466,6 @@ const ALIASES = [
   "REDIS_DB",
   "REDIS_USERNAME",
   "REDIS_PASSWORD",
-  "REDIS_IP_FAMILY",
   "REDIS_TLS_CA",
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",

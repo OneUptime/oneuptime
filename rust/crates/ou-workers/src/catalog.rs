@@ -518,14 +518,17 @@ impl DomainJobExecutor for NoRustExecutor {
 }
 
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
-/// registering its own executor for each of them by name: `ou_domain_core`'s cloud budgets
-/// and commitments raise alerts from the costs read, its cloud cost reports read each
-/// reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
+/// registering its own executor for each of them by name: `ou_ai`'s GitHub run outcomes
+/// answer a run's GitHub thread as the OneUptime GitHub App, `ou_domain_core`'s cloud
+/// budgets and commitments raise alerts from the costs read, its cloud cost reports read
+/// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), its cloud tags read who created a new resource from the
-/// change log and tell the people who may read it, and `ou_domain_incidents`' reminders
-/// follow the reminder rules it matches. The domain's executor here refuses them, and a registry without the
-/// domain crate's executors neither schedules nor takes them.
+/// change log and tell the people who may read it, `ou_domain_incidents`' reminders follow
+/// the reminder rules it matches, and `ou_telemetry_jobs` meters telemetry usage. The
+/// domain's executor here refuses them, and a registry without the domain crate's executors
+/// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
+    "AIAgent:ReportGitHubRunOutcomes",
     "AlertOwner:SendUnresolvedReminderNotification",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
@@ -535,6 +538,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "TelemetryUsage:MeterTelemetryUsage",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].

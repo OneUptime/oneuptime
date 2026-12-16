@@ -61,7 +61,7 @@ and cluster, so a GitOps tool sees no change.
   "severity" "fix"
   "setting" "extraEnv"
   "words" (printf "extraEnv sets %s, which no longer reach the cache: the app reads VALKEY_* first, and the chart sets those to its own cache, so your override is in the pod spec and ignored." (join ", " $legacyCacheEnv))
-  "fix" "Rename them to VALKEY_* (VALKEY_HOST, VALKEY_PORT, VALKEY_PASSWORD, VALKEY_DB, VALKEY_USERNAME, VALKEY_IP_FAMILY, VALKEY_TLS_CA/CERT/KEY), or move the settings to externalValkey:, the supported way to point at a cache this chart does not run, and run helm upgrade."
+  "fix" "Rename them to VALKEY_* (VALKEY_HOST, VALKEY_PORT, VALKEY_PASSWORD, VALKEY_DB, VALKEY_USERNAME, VALKEY_TLS_CA/CERT/KEY), or move the settings to externalValkey:, the supported way to point at a cache this chart does not run, and run helm upgrade."
 ) -}}
 {{- end -}}
 {{- /* WARNING -- extraEnv names a setting OneUptime does not read (_setting-names.tpl). */ -}}

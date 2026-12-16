@@ -9,8 +9,8 @@ use chrono::{
     DateTime, Datelike, Duration as ChronoDuration, LocalResult, SecondsFormat, TimeZone, Timelike,
     Utc,
 };
-use chrono_tz::Tz;
 use ou_cache::CacheBackend;
+use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

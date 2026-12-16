@@ -4059,7 +4059,6 @@ project's owners about its custom domains' certificates (#12983).
 {{- $valkeyPort := ternary (include "oneuptime.valkey.port" .) (toString ($externalValkey.port | default "")) $valkey.enabled }}
 {{- $valkeyDb := ternary "0" (toString ($externalValkey.database | default "")) $valkey.enabled }}
 {{- $valkeyUsername := ternary "default" (toString ($externalValkey.username | default "")) $valkey.enabled }}
-{{- $valkeyIpFamily := ternary (toString ($valkey.ipFamily | default "")) (toString ($externalValkey.ipFamily | default "")) $valkey.enabled }}
 
 {{- range $name := (list "VALKEY" "REDIS") }}
 - name: {{ $name }}_HOST
@@ -4084,8 +4083,6 @@ project's owners about its custom domains' certificates (#12983).
         {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
-- name: {{ $name }}_IP_FAMILY
-  value: {{ $valkeyIpFamily | quote }}
 - name: {{ $name }}_DB
   value: {{ $valkeyDb | quote }}
 - name: {{ $name }}_USERNAME
