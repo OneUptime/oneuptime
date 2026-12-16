@@ -10,16 +10,18 @@
 use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
 use crate::deps::HookCache;
 use crate::js;
+use crate::settings_changes::{record_settings_saved, remember_settings_before, SettingsBefore};
 use async_trait::async_trait;
 use chrono_tz::Tz;
 use ou_config::EnvSource;
 use ou_db_pg::{
-    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, FindBy, HookContext,
-    InteractionProps, ModelHooks, OnCreate, OnFind, OnUpdate, PgRow, UpdateBy,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
+    FindBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
 use rand::Rng;
 use serde_json::{Map, Value};
+use sqlx::PgPool;
 use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::warn;
@@ -387,6 +389,8 @@ const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 pub struct GlobalConfigHooks {
     cache: Option<Arc<dyn HookCache>>,
     access_changes: AccessChangeRelay,
+    change_log: Option<PgPool>,
+    app_version: Option<String>,
 }
 
 impl std::fmt::Debug for GlobalConfigHooks {
@@ -394,6 +398,7 @@ impl std::fmt::Debug for GlobalConfigHooks {
         f.debug_struct("GlobalConfigHooks")
             .field("cache", &self.cache.is_some())
             .field("access_changes", &self.access_changes)
+            .field("change_log", &self.change_log.is_some())
             .finish()
     }
 }
@@ -404,7 +409,22 @@ impl GlobalConfigHooks {
         Self {
             cache,
             access_changes,
+            change_log: None,
+            app_version: None,
         }
+    }
+
+    /// The same, writing what a master admin changes to OneUptime Health's
+    /// change log on `postgres` (`settings-changed`), as running
+    /// `app_version` (the build's when `None`).
+    pub fn with_change_log(
+        mut self,
+        postgres: Option<PgPool>,
+        app_version: Option<String>,
+    ) -> Self {
+        self.change_log = postgres;
+        self.app_version = app_version;
+        self
     }
 }
 
@@ -1436,7 +1456,16 @@ impl ModelHooks for GlobalConfigHooks {
         let query = update_by.query.clone();
         let props = update_by.props.clone();
         validate_config_write(ctx, &mut update_by.data, &props, Some(&query)).await?;
-        Ok(OnUpdate::new(update_by))
+        // The settings a master admin saves, as they are before the save, so
+        // OneUptime Health records the names of those it changes and who
+        // changed them, never their values.
+        match remember_settings_before(ctx, &update_by).await {
+            Some(before) => Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(before),
+            )),
+            None => Ok(OnUpdate::new(update_by)),
+        }
     }
 
     async fn on_update_success(
@@ -1528,6 +1557,20 @@ impl ModelHooks for GlobalConfigHooks {
                 }
             }
         }
+
+        // The settings a master admin changed, by name, for OneUptime Health.
+        let remembered = on_update.carry_forward.take::<SettingsBefore>();
+        record_settings_saved(
+            ctx,
+            self.change_log.as_ref(),
+            &on_update.update_by.props,
+            remembered,
+            updated_ids,
+            self.app_version
+                .as_deref()
+                .unwrap_or(ou_config::BUILD_VERSION),
+        )
+        .await;
 
         Ok(())
     }
