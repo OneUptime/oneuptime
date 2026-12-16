@@ -371,16 +371,15 @@ curl https://oneuptime.com/mcp/tools
 
 ## Tools not available yet
 
-This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14465](https://github.com/OneUptime/oneuptime/issues/14465).
+This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14784](https://github.com/OneUptime/oneuptime/issues/14784).
 
-- **Setup health and Data Observability**: `get_setup_health`, `get_data_table_freshness`, `get_data_table_lineage`
-- **Docs**: `search_docs`, `read_docs`
+- **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `record_deployment`, `trigger_runbook`, `trigger_workflow`
 - **Investigating**: `lookup_context`, `get_trace`, `query_traces`, `query_feature_flag_impact`, `baseline_anomaly`, `query_metrics`, `top_exceptions`, `find_code_for_exception`, `search_code`, `read_code_file`, `log_histogram`, `search_logs`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
 
-The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, the public status page tools and the tools for incident response below work.
+The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, `get_setup_health`, the public status page tools and the tools for incident response below work.
 
 ## 用於事件應變的工具
 
@@ -395,7 +394,7 @@ The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delet
 
 **`oneuptime_whoami`** 工具會傳回您的認證所屬的專案（其 ID 和名稱）。對於已登入的用戶端，它還會說明以誰的身分登入以及是否可以進行變更。這是代理程式了解自身處境的理想首次呼叫，而且由於建立工具會從認證中取得 `projectId`，代理程式永遠不必傳遞專案 ID。
 
-**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。
+**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。 It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
 
 **`oneuptime_call_read_tool`** 工具可執行透過 `oneuptime_list_resources` 探索到的任何專案唯讀工具（例如 `list_security_events`、`get_runbook` 或 `get_data_table_lineage`），即使它未直接列在預設的 `core` 工具集中。傳入 `tool` 與選用的 `arguments` 物件即可。它不會修改任何內容並會拒絕寫入工具；若要呼叫 `core` 之外的寫入工具，請使用 `?toolsets=all` 或對應領域工具集連線。
 

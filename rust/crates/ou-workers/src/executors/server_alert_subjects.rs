@@ -1,0 +1,1581 @@
+//! The server's own outage notification subjects (Node's
+//! `Types/ServerSending/ServerAlerts.ts`, `ServerAlertsUtil.plan`, and
+//! `Workers/Jobs/ServerAlerts/TellMasterAdmins.ts`): master admins are told
+//! when something the server runs on stops working, and when it works again.
+//!
+//! Each subject is told by Node's rules: only a change, the first look
+//! noting where it stands (and telling one that fails already, but the
+//! server's own SMS, calls and push, which it only notes); a day on, again,
+//! while it fails still; at most one message about it an hour, but the
+//! all-clear after a message that it stopped, which goes out on the next
+//! look; never through the channel it is about; and when no channel takes
+//! it, tried again an hour later. What was told is kept in
+//! `GlobalConfig."serverAlertState"` under each subject's name, as Node kept
+//! it.
+//!
+//! The subjects told here, with Node's readers:
+//! - `email`, `sms`, `call`, `push`: where the server's own channels stand
+//!   (`ServerSendingStatus`, [`read_server_sending_states`]);
+//! - `globalProbes`: none of the server's global probes reports
+//!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//! - `backgroundWork`: no server takes jobs from paging's, notifications' or
+//!   the scheduled jobs' queue, or their scheduled jobs are late
+//!   (`QueueLiveness`, read from `ou_jobs`);
+//! - `postgresConnections`: PostgreSQL's connections nearly all used
+//!   (`readPostgresConnectionCounts`);
+//! - `clickhouseDisk`: ClickHouse's fullest disk almost full
+//!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
+//!
+//! The other subjects of Node are not told yet, and what was kept of them is
+//! kept as it was: WhatsApp and Telegram, the custom notification channels,
+//! the Slack and Microsoft Teams apps, the global probes behind or stopped,
+//! the global Runners, the App replicas refusing probe work, Valkey under
+//! pressure, ClickHouse's insert backpressure, and backups (see
+//! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_db_ch::ClickHouseClient;
+use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row as _};
+use uuid::Uuid;
+
+use crate::executors::finding_alerts::{
+    for_how_long, ServerAlertChannel, ServerAlertCondition, ServerAlertSettings,
+    ServerAlertSubject, SERVER_ALERT_SEE_WHY,
+};
+use crate::executors::server_sending_states::{
+    ServerChannelState, ServerSendingState, ServerSendingStates,
+};
+
+/// At most one message about a subject an hour (`SERVER_ALERT_MIN_INTERVAL_MS`).
+pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
+
+/// A subject that fails still is told again a day after it was last told
+/// (`SERVER_ALERT_REMINDER_MS`).
+pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
+
+/// The subjects told here, in Node's order (`SUBJECTS`).
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 8] = [
+    ServerAlertSubject::Email,
+    ServerAlertSubject::Sms,
+    ServerAlertSubject::Call,
+    ServerAlertSubject::Push,
+    ServerAlertSubject::GlobalProbes,
+    ServerAlertSubject::BackgroundWork,
+    ServerAlertSubject::PostgresConnections,
+    ServerAlertSubject::ClickhouseDisk,
+];
+
+/// The queues of paging, notifications and the scheduled jobs (`BACKGROUND_WORK_QUEUES`).
+pub const BACKGROUND_WORK_QUEUES: [&str; 3] = ["WorkerCritical", "WorkerNotifications", "Worker"];
+
+/// The order queues are named in (`QUEUE_NAMING_ORDER`).
+const QUEUE_NAMING_ORDER: [&str; 5] = [
+    PAGING_QUEUE,
+    NOTIFICATIONS_QUEUE,
+    "Worker",
+    "RecordCreatedFollowUp",
+    "MonitorIngest",
+];
+
+/// On-call paging's queue (`PAGING_QUEUE`).
+const PAGING_QUEUE: &str = "WorkerCritical";
+
+/// Subscriber notifications' queue (`NOTIFICATIONS_QUEUE`).
+const NOTIFICATIONS_QUEUE: &str = "WorkerNotifications";
+
+/// PostgreSQL's connections nearly full at this share (`POSTGRES_CONNECTIONS_FIX_PERCENT`).
+pub const POSTGRES_CONNECTIONS_FIX_PERCENT: f64 = 90.0;
+
+/// Healthy again only below this share (`POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT`).
+pub const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: f64 = 80.0;
+
+/// ClickHouse's disk is near its limit at this share unless a master admin
+/// chose another (`CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT`).
+const CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT: f64 = 80.0;
+
+/// And critical at this share at least (`CLICKHOUSE_DISK_CRITICAL_PERCENT`).
+const CLICKHOUSE_DISK_CRITICAL_PERCENT: f64 = 90.0;
+
+/// Room again this far below critical (`CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT`).
+const CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT: f64 = 5.0;
+
+/// How long a read of a datastore may take before nothing is said of it.
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long an email that said a condition is over speaks for it
+/// (`CAPACITY_RESOLVED_EMAIL_COVERS_MS`).
+const CAPACITY_RESOLVED_EMAIL_COVERS: Duration = Duration::hours(1);
+
+const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
+
+// ============================================================================
+// What was told
+// ============================================================================
+
+/// What is kept of one subject (`ServerAlertSubjectState`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectState {
+    /// What it was last told as.
+    pub told: ServerAlertCondition,
+    /// When it was last told, through any channel.
+    pub told_at: Option<String>,
+    /// When it was last tried, told or not.
+    pub tried_at: Option<String>,
+    /// Of a thing told of one by one, those named (kept as it was read).
+    pub about: Option<Vec<String>>,
+    /// While it fails: when master admins were first told it stopped.
+    pub since: Option<String>,
+}
+
+/// What is kept of each subject, by its name (`ServerAlertState`).
+pub type SubjectStates = BTreeMap<&'static str, SubjectState>;
+
+fn read_time(value: Option<&Value>) -> Option<String> {
+    let text = value.and_then(Value::as_str)?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|_| text.to_string())
+}
+
+fn read_subject_state(value: Option<&Value>) -> Option<SubjectState> {
+    let json = value.and_then(Value::as_object)?;
+    let told = ServerAlertCondition::read(json.get("told"))?;
+    let about = json.get("about").and_then(Value::as_array).map(|about| {
+        about
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    });
+    let since = read_time(json.get("since")).filter(|_| told == ServerAlertCondition::Failing);
+    Some(SubjectState {
+        told,
+        told_at: read_time(json.get("toldAt")),
+        tried_at: read_time(json.get("triedAt")),
+        about,
+        since,
+    })
+}
+
+/// What `serverAlertState` keeps of the subjects told here
+/// (`ServerAlertsUtil.readState`); anything that does not read is left out.
+pub fn read_subject_states(stored: Option<&Value>) -> SubjectStates {
+    let Some(stored) = stored.and_then(Value::as_object) else {
+        return SubjectStates::new();
+    };
+    SUBJECTS_TOLD
+        .iter()
+        .filter_map(|subject| {
+            read_subject_state(stored.get(subject.name())).map(|state| (subject.name(), state))
+        })
+        .collect()
+}
+
+/// One subject's state as Node writes it.
+pub fn subject_state_json(state: &SubjectState) -> Value {
+    let mut json = Map::new();
+    json.insert("told".to_string(), json!(state.told.name()));
+    json.insert("toldAt".to_string(), json!(state.told_at));
+    json.insert("triedAt".to_string(), json!(state.tried_at));
+    if let Some(about) = &state.about {
+        json.insert("about".to_string(), json!(about));
+    }
+    if let Some(since) = &state.since {
+        json.insert("since".to_string(), json!(since));
+    }
+    Value::Object(json)
+}
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn parse(at: Option<&str>) -> Option<DateTime<Utc>> {
+    at.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+}
+
+// ============================================================================
+// Where each subject stands
+// ============================================================================
+
+/// How many global probes the server has, and how many report
+/// (`ServerGlobalProbesStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalProbesCount {
+    /// Its global probes.
+    pub total: i64,
+    /// Those connected.
+    pub reporting: i64,
+}
+
+/// Whether a server takes the background work (`ServerAlertBackgroundWorkSignal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundWorkSignal {
+    /// A queue no server works, or scheduled jobs late.
+    pub is_failing: bool,
+    /// The queues no server works, in naming order.
+    pub without_workers: Vec<String>,
+    /// The queue with the most scheduled jobs late, and how many.
+    pub overdue: Option<(String, u64)>,
+}
+
+/// PostgreSQL's connections (`ServerAlertPostgresConnectionsSignal`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostgresConnectionsSignal {
+    /// At the line OneUptime Health calls something to fix.
+    pub is_failing: bool,
+    /// The backends connected.
+    pub active_connections: i64,
+    /// The connections that can be used.
+    pub max_connections: i64,
+    /// Their share, rounded.
+    pub utilization_percent: i64,
+}
+
+/// ClickHouse's fullest disk (`ServerAlertClickhouseDiskSignal`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClickhouseDiskSignal {
+    /// Critical on Health > Capacity.
+    pub is_failing: bool,
+    /// Its ClickHouse host.
+    pub host: String,
+    /// Its name.
+    pub disk_name: String,
+    /// How full it is.
+    pub percent: f64,
+    /// Where it is critical.
+    pub critical_percent: f64,
+}
+
+/// Where the subjects told here stand; one not read says nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubjectSignals {
+    /// The server's own channels.
+    pub sending: ServerSendingStates,
+    /// Its global probes; none when it has none.
+    pub global_probes: Option<GlobalProbesCount>,
+    /// Its background work.
+    pub background_work: Option<BackgroundWorkSignal>,
+    /// PostgreSQL's connections.
+    pub postgres_connections: Option<PostgresConnectionsSignal>,
+    /// ClickHouse's disk.
+    pub clickhouse_disk: Option<ClickhouseDiskSignal>,
+}
+
+impl SubjectSignals {
+    /// Only the server's own channels read.
+    pub fn of_sending(sending: ServerSendingStates) -> Self {
+        Self {
+            sending,
+            global_probes: None,
+            background_work: None,
+            postgres_connections: None,
+            clickhouse_disk: None,
+        }
+    }
+}
+
+/// The queues' verdict (`QueueWorkersHealthUtil.judge`, `evaluateBackgroundWork`):
+/// nothing to say when no queue was read.
+pub fn evaluate_background_work(
+    queues: &[(String, Option<u64>, Option<u64>)],
+) -> Option<BackgroundWorkSignal> {
+    let read: Vec<&(String, Option<u64>, Option<u64>)> = queues
+        .iter()
+        .filter(|(_, workers, overdue)| workers.is_some() || overdue.is_some())
+        .collect();
+    if read.is_empty() {
+        return None;
+    }
+    let mut without_workers: Vec<String> = Vec::new();
+    let mut overdue: Option<(String, u64)> = None;
+    for (name, workers, late) in read {
+        if *workers == Some(0) {
+            without_workers.push(name.clone());
+            continue;
+        }
+        let count = late.unwrap_or(0);
+        if count > 0 && overdue.as_ref().is_none_or(|(_, most)| count > *most) {
+            overdue = Some((name.clone(), count));
+        }
+    }
+    let rank = |name: &str| {
+        QUEUE_NAMING_ORDER
+            .iter()
+            .position(|queue| *queue == name)
+            .unwrap_or(QUEUE_NAMING_ORDER.len())
+    };
+    without_workers.sort_by_key(|name| rank(name));
+    Some(BackgroundWorkSignal {
+        is_failing: !without_workers.is_empty() || overdue.is_some(),
+        without_workers,
+        overdue,
+    })
+}
+
+/// PostgreSQL's connections judged (`evaluatePostgresConnections`):
+/// failing at 90% of the connections that can be used, working again only
+/// below 80%, nothing to say in between.
+pub fn evaluate_postgres_connections(
+    active_connections: i64,
+    max_connections: i64,
+) -> Option<PostgresConnectionsSignal> {
+    if max_connections <= 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let share = (active_connections as f64 / max_connections as f64) * 100.0;
+    let is_failing = share >= POSTGRES_CONNECTIONS_FIX_PERCENT;
+    if !is_failing && share >= POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let utilization_percent = share.round() as i64;
+    Some(PostgresConnectionsSignal {
+        is_failing,
+        active_connections,
+        max_connections,
+        utilization_percent,
+    })
+}
+
+/// One of ClickHouse's disks (`InstanceCapacityClickhouseDiskReading`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClickhouseDiskReading {
+    /// Its ClickHouse host.
+    pub host: String,
+    /// Its name.
+    pub disk_name: String,
+    /// What is used.
+    pub used_bytes: f64,
+    /// Its size.
+    pub total_bytes: f64,
+}
+
+/// ClickHouse's fullest disk judged (`evaluateClickhouseDisk`): failing
+/// once it is critical on Health > Capacity, working again five points
+/// below that, nothing to say in between, nor when a master admin turned
+/// its notification off.
+pub fn evaluate_clickhouse_disk(
+    disks: &[ClickhouseDiskReading],
+    is_notification_on: bool,
+    near_limit_percent: Option<f64>,
+) -> Option<ClickhouseDiskSignal> {
+    if !is_notification_on {
+        return None;
+    }
+    let near_limit = near_limit_percent
+        .filter(|percent| percent.is_finite() && (1.0..=100.0).contains(percent))
+        .unwrap_or(CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT);
+    let critical_percent = CLICKHOUSE_DISK_CRITICAL_PERCENT.max(near_limit);
+    let fullest = disks
+        .iter()
+        .filter(|disk| {
+            disk.used_bytes.is_finite()
+                && disk.total_bytes.is_finite()
+                && disk.used_bytes >= 0.0
+                && disk.total_bytes > 0.0
+        })
+        .map(|disk| {
+            let used = disk.used_bytes.min(disk.total_bytes);
+            (disk, (used / disk.total_bytes) * 100.0)
+        })
+        .fold(
+            None,
+            |named: Option<(&ClickhouseDiskReading, f64)>, (disk, percent)| match named {
+                Some((_, most)) if most >= percent => named,
+                _ => Some((disk, percent)),
+            },
+        )?;
+    let (disk, percent) = fullest;
+    let is_failing = percent >= critical_percent;
+    if !is_failing && percent >= critical_percent - CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT {
+        return None;
+    }
+    Some(ClickhouseDiskSignal {
+        is_failing,
+        host: disk.host.clone(),
+        disk_name: disk.disk_name.clone(),
+        percent,
+        critical_percent,
+    })
+}
+
+/// Global probes counted (`getGlobalProbesStatus`): none when the server
+/// has none.
+async fn read_global_probes(pool: &PgPool) -> Result<Option<GlobalProbesCount>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT COUNT(*) AS "total",
+                  COUNT(*) FILTER (WHERE "connectionStatus" = 'connected') AS "reporting"
+           FROM "Probe"
+           WHERE "isGlobalProbe" = TRUE AND "deletedAt" IS NULL"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let total: i64 = row.try_get("total")?;
+    if total == 0 {
+        return Ok(None);
+    }
+    Ok(Some(GlobalProbesCount {
+        total,
+        reporting: row.try_get("reporting")?,
+    }))
+}
+
+/// Whether a server takes the background work, on time (`readBackgroundWork`).
+async fn read_background_work(pool: &PgPool, now: DateTime<Utc>) -> Option<BackgroundWorkSignal> {
+    match PgJobQueue::new(pool.clone())
+        .queue_liveness(&BACKGROUND_WORK_QUEUES, now, OVERDUE_SCHEDULED_JOB_AFTER)
+        .await
+    {
+        Ok(snapshots) => evaluate_background_work(
+            &snapshots
+                .into_iter()
+                .map(|snapshot| (snapshot.queue, snapshot.workers, snapshot.overdue))
+                .collect::<Vec<_>>(),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read who works the queues; master admins are told nothing of background work this time.");
+            None
+        }
+    }
+}
+
+/// PostgreSQL's connections (`readPostgresConnections`,
+/// `POSTGRES_CONNECTION_COUNTS_SQL`): the backends of every database against
+/// the connections that can be used.
+async fn read_postgres_connections(pool: &PgPool) -> Option<PostgresConnectionsSignal> {
+    let row = sqlx::query(
+        r#"SELECT
+             (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
+             COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'superuser_reserved_connections'), 0)
+               + COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'reserved_connections'), 0)
+               AS reserved_connections,
+             (SELECT COALESCE(sum(numbackends), 0) FROM pg_stat_database)::bigint AS backends"#,
+    )
+    .fetch_one(pool)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read PostgreSQL connection usage; master admins are told nothing of it this time.");
+            return None;
+        }
+    };
+    let max: Option<i32> = row.try_get("max_connections").ok().flatten();
+    let reserved: i32 = row
+        .try_get::<Option<i32>, _>("reserved_connections")
+        .ok()
+        .flatten()
+        .unwrap_or(0)
+        .max(0);
+    let backends: Option<i64> = row.try_get("backends").ok().flatten();
+    let usable = i64::from((max? - reserved).max(1));
+    evaluate_postgres_connections(backends?, usable)
+}
+
+#[derive(Debug, Deserialize)]
+struct ClickhouseDiskRow {
+    host: String,
+    disk_name: String,
+    #[serde(deserialize_with = "number")]
+    free_space: f64,
+    #[serde(deserialize_with = "number")]
+    total_space: f64,
+}
+
+/// A number ClickHouse answers as a number or as a string.
+fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    match &value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| serde::de::Error::custom("not a number"))
+}
+
+/// ClickHouse's writable local disks, and what master admins chose for its
+/// notification (`readClickhouseDisks`, `readClickhouseDiskSettings`).
+async fn read_clickhouse_disk(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+) -> Option<ClickhouseDiskSignal> {
+    let clickhouse = clickhouse?;
+    let settings: Option<(Option<bool>, Option<i32>)> = sqlx::query_as(
+        r#"SELECT "clickhouseCapacityNotificationEnabled",
+                  "clickhouseCapacityNotificationThresholdPercent"
+           FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (is_on, near_limit) = settings.unwrap_or((None, None));
+    let sql = "SELECT hostName() AS host, name AS disk_name, free_space, total_space \
+               FROM system.disks \
+               WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
+               ORDER BY host ASC, disk_name ASC";
+    let disks = match tokio::time::timeout(
+        READ_TIMEOUT,
+        clickhouse.query_readonly_json_rows::<ClickhouseDiskRow>(sql, 10),
+    )
+    .await
+    {
+        Ok(Ok(disks)) => disks,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "Could not read ClickHouse's disks; master admins are told nothing of them this time.");
+            return None;
+        }
+        Err(_) => {
+            tracing::warn!("Could not read ClickHouse's disks in time; master admins are told nothing of them this time.");
+            return None;
+        }
+    };
+    let readings: Vec<ClickhouseDiskReading> = disks
+        .into_iter()
+        .map(|disk| ClickhouseDiskReading {
+            host: disk.host,
+            disk_name: disk.disk_name,
+            used_bytes: (disk.total_space - disk.free_space).max(0.0),
+            total_bytes: disk.total_space,
+        })
+        .collect();
+    evaluate_clickhouse_disk(&readings, is_on != Some(false), near_limit.map(f64::from))
+}
+
+/// Where the subjects told here stand now; a reader that fails says
+/// nothing of its subject this time, and changes nothing.
+pub async fn read_subject_signals(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    sending: ServerSendingStates,
+    now: DateTime<Utc>,
+) -> SubjectSignals {
+    let global_probes = match read_global_probes(pool).await {
+        Ok(probes) => probes,
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not count the global probes; master admins are told nothing of them this time.");
+            None
+        }
+    };
+    SubjectSignals {
+        sending,
+        global_probes,
+        background_work: read_background_work(pool, now).await,
+        postgres_connections: read_postgres_connections(pool).await,
+        clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
+    }
+}
+
+// ============================================================================
+// What to tell
+// ============================================================================
+
+fn is_channel_subject(subject: ServerAlertSubject) -> bool {
+    matches!(
+        subject,
+        ServerAlertSubject::Sms
+            | ServerAlertSubject::Call
+            | ServerAlertSubject::Push
+            | ServerAlertSubject::WhatsApp
+            | ServerAlertSubject::Telegram
+    )
+}
+
+fn channel_state(
+    subject: ServerAlertSubject,
+    sending: &ServerSendingStates,
+) -> Option<&ServerChannelState> {
+    match subject {
+        ServerAlertSubject::Email => Some(&sending.email),
+        ServerAlertSubject::Sms => Some(&sending.sms),
+        ServerAlertSubject::Call => Some(&sending.call),
+        ServerAlertSubject::Push => Some(&sending.push),
+        _ => None,
+    }
+}
+
+fn condition_of(is_failing: bool) -> ServerAlertCondition {
+    if is_failing {
+        ServerAlertCondition::Failing
+    } else {
+        ServerAlertCondition::Working
+    }
+}
+
+/// Where a subject stands now, or nothing to say of it (`getCondition`):
+/// a channel neither working nor failing, a server with no global probes,
+/// or a reading that was not made.
+pub fn condition(
+    subject: ServerAlertSubject,
+    signals: &SubjectSignals,
+) -> Option<ServerAlertCondition> {
+    match subject {
+        ServerAlertSubject::Email
+        | ServerAlertSubject::Sms
+        | ServerAlertSubject::Call
+        | ServerAlertSubject::Push => match channel_state(subject, &signals.sending)?.state {
+            ServerSendingState::Failing => Some(ServerAlertCondition::Failing),
+            ServerSendingState::Working => Some(ServerAlertCondition::Working),
+            _ => None,
+        },
+        ServerAlertSubject::GlobalProbes => {
+            let probes = signals.global_probes?;
+            if probes.total <= 0 {
+                return None;
+            }
+            Some(condition_of(probes.reporting <= 0))
+        }
+        ServerAlertSubject::BackgroundWork => signals
+            .background_work
+            .as_ref()
+            .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::PostgresConnections => signals
+            .postgres_connections
+            .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::ClickhouseDisk => signals
+            .clickhouse_disk
+            .as_ref()
+            .map(|signal| condition_of(signal.is_failing)),
+        _ => None,
+    }
+}
+
+/// One message about a subject (`ServerAlertMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectMessage {
+    /// What it is about.
+    pub subject: ServerAlertSubject,
+    /// Where it stands.
+    pub condition: ServerAlertCondition,
+    /// The channels it goes out through, in order.
+    pub channels: Vec<ServerAlertChannel>,
+    /// It fails still, a day after master admins were told.
+    pub is_reminder: bool,
+    /// Since when master admins were first told it fails (a reminder's).
+    pub since: Option<String>,
+}
+
+/// What to tell, and the state with any first look noted (`ServerAlertPlan`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectPlan {
+    /// The messages to send.
+    pub messages: Vec<SubjectMessage>,
+    /// What is kept, first looks noted.
+    pub state: SubjectStates,
+    /// It changed: written.
+    pub has_state_changed: bool,
+}
+
+/// What the first look at a subject notes (`getFirstLook`): where it stands,
+/// but one that fails already is noted working, so it is told once - but
+/// the server's own SMS, calls and push, which it only notes.
+pub fn first_look(subject: ServerAlertSubject, condition: ServerAlertCondition) -> SubjectState {
+    let is_told_now = condition == ServerAlertCondition::Failing && !is_channel_subject(subject);
+    SubjectState {
+        told: if is_told_now {
+            ServerAlertCondition::Working
+        } else {
+            condition
+        },
+        told_at: None,
+        tried_at: None,
+        about: None,
+        since: None,
+    }
+}
+
+/// Whether an hour has gone by since it was last told or tried (`isDue`).
+pub fn is_due(told: &SubjectState, now: DateTime<Utc>) -> bool {
+    let last = [
+        parse(told.told_at.as_deref()),
+        parse(told.tried_at.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    last.is_none_or(|last| now - last >= SERVER_ALERT_MIN_INTERVAL)
+}
+
+/// The all-clear of a subject master admins were told stopped, not yet
+/// tried since (`isFirstAllClear`).
+fn is_first_all_clear(told: &SubjectState, condition: ServerAlertCondition) -> bool {
+    if condition != ServerAlertCondition::Working || told.told != ServerAlertCondition::Failing {
+        return false;
+    }
+    let Some(told_at) = parse(told.told_at.as_deref()) else {
+        return false;
+    };
+    parse(told.tried_at.as_deref()).is_none_or(|tried_at| tried_at <= told_at)
+}
+
+/// Whether a message that the subject is `condition` can go out now
+/// (`isMessageDue`): the first all-clear at once, anything else an hour
+/// after it was last told or tried.
+pub fn is_message_due(
+    told: &SubjectState,
+    condition: ServerAlertCondition,
+    now: DateTime<Utc>,
+) -> bool {
+    is_first_all_clear(told, condition) || is_due(told, now)
+}
+
+/// Whether a subject told failing, and failing still, is told again
+/// (`isReminderDue`): a day after it was last told.
+pub fn is_reminder_due(
+    told: &SubjectState,
+    condition: ServerAlertCondition,
+    now: DateTime<Utc>,
+) -> bool {
+    if condition != ServerAlertCondition::Failing || told.told != ServerAlertCondition::Failing {
+        return false;
+    }
+    parse(told.told_at.as_deref()).is_some_and(|told_at| now - told_at >= SERVER_ALERT_REMINDER)
+}
+
+/// What to tell of each subject told here now (`ServerAlertsUtil.plan`).
+pub fn plan(
+    signals: &SubjectSignals,
+    stored: &SubjectStates,
+    settings: &ServerAlertSettings,
+    now: DateTime<Utc>,
+) -> SubjectPlan {
+    let mut state = stored.clone();
+    let mut messages = Vec::new();
+    let mut has_state_changed = false;
+    for subject in SUBJECTS_TOLD {
+        let Some(condition) = condition(subject, signals) else {
+            continue;
+        };
+        let told = match state.get(subject.name()) {
+            Some(told) => told.clone(),
+            None => {
+                let noted = first_look(subject, condition);
+                state.insert(subject.name(), noted.clone());
+                has_state_changed = true;
+                noted
+            }
+        };
+        let is_reminder = is_reminder_due(&told, condition, now);
+        if told.told == condition && !is_reminder {
+            continue;
+        }
+        if !is_message_due(&told, condition, now) {
+            continue;
+        }
+        let channels = settings.channels_for(subject, &signals.sending);
+        // No channel can carry it: nothing is sent, and it waits for one.
+        if channels.is_empty() {
+            continue;
+        }
+        messages.push(SubjectMessage {
+            subject,
+            condition,
+            channels,
+            is_reminder,
+            since: if is_reminder {
+                told.since.clone().or_else(|| told.told_at.clone())
+            } else {
+                None
+            },
+        });
+    }
+    SubjectPlan {
+        messages,
+        state,
+        has_state_changed,
+    }
+}
+
+/// The state once a message was tried (`afterSending`): told, when a
+/// channel took it; else only tried, to be tried again an hour later. While
+/// it fails, when master admins were first told is kept.
+pub fn after_sending(
+    state: &SubjectStates,
+    message: &SubjectMessage,
+    took: bool,
+    now: DateTime<Utc>,
+) -> SubjectStates {
+    let mut state = state.clone();
+    let at = iso(now);
+    let previous = state.get(message.subject.name()).cloned();
+    let next = if took {
+        let since = match (message.condition, &previous) {
+            (ServerAlertCondition::Working, _) => None,
+            (ServerAlertCondition::Failing, Some(previous))
+                if previous.told == ServerAlertCondition::Failing =>
+            {
+                Some(
+                    previous
+                        .since
+                        .clone()
+                        .or_else(|| previous.told_at.clone())
+                        .unwrap_or_else(|| at.clone()),
+                )
+            }
+            (ServerAlertCondition::Failing, _) => Some(at.clone()),
+        };
+        SubjectState {
+            told: message.condition,
+            told_at: Some(at.clone()),
+            tried_at: Some(at),
+            about: None,
+            since,
+        }
+    } else {
+        SubjectState {
+            told: previous
+                .as_ref()
+                .map_or(message.condition, |previous| previous.told),
+            told_at: previous
+                .as_ref()
+                .and_then(|previous| previous.told_at.clone()),
+            tried_at: Some(at),
+            about: previous
+                .as_ref()
+                .and_then(|previous| previous.about.clone()),
+            since: previous
+                .as_ref()
+                .and_then(|previous| previous.since.clone()),
+        }
+    };
+    state.insert(message.subject.name(), next);
+    state
+}
+
+// ============================================================================
+// The words
+// ============================================================================
+
+/// A message's title and words (`ServerAlertsUtil.getText`), short enough
+/// for an SMS; never a provider's answer that can name a recipient, but
+/// Twilio's error code with what it means.
+pub fn text(
+    message: &SubjectMessage,
+    server: &str,
+    signals: &SubjectSignals,
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let is_failing = message.condition == ServerAlertCondition::Failing;
+    let (title, body) = match message.subject {
+        ServerAlertSubject::Sms | ServerAlertSubject::Call | ServerAlertSubject::Push => {
+            channel_text(message.subject, is_failing, server, &signals.sending, now)
+        }
+        ServerAlertSubject::BackgroundWork => {
+            background_work_text(is_failing, server, signals.background_work.as_ref())
+        }
+        ServerAlertSubject::PostgresConnections => {
+            postgres_connections_text(is_failing, server, signals.postgres_connections)
+        }
+        ServerAlertSubject::ClickhouseDisk => {
+            clickhouse_disk_text(is_failing, server, signals.clickhouse_disk.as_ref())
+        }
+        ServerAlertSubject::Email => {
+            if is_failing {
+                (
+                    format!("Email from {server} stopped working"),
+                    format!("Email from {server} stopped working: nobody gets email from it until it is fixed. See why in the Admin Dashboard, under Settings > Emails."),
+                )
+            } else {
+                (
+                    format!("Email from {server} works again"),
+                    format!("Email from {server} works again."),
+                )
+            }
+        }
+        _ => {
+            let (total, reporting) = signals
+                .global_probes
+                .map_or((0, 0), |probes| (probes.total, probes.reporting));
+            if is_failing {
+                (
+                    format!("No global probe of {server} is reporting"),
+                    format!("No global probe of {server} is reporting, so the monitors they check are not checked. See them in the Admin Dashboard, under Settings > Global Probes."),
+                )
+            } else {
+                (
+                    format!("Global probes of {server} report again"),
+                    format!("Global probes of {server} report again: {reporting} of {total}."),
+                )
+            }
+        }
+    };
+    if !message.is_reminder {
+        return (title, body);
+    }
+    // Still failing, a day on: the change's words, after how long.
+    let still = match parse(message.since.as_deref()) {
+        Some(since) => format!("Still, after {}", for_how_long(now - since)),
+        None => "Still".to_string(),
+    };
+    (format!("{still}: {title}"), format!("{still}: {body}"))
+}
+
+/// The server's own SMS, calls and push (`ServerChannelAlerts.getText`).
+fn channel_text(
+    subject: ServerAlertSubject,
+    is_failing: bool,
+    server: &str,
+    sending: &ServerSendingStates,
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let (name, is_plural, lost, settings) = match subject {
+        ServerAlertSubject::Sms => (
+            "SMS",
+            false,
+            "on-call pages by SMS do not reach anyone",
+            "Settings > Call and SMS",
+        ),
+        ServerAlertSubject::Call => (
+            "Phone calls",
+            true,
+            "on-call pages by phone call do not reach anyone",
+            "Settings > Call and SMS",
+        ),
+        _ => (
+            "Push notifications",
+            true,
+            "on-call pages by push do not reach anyone's phone",
+            "Settings > Push Notifications",
+        ),
+    };
+    if !is_failing {
+        return (
+            format!(
+                "{name} from {server} {} again",
+                if is_plural { "work" } else { "works" }
+            ),
+            format!(
+                "{name} from {server} {} out again.",
+                if is_plural { "go" } else { "goes" }
+            ),
+        );
+    }
+    let status = channel_state(subject, sending);
+    let failing = match parse(status.and_then(|status| status.failing_since.as_deref())) {
+        Some(since) => format!(
+            "{} been failing for {}",
+            if is_plural { "have" } else { "has" },
+            for_how_long(now - since)
+        ),
+        None => format!("{} failing", if is_plural { "are" } else { "is" }),
+    };
+    let code = if matches!(subject, ServerAlertSubject::Sms | ServerAlertSubject::Call) {
+        twilio_code_words(status.and_then(|status| status.last_failure.as_deref()))
+    } else {
+        None
+    };
+    (
+        format!("{name} from {server} stopped working"),
+        format!(
+            "{name} from {server} {failing}, so {lost}.{} See why in the Admin Dashboard, under {settings}.",
+            code.map(|code| format!(" {code}")).unwrap_or_default()
+        ),
+    )
+}
+
+/// What Twilio's error codes mean (`TWILIO_ERROR_CODE_MEANINGS`).
+const TWILIO_ERROR_CODE_MEANINGS: [(&str, &str); 18] = [
+    ("20003", "Twilio did not accept the account's credentials."),
+    ("21211", "The number is not a valid phone number."),
+    (
+        "21408",
+        "The Twilio account is not allowed to send SMS to this country.",
+    ),
+    (
+        "21606",
+        "The sending number cannot send SMS for this Twilio account.",
+    ),
+    (
+        "21608",
+        "A trial Twilio account can send only to numbers verified in it.",
+    ),
+    (
+        "21610",
+        "The recipient replied STOP, so Twilio no longer sends them SMS from this number.",
+    ),
+    ("21612", "The sending number cannot reach this number."),
+    (
+        "21614",
+        "The number is not a mobile number, for example a landline.",
+    ),
+    (
+        "30001",
+        "Too many SMS were sent at once, and Twilio's queue overflowed.",
+    ),
+    (
+        "30002",
+        "The Twilio account was suspended before the SMS went out.",
+    ),
+    ("30003", "The phone is off or out of reach."),
+    ("30004", "The number is blocked from receiving the SMS."),
+    ("30005", "The number is unknown and may no longer exist."),
+    (
+        "30006",
+        "The number cannot receive SMS, for example a landline.",
+    ),
+    ("30007", "Twilio or the carrier filtered the SMS as spam."),
+    (
+        "30008",
+        "The carrier could not deliver the SMS and did not say why.",
+    ),
+    ("30032", "The toll-free sending number is not verified yet."),
+    (
+        "30034",
+        "The sending number is not registered for A2P 10DLC, which US carriers require.",
+    ),
+];
+
+/// Twilio's error code in a failure, with what it means
+/// (`ServerChannelAlerts.getTwilioCodeWords`): `Twilio error (\d{4,6})\b`,
+/// a code of five or six digits.
+pub fn twilio_code_words(last_failure: Option<&str>) -> Option<String> {
+    let text = last_failure?;
+    let start = text.find("Twilio error ")? + "Twilio error ".len();
+    let code: String = text[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let next = text[start + code.len()..].chars().next();
+    if !(4..=6).contains(&code.len())
+        || next.is_some_and(|next| next.is_alphanumeric() || next == '_')
+    {
+        return None;
+    }
+    if !(5..=6).contains(&code.len()) || code.starts_with('0') {
+        return None;
+    }
+    Some(
+        match TWILIO_ERROR_CODE_MEANINGS
+            .iter()
+            .find(|(known, _)| *known == code)
+        {
+            Some((_, meaning)) => format!("Twilio error {code}: {meaning}"),
+            None => format!("Twilio error {code}."),
+        },
+    )
+}
+
+fn background_work_text(
+    is_failing: bool,
+    server: &str,
+    signal: Option<&BackgroundWorkSignal>,
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("Background work on {server} runs again"),
+            format!("A server takes jobs from every queue of {server} again, and its scheduled jobs run on time."),
+        );
+    }
+    let without_workers: &[String] = signal.map_or(&[], |signal| signal.without_workers.as_slice());
+    if let (true, Some((name, count))) = (
+        without_workers.is_empty(),
+        signal.and_then(|signal| signal.overdue.as_ref()),
+    ) {
+        let one = *count == 1;
+        return (
+            format!("Background work on {server} is late"),
+            format!(
+                "{count} scheduled {} of the {name} queue {} more than five minutes late. {SERVER_ALERT_SEE_WHY}",
+                if one { "job" } else { "jobs" },
+                if one { "is" } else { "are" }
+            ),
+        );
+    }
+    let waiting = if without_workers.iter().any(|queue| queue == PAGING_QUEUE) {
+        "on-call paging and escalations wait"
+    } else if without_workers
+        .iter()
+        .any(|queue| queue == NOTIFICATIONS_QUEUE)
+    {
+        "subscriber notifications wait"
+    } else {
+        "their jobs wait"
+    };
+    (
+        format!("Background work on {server} stopped"),
+        if without_workers.is_empty() {
+            format!("No server takes OneUptime's background jobs, so on-call paging and notifications wait. {SERVER_ALERT_SEE_WHY}")
+        } else {
+            format!(
+                "No server takes jobs from {}, so {waiting}. {SERVER_ALERT_SEE_WHY}",
+                without_workers.join(", ")
+            )
+        },
+    )
+}
+
+fn postgres_connections_text(
+    is_failing: bool,
+    server: &str,
+    signal: Option<PostgresConnectionsSignal>,
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("PostgreSQL connections on {server} are healthy again"),
+            format!("PostgreSQL connection usage on {server} is back within safe limits."),
+        );
+    }
+    (
+        format!("PostgreSQL connections on {server} are nearly full"),
+        match signal {
+            Some(signal) => format!(
+                "PostgreSQL on {server} is using {} of {} connections ({}%), and new queries may fail. {SERVER_ALERT_SEE_WHY}",
+                signal.active_connections, signal.max_connections, signal.utilization_percent
+            ),
+            None => format!("PostgreSQL on {server} is near its max_connections limit, and new queries may fail. {SERVER_ALERT_SEE_WHY}"),
+        },
+    )
+}
+
+fn clickhouse_disk_text(
+    is_failing: bool,
+    server: &str,
+    signal: Option<&ClickhouseDiskSignal>,
+) -> (String, String) {
+    let disk = match signal {
+        Some(signal) => format!("ClickHouse's disk {} on {}", signal.disk_name, signal.host),
+        None => format!("ClickHouse's disk on {server}"),
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let percent = signal.map(|signal| signal.percent.floor() as i64);
+    if !is_failing {
+        return (
+            format!("ClickHouse's disk on {server} has room again"),
+            match percent {
+                Some(percent) => format!("{disk} is {percent}% full, no longer almost full."),
+                None => format!("{disk} is no longer almost full."),
+            },
+        );
+    }
+    (
+        format!("ClickHouse's disk on {server} is almost full"),
+        match percent {
+            Some(percent) => format!("{disk} is {percent}% full. Once it is full, ClickHouse stops saving telemetry. {SERVER_ALERT_SEE_WHY}"),
+            None => format!("{disk} is almost full. Once it is full, ClickHouse stops saving telemetry. {SERVER_ALERT_SEE_WHY}"),
+        },
+    )
+}
+
+// ============================================================================
+// What the capacity emails said
+// ============================================================================
+
+/// The capacity email that speaks of a subject (`CAPACITY_EVENT_OF`).
+fn capacity_event_of(subject: ServerAlertSubject) -> Option<&'static str> {
+    match subject {
+        ServerAlertSubject::ValkeyPressure => Some("ValkeyCapacityNotification"),
+        ServerAlertSubject::PostgresConnections => Some("PostgresConnectionCapacityNotification"),
+        ServerAlertSubject::ClickhouseDisk => Some("ClickHouseCapacityNotification"),
+        _ => None,
+    }
+}
+
+/// The newest row of a capacity email's stream: its `status`, `metadata`
+/// and `createdAt`.
+pub type CapacityLogRow = (String, Option<Value>, DateTime<Utc>);
+
+/// Whether the latest row of a capacity email's stream says it told master
+/// admins the subject is `condition` (`CapacityEmailCoverage.isToldBy`):
+/// while its notification is on, either way; that it is over, within the
+/// hour its resolved email went out.
+pub fn is_told_by(
+    log: Option<&CapacityLogRow>,
+    condition: ServerAlertCondition,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some((status, metadata, created_at)) = log else {
+        return false;
+    };
+    if status == "NotificationActive" {
+        return true;
+    }
+    let delivered = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("resolvedEmailDelivered"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let age = now - *created_at;
+    condition == ServerAlertCondition::Working
+        && status == "Resolved"
+        && delivered
+        && age >= Duration::zero()
+        && age < CAPACITY_RESOLVED_EMAIL_COVERS
+}
+
+/// Whether a capacity email already told every master admin what a message
+/// about `subject` says (`CapacityEmailCoverage.isToldByCapacityEmail`); a
+/// stream that cannot be read leaves it to their own email.
+pub async fn is_told_by_capacity_email(
+    pool: &PgPool,
+    subject: ServerAlertSubject,
+    condition: ServerAlertCondition,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(event_type) = capacity_event_of(subject) else {
+        return false;
+    };
+    let log: Result<Option<CapacityLogRow>, sqlx::Error> = sqlx::query_as(
+        r#"SELECT "status", "metadata", "createdAt" FROM "InstanceHealthLog"
+           WHERE "eventType" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(event_type)
+    .fetch_optional(pool)
+    .await;
+    match log {
+        Ok(log) => is_told_by(log.as_ref(), condition, now),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read whether a capacity email told master admins that {} is {}; their own email says it.", subject.name(), condition.name());
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executors::server_sending_states::state_of;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn at(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+        Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+    }
+
+    fn signals_with_email(entry: Value) -> SubjectSignals {
+        SubjectSignals::of_sending(ServerSendingStates {
+            email: state_of(None, Some(&entry)),
+            ..ServerSendingStates::default()
+        })
+    }
+
+    fn self_hosted() -> ServerAlertSettings {
+        ServerAlertSettings::of(None, Some(true), None, false, None)
+    }
+
+    #[test]
+    fn a_subject_failing_at_the_first_look_is_told_once_but_a_channel_is_only_noted() {
+        assert_eq!(
+            first_look(ServerAlertSubject::Email, ServerAlertCondition::Failing).told,
+            ServerAlertCondition::Working
+        );
+        assert_eq!(
+            first_look(ServerAlertSubject::Sms, ServerAlertCondition::Failing).told,
+            ServerAlertCondition::Failing
+        );
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::GlobalProbes,
+                ServerAlertCondition::Working
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+    }
+
+    #[test]
+    fn email_that_stops_is_told_through_push_never_through_email() -> TestResult {
+        let now = at("2026-12-16T10:00:00.000Z")?;
+        // The email fails: push carries it; the master admins' own email,
+        // which goes through what failed, does not.
+        let signals = signals_with_email(json!({"failingSince": "2026-12-16T09:00:00.000Z"}));
+        let plan = plan(&signals, &SubjectStates::new(), &self_hosted(), now);
+        assert!(plan.has_state_changed);
+        assert_eq!(plan.messages.len(), 1);
+        let message = &plan.messages[0];
+        assert_eq!(message.subject, ServerAlertSubject::Email);
+        assert_eq!(message.channels, vec![ServerAlertChannel::Push]);
+        assert_eq!(
+            text(message, "status.example.com", &signals, now),
+            (
+                "Email from status.example.com stopped working".to_string(),
+                "Email from status.example.com stopped working: nobody gets email from it until it is fixed. See why in the Admin Dashboard, under Settings > Emails.".to_string()
+            )
+        );
+        // Told: nothing more until it changes, or a day on.
+        let told = after_sending(&plan.state, message, true, now);
+        let email = told.get("email").ok_or("kept")?;
+        assert_eq!(email.told, ServerAlertCondition::Failing);
+        assert_eq!(email.since.as_deref(), Some("2026-12-16T10:00:00.000Z"));
+        let later = plan_at(&signals, &told, now + Duration::hours(2));
+        assert!(later.messages.is_empty());
+
+        // A day on, a reminder, saying for how long.
+        let day_on = now + Duration::hours(25);
+        let reminder = plan_at(&signals, &told, day_on);
+        assert_eq!(reminder.messages.len(), 1);
+        assert!(reminder.messages[0].is_reminder);
+        let (title, body) = text(
+            &reminder.messages[0],
+            "status.example.com",
+            &signals,
+            day_on,
+        );
+        assert_eq!(
+            title,
+            "Still, after 25 hours: Email from status.example.com stopped working"
+        );
+        assert!(
+            body.starts_with("Still, after 25 hours: Email from"),
+            "{body}"
+        );
+        let reminded = after_sending(&told, &reminder.messages[0], true, day_on);
+        assert_eq!(
+            reminded
+                .get("email")
+                .and_then(|state| state.since.as_deref()),
+            Some("2026-12-16T10:00:00.000Z")
+        );
+
+        // It works again: told on the next look, though told within the hour.
+        let works = signals_with_email(json!({"lastSucceededAt": "2026-12-17T11:05:00.000Z"}));
+        let clear = plan_at(&works, &reminded, day_on + Duration::minutes(5));
+        assert_eq!(clear.messages.len(), 1);
+        assert_eq!(clear.messages[0].condition, ServerAlertCondition::Working);
+        let cleared = after_sending(
+            &reminded,
+            &clear.messages[0],
+            true,
+            day_on + Duration::minutes(5),
+        );
+        assert_eq!(
+            cleared.get("email").and_then(|state| state.since.clone()),
+            None
+        );
+        Ok(())
+    }
+
+    fn plan_at(signals: &SubjectSignals, state: &SubjectStates, now: DateTime<Utc>) -> SubjectPlan {
+        plan(signals, state, &self_hosted(), now)
+    }
+
+    #[test]
+    fn a_message_no_channel_took_is_tried_again_an_hour_later() -> TestResult {
+        let now = at("2026-12-16T10:00:00.000Z")?;
+        let signals = signals_with_email(json!({"failingSince": "2026-12-16T09:00:00.000Z"}));
+        let first = plan_at(&signals, &SubjectStates::new(), now);
+        let tried = after_sending(&first.state, &first.messages[0], false, now);
+        let email = tried.get("email").ok_or("kept")?;
+        assert_eq!(email.told, ServerAlertCondition::Working);
+        assert_eq!(email.told_at, None);
+        assert!(plan_at(&signals, &tried, now + Duration::minutes(30))
+            .messages
+            .is_empty());
+        assert_eq!(
+            plan_at(&signals, &tried, now + Duration::minutes(61))
+                .messages
+                .len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_is_said_of_what_was_not_read_nor_of_a_server_without_global_probes() -> TestResult {
+        let now = at("2026-12-16T10:00:00.000Z")?;
+        let none = SubjectSignals::of_sending(ServerSendingStates::default());
+        let plan = plan_at(&none, &SubjectStates::new(), now);
+        assert!(plan.messages.is_empty());
+        assert!(!plan.has_state_changed);
+
+        let mut probes = none.clone();
+        probes.global_probes = Some(GlobalProbesCount {
+            total: 2,
+            reporting: 0,
+        });
+        let told = plan_at(&probes, &SubjectStates::new(), now);
+        assert_eq!(told.messages[0].subject, ServerAlertSubject::GlobalProbes);
+        let state = after_sending(&told.state, &told.messages[0], true, now);
+        probes.global_probes = Some(GlobalProbesCount {
+            total: 2,
+            reporting: 1,
+        });
+        let back = plan_at(&probes, &state, now + Duration::minutes(5));
+        assert_eq!(
+            text(&back.messages[0], "status.example.com", &probes, now),
+            (
+                "Global probes of status.example.com report again".to_string(),
+                "Global probes of status.example.com report again: 1 of 2.".to_string()
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_queues_are_judged_and_said_by_the_most_important() -> TestResult {
+        let queues = vec![
+            ("Worker".to_string(), Some(0), Some(0)),
+            ("WorkerCritical".to_string(), Some(0), Some(0)),
+            ("WorkerNotifications".to_string(), Some(2), Some(3)),
+        ];
+        let signal = evaluate_background_work(&queues).ok_or("judged")?;
+        assert!(signal.is_failing);
+        assert_eq!(signal.without_workers, vec!["WorkerCritical", "Worker"]);
+        assert_eq!(signal.overdue, Some(("WorkerNotifications".to_string(), 3)));
+        assert_eq!(
+            background_work_text(true, "s", Some(&signal)).1,
+            format!("No server takes jobs from WorkerCritical, Worker, so on-call paging and escalations wait. {SERVER_ALERT_SEE_WHY}")
+        );
+        let late = evaluate_background_work(&[("Worker".to_string(), Some(1), Some(1))]);
+        assert_eq!(
+            late.as_ref().map(|late| background_work_text(true, "s", Some(late)).1),
+            Some(format!("1 scheduled job of the Worker queue is more than five minutes late. {SERVER_ALERT_SEE_WHY}"))
+        );
+        assert_eq!(
+            evaluate_background_work(&[("Worker".to_string(), None, None)]),
+            None
+        );
+        assert_eq!(
+            evaluate_background_work(&[("Worker".to_string(), Some(1), Some(0))])
+                .map(|s| s.is_failing),
+            Some(false)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_and_clickhouse_are_told_at_their_lines_and_quiet_in_between() {
+        assert_eq!(
+            evaluate_postgres_connections(90, 100).map(|s| s.is_failing),
+            Some(true)
+        );
+        assert_eq!(evaluate_postgres_connections(85, 100), None);
+        assert_eq!(
+            evaluate_postgres_connections(79, 100).map(|s| s.is_failing),
+            Some(false)
+        );
+        assert_eq!(evaluate_postgres_connections(1, 0), None);
+        assert_eq!(
+            evaluate_postgres_connections(91, 100)
+                .map(|signal| postgres_connections_text(true, "s", Some(signal)).1),
+            Some(format!("PostgreSQL on s is using 91 of 100 connections (91%), and new queries may fail. {SERVER_ALERT_SEE_WHY}"))
+        );
+
+        let disk = |used: f64| ClickhouseDiskReading {
+            host: "ch-1".to_string(),
+            disk_name: "default".to_string(),
+            used_bytes: used,
+            total_bytes: 100.0,
+        };
+        let full = evaluate_clickhouse_disk(&[disk(50.0), disk(93.5)], true, None);
+        assert_eq!(
+            full.as_ref().map(|s| (s.is_failing, s.critical_percent)),
+            Some((true, 90.0))
+        );
+        assert_eq!(
+            full.as_ref().map(|signal| clickhouse_disk_text(true, "s", Some(signal)).1),
+            Some(format!("ClickHouse's disk default on ch-1 is 93% full. Once it is full, ClickHouse stops saving telemetry. {SERVER_ALERT_SEE_WHY}"))
+        );
+        assert_eq!(evaluate_clickhouse_disk(&[disk(87.0)], true, None), None);
+        assert_eq!(
+            evaluate_clickhouse_disk(&[disk(84.0)], true, None).map(|s| s.is_failing),
+            Some(false)
+        );
+        // A master admin's own line, and their notification turned off.
+        assert_eq!(
+            evaluate_clickhouse_disk(&[disk(93.0)], true, Some(95.0)),
+            None
+        );
+        assert_eq!(evaluate_clickhouse_disk(&[disk(99.0)], false, None), None);
+    }
+
+    #[test]
+    fn a_channel_that_stops_says_for_how_long_and_what_twilio_said() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let sending = ServerSendingStates {
+            sms: state_of(
+                None,
+                Some(&json!({
+                    "failingSince": "2026-12-16T09:00:00.000Z",
+                    "lastFailure": "Not delivered: Twilio error 30007 at the carrier.",
+                })),
+            ),
+            ..ServerSendingStates::default()
+        };
+        assert_eq!(
+            channel_text(ServerAlertSubject::Sms, true, "s", &sending, now),
+            (
+                "SMS from s stopped working".to_string(),
+                "SMS from s has been failing for 3 hours, so on-call pages by SMS do not reach anyone. Twilio error 30007: Twilio or the carrier filtered the SMS as spam. See why in the Admin Dashboard, under Settings > Call and SMS.".to_string()
+            )
+        );
+        assert_eq!(
+            channel_text(ServerAlertSubject::Push, false, "s", &sending, now).0,
+            "Push notifications from s work again"
+        );
+        assert_eq!(
+            twilio_code_words(Some("Twilio error 12345 happened")).as_deref(),
+            Some("Twilio error 12345.")
+        );
+        assert_eq!(twilio_code_words(Some("Twilio error 1234")), None);
+        assert_eq!(twilio_code_words(Some("Twilio error 01234")), None);
+        assert_eq!(
+            twilio_code_words(Some("Twilio error 300071")).as_deref(),
+            Some("Twilio error 300071.")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_state_reads_and_writes_as_node_keeps_it() {
+        let stored = json!({
+            "email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"},
+            "sms": {"told": "nope"},
+            "globalProbesBehind": {"told": "failing", "toldAt": null},
+            "findings": {},
+        });
+        let state = read_subject_states(Some(&stored));
+        assert_eq!(state.keys().copied().collect::<Vec<_>>(), vec!["email"]);
+        let email = state.get("email").cloned();
+        assert_eq!(
+            email.as_ref().map(subject_state_json),
+            Some(
+                json!({"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"})
+            )
+        );
+    }
+
+    #[test]
+    fn a_capacity_email_speaks_for_the_subject_while_it_is_on() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let active = ("NotificationActive".to_string(), None, now);
+        assert!(is_told_by(
+            Some(&active),
+            ServerAlertCondition::Failing,
+            now
+        ));
+        let resolved = (
+            "Resolved".to_string(),
+            Some(json!({"resolvedEmailDelivered": true})),
+            now - Duration::minutes(30),
+        );
+        assert!(is_told_by(
+            Some(&resolved),
+            ServerAlertCondition::Working,
+            now
+        ));
+        assert!(!is_told_by(
+            Some(&resolved),
+            ServerAlertCondition::Failing,
+            now
+        ));
+        assert!(!is_told_by(
+            Some(&resolved),
+            ServerAlertCondition::Working,
+            now + Duration::hours(1)
+        ));
+        assert!(!is_told_by(None, ServerAlertCondition::Failing, now));
+        Ok(())
+    }
+}

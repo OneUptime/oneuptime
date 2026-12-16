@@ -9,6 +9,7 @@ pub mod email_address;
 pub mod email_color;
 pub mod email_log;
 pub mod email_mime;
+pub mod email_preheader;
 pub mod email_providers;
 pub mod email_senders;
 pub mod email_service;

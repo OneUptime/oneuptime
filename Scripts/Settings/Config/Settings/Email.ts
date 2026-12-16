@@ -379,10 +379,6 @@ const EmailSettings: SettingGroupDefinition = {
       defaultValue: "false",
     },
     {
-      name: "SMTP_MAX_TRANSPORTER_POOLS",
-      type: SettingType.String,
-    },
-    {
       name: "SMTP_PASSWORD",
       type: SettingType.Secret,
     },

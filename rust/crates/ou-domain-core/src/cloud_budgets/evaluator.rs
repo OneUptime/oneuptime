@@ -67,6 +67,10 @@ const BUDGETS_PER_RUN: i64 = 10_000;
 /// At most this many accounts of a project are read (`LIMIT_PER_PROJECT`).
 const ACCOUNTS_PER_PROJECT: i64 = 10_000;
 
+/// At most this many budgets of a project are checked after its costs are read
+/// (`LIMIT_PER_PROJECT`).
+const BUDGETS_PER_PROJECT: i64 = 10_000;
+
 /// The issue a budget of a cost group is tracked by, until the allocation is ported.
 pub const COST_GROUP_ISSUE: &str = "#14581";
 
@@ -527,6 +531,22 @@ impl<'a> Evaluator<'a> {
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(BUDGETS_PER_RUN)
+            .fetch_all(self.pool())
+            .await?;
+        rows.iter().map(Budget::from_row).collect()
+    }
+
+    /// The enabled budgets of one project, the newest first.
+    pub async fn project_budgets(&self, project_id: Uuid) -> Result<Vec<Budget>, sqlx::Error> {
+        let sql = format!(
+            r#"{BUDGET_SELECT}
+               WHERE b."deletedAt" IS NULL AND b."isEnabled" = TRUE AND b."projectId" = $1
+               ORDER BY b."createdAt" DESC, b."_id" ASC
+               LIMIT $2"#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(BUDGETS_PER_PROJECT)
             .fetch_all(self.pool())
             .await?;
         rows.iter().map(Budget::from_row).collect()
@@ -1320,6 +1340,30 @@ pub async fn evaluate_all(
     }
     rotation.finish(budgets.len());
     Ok(report)
+}
+
+/// `evaluateProject`: every enabled budget of a project, after its accounts' costs are read. A
+/// budget that cannot be checked is logged and left as its last check left it; the others are
+/// checked. How many budgets there were.
+pub async fn evaluate_project(deps: &ExecutorDeps, project_id: Uuid) -> Result<usize, sqlx::Error> {
+    let mut evaluator = Evaluator::new(deps);
+    let budgets = evaluator.project_budgets(project_id).await?;
+    for budget in &budgets {
+        match evaluator.evaluate(budget).await {
+            Ok(_) => {}
+            Err(BudgetFailure::NotPorted(reason)) => tracing::warn!(
+                budget_id = %budget.id,
+                "Cloud budget {} was not checked: {reason}",
+                budget.id
+            ),
+            Err(failure) => tracing::error!(
+                budget_id = %budget.id,
+                "Cloud budget {} could not be checked: {failure}",
+                budget.id
+            ),
+        }
+    }
+    Ok(budgets.len())
 }
 
 /// The run's outcome: failed, naming each budget that could not be checked.

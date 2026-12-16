@@ -7,6 +7,8 @@ pub mod email;
 pub mod escape;
 pub mod fit;
 pub mod guards;
+pub mod plain;
+pub mod series_labels;
 
 pub use email::{
     decode_character_references, render_email_markdown, to_carried_logo, CarriedLogo,
@@ -60,3 +62,4 @@ pub use guards::{
     SLOW_MARKDOWN_MAX_INLINE_WORK, SLOW_MARKDOWN_MAX_NESTING_DEPTH, SLOW_MARKDOWN_MIN_LENGTH,
     VIDEO_FILE_EXTENSIONS, VIEWER_SLOW_MARKDOWN_LIMITS,
 };
+pub use plain::convert_to_plain_text;

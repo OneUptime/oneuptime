@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 آن‌ها را در `config.env` تنظیم کنید، سپس `npm start` را اجرا کنید. هر سرویس سوئیچ خودش را دارد، و هر کدام در `config.example.env` روی `true` است، پس یک سرویس تا وقتی سوئیچش `false` نشود چیزی نمی‌فرستد.
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` و `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`، که رانبوک‌ها و اصلاح‌های کد را اجرا می‌کند |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`، همان nginx جلوی OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`، که فقط محیط‌های توسعه آن را اجرا می‌کنند |
 
 OneUptime خودش `/v1/traces`، `/v1/metrics` و `/v1/logs` را به نقطه پایانی اضافه می‌کند. بدون سرآیند چیزی نمی‌فرستد: هر سرآیند را به شکل `name=value` بنویسید، و چند سرآیند را با `;` از هم جدا کنید. برای کالکتوری که سرآیندی نمی‌خواهد، مانند یک OpenTelemetry Collector، Datadog Agent یا Prometheus، سرآیندها را روی `none` بگذارید. OneUptime هنگام راه‌اندازی، وقتی چیزی نمی‌فرستد، هشداری در لاگ می‌نویسد و دلیلش را می‌گوید.
 
@@ -440,8 +438,6 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `status.dependency.check.count` | شمارنده | `1` | `dependency`، `outcome` | پاسخ‌ها به `/status/database`، `/status/analytics-database` و `/status/global-cache`، بر اساس `dependency` و `outcome` |
 | `oneuptime.log.count` | شمارنده | `1` | `severity` | خط‌هایی که OneUptime در لاگ نوشت، بر اساس `severity` |
 | `oneuptime.fault.count` | شمارنده | `1` | `error.class`، `error.type` | خطاهایی که OneUptime با آن‌ها روبه‌رو شد، بر اساس `error.class` و `error.type`، از جمله آن‌هایی که از فهرست مسائل آن کنار گذاشته می‌شوند |
-| `oneuptime.process.uncaught_exception.count` | شمارنده | `1` | `outcome` | خطاهایی که هیچ چیز آن‌ها را نگرفت، بر اساس `outcome`: `exit` وقتی فرایند پایان می‌یابد تا دوباره راه‌اندازی شود، `kept_running` وقتی `EXIT_ON_UNCAUGHT_EXCEPTION=false` است یا خطا مربوط به یک سوکت است، `shutting_down` وقتی فرایند از قبل در حال توقف بود |
-| `oneuptime.process.unhandled_rejection.count` | شمارنده | `1` | — | Promiseهای ردشده‌ای که هیچ چیز به آن‌ها رسیدگی نکرد؛ فرایند به اجرا ادامه می‌دهد مگر اینکه `EXIT_ON_UNHANDLED_REJECTION=true` باشد |
 | `otel.sdk.processor.log.processed` | شمارنده | `1` | `error.type` | خط‌های لاگ فرستاده‌شده از راه OTLP؛ `error.type` برای آن‌هایی که از دست رفتند `queue_full` یا `export_failed` را می‌گوید |
 | `otel.sdk.processor.log.queue.size` | گِیج | `1` | — | خط‌های لاگی که منتظر فرستاده شدن‌اند |
 | `otel.sdk.processor.log.queue.capacity` | گِیج | `1` | — | بیشترین تعداد خطی که آن صف پیش از دور انداختن خط‌های تازه نگه می‌دارد |
@@ -494,7 +490,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 پراب‌ها این‌ها را ثبت می‌کنند، به‌جز متریک‌های `probe.scheduling.*`، `probe.dispatch.lag` و `probe.monitor_test.wait`، که سرورهای `app`، همان‌هایی که کار پراب‌ها را به آن‌ها می‌سپارند، ثبتشان می‌کنند.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

@@ -448,7 +448,7 @@ case "$scenario" in
   run) presented; printf 'Authenticated to db-1 ([10.0.0.1]:2222) using "publickey".\r\nTransferred: sent 1, received 2 bytes\r\n' >> "$log"; echo out; echo err >&2; exit 7 ;;
   refused) presented; printf 'ops@db-1: Permission denied (publickey,password).\r\n' >> "$log"; echo 'a banner' >&2; exit 255 ;;
   silent) exit 255 ;;
-  slow) echo started; sleep 5 ;;
+  slow) echo started; sleep 60 ;;
 esac
 "#,
         record = record.display()
@@ -705,20 +705,27 @@ async fn an_ssh_step_that_does_not_sign_in_or_run_out_its_time_says_why() -> Tes
         Err("ssh did not sign in to the machine, and did not say why.".to_string())
     );
 
+    // Five seconds, so that what ssh prints first is printed before its time
+    // is up however loaded the machine is.
     std::fs::write(record.join("scenario"), "slow")?;
     let started = Instant::now();
     let slow = SshSignIn {
-        timeout: Duration::from_millis(500),
-        ..sign_in("sleep 5")
+        timeout: Duration::from_secs(5),
+        ..sign_in("sleep 60")
     };
     assert_eq!(
         ssh.run_ssh(&slow).await,
         Err(SshFailure {
-            message: "SSH step timed out after 500ms.".to_string(),
+            message: "SSH step timed out after 5000ms.".to_string(),
             output: "started\n".to_string(),
         })
     );
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // Ended at its timeout, long before the stand-in's sleep would have.
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
 
     // A word that ssh would read as an option is no user and no machine.
     for (hostname, username) in [

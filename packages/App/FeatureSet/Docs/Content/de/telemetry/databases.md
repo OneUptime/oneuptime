@@ -711,7 +711,6 @@ Self-Hosting-Installationen können die Erkennung mit diesen Umgebungsvariablen 
 
 | Variable | Standard | Was sie steuert |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Abfragen, die ein Endpunkt im 15-Minuten-Fenster jedes 10-minütigen Durchlaufs braucht, bevor Traces eine Datenbank für ihn anlegen (Verbindungs-Spans wie `pg.connect` zählen nicht) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktive, nicht archivierte erkannte Datenbanken, die ein Projekt haben kann, bevor Traces, Kubernetes, Docker, Podman und Collectors keine neuen mehr anlegen. Nur von Hand angelegte Datenbanken sind ausgenommen; `0` schaltet das automatische Anlegen aus |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Tage ohne Sichtung, bevor eine unberührte erkannte Datenbank archiviert wird (mindestens 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuten Collector-Stille, bevor Engine-Metriken Getrennt anzeigt (mindestens 10) – mindestens so lange nach den letzten Daten und bis zu etwa 12 Minuten länger (siehe [Lebenszyklus](#lebenszyklus-archivierung-und-aufbewahrung)) |

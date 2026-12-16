@@ -90,7 +90,7 @@ OpenTelemetry 中的所有消息属性仍标记为开发中，因此同一项目
 - **目标**：span 带有的 `messaging.destination.template`、`messaging.destination.name`、`messaging.source.template`、`messaging.source.name`、`messaging.destination` 和 `message_bus.destination` 中的第一个。这些都没有的 span 会退而使用其系统自己的键：SQS 队列 URL（`aws.sqs.queue.url`、`aws.queue_url`，或 `messaging.url`、`server.address` 或 `net.peer.name` 中的队列 URL）、SNS 主题 ARN（`aws.sns.topic.arn`），以及 RabbitMQ 的路由键（`messaging.rabbitmq.destination.routing_key` 或 `messaging.rabbitmq.routing_key`），当消息经过默认交换器时，它就是队列的名称。
 - **方向**：先看 `messaging.operation.type`，然后看 span 类型（PRODUCER 发布，CONSUMER 消费），然后是较旧的 `messaging.operation`，然后是 `messaging.operation.name`，对于 SQS 和 SNS 还有 `rpc.method` 中的 AWS SDK 操作（`SendMessage`、`ReceiveMessage`、…）。span 类型优先于较旧的键，因为一些插桩曾经把它们填错：Python 的 confluent-kafka 曾在其生产者 span 上写入 `receive`。
 
-一旦某个队列的 span 在一次运行所查看的 15 分钟窗口内达到至少 3 个（`MESSAGE_QUEUE_MIN_SPANS`），就会从追踪 **创建** 它，这样一次性脚本不会创建队列；并且只在项目未超出其 [自动创建额度](#自动创建额度) 时才会创建。不会创建队列的 span 仍会计入已存在的队列。
+一旦某个队列的 span 在一次运行所查看的 15 分钟窗口内达到至少 3 个，就会从追踪 **创建** 它，这样一次性脚本不会创建队列；并且只在项目未超出其 [自动创建额度](#自动创建额度) 时才会创建。不会创建队列的 span 仍会计入已存在的队列。
 
 每个消息 span 在摄取时也会被标记上它的队列，因此队列的 **追踪** 选项卡会显示指明它的每个 span，包括在队列创建之前发送的 span。
 
@@ -156,7 +156,7 @@ OneUptime 宁可不创建队列：否则，按请求或按消费者临时生成�
 
 ### 自动创建额度
 
-只有当项目中活跃的、未归档的已发现队列少于 500 个时，追踪和 broker 指标才会自行创建队列（`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`，见 [自托管调优](#自托管调优)）。手动创建的队列从不计入，也从不被阻止；已归档的队列不计入，因此 [自动归档](#生命周期和归档) 会释放额度；已存在的队列会继续被匹配和更新。
+只有当项目中活跃的、未归档的已发现队列少于 500 个时，追踪和 broker 指标才会自行创建队列。手动创建的队列从不计入，也从不被阻止；已归档的队列不计入，因此 [自动归档](#生命周期和归档) 会释放额度；已存在的队列会继续被匹配和更新。
 
 ### 生命周期和归档
 
@@ -1047,8 +1047,6 @@ service:
 
 | 变量 | 默认值 | 控制的内容 |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | 在每次 10 分钟运行所查看的 15 分钟窗口内，一个目标需要多少个 span，追踪才会为它创建队列 |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | 在追踪和 broker 指标停止创建新队列之前，一个项目可以拥有的活跃、未归档的已发现队列数。手动创建的队列不受限制；`0` 关闭自动创建 |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | 未被改动过的已发现队列在多少天未被看到后归档（最少 1） |
 
 ## 故障排查

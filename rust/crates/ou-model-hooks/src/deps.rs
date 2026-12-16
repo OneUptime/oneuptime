@@ -45,6 +45,9 @@ pub struct ModelHookDeps {
     pub source_map_limits: SourceMapLimits,
     /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
     pub free_plan: FreePlanLimits,
+    /// The release this server runs (`APP_VERSION`, else the build's), for
+    /// what a hook writes to the change log; the build's when unset.
+    pub app_version: Option<String>,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -111,6 +114,12 @@ impl ModelHookDeps {
     /// The same, holding a project on the Free plan to `limits`.
     pub fn with_free_plan_limits(mut self, limits: FreePlanLimits) -> Self {
         self.free_plan = limits;
+        self
+    }
+
+    /// The same, running `app_version`.
+    pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
+        self.app_version = Some(app_version.into());
         self
     }
 }

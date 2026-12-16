@@ -24,7 +24,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::cloud_parity::{
     register_connection_and_credential_hooks, repair_host_credential_profile_flags,
-    repair_project_call_sms_defaults,
+    repair_project_call_sms_defaults, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
 };
 use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
@@ -300,6 +300,23 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
             .is_some_and(|s| s.len() == 64),
         "auto-generated secret should be 64 hex chars"
     );
+    // A new channel pages everyone: the job that adds it to everybody's rules is queued, by
+    // the name the Enterprise worker runs it under.
+    let queued_for_channel: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "payload"->>'jobName' FROM "ou_jobs"
+           WHERE "payload"->'data'->>'customNotificationChannelId' = $1"#,
+    )
+    .bind(created_cnc["_id"].as_str().ok_or("no channel _id")?)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        queued_for_channel,
+        vec![ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB.to_string()]
+    );
+    assert_eq!(
+        ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
+        "OnCallDutyPolicy:AddCustomChannelToEveryonesRules"
+    );
 
     // 7. One-off repair helpers run cleanly.
     let _ = repair_project_call_sms_defaults(&pool).await?;
@@ -360,7 +377,7 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     assert_eq!(eh_job.as_deref(), Some(WORKER_QUEUE_NAME));
 
     // Running CloudConnection:Read on invalid credentials records honest lastError and leaves lastSuccessfulPullAt NULL!
-    let ran = read_single_cloud_connection(&pool, aws_conn_id, "enc-sec", None, now).await?;
+    let ran = read_single_cloud_connection(&pool, aws_conn_id, "enc-sec", None, None, now).await?;
     assert!(ran);
     let (last_err, last_ok): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
         r#"SELECT "lastError", "lastSuccessfulPullAt" FROM "CloudConnection" WHERE "_id" = $1"#,

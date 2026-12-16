@@ -740,7 +740,7 @@ fn state_with_deliveries(
     let engine = ou_workflow::WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
     Arc::new(WorkflowState {
         cluster_key: cluster_key.to_string(),
-        workflows_product_enabled: true,
+        server_products: None,
         store,
         queue,
         model_store: models,
@@ -1274,9 +1274,10 @@ fn run_log(
 }
 
 // Common/Server/Middleware/UserAuthorization.ts getUserMiddleware,
-// ServerProductRoutes.refuseWhileOff, CommonAPI.assertAuthenticatedProjectMember and
-// assertResourceBelongsToProject, and App/FeatureSet/Workflow/Utils/WorkflowRunAccess.ts:
-// who may use the member routes, asked in Node's order and answered in its words.
+// CommonAPI.assertAuthenticatedProjectMember and assertResourceBelongsToProject, and
+// App/FeatureSet/Workflow/Utils/WorkflowRunAccess.ts: who may use the member routes, asked
+// in Node's order and answered in its words. ServerProductRoutes.refuseWhileOff, which
+// reads the server's switches from PostgreSQL, is tested in workflows_switched_off.rs.
 #[tokio::test]
 async fn member_routes_refuse_as_nodes_middleware_does() -> TestResult {
     let store = Arc::new(InMemoryWorkflowStore::default());
@@ -1303,38 +1304,20 @@ async fn member_routes_refuse_as_nodes_middleware_does() -> TestResult {
         ))
         .await?;
     let app = build_router(Arc::new(member_state(&store, &queue, &models)));
-    let mut off_state = member_state(&store, &queue, &models);
-    off_state.workflows_product_enabled = false;
-    let off_app = build_router(Arc::new(off_state));
 
     let run = format!("/workflow/manual/run/{WF_1}");
     let step = format!("/workflow/run-step/{WF_1}");
     let samples = format!("/workflow/step-samples/{WF_1}");
     let records = format!("/workflow/run-records/{WF_1}");
     let unauthorized = "You are not authorized to access this project's data.";
-    let off = "Workflows is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
     let invalid_token = "AccessToken is invalid or expired. Please refresh your token.";
     let sign_in = "Authentication required. Please sign in to access this resource.";
     let may_not_run = "You do not have permission to run this workflow.";
     let step_refused = "Running one step on its own takes permission to edit this workflow.";
 
     let cases: Vec<(&Router, Request<Body>, StatusCode, &str)> = vec![
-        // The product switch is asked after the session is read, before the member.
         (
-            &off_app,
-            member_post(&run, None, None, "")?,
-            StatusCode::FORBIDDEN,
-            off,
-        ),
-        (
-            &off_app,
-            member_post(&run, Some("nope"), None, "")?,
-            StatusCode::UNAUTHORIZED,
-            invalid_token,
-        ),
-        // Step samples are not behind the switch.
-        (
-            &off_app,
+            &app,
             member_post(&samples, None, None, "")?,
             StatusCode::UNAUTHORIZED,
             sign_in,

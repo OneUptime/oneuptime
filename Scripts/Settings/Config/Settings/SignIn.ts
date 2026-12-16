@@ -424,30 +424,6 @@ const SignInSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
-      type: SettingType.String,
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
-      type: SettingType.String,
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT",
-      type: SettingType.String,
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP",
-      type: SettingType.String,
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT",
-      type: SettingType.String,
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT",
-      type: SettingType.String,
-    },
-    {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT",
       type: SettingType.String,
     },
@@ -544,10 +520,6 @@ const SignInSettings: SettingGroupDefinition = {
         "The status page sign-ups one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
       defaultValue: "60",
       min: 1,
-    },
-    {
-      name: "PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP",
-      type: SettingType.String,
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS",
