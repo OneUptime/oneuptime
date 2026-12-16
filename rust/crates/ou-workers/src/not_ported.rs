@@ -133,11 +133,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
     ),
     not_run(
-        "AIAgent:RevokeMintedRepositoryTokens",
-        14464,
-        "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
-    ),
-    not_run(
         "AIAgent:SyncPullRequestStates",
         14464,
         "Read each open fix pull request's state and CI from GitHub or GitLab and started CI auto-repair; nothing here asks the code host.",
