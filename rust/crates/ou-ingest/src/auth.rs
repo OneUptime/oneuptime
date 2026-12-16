@@ -28,8 +28,8 @@ use ou_security::{
 use ou_telemetry::auth::{
     browser_key_origin_refusal, browser_key_surface_refusal_message,
     effective_requests_per_minute_limit, mobile_key_refusal_message,
-    resolve_telemetry_client_origin, BudgetSignal, InMemoryRpmLimiter, QueueShedder,
-    RpmRateLimiter, TelemetryIngestionKeyType, DISABLED_INGESTION_KEY_MESSAGE,
+    resolve_telemetry_client_origin, BudgetSignal, InMemoryRpmLimiter, IngestionBudgetGate,
+    QueueShedder, RpmRateLimiter, TelemetryIngestionKeyType, DISABLED_INGESTION_KEY_MESSAGE,
     EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY, HEADER_ONEUPTIME_SERVICE_TOKEN,
     HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
     RATE_LIMITED_INGESTION_KEY_MESSAGE,
@@ -41,6 +41,7 @@ use ou_telemetry::ingestion_keys::{
     PROJECT_BLOCKED_MESSAGE,
 };
 use ou_telemetry::key_rate_limit::check_key_rate;
+use ou_telemetry::otlp_http::OtlpIngestService;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1788,6 +1789,16 @@ pub struct TelemetryState {
     pub feed_store: Option<Arc<dyn SecondaryFeedStore>>,
     /// Optional Vercel Marketplace integration client secret (`VERCEL_MARKETPLACE_CLIENT_SECRET`).
     pub vercel_marketplace_client_secret: Option<String>,
+    /// Optional unified OTLP ingest service (`ou-telemetry`): when wired in production,
+    /// compatible & secondary protocols run through the full OTLP pipeline (service resolution,
+    /// retention, special log parsers, span repairs, drop filters, fail-closed scrub rules,
+    /// pipelines, exception extraction, entity correlation, and WAL).
+    pub otlp_service: Option<Arc<OtlpIngestService>>,
+    /// Optional project/key telemetry ingestion budget gate (daily/rate byte limits).
+    pub budget_gate: Option<Arc<dyn IngestionBudgetGate>>,
+    /// Optional PostgreSQL pool (populated by `TelemetryState::postgres`) for resolving
+    /// clusters/services on non-OTLP tables (`KubernetesCostAllocationV1`, `ChangeEventV1`, etc.).
+    pub pg_pool: Option<PgPool>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1858,6 +1869,9 @@ impl TelemetryState {
             distributed_dedup: None,
             feed_store: None,
             vercel_marketplace_client_secret: None,
+            otlp_service: None,
+            budget_gate: None,
+            pg_pool: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1881,7 +1895,7 @@ impl TelemetryState {
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
-        let job_enqueuer: Arc<dyn JobEnqueuer> = Arc::new(PgJobEnqueuer::new(pool));
+        let job_enqueuer: Arc<dyn JobEnqueuer> = Arc::new(PgJobEnqueuer::new(pool.clone()));
         Self {
             key_store,
             ingest_buffer,
@@ -1900,7 +1914,25 @@ impl TelemetryState {
             distributed_dedup,
             feed_store: Some(feed_store),
             vercel_marketplace_client_secret: None,
+            otlp_service: None,
+            budget_gate: None,
+            pg_pool: Some(pool),
         }
+    }
+
+    /// Wires the production [`OtlpIngestService`] so every compatible and secondary
+    /// protocol executes project drop filters, fail-closed scrub rules, pipelines,
+    /// service resolution, retention config, exception extraction, and WAL durability.
+    pub fn with_otlp_service(mut self, service: Arc<OtlpIngestService>) -> Self {
+        self.otlp_service = Some(service);
+        self
+    }
+
+    /// Wires an [`IngestionBudgetGate`] to enforce per-project and per-key byte budgets
+    /// on compatible and secondary ingest surfaces.
+    pub fn with_budget_gate(mut self, gate: Arc<dyn IngestionBudgetGate>) -> Self {
+        self.budget_gate = Some(gate);
+        self
     }
 
     /// Configures `VERCEL_MARKETPLACE_CLIENT_SECRET` used to verify Vercel Marketplace log drain signatures.

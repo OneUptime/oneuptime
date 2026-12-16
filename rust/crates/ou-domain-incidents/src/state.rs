@@ -2475,6 +2475,12 @@ impl NotificationDispatcher for UndeliveredNotificationDispatcher {
 /// Storage trait backing all Wave 3 domain engines and HTTP routes.
 #[async_trait]
 pub trait IncidentsStore: Send + Sync + fmt::Debug {
+    /// Returns the underlying PostgreSQL pool when this store is backed by Postgres,
+    /// or `None` for the in-memory reference store.
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
     /// Loads a project by UUID.
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError>;
     /// Upserts a project record.

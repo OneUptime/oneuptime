@@ -45,7 +45,7 @@ use ou_base_api::{
 };
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
-use ou_config::{AppConfig, EnvSource, FeatureSet};
+use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::SqlxPgExecutor;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
@@ -223,6 +223,9 @@ pub struct Started {
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
     /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
     otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
+    /// The production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys
+    /// and the shared [`OtlpIngestService`]; `None` without Telemetry (`#14435`).
+    mqtt_broker: OnceCell<Option<Arc<ingest::MqttBroker>>>,
     /// Retained background worker driver and OTLP flusher handles drained on shutdown (`#14396`).
     background: Arc<Mutex<BackgroundHandles>>,
 }
@@ -348,7 +351,7 @@ impl Composition {
             .enabled_features
             .contains(&FeatureSet::Notification)
         {
-            load_email_event_secrets(&self.datastores.postgres, &self.env).await
+            load_email_event_secrets(&self.datastores.postgres, &self.env).await?
         } else {
             EmailEventSecrets::default()
         };
@@ -377,7 +380,7 @@ impl Composition {
                 }
             })
             .await?;
-        Ok(mount(&Context {
+        let context = Context {
             config: &self.config,
             env: &self.env,
             env_names: &self.env_names,
@@ -392,7 +395,23 @@ impl Composition {
             otlp: otlp.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
-        }))
+        };
+        let _mqtt_broker = self
+            .started
+            .mqtt_broker
+            .get_or_try_init(|| async {
+                if self
+                    .config
+                    .enabled_features
+                    .contains(&FeatureSet::Telemetry)
+                {
+                    Ok::<_, String>(Some(ingest::build_mqtt_broker(&context)))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        Ok(mount(&context))
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -404,6 +423,17 @@ impl Composition {
             .get()
             .and_then(|slot| slot.as_ref())
             .map(|runtime| Arc::clone(&runtime.service))
+    }
+
+    /// The shared production [`ingest::MqttBroker`], once Telemetry has mounted
+    /// (used by `oneuptime` to serve the standalone MQTT TCP listener on the
+    /// exact same [`OtlpIngestService`] as OTLP over HTTP/gRPC, `#14435`).
+    pub fn mqtt_broker(&self) -> Option<Arc<ingest::MqttBroker>> {
+        self.started
+            .mqtt_broker
+            .get()
+            .and_then(|slot| slot.as_ref())
+            .map(Arc::clone)
     }
 
     /// Awaits the worker driver and flushes OTLP telemetry WAL tasks within
@@ -418,6 +448,7 @@ impl Composition {
 pub struct Routes {
     mounted: watch::Sender<Option<(Router, Arc<FeatureMounts>)>>,
     otlp_service: watch::Sender<Option<Arc<OtlpIngestService>>>,
+    mqtt_broker: watch::Sender<Option<Arc<ingest::MqttBroker>>>,
     background: Arc<Mutex<BackgroundHandles>>,
 }
 
@@ -426,6 +457,7 @@ impl Default for Routes {
         Self {
             mounted: watch::Sender::new(None),
             otlp_service: watch::Sender::new(None),
+            mqtt_broker: watch::Sender::new(None),
             background: Arc::new(Mutex::new(BackgroundHandles::default())),
         }
     }
@@ -449,6 +481,7 @@ impl Routes {
                     mounts.not_mounted.len()
                 );
                 routes.otlp_service.send_replace(composition.otlp_service());
+                routes.mqtt_broker.send_replace(composition.mqtt_broker());
                 routes
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
@@ -471,6 +504,16 @@ impl Routes {
     /// Subscribes to the shared production [`OtlpIngestService`] as it mounts.
     pub fn subscribe_otlp_service(&self) -> watch::Receiver<Option<Arc<OtlpIngestService>>> {
         self.otlp_service.subscribe()
+    }
+
+    /// The shared production [`ingest::MqttBroker`], once Telemetry has mounted (`#14435`).
+    pub fn mqtt_broker(&self) -> Option<Arc<ingest::MqttBroker>> {
+        self.mqtt_broker.borrow().clone()
+    }
+
+    /// Subscribes to the shared production [`ingest::MqttBroker`] as it mounts (`#14435`).
+    pub fn subscribe_mqtt_broker(&self) -> watch::Receiver<Option<Arc<ingest::MqttBroker>>> {
+        self.mqtt_broker.subscribe()
     }
 
     /// What was mounted, and what was not, once the boot has mounted them.
@@ -1384,25 +1427,29 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
-    let pipeline_state = Arc::new(
-        ou_ai::AiState::with_pipeline_store(
-            default_provider,
-            pipeline_billing,
-            ai_core.llm,
-            pipeline_store,
-        )
-        .with_auth_resolver(resolver)
-        .with_log_store(log_store)
-        .with_notifier(ai_core.notifier)
-        .with_dashboard_url(ai_core.dashboard_url)
-        .with_live_billing(
-            ai_core.billing,
-            ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
-        )
-        .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
-            context.datastores.postgres.clone(),
-        ))),
-    );
+    let mut state_builder = ou_ai::AiState::with_pipeline_store(
+        default_provider,
+        pipeline_billing,
+        ai_core.llm,
+        pipeline_store,
+    )
+    .with_auth_resolver(resolver)
+    .with_log_store(log_store)
+    .with_notifier(ai_core.notifier)
+    .with_dashboard_url(ai_core.dashboard_url)
+    .with_live_billing(
+        ai_core.billing,
+        ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
+    )
+    .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
+        context.datastores.postgres.clone(),
+    )));
+    if let Some(ch_client) =
+        ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
+    {
+        state_builder = state_builder.with_clickhouse_client(ch_client);
+    }
+    let pipeline_state = Arc::new(state_builder);
     builder.mount(
         feature_set,
         AI_PIPELINES_ROUTER,
@@ -1417,8 +1464,34 @@ fn ai(
     }
 }
 
+/// Builds the live HTTP ClickHouse query client used by AI toolbox queries
+/// (`query_logs`, `query_metrics`, `query_traces`, `query_exceptions`, `#14463` Finding 3).
+pub(crate) fn ai_clickhouse_query_client(
+    env: &EnvSource,
+    active_database: &str,
+) -> Option<Arc<dyn ou_ai::ClickHouseQueryClient>> {
+    let ch = DatastoreConfig::from_env(env).clickhouse;
+    let database = if active_database.trim().is_empty() {
+        ch.database.as_str()
+    } else {
+        active_database
+    };
+    match ou_ai::HttpClickHouseQueryClient::new(&ch.url, &ch.username, &ch.password, database) {
+        Ok(client) => Some(Arc::new(client)),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "AI ClickHouse query client could not be constructed from CLICKHOUSE_* settings"
+            );
+            None
+        }
+    }
+}
+
 /// Releases AI first-responder holds in PostgreSQL when a responder clicks
-/// "Page now" (`POST /ai-first-responder/page-now`, `#14416`).
+/// "Page now" (`POST /ai-first-responder/page-now`, `#14463` Finding 6),
+/// setting `aiHoldOutcome = 'Page now pressed'`, scheduling immediate paging,
+/// and posting an incident/alert feed entry.
 struct DomainAiFirstResponderHoldReleaser(sqlx::PgPool);
 
 #[async_trait::async_trait]
@@ -1434,21 +1507,22 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
             .map_err(|_| ou_ai::AiError::BadData(format!("Invalid projectId '{project_id}'")))?;
         let record_uuid = uuid::Uuid::parse_str(record_id)
             .map_err(|_| ou_ai::AiError::BadData(format!("Invalid recordId '{record_id}'")))?;
-        let kind = if is_alert {
-            ou_domain_incidents::policy_runs::ai_holds::AiHeldRecordKind::Alert
+        let trimmed = reason.trim();
+        let effective_reason = if trimmed.is_empty() {
+            "Page now pressed"
         } else {
-            ou_domain_incidents::policy_runs::ai_holds::AiHeldRecordKind::Incident
+            trimmed
         };
-        ou_domain_incidents::policy_runs::ai_holds::release_ai_holds_now(
+        ou_ai::release_first_responder_holds_in_pg(
             &self.0,
             project_uuid,
-            kind,
+            is_alert,
             record_uuid,
-            reason,
+            effective_reason,
             chrono::Utc::now(),
         )
         .await
-        .map_err(|err| ou_ai::AiError::Internal(err.to_string()))
+        .map_err(ou_ai::AiError::Internal)
     }
 }
 
@@ -1549,8 +1623,13 @@ type EmailEventSecretsRow = (
 );
 
 /// Loads `GlobalConfig` email delivery webhook secrets (matching Node's
-/// `Notification/Config.ts::getEmailEventSecrets`, `#13848`).
-async fn load_email_event_secrets(pool: &sqlx::PgPool, env: &EnvSource) -> EmailEventSecrets {
+/// `Notification/Config.ts::getEmailEventSecrets`, `#13848`). Propagates
+/// PostgreSQL errors so a boot-time DB outage retries instead of permanently
+/// caching empty secrets (`#14407`).
+async fn load_email_event_secrets(
+    pool: &sqlx::PgPool,
+    env: &EnvSource,
+) -> Result<EmailEventSecrets, String> {
     let secret = keys::encryption_secret(env);
     let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
     let row: Option<EmailEventSecretsRow> = sqlx::query_as(
@@ -1566,11 +1645,13 @@ async fn load_email_event_secrets(pool: &sqlx::PgPool, env: &EnvSource) -> Email
     .bind(uuid::Uuid::nil())
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|err| {
+        tracing::error!(error = %err, "failed to load email webhook secrets from GlobalConfig");
+        format!("failed to load email webhook secrets from GlobalConfig: {err}")
+    })?;
 
     let Some((sg, mg, pm_user, pm_pass, resend, sns_arns)) = row else {
-        return EmailEventSecrets::default();
+        return Ok(EmailEventSecrets::default());
     };
     let decrypt_opt = |raw: Option<String>| -> Option<String> {
         raw.and_then(|v| {
@@ -1595,7 +1676,7 @@ async fn load_email_event_secrets(pool: &sqlx::PgPool, env: &EnvSource) -> Email
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
-    EmailEventSecrets {
+    Ok(EmailEventSecrets {
         sendgrid_verification_key: decrypt_opt(sg),
         mailgun_signing_key: decrypt_opt(mg),
         postmark_basic_username: pm_user
@@ -1605,7 +1686,7 @@ async fn load_email_event_secrets(pool: &sqlx::PgPool, env: &EnvSource) -> Email
         resend_webhook_secret: decrypt_opt(resend),
         sns_allowed_topic_arns,
         sns_cert_pem_by_url: HashMap::new(),
-    }
+    })
 }
 
 /// Parses optional server-level `CallAndSmsGatewayClient`, gateway callback token,

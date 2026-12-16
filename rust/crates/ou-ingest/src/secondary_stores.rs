@@ -1478,15 +1478,43 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         };
 
         let (remote_config_yaml, remote_config_hash) = match config_row {
-            Some(row) => (
-                row.try_get::<Option<String>, _>("config_yaml")?,
-                row.try_get::<Option<String>, _>("config_hash")?,
-            ),
-            None => (None, None),
+            Some(row) => {
+                let yaml = row
+                    .try_get::<Option<String>, _>("config_yaml")?
+                    .filter(|s| !s.trim().is_empty());
+                let hash = row
+                    .try_get::<Option<String>, _>("config_hash")?
+                    .filter(|s| !s.trim().is_empty());
+                match yaml {
+                    Some(y) => {
+                        let resolved_hash = hash.unwrap_or_else(|| sha256_hex(y.as_bytes()));
+                        (Some(y), Some(resolved_hash))
+                    }
+                    None => {
+                        let (def_yaml, def_hash) = default_host_collector_config(
+                            &effective_os,
+                            parsed.has_journald.unwrap_or(false),
+                            parsed.has_systemd.unwrap_or(false),
+                        );
+                        (Some(def_yaml), Some(def_hash))
+                    }
+                }
+            }
+            None => {
+                // Wire `HostCollectorAgent.getDesiredConfig` defaults so fresh installs receive a
+                // complete collector config even before any project `HostCollectorConfig` exists (#14469 #3).
+                let (def_yaml, def_hash) = default_host_collector_config(
+                    &effective_os,
+                    parsed.has_journald.unwrap_or(false),
+                    parsed.has_systemd.unwrap_or(false),
+                );
+                (Some(def_yaml), Some(def_hash))
+            }
         };
 
         Ok(OpAmpResponseData {
-            capabilities: 0x03, // AcceptsStatus | OffersRemoteConfig
+            // AcceptsStatus (0x01) | OffersRemoteConfig (0x02) | OffersConnectionSettings (0x20)
+            capabilities: 0x23,
             remote_config_yaml,
             remote_config_hash,
             host_id: Some(host_id.to_string()),
@@ -1545,6 +1573,16 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                     .or_else(|| report.get("message"))
                     .and_then(Value::as_str)
                     .map(|s| truncate_chars(s.trim(), 500));
+                let reported_started_at = report
+                    .get("startedAt")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
+                let reported_ends_at = report
+                    .get("endsAt")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+                    .map(|dt| dt.with_timezone(&Utc));
 
                 let current = sqlx::query(
                     r#"SELECT "status" AS status, "durationMinutes" AS duration_minutes, "startedAt" AS started_at
@@ -1573,6 +1611,8 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                     reported_status,
                     duration_minutes,
                     existing_started,
+                    reported_started_at,
+                    reported_ends_at,
                     now,
                 ) {
                     sqlx::query(
@@ -1598,7 +1638,9 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             }
         }
 
-        // 2. Settle stale active sessions (Requested past expiresAt + grace, Active past endsAt + grace).
+        // 2. Settle stale active sessions using exact Node HostLogSessionStatus states:
+        //    - Requested / AwaitingApproval past expiresAt + grace -> Expired
+        //    - Starting / Collecting past endsAt (or expiresAt + durationMinutes) + grace -> Ended
         let stale_cutoff = now - ChronoDuration::minutes(STALE_SESSION_GRACE_MINUTES);
         sqlx::query(
             r#"UPDATE "HostLogSession"
@@ -1608,7 +1650,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                    "updatedAt" = now(),
                    "version" = "version" + 1
                WHERE "hostId" = $1
-                 AND "status" = 'Requested'
+                 AND "status" IN ('Requested', 'AwaitingApproval')
                  AND "expiresAt" IS NOT NULL
                  AND "expiresAt" < $3
                  AND "deletedAt" IS NULL"#,
@@ -1626,9 +1668,11 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                    "updatedAt" = now(),
                    "version" = "version" + 1
                WHERE "hostId" = $1
-                 AND "status" = 'Active'
-                 AND "endsAt" IS NOT NULL
-                 AND "endsAt" < $3
+                 AND "status" IN ('Starting', 'Collecting')
+                 AND COALESCE(
+                     "endsAt",
+                     "expiresAt" + make_interval(mins => GREATEST(COALESCE("durationMinutes", 15), 1))
+                 ) < $3
                  AND "deletedAt" IS NULL"#,
         )
         .bind(host_id)
@@ -1637,7 +1681,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         .execute(&self.pool)
         .await?;
 
-        // 3. Return active (Requested / Active) and recently-cancelled sessions (<= 60 min).
+        // 3. Return active (Requested / AwaitingApproval / Starting / Collecting) and recently-cancelled sessions (<= 60 min).
         let cancel_since = now - ChronoDuration::minutes(CANCEL_NOTICE_MINUTES);
         let rows = sqlx::query(
             r#"SELECT s."_id"::text AS id,
@@ -1646,6 +1690,8 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                       s."minimumLevel" AS minimum_level,
                       s."createdAt" AS created_at,
                       s."expiresAt" AS expires_at,
+                      s."startedAt" AS started_at,
+                      s."endsAt" AS ends_at,
                       s."endedAt" AS ended_at,
                       s."note" AS note,
                       u."name" AS created_by_name
@@ -1655,7 +1701,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                  AND s."hostId" = $2
                  AND s."deletedAt" IS NULL
                  AND (
-                     s."status" IN ('Requested', 'Active')
+                     s."status" IN ('Requested', 'AwaitingApproval', 'Starting', 'Collecting')
                      OR (s."status" = 'Cancelled' AND s."endedAt" IS NOT NULL AND s."endedAt" >= $3)
                  )
                ORDER BY s."createdAt" ASC
@@ -1680,6 +1726,8 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 .unwrap_or_else(|| "info".to_string());
             let created_at: DateTime<Utc> = row.try_get("created_at")?;
             let expires_at: Option<DateTime<Utc>> = row.try_get("expires_at")?;
+            let started_at: Option<DateTime<Utc>> = row.try_get("started_at")?;
+            let ends_at: Option<DateTime<Utc>> = row.try_get("ends_at")?;
             let note: Option<String> = row.try_get("note")?;
             let created_by_name: Option<String> = row.try_get("created_by_name")?;
 
@@ -1709,6 +1757,18 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 item.insert(
                     "expiresAt".to_string(),
                     Value::String(exp.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            }
+            if let Some(start) = started_at {
+                item.insert(
+                    "startedAt".to_string(),
+                    Value::String(start.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            }
+            if let Some(end) = ends_at {
+                item.insert(
+                    "endsAt".to_string(),
+                    Value::String(end.to_rfc3339_opts(SecondsFormat::Millis, true)),
                 );
             }
             sessions.push(Value::Object(item));
@@ -1851,6 +1911,147 @@ struct ParsedOpAmpDetails {
     host_arch: Option<String>,
     agent_version: Option<String>,
     healthy: Option<bool>,
+    has_journald: Option<bool>,
+    has_systemd: Option<bool>,
+}
+
+/// Builds OneUptime's default OTel Collector YAML and its SHA-256 hex digest for
+/// hosts whose project has no matching `HostCollectorConfig` (`HostCollectorDefaultConfig.ts`
+/// + `HostCollectorAgent.getDesiredConfig`, `#14469` #3).
+pub fn default_host_collector_config(
+    os_type: &str,
+    journald: bool,
+    systemd: bool,
+) -> (String, String) {
+    const HOST_METRICS_RECEIVER: &str = "\
+  host_metrics:
+    collection_interval: 30s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+          system.cpu.logical.count:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      disk:
+        exclude:
+          devices: [\"^(loop|ram|zram)[0-9]+$\"]
+          match_type: regexp
+      filesystem:
+        exclude_fs_types:
+          fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
+          match_type: strict
+        metrics:
+          system.filesystem.utilization:
+            enabled: true
+      load:
+      network:
+        exclude:
+          interfaces:
+            - \"^(lo[0-9]*|cbr0|[0-9a-f]{15})$\"
+            - \"^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)\"
+          match_type: regexp
+      paging:
+      system:
+      processes:
+      process:
+        mute_process_name_error: true
+        mute_process_exe_error: true
+        mute_process_io_error: true
+        mute_process_user_error: true
+        metrics:
+          process.cpu.utilization:
+            enabled: true
+          process.cpu.time:
+            enabled: false
+        resource_attributes:
+          process.command_line:
+            enabled: false
+          process.executable.path:
+            enabled: false";
+
+    const PROCESSORS_AND_EXPORTERS: &str = "\
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  resource_detection:
+    detectors: [system, env]
+    system:
+      hostname_sources: [os]
+      resource_attributes:
+        host.name:
+          enabled: true
+        host.id:
+          enabled: true
+        host.arch:
+          enabled: true
+        host.ip:
+          enabled: true
+        host.mac:
+          enabled: true
+        os.type:
+          enabled: true
+        os.description:
+          enabled: true
+        os.version:
+          enabled: true
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+
+exporters:
+  otlp_http/oneuptime:
+    endpoint: ${env:ONEUPTIME_OTLP_ENDPOINT}
+    headers:
+      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s";
+
+    let yaml = match os_type.trim().to_ascii_lowercase().as_str() {
+        "linux" => {
+            let mut receivers = vec![HOST_METRICS_RECEIVER.to_string()];
+            let mut metrics_receivers = vec!["host_metrics"];
+            if journald {
+                receivers.push("  journald:\n    priority: info".to_string());
+            }
+            if systemd {
+                receivers.push("  systemd:\n    collection_interval: 30s".to_string());
+                metrics_receivers.push("systemd");
+            }
+            let logs_pipeline = if journald {
+                "\n    logs:\n      receivers: [journald]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]"
+            } else {
+                ""
+            };
+            format!(
+                "# OneUptime's default config for Linux hosts.\nreceivers:\n{}\n\n{}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [{}]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]{}\n",
+                receivers.join("\n\n"),
+                PROCESSORS_AND_EXPORTERS,
+                metrics_receivers.join(", "),
+                logs_pipeline,
+            )
+        }
+        "darwin" | "macos" => format!(
+            "# OneUptime's default config for macOS hosts.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n  file_log/system:\n    include:\n      - /var/log/install.log\n      - /var/log/wifi.log\n    start_at: end\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n    logs:\n      receivers: [file_log/system]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
+        ),
+        "windows" => format!(
+            "# OneUptime's default config for Windows hosts.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n  windows_event_log/system:\n    channel: System\n    start_at: end\n\n  windows_event_log/application:\n    channel: Application\n    start_at: end\n\n  windows_service:\n    collection_interval: 30s\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics, windows_service]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n    logs:\n      receivers: [windows_event_log/system, windows_event_log/application]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
+        ),
+        _ => format!(
+            "# A config for hosts on any system: host metrics only.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
+        ),
+    };
+    let hash = sha256_hex(yaml.as_bytes());
+    (yaml, hash)
 }
 
 /// Extracts `agent_description` identifying/non-identifying attributes (field 3)
@@ -1901,6 +2102,12 @@ fn parse_opamp_agent_description(bytes: &[u8], out: &mut ParsedOpAmpDetails) {
                         "host.arch" if out.host_arch.is_none() => out.host_arch = Some(val),
                         "service.version" if out.agent_version.is_none() => {
                             out.agent_version = Some(val);
+                        }
+                        "oneuptime.host.journald" if out.has_journald.is_none() => {
+                            out.has_journald = Some(val.eq_ignore_ascii_case("true"));
+                        }
+                        "oneuptime.host.systemd" if out.has_systemd.is_none() => {
+                            out.has_systemd = Some(val.eq_ignore_ascii_case("true"));
                         }
                         _ => {}
                     }
@@ -1965,6 +2172,10 @@ fn parse_opamp_health(bytes: &[u8]) -> Option<bool> {
     healthy
 }
 
+/// Maximum log session duration in minutes (`HOST_LOG_SESSION_MAX_DURATION_MINUTES`).
+const HOST_LOG_SESSION_MAX_DURATION_MINUTES: i64 = 240;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AndroidSessionTransition {
     next_status: &'static str,
     started_at: Option<DateTime<Utc>>,
@@ -1972,49 +2183,171 @@ struct AndroidSessionTransition {
     ended_at: Option<DateTime<Utc>>,
 }
 
-/// Validates and computes a legal state transition from a device report on `HostLogSession`.
+/// Active `HostLogSessionStatus` rank matching Node's `HostLogSession.ts` progression order:
+/// `Requested -> AwaitingApproval -> Starting -> Collecting`.
+fn active_host_log_session_rank(status: &str) -> Option<u8> {
+    match status {
+        "Requested" => Some(0),
+        "AwaitingApproval" => Some(1),
+        "Starting" => Some(2),
+        "Collecting" => Some(3),
+        _ => None,
+    }
+}
+
+/// Canonical terminal statuses that an Android device may report (`HostLogSession.ts`).
+/// (`Cancelled` is server/operator-only and never accepted from a device report.)
+fn device_terminal_host_log_session_status(status: &str) -> Option<&'static str> {
+    match status {
+        "Declined" => Some("Declined"),
+        "Ended" => Some("Ended"),
+        "Expired" => Some("Expired"),
+        "Unavailable" => Some("Unavailable"),
+        _ => None,
+    }
+}
+
+/// Validates and computes a legal state transition from a device report on `HostLogSession`,
+/// matching Node's `HostLogSessionUtil.canDeviceMove` and `AndroidAgentLogSessions.ts`.
 fn android_session_transition(
     current: &str,
     reported: &str,
     duration_minutes: i32,
     existing_started: Option<DateTime<Utc>>,
+    reported_started_at: Option<DateTime<Utc>>,
+    reported_ends_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Option<AndroidSessionTransition> {
-    let dur = i64::from(duration_minutes.max(1));
-    match (current, reported) {
-        ("Requested", "Active") => {
-            let start = existing_started.unwrap_or(now);
-            Some(AndroidSessionTransition {
-                next_status: "Active",
-                started_at: Some(start),
-                ends_at: Some(start + ChronoDuration::minutes(dur)),
-                ended_at: None,
-            })
+    let cur_rank = active_host_log_session_rank(current)?;
+    if current == reported {
+        return None;
+    }
+
+    let dur = i64::from(duration_minutes).clamp(1, HOST_LOG_SESSION_MAX_DURATION_MINUTES);
+    let max_window = ChronoDuration::minutes(HOST_LOG_SESSION_MAX_DURATION_MINUTES);
+
+    if let Some(terminal) = device_terminal_host_log_session_status(reported) {
+        return Some(AndroidSessionTransition {
+            next_status: terminal,
+            started_at: None,
+            ends_at: None,
+            ended_at: Some(now),
+        });
+    }
+
+    let next_rank = active_host_log_session_rank(reported)?;
+    // Device may only advance strictly forward among active states (never back to Requested).
+    if next_rank <= cur_rank {
+        return None;
+    }
+
+    let next_status = match reported {
+        "AwaitingApproval" => "AwaitingApproval",
+        "Starting" => "Starting",
+        "Collecting" => "Collecting",
+        _ => return None,
+    };
+
+    let (started_at, ends_at) = match next_status {
+        "Collecting" => {
+            let start = existing_started.or(reported_started_at).unwrap_or(now);
+            let default_end = start + ChronoDuration::minutes(dur);
+            let end = reported_ends_at
+                .map(|e| e.clamp(start, start + max_window))
+                .unwrap_or(default_end);
+            (Some(start), Some(end))
         }
-        ("Requested", "Declined") => Some(AndroidSessionTransition {
-            next_status: "Declined",
-            started_at: None,
-            ends_at: None,
-            ended_at: Some(now),
-        }),
-        ("Requested", "Expired") => Some(AndroidSessionTransition {
-            next_status: "Expired",
-            started_at: None,
-            ends_at: None,
-            ended_at: Some(now),
-        }),
-        ("Requested" | "Active", "Failed") => Some(AndroidSessionTransition {
-            next_status: "Failed",
-            started_at: None,
-            ends_at: None,
-            ended_at: Some(now),
-        }),
-        ("Requested" | "Active", "Ended") => Some(AndroidSessionTransition {
-            next_status: "Ended",
-            started_at: None,
-            ends_at: None,
-            ended_at: Some(now),
-        }),
-        _ => None,
+        "Starting" => {
+            let start = existing_started.or(reported_started_at);
+            let end = start.and_then(|s| reported_ends_at.map(|e| e.clamp(s, s + max_window)));
+            (start, end)
+        }
+        _ => (None, None),
+    };
+
+    Some(AndroidSessionTransition {
+        next_status,
+        started_at,
+        ends_at,
+        ended_at: None,
+    })
+}
+
+#[cfg(test)]
+mod host_log_session_tests {
+    use super::*;
+
+    #[test]
+    fn android_session_follows_node_host_log_session_lifecycle() {
+        let now = Utc::now();
+        // Forward active transitions work: Requested -> AwaitingApproval -> Starting -> Collecting -> Ended
+        let t1 =
+            android_session_transition("Requested", "AwaitingApproval", 15, None, None, None, now);
+        assert_eq!(t1.as_ref().map(|t| t.next_status), Some("AwaitingApproval"));
+        assert!(t1.as_ref().is_some_and(|t| t.ended_at.is_none()));
+
+        let t2 =
+            android_session_transition("AwaitingApproval", "Starting", 15, None, None, None, now);
+        assert_eq!(t2.as_ref().map(|t| t.next_status), Some("Starting"));
+
+        let t3 = android_session_transition("Starting", "Collecting", 15, None, None, None, now);
+        assert_eq!(t3.as_ref().map(|t| t.next_status), Some("Collecting"));
+        assert!(t3.as_ref().is_some_and(|t| t.started_at == Some(now)));
+        assert!(t3
+            .as_ref()
+            .is_some_and(|t| t.ends_at == Some(now + ChronoDuration::minutes(15))));
+
+        let t4 = android_session_transition("Collecting", "Ended", 15, Some(now), None, None, now);
+        assert_eq!(t4.as_ref().map(|t| t.next_status), Some("Ended"));
+        assert_eq!(t4.as_ref().and_then(|t| t.ended_at), Some(now));
+
+        // Direct forward jumps and all device-terminal states from any active state work
+        assert_eq!(
+            android_session_transition("Requested", "Collecting", 15, None, None, None, now)
+                .map(|t| t.next_status),
+            Some("Collecting")
+        );
+        for terminal in ["Declined", "Ended", "Expired", "Unavailable"] {
+            for active in ["Requested", "AwaitingApproval", "Starting", "Collecting"] {
+                assert_eq!(
+                    android_session_transition(active, terminal, 15, None, None, None, now)
+                        .map(|t| t.next_status),
+                    Some(terminal),
+                    "{active} -> {terminal} must be allowed"
+                );
+            }
+        }
+
+        // Legacy invalid values Active/Failed, Cancelled (operator-only), backwards, and post-terminal are refused
+        assert!(
+            android_session_transition("Requested", "Active", 15, None, None, None, now).is_none()
+        );
+        assert!(
+            android_session_transition("Requested", "Failed", 15, None, None, None, now).is_none()
+        );
+        assert!(
+            android_session_transition("Collecting", "Cancelled", 15, None, None, None, now)
+                .is_none()
+        );
+        assert!(
+            android_session_transition("Collecting", "Starting", 15, None, None, None, now)
+                .is_none()
+        );
+        assert!(android_session_transition(
+            "AwaitingApproval",
+            "Requested",
+            15,
+            None,
+            None,
+            None,
+            now
+        )
+        .is_none());
+        assert!(
+            android_session_transition("Ended", "Collecting", 15, None, None, None, now).is_none()
+        );
+        assert!(
+            android_session_transition("Declined", "Ended", 15, None, None, None, now).is_none()
+        );
     }
 }

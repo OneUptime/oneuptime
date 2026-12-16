@@ -44,6 +44,18 @@ pub struct DeviceReachabilityCheck {
     /// Failure summary when offline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
+    /// Original DNS hostname when the device was polled by DNS name and resolved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_host: Option<String>,
+    /// Resolved IP literal for `resolved_host` (absent when polled directly by IP literal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_address: Option<String>,
+    /// Number of echo packets sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packets_sent: Option<u32>,
+    /// Number of echo replies received.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packets_received: Option<u32>,
 }
 
 /// Wire poll report posted to `/probe/network-device/response/ingest[-batch]`.
@@ -187,20 +199,14 @@ pub async fn poll_network_device(
         None
     };
 
-    let ((ping_online, avg_rtt_ms, packet_loss_percent, failure_cause, _), snmp_response) =
-        tokio::join!(ping_fut, snmp_fut);
+    let ((ping_response, _), snmp_response) = tokio::join!(ping_fut, snmp_fut);
 
-    let is_online = ping_online || snmp_response.as_ref().is_some_and(|s| s.is_online);
+    let is_online = ping_response.is_online || snmp_response.as_ref().is_some_and(|s| s.is_online);
     Some(NetworkDevicePollReport {
         network_device_id: device.network_device_id.clone(),
         is_online,
         poll_mode: poll_mode.to_string(),
-        ping_response: DeviceReachabilityCheck {
-            is_online: ping_online,
-            avg_rtt_ms,
-            packet_loss_percent,
-            failure_cause,
-        },
+        ping_response,
         snmp_response,
         monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
     })
@@ -273,26 +279,30 @@ pub async fn run_network_device_diagnostic(
                     .filter(|&ms| ms >= 100)
                     .unwrap_or(DEFAULT_DEVICE_PING_TIMEOUT_MS),
             );
-            let (is_online, avg_rtt_ms, packet_loss_percent, failure_cause, ping_resp) =
-                executor.check_device_reachability(hostname, timeout).await;
-            let packets_sent = ping_resp.as_ref().map(|p| p.packets_sent).unwrap_or(5);
+            let (reach, ping_resp) = executor.check_device_reachability(hostname, timeout).await;
+            let packets_sent = ping_resp
+                .as_ref()
+                .map(|p| p.packets_sent)
+                .or(reach.packets_sent)
+                .unwrap_or(5);
             let packets_received = ping_resp
                 .as_ref()
                 .map(|p| p.packets_received)
-                .unwrap_or(if is_online { packets_sent } else { 0 });
+                .or(reach.packets_received)
+                .unwrap_or(if reach.is_online { packets_sent } else { 0 });
             Some(json!({
                 "networkDeviceDiagnosticId": id,
                 "status": "Completed",
                 "pingResult": {
-                    "isOnline": is_online,
+                    "isOnline": reach.is_online,
                     "packetsSent": packets_sent,
                     "packetsReceived": packets_received,
-                    "packetLossPercent": packet_loss_percent,
+                    "packetLossPercent": reach.packet_loss_percent,
                     "minRttMs": ping_resp.as_ref().and_then(|p| p.min_round_trip_time_in_ms),
-                    "avgRttMs": avg_rtt_ms,
+                    "avgRttMs": reach.avg_rtt_ms,
                     "maxRttMs": ping_resp.as_ref().and_then(|p| p.max_round_trip_time_in_ms),
                     "stdDevRttMs": ping_resp.as_ref().and_then(|p| p.jitter_in_ms),
-                    "failureCause": failure_cause,
+                    "failureCause": reach.failure_cause,
                 }
             }))
         }
@@ -886,6 +896,10 @@ mod tests {
                     avg_rtt_ms: Some(1.5),
                     packet_loss_percent: Some(0.0),
                     failure_cause: None,
+                    resolved_host: None,
+                    resolved_address: None,
+                    packets_sent: Some(5),
+                    packets_received: Some(5),
                 },
                 snmp_response: None,
                 monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -1172,6 +1186,43 @@ mod tests {
 
         let _ = stop_tx.send(());
         let _ = agent.await;
+        Ok(())
+    }
+
+    #[test]
+    fn device_reachability_check_serializes_resolved_host_address_and_packet_counts() -> TestResult
+    {
+        let dns_check = DeviceReachabilityCheck {
+            is_online: true,
+            avg_rtt_ms: Some(2.4),
+            packet_loss_percent: Some(0.0),
+            failure_cause: None,
+            resolved_host: Some("core-sw-01.corp.example".to_string()),
+            resolved_address: Some("10.20.0.1".to_string()),
+            packets_sent: Some(5),
+            packets_received: Some(5),
+        };
+        let v = serde_json::to_value(&dns_check)?;
+        assert_eq!(v["resolvedHost"], json!("core-sw-01.corp.example"));
+        assert_eq!(v["resolvedAddress"], json!("10.20.0.1"));
+        assert_eq!(v["packetsSent"], json!(5));
+        assert_eq!(v["packetsReceived"], json!(5));
+
+        let ip_check = DeviceReachabilityCheck {
+            is_online: false,
+            avg_rtt_ms: None,
+            packet_loss_percent: Some(100.0),
+            failure_cause: Some("no reply".to_string()),
+            resolved_host: None,
+            resolved_address: None,
+            packets_sent: Some(5),
+            packets_received: Some(0),
+        };
+        let v_ip = serde_json::to_value(&ip_check)?;
+        assert!(v_ip.get("resolvedHost").is_none());
+        assert!(v_ip.get("resolvedAddress").is_none());
+        assert_eq!(v_ip["packetsSent"], json!(5));
+        assert_eq!(v_ip["packetsReceived"], json!(0));
         Ok(())
     }
 }

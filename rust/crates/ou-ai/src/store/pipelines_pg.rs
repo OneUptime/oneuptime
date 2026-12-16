@@ -3961,4 +3961,15 @@ impl AiPipelineStore for PgAiPipelinesStore {
         }
         Ok(list)
     }
+
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        Some(&self.pool)
+    }
+
+    fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
+        Some((
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        ))
+    }
 }

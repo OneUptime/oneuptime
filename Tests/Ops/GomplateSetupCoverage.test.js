@@ -784,12 +784,19 @@ describe("every CI job that reaches configure.sh sets up the pinned gomplate fir
       })
       .filter((label) => {
         // Unified Rust agent jobs build checked-in rust/Dockerfile.oneuptime-agent
-        // directly without rendering Dockerfile.tpl templates via configure.sh.
+        // and rust/Dockerfile.resource-ai-agent directly without rendering
+        // Dockerfile.tpl templates via configure.sh.
         if (
           label === `${WORKFLOWS_DIR}/build.yml: docker-build-agent` ||
+          label ===
+            `${WORKFLOWS_DIR}/build.yml: docker-build-resource-ai-agent` ||
           label === `${WORKFLOWS_DIR}/release.yml: agent-docker-image-build` ||
           label ===
-            `${WORKFLOWS_DIR}/test-release.yaml: agent-docker-image-build`
+            `${WORKFLOWS_DIR}/release.yml: resource-ai-agent-docker-image-build` ||
+          label ===
+            `${WORKFLOWS_DIR}/test-release.yaml: agent-docker-image-build` ||
+          label ===
+            `${WORKFLOWS_DIR}/test-release.yaml: resource-ai-agent-docker-image-build`
         ) {
           return false;
         }

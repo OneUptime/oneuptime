@@ -233,3 +233,30 @@ tests:
             limits:
               cpu: 250m
               memory: 128Mi
+
+  - it: refuses removed kubernetes-log-tailer image repository so --reuse-values or mirrors cannot CrashLoopBackOff
+    template: templates/deployment-logs-api.yaml
+    set:
+      logs.mode: api
+      logs.api.image.repository: registry.internal/oneuptime/kubernetes-log-tailer
+    asserts:
+      - failedTemplate:
+          errorPattern: "removed Node kubernetes-log-tailer image.*oneuptime/agent.*--reset-then-reuse-values"
+
+  - it: refuses removed kubernetes-cost-agent image repository so --reuse-values or mirrors cannot CrashLoopBackOff
+    template: templates/deployment-cost-agent.yaml
+    set:
+      cost.enabled: true
+      cost.agent.image.repository: oneuptime/kubernetes-cost-agent
+    asserts:
+      - failedTemplate:
+          errorPattern: "removed Node kubernetes-cost-agent image.*oneuptime/agent.*--reset-then-reuse-values"
+
+  - it: refuses removed kubernetes-ai-agent image repository so --reuse-values or mirrors cannot CrashLoopBackOff
+    template: templates/ai-agent.yaml
+    set:
+      aiAgent.enabled: true
+      aiAgent.image.repository: mirror.example.com/oneuptime/kubernetes-ai-agent
+    asserts:
+      - failedTemplate:
+          errorPattern: "removed Node kubernetes-ai-agent image.*oneuptime/agent.*--reset-then-reuse-values"

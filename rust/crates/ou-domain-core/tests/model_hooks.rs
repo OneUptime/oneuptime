@@ -284,13 +284,40 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
     assert_eq!(
         registry.table_names(),
         [
+            "AIAgent",
+            "AuditLogExport",
+            "BackupRun",
+            "CloudConnection",
+            "CustomNotificationChannel",
+            "DataCheck",
+            "DataReconciliation",
+            "DatabaseServerEndpoint",
+            "DeviceManagementConnection",
+            "ExternalMcpServer",
             "File",
+            "HostCredentialProfile",
+            "IncomingRequestSecret",
+            "LlmObservabilityConnection",
+            "MonitorGroup",
             "MonitorStatusTimeline",
             "MonitorTemplate",
+            "NetworkControllerConnection",
+            "NetworkDeviceOidTemplate",
+            "NetworkSite",
+            "NetworkSiteType",
+            "NetworkSnmpCredentialProfile",
+            "OpenStackProjectNotice",
+            "Probe",
             "Project",
+            "ProjectCallSMSConfig",
+            "ProjectSMTPConfig",
+            "SecurityEventConnection",
+            "SecurityEventDestination",
             "TableView",
             "TeamMember",
             "TeamPermission",
+            "VideoCallConnection",
+            "XcpNgConnection",
         ]
     );
     assert_eq!(
@@ -2262,6 +2289,798 @@ async fn project_hooks_run_saas_billing_lifecycle_on_create_and_delete() -> Test
     assert_eq!(
         billing.cancelled_subscriptions.lock().clone(),
         vec!["sub_flat_1".to_string(), "sub_metered_1".to_string()]
+    );
+
+    Ok(())
+}
+
+/// `#14486` Findings 1, 2, and 3: creating a project stamps prefixes, 8 AI switches,
+/// security defaults, creator contact info, copies server default retention, seeds default
+/// network site types / device roles / security sources, refuses blank or duplicate names
+/// for the same creator, and enforces retention allowlists & switch prerequisites on update.
+#[tokio::test]
+async fn project_defaults_seeding_and_settings_validation_match_node() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+
+    // Set server default retentions in GlobalConfig and profile details on Ada.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "defaultIncidentRetentionInDays" = 90,
+               "defaultAlertRetentionInDays" = 60"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "name" = 'Ada Lovelace', "companyName" = 'Analytical Engines',
+               "companyPhoneNumber" = '+14155550100'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(ADA)
+    .execute(&pool)
+    .await?;
+
+    let mut ada_props = InteractionProps::for_user(ADA, None::<&str>);
+    ada_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["User".to_string(), "CurrentUser".to_string()],
+    });
+
+    // 1. Missing or blank name is refused.
+    let blank_err = svc
+        .create(
+            project_table,
+            object(json!({ "name": "   " })),
+            &ada_props,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(blank_err, Err(DbError::BadData(ref msg)) if msg.contains("Give the project a name")),
+        "expected blank name refusal, got {blank_err:?}"
+    );
+
+    // 2. Creating a project applies all defaults, copies server retention, and seeds lookup rows.
+    let created = svc
+        .create(
+            project_table,
+            object(json!({ "name": "Nova Systems" })),
+            &ada_props,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = created
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("created project id")?
+        .to_string();
+
+    type ProjectDefaultsRow = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<i32>,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+    );
+    let (
+        inc_prefix,
+        ie_prefix,
+        alt_prefix,
+        ae_prefix,
+        sm_prefix,
+        ai_inc_note,
+        ai_alerts,
+        sec_risk,
+        trust_private,
+        req_unique,
+        inc_ret,
+        alt_ret,
+        owner_name,
+        owner_company,
+    ): ProjectDefaultsRow = sqlx::query_as(
+        r#"SELECT "incidentNumberPrefix", "incidentEpisodeNumberPrefix",
+                  "alertNumberPrefix", "alertEpisodeNumberPrefix",
+                  "scheduledMaintenanceNumberPrefix",
+                  "enableAutomaticIncidentInvestigation", "enableAiInsights",
+                  "enableSecurityRiskCases", "securityTrustPrivateAddresses",
+                  "requireUniqueNames",
+                  "incidentRetentionInDays", "alertRetentionInDays",
+                  "createdOwnerName", "createdOwnerCompanyName"
+           FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(inc_prefix.as_deref(), Some("INC-"));
+    assert_eq!(ie_prefix.as_deref(), Some("IE-"));
+    assert_eq!(alt_prefix.as_deref(), Some("ALT-"));
+    assert_eq!(ae_prefix.as_deref(), Some("AE-"));
+    assert_eq!(sm_prefix.as_deref(), Some("SM-"));
+    assert_eq!(ai_inc_note, Some(true));
+    assert_eq!(ai_alerts, Some(true));
+    assert_eq!(sec_risk, Some(true));
+    assert_eq!(trust_private, Some(false));
+    assert_eq!(req_unique, Some(true));
+    assert_eq!(inc_ret, Some(90));
+    assert_eq!(alt_ret, Some(60));
+    assert_eq!(owner_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(owner_company.as_deref(), Some("Analytical Engines"));
+
+    let site_types: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "NetworkSiteType" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    let device_roles: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "NetworkDeviceRole" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    let sec_log_sources: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityLogSource" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    let sec_telemetry_sources: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityTelemetrySource" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(site_types >= 5, "expected seeded NetworkSiteType rows");
+    assert!(device_roles >= 5, "expected seeded NetworkDeviceRole rows");
+    assert!(
+        sec_log_sources >= 1 && sec_telemetry_sources >= 1,
+        "expected seeded SecurityLogSource and SecurityTelemetrySource rows"
+    );
+
+    // 3. Duplicate project name for the same creator is refused (case-insensitive).
+    let dup_err = svc
+        .create(
+            project_table,
+            object(json!({ "name": "  nova systems  " })),
+            &ada_props,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(
+            dup_err,
+            Err(DbError::NameTaken { ref message, .. })
+                if message == "You already have a project with the same name. Choose another name."
+        ),
+        "expected duplicate name refusal, got {dup_err:?}"
+    );
+
+    // 4. Retention allowlist rejects 45 days and accepts 0 ("Forever" -> NULL) and 180.
+    let root = InteractionProps::root();
+    let bad_ret = update(
+        &svc,
+        "Project",
+        &project_id,
+        json!({ "incidentRetentionInDays": 45 }),
+        &root,
+    )
+    .await?;
+    assert!(bad_ret.is_err(), "45 days must be rejected");
+
+    let clear_ret = update(
+        &svc,
+        "Project",
+        &project_id,
+        json!({ "incidentRetentionInDays": 0, "alertRetentionInDays": 180 }),
+        &root,
+    )
+    .await?;
+    assert_eq!(clear_ret, Ok(1));
+    let (after_inc_ret, after_alt_ret): (Option<i32>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "incidentRetentionInDays", "alertRetentionInDays"
+           FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after_inc_ret, Some(0));
+    assert_eq!(after_alt_ret, Some(180));
+
+    // 5. Switch prerequisites refuse turning on unworkable switches.
+    for (field, needle) in [
+        (
+            "requireOnCallPolicyWhenDeclaringIncident",
+            "active on-call policy",
+        ),
+        ("requireIncomingRequestSecret", "no incoming request secret"),
+        (
+            "requireApprovalForIncidentPublicNotes",
+            "approves incident public notes",
+        ),
+    ] {
+        let res = update(&svc, "Project", &project_id, json!({ field: true }), &root).await?;
+        assert!(
+            matches!(res, Err(DbError::BadData(ref msg)) if msg.contains(needle)),
+            "expected prerequisite refusal containing '{needle}' for {field}, got {res:?}"
+        );
+    }
+
+    Ok(())
+}
+
+/// `#14486` Finding 5: removing a user's last TeamMember row triggers `leave_project`,
+/// cleaning up on-call schedule layers, escalation rules, non-ended overrides (preserving ended
+/// ones), open incident roles (preserving resolved ones), owner rows, MCP grants, SSO consent,
+/// workspace auth tokens, personal notification rows, disabling personal calendar feeds, and
+/// rotating opted-in shared calendar feeds.
+#[tokio::test]
+async fn deleting_last_team_member_runs_leave_project_cleanup() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let root = InteractionProps::root();
+
+    let team_id = Uuid::new_v4();
+    let tm_bo_id = Uuid::new_v4();
+    let tm_ada_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "shouldHaveAtLeastOneMember")
+           VALUES ($1, 1, $2::uuid, 'SRE', 'sre-leave', true)"#,
+    )
+    .bind(team_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    for (tm_id, uid) in [(tm_ada_id, ADA), (tm_bo_id, BO)] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2::uuid, $3, $4::uuid, true)"#,
+        )
+        .bind(tm_id)
+        .bind(PROJECT)
+        .bind(team_id)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // On-call policy, schedule, layer, layer user, escalation rule user, active & ended overrides.
+    let policy_id = Uuid::new_v4();
+    let schedule_id = Uuid::new_v4();
+    let layer_id = Uuid::new_v4();
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2::uuid, 'Primary', 'primary-leave')"#,
+    )
+    .bind(policy_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug",
+           "currentUserIdOnRoster", "nextUserIdOnRoster")
+           VALUES ($1, 1, $2::uuid, 'Sched', 'sched-leave', $3::uuid, $3::uuid)"#,
+    )
+    .bind(schedule_id)
+    .bind(PROJECT)
+    .bind(BO)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "version", "projectId",
+           "onCallDutyPolicyScheduleId", "name", "order", "startsAt", "handOffTime",
+           "rotation", "restrictionTimes")
+           VALUES ($1, 1, $2::uuid, $3, 'Layer 1', 1, now(), now(), '{}'::jsonb, '{}'::jsonb)"#,
+    )
+    .bind(layer_id)
+    .bind(PROJECT)
+    .bind(schedule_id)
+    .execute(&pool)
+    .await?;
+    for (uid, ord) in [(BO, 1_i32), (ADA, 2_i32)] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "version", "projectId",
+               "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId", "userId", "order")
+               VALUES ($1, 1, $2::uuid, $3, $4, $5::uuid, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(PROJECT)
+        .bind(schedule_id)
+        .bind(layer_id)
+        .bind(uid)
+        .bind(ord)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId",
+           "onCallDutyPolicyId", "name", "order")
+           VALUES ($1, 1, $2::uuid, $3, 'Rule 1', 1)"#,
+    )
+    .bind(rule_id)
+    .bind(PROJECT)
+    .bind(policy_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "version", "projectId",
+           "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId")
+           VALUES ($1, 1, $2::uuid, $3, $4, $5::uuid)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(policy_id)
+    .bind(rule_id)
+    .bind(BO)
+    .execute(&pool)
+    .await?;
+
+    let active_override_id = Uuid::new_v4();
+    let ended_override_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "version", "projectId",
+           "onCallDutyPolicyId", "overrideUserId", "startsAt", "endsAt")
+           VALUES ($1, 1, $2::uuid, $3, $4::uuid, now() - interval '1 hour', now() + interval '2 hours'),
+                  ($5, 1, $2::uuid, $3, $4::uuid, now() - interval '5 hours', now() - interval '1 hour')"#,
+    )
+    .bind(active_override_id)
+    .bind(PROJECT)
+    .bind(policy_id)
+    .bind(BO)
+    .bind(ended_override_id)
+    .execute(&pool)
+    .await?;
+
+    // Personal calendar feed (should disable) + opted-in shared project feed (should rotate).
+    let user_feed_id = Uuid::new_v4();
+    let proj_feed_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallCalendarFeed" ("_id", "version", "projectId", "userId",
+           "tokenHash", "tokenHint", "isEnabled")
+           VALUES ($1, 1, $2::uuid, $3::uuid, 'old_user_hash', '1234', true)"#,
+    )
+    .bind(user_feed_id)
+    .bind(PROJECT)
+    .bind(BO)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectOnCallCalendarFeed" ("_id", "version", "projectId",
+           "tokenHash", "tokenHint", "isEnabled", "rotateWhenMemberLeaves")
+           VALUES ($1, 1, $2::uuid, 'old_proj_hash', '9999', true, true)"#,
+    )
+    .bind(proj_feed_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    // Open vs resolved incidents + IncidentMember + IncidentOwnerUser + WorkspaceUserAuthToken.
+    let open_state_id = Uuid::new_v4();
+    let resolved_state_id = Uuid::new_v4();
+    let sev_id = Uuid::new_v4();
+    let role_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isResolvedState")
+           VALUES ($1, 1, $3::uuid, 'Open', 'open-lv', '#e74c3c', 1, false),
+                  ($2, 1, $3::uuid, 'Resolved', 'resolved-lv', '#2ecc71', 2, true)"#,
+    )
+    .bind(open_state_id)
+    .bind(resolved_state_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2::uuid, 'Sev1', 'sev1-lv', '#e74c3c', 1)"#,
+    )
+    .bind(sev_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentRole" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2::uuid, 'Commander', 'commander-lv', '#3498db')"#,
+    )
+    .bind(role_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let open_inc_id = Uuid::new_v4();
+    let resolved_inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+           "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $3::uuid, 'Open Inc', 'open-inc-lv', $4, $6),
+                  ($2, 1, $3::uuid, 'Closed Inc', 'closed-inc-lv', $5, $6)"#,
+    )
+    .bind(open_inc_id)
+    .bind(resolved_inc_id)
+    .bind(PROJECT)
+    .bind(open_state_id)
+    .bind(resolved_state_id)
+    .bind(sev_id)
+    .execute(&pool)
+    .await?;
+    for inc_id in [open_inc_id, resolved_inc_id] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentMember" ("_id", "version", "projectId", "incidentId", "userId", "incidentRoleId")
+               VALUES ($1, 1, $2::uuid, $3, $4::uuid, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(PROJECT)
+        .bind(inc_id)
+        .bind(BO)
+        .bind(role_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentOwnerUser" ("_id", "version", "projectId", "incidentId", "userId", "isOwnerNotified")
+               VALUES ($1, 1, $2::uuid, $3, $4::uuid, false)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(PROJECT)
+        .bind(inc_id)
+        .bind(BO)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+           "workspaceType", "workspaceUserId", "authToken", "miscData")
+           VALUES ($1, 1, $2::uuid, $3::uuid, 'Slack', 'U12345', 'xoxb-test-token', '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(BO)
+    .execute(&pool)
+    .await?;
+
+    // Delete Bo's TeamMember row through PgService -> fires TeamMemberHooks::on_delete_success -> leave_project.
+    let res = delete(&svc, "TeamMember", &tm_bo_id.to_string(), &root).await?;
+    assert_eq!(res, Ok(1));
+
+    // Verify Bo's layer user was removed & Ada resequenced to order 1, schedule roster cleared.
+    let remaining_layer_users: Vec<(Uuid, Option<i32>)> = sqlx::query_as(
+        r#"SELECT "userId", "order" FROM "OnCallDutyPolicyScheduleLayerUser"
+           WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(layer_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        remaining_layer_users,
+        vec![(Uuid::parse_str(ADA)?, Some(1))]
+    );
+
+    let (cur_roster, next_roster): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", "nextUserIdOnRoster"
+           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((cur_roster, next_roster), (None, None));
+
+    // Escalation rule user deleted.
+    let rule_users: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyEscalationRuleUser"
+           WHERE "userId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(BO)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rule_users, 0);
+
+    // Active override deleted; ended override preserved.
+    let surviving_overrides: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OnCallDutyPolicyUserOverride"
+           WHERE "overrideUserId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(BO)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(surviving_overrides, vec![ended_override_id]);
+
+    // Personal feed disabled; shared feed rotated with old hash saved as previousTokenHash.
+    let user_feed_enabled: bool =
+        sqlx::query_scalar(r#"SELECT "isEnabled" FROM "UserOnCallCalendarFeed" WHERE "_id" = $1"#)
+            .bind(user_feed_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!user_feed_enabled);
+
+    let (proj_hash, prev_hash): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "tokenHash", "previousTokenHash" FROM "ProjectOnCallCalendarFeed" WHERE "_id" = $1"#,
+    )
+    .bind(proj_feed_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_ne!(proj_hash.as_deref(), Some("old_proj_hash"));
+    assert_eq!(prev_hash.as_deref(), Some("old_proj_hash"));
+
+    // Open incident role & owner removed; resolved incident role & owner preserved.
+    let surviving_roles: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentId" FROM "IncidentMember" WHERE "userId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(BO)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(surviving_roles, vec![resolved_inc_id]);
+
+    let surviving_owners: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentId" FROM "IncidentOwnerUser" WHERE "userId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(BO)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(surviving_owners, vec![resolved_inc_id]);
+
+    // WorkspaceUserAuthToken removed.
+    let ws_tokens: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "WorkspaceUserAuthToken" WHERE "userId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(BO)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ws_tokens, 0);
+
+    Ok(())
+}
+
+/// `#14406` Finding 3 (+ `MonitorGroup` delete from Finding 1) & `#14421` Finding 7 (`Probe`/`AIAgent` icons):
+/// refuse deleting in-use profiles/templates/secrets/sites/endpoints/cloud connections/reconciliation checks,
+/// clean up `StatusPageResource` rows on `MonitorGroup` delete, and mark `Probe`/`AIAgent` icons public.
+#[tokio::test]
+async fn delete_guards_monitor_group_cleanup_and_public_icon_hooks_work() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let root = InteractionProps::root();
+    let ada = owner(ADA);
+
+    // 1. IncomingRequestSecret: refuse deleting last covering secret while Project requires one.
+    let secret_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecret" ("_id", "version", "projectId", "name", "secretValue", "monitorAccess")
+           VALUES ($1, 1, $2::uuid, 'Prod Secret', 'sec_12345', 'All Monitors')"#,
+    )
+    .bind(secret_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "requireIncomingRequestSecret" = true WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let del_secret = delete(&svc, "IncomingRequestSecret", &secret_id.to_string(), &ada).await?;
+    assert!(
+        matches!(del_secret, Err(DbError::BadData(ref msg)) if msg.contains("last incoming request secret")),
+        "expected last-secret refusal, got {del_secret:?}"
+    );
+
+    // 2. NetworkSiteType & NetworkSite: refuse deleting while child exists.
+    let parent_type_id = Uuid::new_v4();
+    let child_type_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteType" ("_id", "version", "projectId", "name", "slug", "order")
+           VALUES ($1, 1, $2::uuid, 'Region', 'region-dg', 1)"#,
+    )
+    .bind(parent_type_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteType" ("_id", "version", "projectId", "name", "slug", "order", "parentNetworkSiteTypeId")
+           VALUES ($1, 1, $2::uuid, 'DC', 'dc-dg', 2, $3)"#,
+    )
+    .bind(child_type_id)
+    .bind(PROJECT)
+    .bind(parent_type_id)
+    .execute(&pool)
+    .await?;
+    let del_parent_type =
+        delete(&svc, "NetworkSiteType", &parent_type_id.to_string(), &ada).await?;
+    assert!(
+        del_parent_type.is_err(),
+        "parent site type with child type must be refused"
+    );
+
+    let parent_site_id = Uuid::new_v4();
+    let child_site_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug",
+           "networkSiteTypeId", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent")
+           VALUES ($1, 1, $2::uuid, 'US-East', 'us-east-dg', $3, 'Worst', now(), 50)"#,
+    )
+    .bind(parent_site_id)
+    .bind(PROJECT)
+    .bind(child_type_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug",
+           "networkSiteTypeId", "parentSiteId", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent")
+           VALUES ($1, 1, $2::uuid, 'Rack 1', 'rack-1-dg', $3, $4, 'Worst', now(), 50)"#,
+    )
+    .bind(child_site_id)
+    .bind(PROJECT)
+    .bind(child_type_id)
+    .bind(parent_site_id)
+    .execute(&pool)
+    .await?;
+    let del_parent_site = delete(&svc, "NetworkSite", &parent_site_id.to_string(), &ada).await?;
+    assert!(
+        del_parent_site.is_err(),
+        "parent site with child site must be refused"
+    );
+
+    // 3. DatabaseServerEndpoint: refuse non-root delete of primary endpoint.
+    let db_srv_id = Uuid::new_v4();
+    let ep_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServer" ("_id", "version", "projectId", "name", "slug",
+           "databaseIdentifier", "dbSystem", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived")
+           VALUES ($1, 1, $2::uuid, 'Main PG', 'main-pg-dg', 'main-pg-ident', 'PostgreSQL', 'Manual', false, false)"#,
+    )
+    .bind(db_srv_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServerEndpoint" ("_id", "version", "projectId", "databaseServerId",
+           "endpoint", "isPrimary")
+           VALUES ($1, 1, $2::uuid, $3, 'db.internal:5432', true)"#,
+    )
+    .bind(ep_id)
+    .bind(PROJECT)
+    .bind(db_srv_id)
+    .execute(&pool)
+    .await?;
+    let del_primary_ep = delete(&svc, "DatabaseServerEndpoint", &ep_id.to_string(), &ada).await?;
+    assert!(
+        del_primary_ep.is_err(),
+        "non-root delete of primary endpoint must be refused"
+    );
+
+    // 4. BackupRun: refuse non-root delete.
+    let backup_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" ("_id", "version", "kind", "status", "trigger",
+           "includesPostgres", "includesClickhouse")
+           VALUES ($1, 1, 'Backup', 'Completed', 'Manual', true, false)"#,
+    )
+    .bind(backup_id)
+    .execute(&pool)
+    .await?;
+    let del_backup = delete(&svc, "BackupRun", &backup_id.to_string(), &ada).await?;
+    assert!(
+        del_backup.is_err(),
+        "non-root BackupRun delete must be refused"
+    );
+
+    // 5. MonitorGroup delete cleans up StatusPageResource rows referencing it (`#14406` Finding 1).
+    let sp_id = Uuid::new_v4();
+    let mg_id = Uuid::new_v4();
+    let spr_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2::uuid, 'Status', 'status-dg')"#,
+    )
+    .bind(sp_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2::uuid, 'API Group', 'api-group-dg')"#,
+    )
+    .bind(mg_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" ("_id", "version", "projectId", "statusPageId",
+           "monitorGroupId", "displayName", "order")
+           VALUES ($1, 1, $2::uuid, $3, $4, 'API', 1)"#,
+    )
+    .bind(spr_id)
+    .bind(PROJECT)
+    .bind(sp_id)
+    .bind(mg_id)
+    .execute(&pool)
+    .await?;
+    let del_mg = delete(&svc, "MonitorGroup", &mg_id.to_string(), &root).await?;
+    assert_eq!(del_mg, Ok(1));
+    let remaining_spr: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPageResource" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(spr_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        remaining_spr, 0,
+        "StatusPageResource must be cleaned up on MonitorGroup delete"
+    );
+
+    // 6. Probe & AIAgent icon files are marked public on create/update (`#14421` Finding 7).
+    let probe_icon_id = Uuid::new_v4();
+    let agent_icon_id = Uuid::new_v4();
+    for (fid, name) in [(probe_icon_id, "probe.png"), (agent_icon_id, "agent.png")] {
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "version", "projectId", "name", "file", "fileType", "slug", "isPublic")
+               VALUES ($1, 1, $2::uuid, $3, $4, 'image/png', $3, false)"#,
+        )
+        .bind(fid)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(vec![1_u8, 2, 3])
+        .execute(&pool)
+        .await?;
+    }
+    let probe_res = create(
+        &svc,
+        "Probe",
+        json!({
+            "projectId": PROJECT,
+            "name": "EU Probe",
+            "slug": "eu-probe-dg",
+            "key": "probe-key-123",
+            "probeVersion": "1.0.0",
+            "isGlobalProbe": false,
+            "shouldAutoEnableProbeOnNewMonitors": false,
+            "iconFileId": probe_icon_id.to_string(),
+        }),
+        &root,
+    )
+    .await?;
+    assert!(probe_res.is_ok(), "Probe create failed: {probe_res:?}");
+
+    let agent_res = create(
+        &svc,
+        "AIAgent",
+        json!({
+            "projectId": PROJECT,
+            "name": "Triage Bot",
+            "slug": "triage-bot-dg",
+            "key": "agent-key-123",
+            "aiAgentVersion": "1.0.0",
+            "isDefault": false,
+            "isGlobalAIAgent": false,
+            "iconFileId": agent_icon_id.to_string(),
+        }),
+        &root,
+    )
+    .await?;
+    assert!(agent_res.is_ok(), "AIAgent create failed: {agent_res:?}");
+
+    let probe_icon_public: bool =
+        sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+            .bind(probe_icon_id)
+            .fetch_one(&pool)
+            .await?;
+    let agent_icon_public: bool =
+        sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+            .bind(agent_icon_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(probe_icon_public, "Probe iconFileId must be marked public");
+    assert!(
+        agent_icon_public,
+        "AIAgent iconFileId must be marked public"
     );
 
     Ok(())

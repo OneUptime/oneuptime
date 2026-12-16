@@ -1,5 +1,9 @@
 {{- $windowsOnly := eq (include "kubernetes-agent.windowsPodLogsEnabled" .) "true" }}
 {{- if eq (include "kubernetes-agent.logTailerEnabled" .) "true" }}
+{{- $logsApiImageRepo := toString ((.Values.logs.api.image | default dict).repository | default "") -}}
+{{- if regexMatch "(^|/)kubernetes-log-tailer$" $logsApiImageRepo }}
+{{- fail (printf "logs.api.image.repository (%s) names the removed Node kubernetes-log-tailer image, which crashes when passed --collector=k8s-logs. Switch logs.api.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $logsApiImageRepo) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

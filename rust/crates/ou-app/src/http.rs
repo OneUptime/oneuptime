@@ -674,11 +674,24 @@ const CASE_RULES: &[CaseRule] = &[
         Param,
         Lit("result"),
     ]),
+    exact_rule(&[
+        Lit("host-ai-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("heartbeat"),
+    ]),
+    exact_rule(&[
+        Lit("host-ai-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("result"),
+    ]),
     prefix_rule(&[Lit("runbook")]),
     prefix_rule(&[Lit("runner-ingest")]),
     prefix_rule(&[Lit("runbook-agent-ingest")]),
     prefix_rule(&[Lit("kubernetes-ai-agent-ingest")]),
     prefix_rule(&[Lit("resource-ai-agent-ingest")]),
+    prefix_rule(&[Lit("host-ai-agent-ingest")]),
     // SCIM, MCP, docs reports
     prefix_rule(&[Lit("api"), Lit("identity"), Lit("scim")]),
     prefix_rule(&[Lit("api"), Lit("identity"), Lit("status-page-scim")]),
@@ -838,11 +851,18 @@ fn is_json_response(response: &Response) -> bool {
         })
 }
 
+fn is_host_ai_agent_ingest_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower == "/host-ai-agent-ingest" || lower.starts_with("/host-ai-agent-ingest/")
+}
+
 /// Applies Node's per-route request body limits (`RequestBodyLimit.ts`): 1 MiB
-/// by default (`REQUEST_BODY_MAX_BYTES`), 50 MiB for large routes, tighter caps
-/// for small routes, bounded gzip inflation for non-ingest routes (including
-/// Runner and AI agent ingest), and Node's JSON `413` refusal instead of Axum's
-/// plain-text rejection.
+/// by default (`REQUEST_BODY_MAX_BYTES`), 50 MiB for large routes (including
+/// `/kubernetes-ai-agent-ingest/*`, `/resource-ai-agent-ingest/*`, and
+/// `/host-ai-agent-ingest/*`), tighter caps for small routes, bounded gzip
+/// inflation for non-ingest routes (including Runner and AI agent ingest
+/// `Content-Encoding: gzip` bodies > 1 KiB, `#14471`), and Node's JSON `413`
+/// refusal instead of Axum's plain-text rejection.
 async fn request_body_limit(
     State(settings): State<Arc<HttpSettings>>,
     mut request: Request,
@@ -850,10 +870,12 @@ async fn request_body_limit(
 ) -> Response {
     let (limit, is_ingest) = {
         let path = request.uri().path();
-        (
-            request_body_limit_for_path(path, settings.ordinary_body_limit()),
-            is_ingest_request_path(path),
-        )
+        let limit = if is_host_ai_agent_ingest_path(path) {
+            RequestBodyLimit::large()
+        } else {
+            request_body_limit_for_path(path, settings.ordinary_body_limit())
+        };
+        (limit, is_ingest_request_path(path))
     };
 
     // Apply this route's byte cap to Axum extractors (`Bytes`, `Json`, `Form`, `String`).
@@ -1432,6 +1454,125 @@ mod tests {
         assert_eq!(replay_over.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let replay_body: Value = serde_json::from_slice(&read_body(replay_over).await?)?;
         assert_eq!(replay_body, json!({ "error": "replay cap" }));
+        Ok(())
+    }
+
+    /// Minimal RFC 1952 gzip encoder using uncompressed DEFLATE stored blocks
+    /// (`BTYPE=00`) for test payloads of arbitrary length without external crates.
+    fn gzip_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() + 32);
+        // Gzip header: ID1, ID2, CM=deflate, FLG=0, MTIME=0, XFL=0, OS=255
+        out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+        let chunks: Vec<&[u8]> = if data.is_empty() {
+            vec![&[]]
+        } else {
+            data.chunks(65_535).collect()
+        };
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let bfinal = u8::from(idx + 1 == chunks.len());
+            out.push(bfinal); // BFINAL + BTYPE=00 (stored)
+            let len = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+        }
+        // Standard IEEE CRC32
+        let mut crc: u32 = 0xffff_ffff;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        out.extend_from_slice(&(!crc).to_le_bytes());
+        let isize_val = u32::try_from(data.len() % (1usize << 32)).unwrap_or(0);
+        out.extend_from_slice(&isize_val.to_le_bytes());
+        out
+    }
+
+    #[tokio::test]
+    async fn agent_ingest_routes_inflate_gzip_bodies_over_1kib_and_allow_large_payloads(
+    ) -> TestResult {
+        let routes = Router::new()
+            .route(
+                "/kubernetes-ai-agent-ingest/job/{id}/result",
+                post(
+                    |Path(id): Path<String>, Json(val): Json<Value>| async move {
+                        Json(json!({ "id": id, "len": val["output"].as_str().map(str::len) }))
+                    },
+                ),
+            )
+            .route(
+                "/resource-ai-agent-ingest/job/{id}/result",
+                post(
+                    |Path(id): Path<String>, Json(val): Json<Value>| async move {
+                        Json(json!({ "id": id, "len": val["output"].as_str().map(str::len) }))
+                    },
+                ),
+            )
+            .route(
+                "/host-ai-agent-ingest/job/{id}/result",
+                post(
+                    |Path(id): Path<String>, Json(val): Json<Value>| async move {
+                        Json(json!({ "id": id, "len": val["output"].as_str().map(str::len) }))
+                    },
+                ),
+            )
+            .route(
+                "/host-ai-agent-ingest/job/{id}/heartbeat",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            );
+
+        let app = wrap(routes, &default_settings());
+        let payload_text = "k".repeat(2_048);
+        let raw_json = serde_json::to_vec(&json!({ "output": payload_text }))?;
+        assert!(raw_json.len() > 1024);
+        let compressed = gzip_stored(&raw_json);
+
+        for (uri, expected_id) in [
+            (
+                "/kubernetes-ai-agent-ingest/job/K8sJob_1/result",
+                "K8sJob_1",
+            ),
+            ("/resource-ai-agent-ingest/job/ResJob_2/result", "ResJob_2"),
+            ("/host-ai-agent-ingest/job/HostJob_3/result", "HostJob_3"),
+            ("/Host-AI-Agent-Ingest/Job/HostCase_4/Result/", "HostCase_4"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .header(CONTENT_TYPE, "application/json")
+                        .header(CONTENT_ENCODING, "gzip")
+                        .body(Body::from(compressed.clone()))?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            let body: Value = serde_json::from_slice(&read_body(resp).await?)?;
+            assert_eq!(
+                body,
+                json!({ "id": expected_id, "len": 2_048 }),
+                "uri={uri}"
+            );
+        }
+
+        // `/host-ai-agent-ingest/*` receives the 50 MiB large route cap (> 1 MiB passes).
+        let over_one_mib = vec![b'h'; DEFAULT_REQUEST_BODY_BYTES + 128 * 1024];
+        let large_resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/host-ai-agent-ingest/job/HostJob_5/heartbeat")
+                    .header(CONTENT_LENGTH, over_one_mib.len().to_string())
+                    .body(Body::from(over_one_mib.clone()))?,
+            )
+            .await?;
+        assert_eq!(large_resp.status(), StatusCode::OK);
+        let large_body: Value = serde_json::from_slice(&read_body(large_resp).await?)?;
+        assert_eq!(large_body, json!({ "bytes": over_one_mib.len() }));
         Ok(())
     }
 }

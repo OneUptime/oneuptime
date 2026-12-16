@@ -24,7 +24,7 @@ use ou_cache::{
     LockLease, PubSubBackend, ValkeyCacheBackend, ValkeyTls,
 };
 use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
 use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
@@ -247,7 +247,7 @@ impl Datastores {
                 settings.postgres.connect_timeout_ms.max(1),
             ))
             .connect_lazy_with(postgres_options(&settings.postgres));
-        let clickhouse = clickhouse_client(&settings.clickhouse)?;
+        let clickhouse = clickhouse_client_with_env(&settings.clickhouse, env)?;
         let (cache, local_cache) = match CacheMode::from_env(env)
             .map_err(|error| AppError::Datastore(format!("Valkey: {error}")))?
         {
@@ -314,6 +314,16 @@ impl Datastores {
             None => Arc::clone(&self.local_cache) as Arc<dyn PubSubBackend>,
         }
     }
+}
+
+/// Returns `true` when the operator explicitly configured a persistent blob
+/// store backend or local directory (`BLOB_STORE_BACKEND` or
+/// `BLOB_STORE_LOCAL_DIR`). When `false`, [`blob_store`] falls back to an
+/// ephemeral container temp/memory store, so callers like Session Replay keep
+/// chunk payloads durably inside ClickHouse instead of offloading them (`#14396`).
+pub fn blob_store_is_explicitly_configured(env: &EnvSource) -> bool {
+    env.get_non_empty("BLOB_STORE_BACKEND").is_some()
+        || env.get_non_empty("BLOB_STORE_LOCAL_DIR").is_some()
 }
 
 /// Builds the [`BlobStore`] named by `BLOB_STORE_*` in `env`.
@@ -557,8 +567,17 @@ pub fn describe_postgres_tls_error(
     describe_postgres_tls_error_with_info(error, &info)
 }
 
-/// A client of the ClickHouse in `settings`.
+/// A client of the ClickHouse in `settings` with default insert settings.
 pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClient, AppError> {
+    clickhouse_client_with_env(settings, &EnvSource::default())
+}
+
+/// A client of the ClickHouse in `settings`, applying registered telemetry
+/// async-insert and fan-in settings from `env` (`#14434`).
+pub fn clickhouse_client_with_env(
+    settings: &ClickHouseSettings,
+    env: &EnvSource,
+) -> Result<ClickHouseClient, AppError> {
     let mut config = ClickHouseConfig::new(settings.url.clone());
     config.database = settings.database.clone();
     config.username = settings.username.clone();
@@ -566,6 +585,7 @@ pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClie
     config.request_timeout = CLICKHOUSE_REQUEST_TIMEOUT;
     config.tls_ca_pem = settings.tls.as_ref().map(|tls| tls.ca_pem.clone());
     config.tls_client_pem = settings.tls.as_ref().and_then(|tls| tls.client_pem.clone());
+    config.insert_settings = ClickHouseInsertSettings::from_env(env);
     ClickHouseClient::new(config)
         .map_err(|error| AppError::Datastore(format!("ClickHouse: {error}")))
 }

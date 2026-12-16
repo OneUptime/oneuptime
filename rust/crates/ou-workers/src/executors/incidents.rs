@@ -12,12 +12,15 @@ use crate::executors::status_page_subscribers::{
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService, EVENT_POSTMORTEM_MENTION,
+    UserNotificationService, UserWhatsAppPayload, EVENT_POSTMORTEM_MENTION,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::whatsapp_templates::{
+    build_whatsapp_template_message, clean_whatsapp_record_number, WhatsAppTemplateId,
+};
 use ou_realtime::postmortem::{
     PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemMentionDispatch,
     PostmortemMentionNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
@@ -1978,6 +1981,22 @@ async fn check_sla_breaches(
                         serde_json::Value::String(incident_url.clone()),
                     );
 
+                    let sla_wa = build_whatsapp_template_message(
+                        WhatsAppTemplateId::IncidentReminderOwnerNotification,
+                        [
+                            (
+                                "incident_number",
+                                clean_whatsapp_record_number(&incident_number_label),
+                            ),
+                            ("incident_title", incident_title.clone()),
+                            ("incident_state", next_status.to_string()),
+                            (
+                                "elapsed_time",
+                                format!("past SLA {kind_label} deadline ({deadline_str})"),
+                            ),
+                            ("incident_link", incident_url.clone()),
+                        ],
+                    );
                     let req = crate::user_notifications::SendUserNotificationRequest {
                         project_id,
                         user_id: uid,
@@ -1997,7 +2016,13 @@ async fn check_sla_breaches(
                         push_title: push_title.clone(),
                         push_body: push_body.clone(),
                         push_url: Some(incident_url.clone()),
-                        whatsapp: None,
+                        whatsapp: Some(UserWhatsAppPayload {
+                            template_key: sla_wa.template_key,
+                            body_template: sla_wa.body_template,
+                            var_order: sla_wa.ordered_param_names,
+                            vars: sla_wa.variables,
+                            preview_text: sla_wa.preview_text,
+                        }),
                         telegram_html: None,
                         workspace_markdown: None,
                         about: crate::user_notifications::NotificationAbout {
@@ -2628,11 +2653,18 @@ async fn deliver_postmortem_mention_notifications(
         .ok()
         .flatten()
         .filter(|s| !s.trim().is_empty());
+    let incident_number_for_wa = num_prefix
+        .as_deref()
+        .map(clean_whatsapp_record_number)
+        .unwrap_or_else(|| {
+            num.map(|n| n.to_string())
+                .unwrap_or_else(|| "0".to_string())
+        });
     let incident_name = match num_prefix {
         Some(prefix) => format!("{prefix} ({title})"),
         None => match num {
             Some(n) => format!("#{n} ({title})"),
-            None => title,
+            None => title.clone(),
         },
     };
 
@@ -2681,6 +2713,14 @@ async fn deliver_postmortem_mention_notifications(
         );
         vars.insert("ctaUrl".to_string(), Value::String(postmortem_url.clone()));
 
+        let mention_wa = build_whatsapp_template_message(
+            WhatsAppTemplateId::IncidentNotePostedOwnerNotification,
+            [
+                ("incident_number", incident_number_for_wa.clone()),
+                ("incident_title", title.clone()),
+                ("incident_link", postmortem_url.clone()),
+            ],
+        );
         let req = SendUserNotificationRequest {
             project_id,
             user_id: uid,
@@ -2703,7 +2743,13 @@ async fn deliver_postmortem_mention_notifications(
                 excerpt.clone()
             },
             push_url: Some(postmortem_url.clone()),
-            whatsapp: None,
+            whatsapp: Some(UserWhatsAppPayload {
+                template_key: mention_wa.template_key,
+                body_template: mention_wa.body_template,
+                var_order: mention_wa.ordered_param_names,
+                vars: mention_wa.variables,
+                preview_text: mention_wa.preview_text,
+            }),
             telegram_html: None,
             workspace_markdown: Some(body_msg.clone()),
             about: NotificationAbout {

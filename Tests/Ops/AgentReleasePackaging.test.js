@@ -243,8 +243,8 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
       return `${leg.os}/${leg.arch}:${leg.target}`;
     });
     expect(targets).toEqual([
-      "linux/amd64:x86_64-unknown-linux-gnu",
-      "linux/arm64:aarch64-unknown-linux-gnu",
+      "linux/amd64:x86_64-unknown-linux-musl",
+      "linux/arm64:aarch64-unknown-linux-musl",
       "darwin/amd64:x86_64-apple-darwin",
       "darwin/arm64:aarch64-apple-darwin",
       "windows/amd64:x86_64-pc-windows-msvc",
@@ -255,6 +255,11 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
       return step.name === "Build native oneuptime-agent binary";
     });
     expect(buildStep["working-directory"]).toBe("rust");
+    expect(buildStep.env).toEqual(
+      expect.objectContaining({
+        APP_VERSION: VERSION_EXPRESSION,
+      }),
+    );
     expect(buildStep.run).toBe(
       "cargo build --release --locked --bin oneuptime-agent --target ${{ matrix.target }}",
     );

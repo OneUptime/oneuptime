@@ -142,14 +142,25 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
         .count();
     assert_eq!(ok_count, 1, "CAS must allow exactly one approval");
 
-    // Verify narrowed/approved state and undo a contained target
-    let stored = state
+    // Verify narrowed/approved state (approved targets remain Pending until the
+    // playbook engine executes them — never prematurely Contained, #14476).
+    let mut stored = state
         .store
         .get_playbook_run(&project_id, &run_id)
         .await?
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::Queued);
-    // Nothing is undone while the engine has the run; it ran and stopped.
+    // Simulate the playbook engine completing the approved step ("Done" / "Contained")
+    // before an analyst requests undo.
+    for step in &mut stored.step_results {
+        if step.step_id == "step-contain" {
+            for target in &mut step.targets {
+                if target.value == "203.0.113.1" {
+                    target.state = "Done".to_string();
+                }
+            }
+        }
+    }
     state
         .store
         .upsert_playbook_run(SecurityPlaybookRunRecord {
@@ -694,23 +705,60 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     let auth = user_headers("user-1", &project_id);
     let apikey = api_key_headers(&project_id);
 
-    // Security cases and their AI triage and response (the routes not served
-    // yet are refused in tests/not_served_routes.rs)
+    // Security cases and their served read / take-over / declare-incident routes (#14475)
     for uri in [
         "/api/security-case/overview",
-        &format!("/api/security-case/{case_id}/declare-incident"),
         &format!("/api/security-case/{case_id}/ai-triage"),
-        &format!("/api/security-case/{case_id}/ai-triage/start"),
         &format!("/api/security-case/{case_id}/ai-triage/evidence"),
         &format!("/api/security-case/{case_id}/ai-response"),
-        &format!("/api/security-case/{case_id}/ai-response/start"),
         &format!("/api/security-case/{case_id}/ai-response/take-over"),
+    ] {
+        let r = send(&router, Method::POST, uri, &auth, None).await?;
+        assert_eq!(r.status, StatusCode::OK, "POST {uri} failed");
+    }
+    // page-now refuses honestly when there is no live PG/notification queue (tested live in wave3e_*).
+    let page_now_in_mem = send(
+        &router,
+        Method::POST,
         &format!("/api/security-case/{case_id}/ai-response/page-now"),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(page_now_in_mem.status, StatusCode::BAD_REQUEST);
+    let declare_missing_sev = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-case/{case_id}/declare-incident"),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(declare_missing_sev.status, StatusCode::BAD_REQUEST);
+    let declare_ok = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-case/{case_id}/declare-incident"),
+        &auth,
+        &json!({ "incidentSeverityId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(declare_ok.status, StatusCode::OK);
+
+    // Unported AI mutation routes refuse honestly (400) rather than overwriting
+    // aiVerdict / SecurityCaseAiAction / SecurityCaseEvidence (#14475 Findings 2 & 4).
+    for uri in [
+        &format!("/api/security-case/{case_id}/ai-triage/start"),
+        &format!("/api/security-case/{case_id}/ai-response/start"),
         &format!("/api/security-case/{case_id}/ai-response/actions/act-1/approve"),
         &format!("/api/security-case/{case_id}/ai-response/actions/act-2/decline"),
     ] {
         let r = send(&router, Method::POST, uri, &auth, None).await?;
-        assert_eq!(r.status, StatusCode::OK, "POST {uri} failed");
+        assert_eq!(
+            r.status,
+            StatusCode::BAD_REQUEST,
+            "POST {uri} should refuse unported AI mutation honestly"
+        );
     }
 
     assert_eq!(
@@ -725,6 +773,8 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         .status,
         StatusCode::OK
     );
+    // Adding event evidence without live PG + ClickHouse refuses honestly (503) rather
+    // than accepting unverified client JSON or overwriting case evidence (#14475 Finding 3).
     assert_eq!(
         send_json(
             &router,
@@ -735,7 +785,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         )
         .await?
         .status,
-        StatusCode::OK
+        StatusCode::SERVICE_UNAVAILABLE
     );
 
     // DataSourceAPI: test, query, 100k char cap, <=100 serviceIds & <=100 seriesLabels, human-only
@@ -2878,6 +2928,8 @@ async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() 
     let router = common::router(state);
     let bearer = format!("Bearer {secret}");
 
+    // Legacy unkeyed SHA-256 hashes from feeds rotated during the earlier Rust build
+    // remain accepted during migration (#14476 Finding 3), while wrong secrets get 401.
     let unkeyed_resp = send(
         &router,
         Method::GET,
@@ -2886,7 +2938,18 @@ async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() 
         None,
     )
     .await?;
-    assert_eq!(unkeyed_resp.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(unkeyed_resp.status, StatusCode::OK);
+    assert_eq!(unkeyed_resp.text()?, "203.0.113.7\n");
+
+    let wrong_secret_resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{keyed_feed_id}/blocklist.txt"),
+        &[("authorization", "Bearer wrong-secret")],
+        None,
+    )
+    .await?;
+    assert_eq!(wrong_secret_resp.status, StatusCode::UNAUTHORIZED);
 
     let keyed_resp = send(
         &router,

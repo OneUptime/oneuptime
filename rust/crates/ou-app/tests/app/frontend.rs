@@ -168,18 +168,57 @@ async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let none = FrontendEnvironment::new(&EnvSource::new(), &names, pool.clone());
-    assert!(!none.script().await.contains("VAPID_PUBLIC_KEY"));
-    sqlx::query(
-        r#"INSERT INTO "InstanceVapidKey" ("_id", "version", "publicKey", "privateKey")
-           VALUES ('00000000-0000-0000-0000-000000000000', 1, 'stored-public', 'stored-private')"#,
+    let secret_env = EnvSource::from_pairs([("ENCRYPTION_SECRET", "vapid-test-secret")]);
+    // On an empty database with no VAPID env vars, FrontendEnvironment auto-generates
+    // and persists the installation's InstanceVapidKey row (encrypted at rest) so env.js
+    // and Web Push workers always share the same key pair (#14453).
+    let auto_first = FrontendEnvironment::new(&secret_env, &names, pool.clone());
+    let vars_first = auto_first.variables().await;
+    let generated_pub = vars_first
+        .get("VAPID_PUBLIC_KEY")
+        .and_then(|v| v.as_str())
+        .ok_or("expected auto-generated VAPID_PUBLIC_KEY")?
+        .to_string();
+    assert!(!generated_pub.is_empty());
+    let (db_pub, db_priv): (String, String) = sqlx::query_as(
+        r#"SELECT "publicKey", "privateKey" FROM "InstanceVapidKey"
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'::uuid"#,
     )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(db_pub, generated_pub);
+    assert!(
+        db_priv.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX),
+        "privateKey must be encrypted at rest when ENCRYPTION_SECRET is set"
+    );
+    let first_script = auto_first.inline_script().await;
+    assert!(first_script.contains(&generated_pub));
+    assert!(!first_script.contains(&db_priv));
+
+    // A second FrontendEnvironment instance reads back the exact same persisted public key.
+    let auto_second = FrontendEnvironment::new(&secret_env, &names, pool.clone());
+    let second_script = auto_second.inline_script().await;
+    assert!(second_script.contains(&generated_pub));
+    assert!(!second_script.contains(&db_priv));
+
+    // Replacing the stored row with an explicit valid VAPID pair returns that public key
+    // and never exposes its private key.
+    let fresh_pair = ou_notifications::push_support::generate_vapid_key_pair()?;
+    let encrypted_fresh_priv = ou_crypto::encrypt(&fresh_pair.private_key, "vapid-test-secret");
+    sqlx::query(
+        r#"UPDATE "InstanceVapidKey"
+           SET "publicKey" = $1, "privateKey" = $2
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'::uuid"#,
+    )
+    .bind(&fresh_pair.public_key)
+    .bind(&encrypted_fresh_priv)
     .execute(&pool)
     .await?;
-    let stored = FrontendEnvironment::new(&EnvSource::new(), &names, pool);
+    let stored = FrontendEnvironment::new(&secret_env, &names, pool);
     let script = stored.inline_script().await;
-    assert!(script.contains("stored-public"));
-    assert!(!script.contains("stored-private"));
+    assert!(script.contains(&fresh_pair.public_key));
+    assert!(!script.contains(&fresh_pair.private_key));
+    assert!(!script.contains(&encrypted_fresh_priv));
     Ok(())
 }
 

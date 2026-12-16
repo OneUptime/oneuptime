@@ -134,6 +134,36 @@ pub fn otlp_grpc_bind_addr(
     Err(format!("invalid OTLP gRPC port '{raw}'"))
 }
 
+/// Resolves the standalone MQTT v3.1.1 TCP broker configuration (`:1883`)
+/// when `FeatureSet::Telemetry` is enabled (`#14435`).
+///
+/// Honors `RECEIVES_INGRESS_TRAFFIC=false`, reads `MQTT_INGEST_ENABLED`,
+/// `MQTT_INGEST_PORT`, and `MQTT_MAX_CONNECTIONS` via
+/// [`ou_app::ingest::MqttTcpConfig::from_env`], and binds to `config.bind_host`.
+pub fn mqtt_tcp_config(
+    config: &AppConfig,
+    env: &EnvSource,
+) -> Option<ou_app::ingest::MqttTcpConfig> {
+    if !config.enabled_features.contains(&FeatureSet::Telemetry) {
+        return None;
+    }
+    if env
+        .get("RECEIVES_INGRESS_TRAFFIC")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
+    {
+        tracing::info!(
+            "RECEIVES_INGRESS_TRAFFIC=false: skipping MQTT TCP listener because this process receives no external ingress traffic"
+        );
+        return None;
+    }
+    let mut mqtt_cfg = ou_app::ingest::MqttTcpConfig::from_env(env);
+    if !mqtt_cfg.enabled {
+        return None;
+    }
+    mqtt_cfg.bind_host = config.bind_host.clone();
+    Some(mqtt_cfg)
+}
+
 /// Whether `config` enables only static/file-backed documentation, API reference,
 /// and install-script routes (with boot migrations off) and therefore requires no
 /// PostgreSQL, ClickHouse, or Valkey connections to serve requests.
@@ -540,6 +570,7 @@ pub async fn serve_with_shutdown_and_drain(
     drain_timeout: Duration,
 ) -> Result<String, String> {
     let grpc_addr = otlp_grpc_bind_addr(config, env)?;
+    let mqtt_cfg = mqtt_tcp_config(config, env);
     if config.role != AppRole::Home {
         let _ = ou_app::edition::decide(env, enterprise.clone()).map_err(|e| e.to_string())?;
     }
@@ -668,6 +699,55 @@ pub async fn serve_with_shutdown_and_drain(
         })
     });
 
+    let mqtt_task = mqtt_cfg.map(|mqtt_cfg| {
+        let mut routes_wait = routes_rx.clone();
+        let wait_routes_shutdown = internal_shutdown.subscribe();
+        let wait_mqtt_shutdown = internal_shutdown.subscribe();
+        let run_shutdown = internal_shutdown.subscribe();
+        tokio::spawn(async move {
+            let routes = tokio::select! {
+                res = routes_wait.wait_for(Option::is_some) => match res {
+                    Ok(guard) => guard.clone(),
+                    Err(_) => None,
+                },
+                () = wait_routes_shutdown.wait() => None,
+            };
+            let Some(routes) = routes else {
+                return Ok::<(), String>(());
+            };
+            let mut mqtt_rx = routes.subscribe_mqtt_broker();
+            let broker = tokio::select! {
+                res = mqtt_rx.wait_for(Option::is_some) => match res {
+                    Ok(guard) => guard.clone(),
+                    Err(_) => None,
+                },
+                () = wait_mqtt_shutdown.wait() => None,
+            };
+            let Some(broker) = broker else {
+                return Ok::<(), String>(());
+            };
+            let handle = broker.spawn_tcp_server(&mqtt_cfg).await.map_err(|e| {
+                let msg = format!(
+                    "failed to bind MQTT TCP listener {}:{}: {e}",
+                    mqtt_cfg.bind_host, mqtt_cfg.port
+                );
+                tracing::error!("{msg}");
+                msg
+            })?;
+            let Some(handle) = handle else {
+                return Ok::<(), String>(());
+            };
+            let bound = handle.local_addr();
+            tracing::info!(%bound, "MQTT v3.1.1 TCP ingest server listening");
+            run_shutdown.wait().await;
+            if let Err(err) = handle.shutdown().await {
+                tracing::warn!(%bound, error = %err, "MQTT v3.1.1 TCP ingest server shutdown error");
+            }
+            tracing::info!(%bound, "MQTT v3.1.1 TCP ingest server stopped");
+            Ok(())
+        })
+    });
+
     serve_router_with_bounded_drain(
         listener,
         swappable_router,
@@ -702,6 +782,23 @@ pub async fn serve_with_shutdown_and_drain(
         }
     }
 
+    let mut mqtt_error = None;
+    if let Some(mut task) = mqtt_task {
+        match tokio::time::timeout(drain_timeout, &mut task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(err))) => mqtt_error = Some(err),
+            Ok(Err(err)) => mqtt_error = Some(format!("MQTT TCP server task failed: {err}")),
+            Err(_) => {
+                tracing::warn!(
+                    drain_ms = u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX),
+                    "MQTT TCP server did not finish draining within timeout; aborting task"
+                );
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+
     let routes = routes_rx.borrow().clone();
     if let Some(routes) = routes {
         let remaining = overall_timeout.saturating_sub(started.elapsed());
@@ -714,6 +811,9 @@ pub async fn serve_with_shutdown_and_drain(
         return Err(fatal);
     }
     if let Some(err) = grpc_error {
+        return Err(err);
+    }
+    if let Some(err) = mqtt_error {
         return Err(err);
     }
 
@@ -1311,6 +1411,43 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn mqtt_tcp_config_honors_role_ingress_and_env() -> Result<(), Box<dyn std::error::Error>> {
+        // Roles without Telemetry never bind MQTT TCP.
+        let env = EnvSource::new();
+        let api_cfg = AppConfig::from_env(&env, Some(AppRole::Api), None)?;
+        assert!(mqtt_tcp_config(&api_cfg, &env).is_none());
+
+        // Telemetry role enables MQTT TCP on port 1883 by default.
+        let ingest_cfg = AppConfig::from_env(&env, Some(AppRole::Ingest), None)?;
+        let default_mqtt = mqtt_tcp_config(&ingest_cfg, &env).ok_or("expected mqtt config")?;
+        assert!(default_mqtt.enabled);
+        assert_eq!(default_mqtt.bind_host, ingest_cfg.bind_host);
+        assert_eq!(default_mqtt.port, 1883);
+
+        // RECEIVES_INGRESS_TRAFFIC=false and MQTT_INGEST_ENABLED=false both disable it.
+        let no_ingress = EnvSource::from_pairs([("RECEIVES_INGRESS_TRAFFIC", "false")]);
+        let no_ingress_cfg = AppConfig::from_env(&no_ingress, Some(AppRole::Ingest), None)?;
+        assert!(mqtt_tcp_config(&no_ingress_cfg, &no_ingress).is_none());
+
+        let disabled = EnvSource::from_pairs([("MQTT_INGEST_ENABLED", "false")]);
+        let disabled_cfg = AppConfig::from_env(&disabled, Some(AppRole::Ingest), None)?;
+        assert!(mqtt_tcp_config(&disabled_cfg, &disabled).is_none());
+
+        // Custom bind host and MQTT_INGEST_PORT are respected.
+        let custom = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("MQTT_INGEST_PORT", "2883"),
+            ("MQTT_MAX_CONNECTIONS", "512"),
+        ]);
+        let custom_cfg = AppConfig::from_env(&custom, Some(AppRole::All), None)?;
+        let custom_mqtt = mqtt_tcp_config(&custom_cfg, &custom).ok_or("expected custom mqtt")?;
+        assert_eq!(custom_mqtt.bind_host, "127.0.0.1");
+        assert_eq!(custom_mqtt.port, 2883);
+        assert_eq!(custom_mqtt.max_connections, 512);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn serve_with_shutdown_starts_and_drains_otlp_grpc_listener_when_configured(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1328,6 +1465,9 @@ mod tests {
         let free_grpc = TcpListener::bind("127.0.0.1:0").await?;
         let grpc_addr = free_grpc.local_addr()?;
         drop(free_grpc);
+        let free_mqtt = TcpListener::bind("127.0.0.1:0").await?;
+        let mqtt_addr = free_mqtt.local_addr()?;
+        drop(free_mqtt);
 
         let mut pairs = vec![
             ("BIND_HOST".to_string(), "127.0.0.1".to_string()),
@@ -1341,6 +1481,7 @@ mod tests {
                 wal_dir.path().display().to_string(),
             ),
             ("OTLP_GRPC_PORT".to_string(), grpc_addr.to_string()),
+            ("MQTT_INGEST_PORT".to_string(), mqtt_addr.port().to_string()),
             (
                 "DATABASE_HOST".to_string(),
                 pg_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
@@ -1404,15 +1545,17 @@ mod tests {
         let task =
             tokio::spawn(async move { serve_with_shutdown(&cfg, &env, state, signal, None).await });
 
-        // Wait until the native OTLP/gRPC listener binds and accepts a TCP connection.
+        // Wait until both the native OTLP/gRPC listener and MQTT TCP listener bind and accept TCP connections.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
-            if tokio::net::TcpStream::connect(grpc_addr).await.is_ok() {
+            if tokio::net::TcpStream::connect(grpc_addr).await.is_ok()
+                && tokio::net::TcpStream::connect(mqtt_addr).await.is_ok()
+            {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "timed out waiting for OTLP gRPC listener on {grpc_addr}"
+                "timed out waiting for OTLP gRPC ({grpc_addr}) and MQTT TCP ({mqtt_addr}) listeners"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }

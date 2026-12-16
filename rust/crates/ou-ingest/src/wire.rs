@@ -14,10 +14,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
+use brotli::Decompressor as BrotliDecompressor;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use hmac::{Hmac, Mac};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
+use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -395,6 +397,32 @@ pub fn inflate_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCo
     read_bounded(decoder, max_bytes)
 }
 
+/// Decompresses a Brotli (`br`) stream up to `max_bytes`.
+pub fn brotli_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
+    let decoder = BrotliDecompressor::new(input, 4096);
+    read_bounded(decoder, max_bytes)
+}
+
+/// Decompresses a Zstandard (`zstd`) stream up to `max_bytes`.
+pub fn zstd_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
+    decompress_payload_with_limit(
+        input,
+        ContentEncoding::Zstd,
+        max_bytes,
+        ou_telemetry::MAX_ZSTD_WINDOW_BYTES,
+    )
+    .map_err(|err| match err {
+        DecompressError::DecompressedTooLarge { limit }
+        | DecompressError::WirePayloadTooLarge { limit, .. } => {
+            WireCodecError::TooLarge { max_bytes: limit }
+        }
+        DecompressError::UnsupportedEncoding { received } => {
+            WireCodecError::UnsupportedEncoding(received)
+        }
+        other => WireCodecError::Decompression(other.to_string()),
+    })
+}
+
 fn read_bounded<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
     let mut limited = reader.take(max_bytes.saturating_add(1) as u64);
     let mut out = Vec::new();
@@ -413,7 +441,7 @@ pub fn is_gzip_magic(bytes: &[u8]) -> bool {
 }
 
 /// Decodes an HTTP body according to `Content-Encoding` (`identity`, `gzip`,
-/// `deflate`, or optional `snappy`) while enforcing wire and decoded byte caps.
+/// `deflate`, `zstd`, `br`, or optional `snappy`) while enforcing wire and decoded byte caps.
 pub fn decode_http_body(
     headers: &HeaderMap,
     raw: &[u8],
@@ -441,6 +469,8 @@ pub fn decode_http_body(
         }
         "gzip" | "x-gzip" => gunzip_bounded(raw, max_decoded_bytes),
         "deflate" => inflate_bounded(raw, max_decoded_bytes),
+        "zstd" | "x-zstd" => zstd_bounded(raw, max_decoded_bytes),
+        "br" | "brotli" => brotli_bounded(raw, max_decoded_bytes),
         "snappy" if allow_snappy => snappy_decompress(raw, max_decoded_bytes),
         other => Err(WireCodecError::UnsupportedEncoding(other.to_string())),
     }
@@ -523,6 +553,58 @@ impl<'a> ProtoReader<'a> {
     pub fn read_sint64(&mut self) -> Result<i64, WireCodecError> {
         let n = self.read_varint()?;
         Ok(((n >> 1) as i64) ^ (-((n & 1) as i64)))
+    }
+
+    /// Reads a zigzag-encoded signed 32-bit integer (`sint32`).
+    pub fn read_sint32(&mut self) -> Result<i32, WireCodecError> {
+        let n = self.read_varint()? as u32;
+        Ok(((n >> 1) as i32) ^ (-((n & 1) as i32)))
+    }
+
+    /// Reads a packed repeated varint field (`wire_type == 2`).
+    pub fn read_packed_varints(&mut self) -> Result<Vec<u64>, WireCodecError> {
+        let mut sub = self.read_submessage()?;
+        let mut out = Vec::new();
+        while sub.has_remaining() {
+            out.push(sub.read_varint()?);
+        }
+        Ok(out)
+    }
+
+    /// Reads a packed repeated zigzag `sint64` field (`wire_type == 2`).
+    pub fn read_packed_sint64(&mut self) -> Result<Vec<i64>, WireCodecError> {
+        let mut sub = self.read_submessage()?;
+        let mut out = Vec::new();
+        while sub.has_remaining() {
+            out.push(sub.read_sint64()?);
+        }
+        Ok(out)
+    }
+
+    /// Reads a packed repeated `sint32` field (`wire_type == 2`).
+    pub fn read_packed_sint32(&mut self) -> Result<Vec<i32>, WireCodecError> {
+        let mut sub = self.read_submessage()?;
+        let mut out = Vec::new();
+        while sub.has_remaining() {
+            out.push(sub.read_sint32()?);
+        }
+        Ok(out)
+    }
+
+    /// Reads a packed repeated `double` (`f64`) field (`wire_type == 2`).
+    pub fn read_packed_f64(&mut self) -> Result<Vec<f64>, WireCodecError> {
+        let mut sub = self.read_submessage()?;
+        let mut out = Vec::new();
+        while sub.has_remaining() {
+            out.push(sub.read_f64()?);
+        }
+        Ok(out)
+    }
+
+    /// Reads a 32-bit IEEE-754 little-endian float (`wire_type == 5`).
+    pub fn read_f32(&mut self) -> Result<f32, WireCodecError> {
+        let slice = self.read_exact_slice(4)?;
+        Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
     /// Reads a 64-bit IEEE-754 little-endian double (`wire_type == 1`).

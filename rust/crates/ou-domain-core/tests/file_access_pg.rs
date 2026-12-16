@@ -615,3 +615,218 @@ async fn custom_field_file_api_enforces_table_label_owned_block_and_api_key_rbac
 
     Ok(())
 }
+
+/// `#14421` Finding 8 (HTTP `Range` / `206 Partial Content` / `416 Range Not Satisfiable`
+/// + `Accept-Ranges: bytes` for uploaded videos) & Finding 7 (`publishWhenShown` for due
+/// scheduled status-page announcement images).
+#[tokio::test]
+async fn file_routes_support_http_range_requests_and_promote_due_announcements() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_base_entities(&pool).await?;
+
+    let video_id = Uuid::new_v4();
+    let video_bytes: &[u8] = b"0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "projectId", "createdByUserId", "isPublic", "name",
+           "fileType", "file", "slug", "version")
+           VALUES ($1, $2, $3, true, 'demo.mp4', 'video/mp4', $4, 'demo-mp4-123456', 1)"#,
+    )
+    .bind(video_id)
+    .bind(uuid(PROJECT)?)
+    .bind(uuid(OWNER)?)
+    .bind(video_bytes)
+    .execute(&pool)
+    .await?;
+
+    let (app, _tokens) = build_app_and_tokens(&pool)?;
+    let public_uri = format!("/api/file/image/{video_id}");
+
+    // 1. Full GET advertises `Accept-Ranges: bytes`.
+    let full_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&public_uri)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(full_resp.status(), StatusCode::OK);
+    assert_eq!(
+        full_resp
+            .headers()
+            .get("accept-ranges")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        full_resp.into_body().collect().await?.to_bytes().as_ref(),
+        video_bytes
+    );
+
+    // 2. Safari/iOS initial probe `Range: bytes=0-1` returns 206 + exact 2 bytes + Content-Range.
+    let probe_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&public_uri)
+                .header("range", "bytes=0-1")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(probe_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        probe_resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes 0-1/16")
+    );
+    assert_eq!(
+        probe_resp
+            .headers()
+            .get("accept-ranges")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        probe_resp.into_body().collect().await?.to_bytes().as_ref(),
+        b"01"
+    );
+
+    // 3. Suffix range `bytes=-4` and open-ended `bytes=12-`.
+    let suffix_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&public_uri)
+                .header("range", "bytes=-4")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(suffix_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        suffix_resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes 12-15/16")
+    );
+    assert_eq!(
+        suffix_resp.into_body().collect().await?.to_bytes().as_ref(),
+        b"cdef"
+    );
+
+    let open_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&public_uri)
+                .header("range", "bytes=10-")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(open_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        open_resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes 10-15/16")
+    );
+    assert_eq!(
+        open_resp.into_body().collect().await?.to_bytes().as_ref(),
+        b"abcdef"
+    );
+
+    // 4. Out-of-bounds range returns 416 Range Not Satisfiable with `Content-Range: bytes */16`.
+    let oob_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&public_uri)
+                .header("range", "bytes=50-60")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(oob_resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        oob_resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes */16")
+    );
+
+    // 5. Due scheduled public status page announcement promotes its private image on fetch
+    //    via `/api/file/image/access-token/{token}` (`#14421` Finding 7).
+    let ann_file_id = Uuid::new_v4();
+    let ann_token = "11223344556677889900aabbccddeeff";
+    let ann_bytes: &[u8] = b"\x89PNG\r\n\x1a\nannouncement";
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "projectId", "createdByUserId", "isPublic", "name",
+           "fileType", "file", "slug", "imageAccessToken", "version")
+           VALUES ($1, $2, $3, false, 'ann.png', 'image/png', $4, 'ann-123456', $5, 1)"#,
+    )
+    .bind(ann_file_id)
+    .bind(uuid(PROJECT)?)
+    .bind(uuid(OWNER)?)
+    .bind(ann_bytes)
+    .bind(ann_token)
+    .execute(&pool)
+    .await?;
+
+    let sp_id = Uuid::new_v4();
+    let ann_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage")
+           VALUES ($1, 1, $2, 'Public SP', 'public-sp-123', true)"#,
+    )
+    .bind(sp_id)
+    .bind(uuid(PROJECT)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageAnnouncement" ("_id", "version", "projectId", "title",
+           "description", "showAnnouncementAt", "endAnnouncementAt")
+           VALUES ($1, 1, $2, 'Upgrade', $3, now() - interval '5 minutes', now() + interval '1 hour')"#,
+    )
+    .bind(ann_id)
+    .bind(uuid(PROJECT)?)
+    .bind(format!("See ![banner](/api/file/image/access-token/{ann_token})"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AnnouncementStatusPage" ("announcementId", "statusPageId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(ann_id)
+    .bind(sp_id)
+    .execute(&pool)
+    .await?;
+
+    // Anonymous fetch succeeds (200) and flips File.isPublic = true!
+    let (ann_status, ann_body) = send_get(
+        &app,
+        &format!("/api/file/image/access-token/{ann_token}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(ann_status, StatusCode::OK);
+    assert_eq!(ann_body, ann_bytes);
+    let promoted: bool = sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+        .bind(ann_file_id)
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        promoted,
+        "due scheduled announcement image must be promoted to isPublic = true"
+    );
+
+    Ok(())
+}

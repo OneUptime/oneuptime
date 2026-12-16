@@ -6,17 +6,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ou_app::datastores::Datastores;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
-use ou_app::workers::{self, ServerProductsGate};
-use ou_cache::CacheBackend;
+use ou_app::workers::{
+    self, requeue_waiting_workflows_on_boot, run_adaptive_autonomy_evaluation, ServerProductsGate,
+};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
+use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::OwnerProductGate;
 use ou_workers::queues::QueueName;
 use ou_workers::run_history::RECORDS_SINCE_KEY;
@@ -25,6 +29,7 @@ use ou_workers::{
     WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::support::{
     compose, composition, get, image, logged, mounted, Services, TestResult, LIMIT,
@@ -399,5 +404,188 @@ async fn an_owner_job_is_held_back_while_every_product_of_its_table_is_switched_
     assert_eq!(gate.is_table_off("IoTFleetOwnerUser").await, Ok(false));
     // A data store's owners are told while Data Security is on.
     assert_eq!(gate.is_table_off("DataStoreOwnerUser").await, Ok(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_workflows_are_requeued_idempotently_on_boot_and_blob_durability_is_checked(
+) -> TestResult {
+    let empty_env = EnvSource::from_pairs(Vec::<(String, String)>::new());
+    assert!(!blob_store_is_explicitly_configured(&empty_env));
+    let local_env = EnvSource::from_pairs([("BLOB_STORE_LOCAL_DIR", "/var/lib/oneuptime/blobs")]);
+    assert!(blob_store_is_explicitly_configured(&local_env));
+    let s3_env = EnvSource::from_pairs([("BLOB_STORE_BACKEND", "s3")]);
+    assert!(blob_store_is_explicitly_configured(&s3_env));
+
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    workers::ensure_queue(&pool).await?;
+    let queue = PgQueueBackend::new(pool.clone());
+
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Boot Resume', $1) RETURNING _id"#,
+    )
+    .bind(format!("boot-resume-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let workflow_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Workflow" (version, "projectId", name, slug, "isEnabled")
+           VALUES (1, $1, 'Sleeping WF', $2, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("sleep-wf-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let log_id = Uuid::new_v4();
+    let resume_at = Utc::now() + ChronoDuration::minutes(5);
+    sqlx::query(
+        r#"INSERT INTO "WorkflowLog" (
+               "_id", version, "projectId", "workflowId", "workflowStatus", "logs", "resumeAt", "resumeData"
+           ) VALUES ($1, 1, $2, $3, 'Waiting', '', $4, '{"step":"sleep"}'::jsonb)"#,
+    )
+    .bind(log_id)
+    .bind(project_id)
+    .bind(workflow_id)
+    .bind(resume_at)
+    .execute(&pool)
+    .await?;
+
+    // First boot scan enqueues the orphaned Waiting workflow once.
+    let first = requeue_waiting_workflows_on_boot(&pool, &queue).await?;
+    assert_eq!(first, 1);
+
+    // Second boot scan sees the pending job and does not duplicate it.
+    let second = requeue_waiting_workflows_on_boot(&pool, &queue).await?;
+    assert_eq!(second, 0);
+
+    let queued_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM ou_jobs
+           WHERE queue = 'Workflow'
+             AND status = 'queued'
+             AND payload->'data'->>'workflowLogId' = $1"#,
+    )
+    .bind(log_id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued_count, 1);
+    Ok(())
+}
+
+/// Verifies the real `AI:EvaluateAdaptiveAutonomy` executor (`#14463` Finding 7)
+/// enforces `ou-ai`'s `evaluate_adaptive_autonomy_policy`:
+/// - `< 5` settled runs are NOT demoted (overriding `ou-workers`'s old `>= 3` stub),
+/// - `>= 60%` verified (3/5) is NOT demoted,
+/// - `< 60%` verified (2/5) IS demoted from `FullAuto` to `Suggest`,
+/// - a demoted rule re-enabled within 24h is protected by the cooldown cache.
+#[tokio::test]
+async fn adaptive_autonomy_executor_enforces_five_runs_sixty_percent_and_cooldown() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = LocalCacheBackend::new(1024);
+    let now = Utc::now();
+
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Autonomy', $1) RETURNING _id"#,
+    )
+    .bind(format!("autonomy-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let make_rule = |name: &str| {
+        let pool = pool.clone();
+        let name = name.to_string();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "AutoRemediationRule" (
+                       version, "projectId", name, "isEnabled", "executionMode", "triggerEntityType"
+                   ) VALUES (1, $1, $2, TRUE, 'FullAuto', 'Incident') RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    let rule_few = make_rule("Rule Few Runs").await?;
+    let rule_passing = make_rule("Rule Passing 60%").await?;
+    let rule_failing = make_rule("Rule Failing 40%").await?;
+
+    let add_suggestions = |rule_id: Uuid, verified: usize, failed: usize| {
+        let pool = pool.clone();
+        async move {
+            for (count, status) in [(verified, "Verified"), (failed, "Failed")] {
+                for _ in 0..count {
+                    sqlx::query(
+                        r#"INSERT INTO "AutoRemediationSuggestion" (
+                               "_id", version, "projectId", "autoRemediationRuleId",
+                               "suggestionType", "status", "executionMode", "verificationStatus",
+                               "createdAt", "updatedAt"
+                           ) VALUES ($1, 1, $2, $3, 'Runbook', 'AutoExecuted', 'FullAuto', $4, $5, $5)"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(project_id)
+                    .bind(rule_id)
+                    .bind(status)
+                    .bind(now - ChronoDuration::hours(1))
+                    .execute(&pool)
+                    .await?;
+                }
+            }
+            Ok::<_, sqlx::Error>(())
+        }
+    };
+
+    // 4 failed runs (< 5 minimum) -> must stay FullAuto.
+    add_suggestions(rule_few, 0, 4).await?;
+    // 3 verified + 2 failed (60%) -> must stay FullAuto.
+    add_suggestions(rule_passing, 3, 2).await?;
+    // 2 verified + 3 failed (40% < 60%) -> must be demoted to Suggest.
+    add_suggestions(rule_failing, 2, 3).await?;
+
+    let demoted =
+        run_adaptive_autonomy_evaluation(&pool, &cache, &JobDeadline::none(), now).await?;
+    assert_eq!(demoted, 1);
+
+    let mode_of = |rule_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                r#"SELECT "executionMode" FROM "AutoRemediationRule" WHERE "_id" = $1"#,
+            )
+            .bind(rule_id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(mode_of(rule_few).await?, "FullAuto");
+    assert_eq!(mode_of(rule_passing).await?, "FullAuto");
+    assert_eq!(mode_of(rule_failing).await?, "Suggest");
+
+    // Re-enabling FullAuto within 24h respects the cooldown and does not re-demote.
+    sqlx::query(
+        r#"UPDATE "AutoRemediationRule" SET "executionMode" = 'FullAuto' WHERE "_id" = $1"#,
+    )
+    .bind(rule_failing)
+    .execute(&pool)
+    .await?;
+    let within_cooldown = run_adaptive_autonomy_evaluation(
+        &pool,
+        &cache,
+        &JobDeadline::none(),
+        now + ChronoDuration::hours(12),
+    )
+    .await?;
+    assert_eq!(within_cooldown, 0);
+    assert_eq!(mode_of(rule_failing).await?, "FullAuto");
+
+    // After 25h (past 24h cooldown), it demotes again.
+    let after_cooldown = run_adaptive_autonomy_evaluation(
+        &pool,
+        &cache,
+        &JobDeadline::none(),
+        now + ChronoDuration::hours(25),
+    )
+    .await?;
+    assert_eq!(after_cooldown, 1);
+    assert_eq!(mode_of(rule_failing).await?, "Suggest");
     Ok(())
 }

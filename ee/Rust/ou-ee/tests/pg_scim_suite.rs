@@ -336,7 +336,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
     assert_eq!(st, StatusCode::CREATED);
     let alice_id = created["id"].as_str().ok_or("no alice id")?.to_string();
 
-    // Re-POST existing user updates existing User + ProjectSCIMUser link (and covers existing Unassigned membership).
+    // Re-POST existing user returns 409 Conflict with scimType=uniqueness (#14489 #6).
     assert_eq!(
         send(
             &id_app,
@@ -347,7 +347,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         )
         .await?
         .0,
-        StatusCode::CREATED
+        StatusCode::CONFLICT
     );
     // Create an inactive user (active: false skips Unassigned membership).
     let (st, inactive_u) = send(
@@ -1006,14 +1006,20 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::OK
     );
-    // Verify StatusPagePrivateUserSession was revoked.
-    let revoked: bool = sqlx::query_scalar(
-        r#"SELECT "isRevoked" FROM "StatusPagePrivateUserSession" WHERE "statusPagePrivateUserId" = $1"#,
+    // Verify StatusPagePrivateUser was hard-deleted (cascading StatusPagePrivateUserSession, #14489 #11).
+    let remaining_sp_users: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "StatusPagePrivateUser" WHERE _id = $1"#)
+            .bind(Uuid::parse_str(&sp_uid)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(remaining_sp_users, 0);
+    let remaining_sp_sessions: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPagePrivateUserSession" WHERE "statusPagePrivateUserId" = $1"#,
     )
     .bind(Uuid::parse_str(&sp_uid)?)
     .fetch_one(&pool)
     .await?;
-    assert!(revoked);
+    assert_eq!(remaining_sp_sessions, 0);
 
     // Direct DELETE StatusPage user (create fresh user first).
     let (_, sp_del_u) = send(

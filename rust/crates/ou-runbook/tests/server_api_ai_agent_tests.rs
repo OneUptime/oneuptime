@@ -7,7 +7,7 @@ use axum::{
     http::{header, HeaderMap, Method, Request, StatusCode},
     Router,
 };
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, AiCommandQuotaKind, RunbookExecutionEngine, RunbookServerState, RunbookStepType,
@@ -420,5 +420,159 @@ async fn every_ai_agent_route_refuses_a_caller_it_cannot_authenticate() -> TestR
             "{uri}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_route_ouca_keys_uuid_ids_silent_takeover_long_poll_and_succeeded_status() -> TestResult
+{
+    let ingress = Ingress::new();
+    let cloud_account_id = Uuid::new_v4();
+    let ouca_key = format!("ouca_{}_{}", cloud_account_id, "a".repeat(64));
+    ingress
+        .state
+        .add_cloud_ai_agent_key(&ouca_key, ingress.project_id, cloud_account_id);
+
+    // 1. All 3 registration routes accept `ouca_` CloudAccount keys and return UUID clusterId/resourceId.
+    let post_with_token = |uri: &str, token: &str, body: Value| {
+        let app = ingress.app.clone();
+        let uri = uri.to_string();
+        let token = token.to_string();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header("content-type", "application/json")
+                .header("x-oneuptime-token", &token)
+                .body(Body::from(serde_json::to_vec(&body)?))?;
+            let resp = app.oneshot(req).await?;
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let val: Value = serde_json::from_slice(&bytes)?;
+            Ok::<_, Box<dyn Error>>((status, val))
+        }
+    };
+
+    let (st_k8s, k8s_ans) = post_with_token(
+        "/kubernetes-ai-agent-ingest/register",
+        &ouca_key,
+        json!({ "clusterName": "eks-ouca" }),
+    )
+    .await?;
+    assert_eq!(st_k8s, StatusCode::OK, "{k8s_ans}");
+    assert!(
+        Uuid::parse_str(k8s_ans["clusterId"].as_str().ok_or("no clusterId")?).is_ok(),
+        "clusterId must be a UUID: {k8s_ans}"
+    );
+
+    let (st_res, res_ans) = post_with_token(
+        "/resource-ai-agent-ingest/register",
+        &ouca_key,
+        json!({ "resourceType": "CloudAccount", "resourceIdentifier": "aws-123456789012" }),
+    )
+    .await?;
+    assert_eq!(st_res, StatusCode::OK, "{res_ans}");
+    assert_eq!(res_ans["resourceId"], json!(cloud_account_id));
+
+    let (st_host, host_ans) = post_with_token(
+        "/host-ai-agent-ingest/register",
+        &ouca_key,
+        json!({ "hostName": "app-node-01" }),
+    )
+    .await?;
+    assert_eq!(st_host, StatusCode::OK, "{host_ans}");
+    let host_agent_id = Uuid::parse_str(host_ans["agentId"].as_str().ok_or("no agentId")?)?;
+    let host_agent_key = host_ans["agentKey"]
+        .as_str()
+        .ok_or("no agentKey")?
+        .to_string();
+    assert!(
+        Uuid::parse_str(host_ans["resourceId"].as_str().ok_or("no resourceId")?).is_ok(),
+        "resourceId must be a UUID: {host_ans}"
+    );
+
+    // 2. 40s silent reconnect takeover: make host agent stale (> 40s) and re-register without previousAgentKey.
+    let mut stale_host = ingress
+        .state
+        .get_resource_ai_agent(host_agent_id)
+        .ok_or("host agent missing")?;
+    stale_host.last_alive = Some(Utc::now() - ChronoDuration::seconds(45));
+    ingress.state.upsert_resource_ai_agent(stale_host);
+
+    let (st_takeover, takeover_ans) = post_with_token(
+        "/host-ai-agent-ingest/register",
+        &ouca_key,
+        json!({ "hostName": "app-node-01" }),
+    )
+    .await?;
+    assert_eq!(st_takeover, StatusCode::OK, "{takeover_ans}");
+    assert_eq!(takeover_ans["agentId"], json!(host_agent_id));
+    let new_host_key = takeover_ans["agentKey"]
+        .as_str()
+        .ok_or("no rotated agentKey")?
+        .to_string();
+    assert_ne!(new_host_key, host_agent_key);
+
+    // 3. `waitSeconds` long-poll: returns `pollAfterSeconds: 0` on timeout, and claims early when a job arrives.
+    let (st_lp, _, lp_body) = ingress
+        .post(
+            "/host-ai-agent-ingest/claim-next-job",
+            json!({ "agentId": host_agent_id.to_string(), "agentKey": new_host_key, "waitSeconds": 1 }),
+        )
+        .await?;
+    assert_eq!(st_lp, StatusCode::OK);
+    assert_eq!(lp_body, json!({ "job": null, "pollAfterSeconds": 0 }));
+
+    let engine_bg = ingress.engine.clone();
+    let proj_bg = ingress.project_id;
+    let enq_task = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        engine_bg.enqueue_ai_job(
+            proj_bg,
+            RunnerJobOrigin::AiInvestigation,
+            RunbookStepType::ResourceCommand,
+            AiCommandQuotaKind::AiInvestigationResourceCommand,
+            "s-lp".to_string(),
+            String::new(),
+            json!({ "argv": ["uptime"] }),
+            None,
+            None,
+            Some(host_agent_id),
+            None,
+            Some("app-node-01".to_string()),
+            30_000,
+            Utc::now(),
+        )
+    });
+    let (st_wake, _, wake_body) = ingress
+        .post(
+            "/host-ai-agent-ingest/claim-next-job",
+            json!({ "agentId": host_agent_id.to_string(), "agentKey": new_host_key, "waitSeconds": 3 }),
+        )
+        .await?;
+    let enqueued_job = enq_task.await??;
+    assert_eq!(st_wake, StatusCode::OK);
+    assert_eq!(wake_body["job"]["jobId"], json!(enqueued_job.job_id));
+
+    // 4. Job result accepts `"status": "Succeeded"` without requiring `"success": true`.
+    let (st_res, _, _) = ingress
+        .post(
+            &format!("/host-ai-agent-ingest/job/{}/result", enqueued_job.job_id),
+            json!({
+                "agentId": host_agent_id.to_string(),
+                "agentKey": new_host_key,
+                "status": "Succeeded",
+                "output": "up 10 days",
+                "exitCode": 0
+            }),
+        )
+        .await?;
+    assert_eq!(st_res, StatusCode::OK);
+    let done = ingress
+        .engine
+        .get_job(enqueued_job.job_id)
+        .ok_or("job gone")?;
+    assert_eq!(done.status, RunnerJobStatus::Completed);
+    assert_eq!(done.result.as_ref().map(|r| r.success), Some(true));
     Ok(())
 }

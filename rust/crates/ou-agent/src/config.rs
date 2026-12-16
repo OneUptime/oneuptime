@@ -26,8 +26,17 @@ pub const SUPPORTED_COLLECTORS: &[&str] = &[
 /// Environment variable overriding the host agent `config.json` path.
 pub const ONEUPTIME_AGENT_CONFIG_PATH_ENV: &str = "ONEUPTIME_AGENT_CONFIG_PATH";
 
-/// System-wide `config.json` directory, used when it is writable.
+/// Environment variable overriding the host agent log file path.
+pub const ONEUPTIME_AGENT_LOG_PATH_ENV: &str = "ONEUPTIME_AGENT_LOG_PATH";
+
+/// System-wide `config.json` directory on Unix, used when it is writable.
 const SYSTEM_CONFIG_DIR: &str = "/etc/oneuptime-infrastructure-agent";
+
+/// System-wide log directory on Unix, used when it is writable.
+const SYSTEM_LOG_DIR: &str = "/var/log/oneuptime-infrastructure-agent";
+
+/// Default host agent log file name.
+const DEFAULT_LOG_FILENAME: &str = "oneuptime-infrastructure-agent.log";
 
 /// Errors raised while parsing or persisting agent configuration.
 #[derive(Debug, Error)]
@@ -171,22 +180,32 @@ pub struct HostConfigFile {
 impl HostConfigFile {
     /// Resolves the `config.json` path, honoring `ONEUPTIME_AGENT_CONFIG_PATH`.
     ///
-    /// When unset, checks `/etc/oneuptime-infrastructure-agent` if writable,
+    /// On Linux/macOS, checks `/etc/oneuptime-infrastructure-agent` if writable,
     /// otherwise falls back to `$HOME/.oneuptime-infrastructure-agent/config.json`.
+    /// On Windows, checks `%PROGRAMDATA%\oneuptime-infrastructure-agent` if writable,
+    /// otherwise falls back to `%USERPROFILE%\.oneuptime-infrastructure-agent\config.json`.
     pub fn resolve_path(env: &EnvSource) -> PathBuf {
-        Self::resolve_path_in(env, Path::new(SYSTEM_CONFIG_DIR))
+        let is_windows = cfg!(windows);
+        let system_dir = default_system_config_dir(env, is_windows);
+        Self::resolve_path_for_os(env, &system_dir, is_windows)
     }
 
     /// `resolve_path` with the system directory injected (tests use temp dirs).
+    #[cfg(test)]
     fn resolve_path_in(env: &EnvSource, system_dir: &Path) -> PathBuf {
+        Self::resolve_path_for_os(env, system_dir, false)
+    }
+
+    /// Platform-parameterized path resolution for deterministic cross-OS tests.
+    pub fn resolve_path_for_os(env: &EnvSource, system_dir: &Path, is_windows: bool) -> PathBuf {
         if let Some(explicit) = env.get_non_empty(ONEUPTIME_AGENT_CONFIG_PATH_ENV) {
             return PathBuf::from(explicit);
         }
         if is_dir_usable(system_dir) {
             return system_dir.join("config.json");
         }
-        if let Some(home) = env.get_non_empty("HOME") {
-            let user_dir = PathBuf::from(home).join(".oneuptime-infrastructure-agent");
+        if let Some(home) = user_home_dir(env, is_windows) {
+            let user_dir = home.join(".oneuptime-infrastructure-agent");
             return user_dir.join("config.json");
         }
         system_dir.join("config.json")
@@ -244,11 +263,118 @@ fn is_dir_usable(dir: &Path) -> bool {
     }
 }
 
+/// Returns the default system configuration directory for the target platform.
+pub fn default_system_config_dir(env: &EnvSource, is_windows: bool) -> PathBuf {
+    if is_windows {
+        let base = env
+            .get_non_empty("PROGRAMDATA")
+            .or_else(|| env.get_non_empty("ProgramData"))
+            .unwrap_or_else(|| r"C:\ProgramData".to_string());
+        PathBuf::from(base).join("oneuptime-infrastructure-agent")
+    } else {
+        PathBuf::from(SYSTEM_CONFIG_DIR)
+    }
+}
+
+/// Returns the default system log directory for the target platform.
+pub fn default_system_log_dir(env: &EnvSource, is_windows: bool) -> PathBuf {
+    if is_windows {
+        default_system_config_dir(env, true)
+    } else {
+        PathBuf::from(SYSTEM_LOG_DIR)
+    }
+}
+
+fn user_home_dir(env: &EnvSource, is_windows: bool) -> Option<PathBuf> {
+    if is_windows {
+        env.get_non_empty("USERPROFILE")
+            .or_else(|| env.get_non_empty("HOME"))
+            .or_else(|| env.get_non_empty("LOCALAPPDATA"))
+            .map(PathBuf::from)
+    } else {
+        env.get_non_empty("HOME").map(PathBuf::from)
+    }
+}
+
+/// Resolves the host agent log file path, honoring `ONEUPTIME_AGENT_LOG_PATH`.
+pub fn resolve_log_path(env: &EnvSource) -> PathBuf {
+    let is_windows = cfg!(windows);
+    let system_dir = default_system_log_dir(env, is_windows);
+    resolve_log_path_for_os(env, &system_dir, is_windows)
+}
+
+/// Platform-parameterized log path resolution for deterministic tests.
+pub fn resolve_log_path_for_os(env: &EnvSource, system_dir: &Path, is_windows: bool) -> PathBuf {
+    if let Some(explicit) = env.get_non_empty(ONEUPTIME_AGENT_LOG_PATH_ENV) {
+        return PathBuf::from(explicit);
+    }
+    if is_dir_usable(system_dir) {
+        return system_dir.join(DEFAULT_LOG_FILENAME);
+    }
+    if let Some(home) = user_home_dir(env, is_windows) {
+        return home
+            .join(".oneuptime-infrastructure-agent")
+            .join(DEFAULT_LOG_FILENAME);
+    }
+    system_dir.join(DEFAULT_LOG_FILENAME)
+}
+
+/// Returns the agent build/runtime version (`APP_VERSION` env -> compile-time `APP_VERSION` -> crate version).
+pub fn resolved_agent_version(env: &EnvSource) -> String {
+    env.get_non_empty("APP_VERSION")
+        .or_else(|| {
+            option_env!("APP_VERSION")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
 /// Resolves the telemetry ingestion key (`ONEUPTIME_INGESTION_KEY`, falling back
-/// to legacy `ONEUPTIME_API_KEY`).
+/// to `ONEUPTIME_TELEMETRY_INGESTION_KEY` and legacy `ONEUPTIME_API_KEY`).
 pub fn resolve_ingestion_key(env: &EnvSource) -> Option<String> {
     env.get_non_empty("ONEUPTIME_INGESTION_KEY")
+        .or_else(|| env.get_non_empty("ONEUPTIME_TELEMETRY_INGESTION_KEY"))
         .or_else(|| env.get_non_empty("ONEUPTIME_API_KEY"))
+}
+
+/// Returns the default health server port for a collector selection.
+pub fn default_health_port_for_collectors(collectors: &[CollectorKind], env: &EnvSource) -> u16 {
+    if collectors.len() == 1 {
+        match collectors[0] {
+            CollectorKind::K8sCost => return 13134,
+            CollectorKind::K8sAi => {
+                if let Some(p) = env
+                    .get_non_empty("PORT")
+                    .and_then(|raw| raw.parse::<u16>().ok())
+                {
+                    return p;
+                }
+                return 3876;
+            }
+            CollectorKind::ResourceAi | CollectorKind::HostAi => {
+                if let Some(p) = env
+                    .get_non_empty("PORT")
+                    .and_then(|raw| raw.parse::<u16>().ok())
+                {
+                    return p;
+                }
+                return 3877;
+            }
+            _ => {}
+        }
+    }
+    13133
+}
+
+/// Returns whether the local health HTTP server should be started by default
+/// for `collectors` (disabled for standalone `host` unless `HEALTH_PORT` or `HEALTH_HOST` is set).
+pub fn default_health_server_enabled(collectors: &[CollectorKind], env: &EnvSource) -> bool {
+    if env.get_non_empty("HEALTH_PORT").is_some() || env.get_non_empty("HEALTH_HOST").is_some() {
+        return true;
+    }
+    !(collectors.len() == 1 && collectors[0] == CollectorKind::Host)
 }
 
 /// Parses comma-separated `key=value` pairs (e.g., `ONEUPTIME_LABELS`).
@@ -284,10 +410,18 @@ pub struct AgentRuntimeConfig {
     pub ingestion_key: Option<String>,
     /// Optional service token header (`x-oneuptime-service-token`).
     pub service_token: Option<String>,
-    /// Optional HTTP proxy URL.
+    /// Optional effective HTTP/HTTPS proxy URL (`HTTPS_PROXY` preferred over `HTTP_PROXY`).
     pub proxy_url: Option<String>,
+    /// Optional explicit HTTP proxy URL (`HTTP_PROXY` / `http_proxy`).
+    pub http_proxy: Option<String>,
+    /// Optional explicit HTTPS proxy URL (`HTTPS_PROXY` / `https_proxy`).
+    pub https_proxy: Option<String>,
+    /// Optional comma-separated proxy bypass list (`NO_PROXY` / `no_proxy`).
+    pub no_proxy: Option<String>,
     /// Enabled collectors.
     pub collectors: Vec<CollectorKind>,
+    /// Whether the local health HTTP server is enabled by default.
+    pub health_server_enabled: bool,
     /// Local health server bind host.
     pub health_host: String,
     /// Local health server bind port (`0` selects an ephemeral port).
@@ -296,6 +430,8 @@ pub struct AgentRuntimeConfig {
     pub wal_dir: Option<PathBuf>,
     /// Maximum WAL bytes on disk (default 64 MiB).
     pub wal_max_bytes: u64,
+    /// Maximum OTLP export retry attempts (`EXPORT_MAX_RETRIES`, default 5).
+    pub export_max_retries: u32,
     /// Agent version string stamped on outgoing requests.
     pub agent_version: String,
 }
@@ -310,9 +446,17 @@ impl AgentRuntimeConfig {
             .to_string();
         let ingestion_key = resolve_ingestion_key(env);
         let service_token = env.get_non_empty("ONEUPTIME_SERVICE_TOKEN");
-        let proxy_url = env
+        let https_proxy = env
             .get_non_empty("HTTPS_PROXY")
-            .or_else(|| env.get_non_empty("HTTP_PROXY"));
+            .or_else(|| env.get_non_empty("https_proxy"));
+        let http_proxy = env
+            .get_non_empty("HTTP_PROXY")
+            .or_else(|| env.get_non_empty("http_proxy"));
+        let no_proxy = env
+            .get_non_empty("NO_PROXY")
+            .or_else(|| env.get_non_empty("no_proxy"));
+        let proxy_url = https_proxy.clone().or_else(|| http_proxy.clone());
+        let health_server_enabled = default_health_server_enabled(&collectors, env);
         let health_host = env
             .get_non_empty("HEALTH_HOST")
             .unwrap_or_else(|| "0.0.0.0".to_string());
@@ -321,7 +465,7 @@ impl AgentRuntimeConfig {
                 key: "HEALTH_PORT".to_string(),
                 reason: e.to_string(),
             })?,
-            None => 13133,
+            None => default_health_port_for_collectors(&collectors, env),
         };
         let wal_dir = env
             .get_non_empty("ONEUPTIME_AGENT_WAL_DIR")
@@ -333,20 +477,27 @@ impl AgentRuntimeConfig {
             })?,
             None => 64 * 1024 * 1024,
         };
-        let agent_version = env
-            .get_non_empty("APP_VERSION")
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        let export_max_retries = env
+            .get_non_empty("EXPORT_MAX_RETRIES")
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .unwrap_or(5);
+        let agent_version = resolved_agent_version(env);
 
         Ok(Self {
             oneuptime_url,
             ingestion_key,
             service_token,
             proxy_url,
+            http_proxy,
+            https_proxy,
+            no_proxy,
             collectors,
+            health_server_enabled,
             health_host,
             health_port,
             wal_dir,
             wal_max_bytes,
+            export_max_retries,
             agent_version,
         })
     }
@@ -523,5 +674,78 @@ mod tests {
             cfg.save_to_path(Path::new("/")),
             Err(ConfigError::Io(_))
         ));
+    }
+
+    #[test]
+    fn windows_config_and_log_paths_and_collector_health_defaults_match_spec(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut win_env = EnvSource::new();
+        win_env.set("PROGRAMDATA", "/tmp/nonexistent-programdata-ou");
+        win_env.set("USERPROFILE", "/tmp/win-user");
+        let win_sys = default_system_config_dir(&win_env, true);
+        assert!(win_sys
+            .to_string_lossy()
+            .ends_with("oneuptime-infrastructure-agent"));
+
+        // When system dir is unusable, Windows falls back to USERPROFILE.
+        let tmp = tempdir()?;
+        let blocker = tmp.path().join("blocker");
+        fs::write(&blocker, b"")?;
+        let unusable = blocker.join("dir");
+        let resolved_cfg = HostConfigFile::resolve_path_for_os(&win_env, &unusable, true);
+        assert_eq!(
+            resolved_cfg,
+            PathBuf::from("/tmp/win-user")
+                .join(".oneuptime-infrastructure-agent")
+                .join("config.json")
+        );
+        let resolved_log = resolve_log_path_for_os(&win_env, &unusable, true);
+        assert_eq!(
+            resolved_log,
+            PathBuf::from("/tmp/win-user")
+                .join(".oneuptime-infrastructure-agent")
+                .join("oneuptime-infrastructure-agent.log")
+        );
+
+        // Explicit ONEUPTIME_AGENT_LOG_PATH overrides default.
+        let mut log_env = EnvSource::new();
+        log_env.set(ONEUPTIME_AGENT_LOG_PATH_ENV, "/custom/agent.log");
+        assert_eq!(
+            resolve_log_path(&log_env),
+            PathBuf::from("/custom/agent.log")
+        );
+
+        // Standalone host disables health server by default unless HEALTH_PORT is set.
+        let empty = EnvSource::new();
+        let host_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::Host], &empty)?;
+        assert!(!host_cfg.health_server_enabled);
+
+        let cost_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::K8sCost], &empty)?;
+        assert!(cost_cfg.health_server_enabled);
+        assert_eq!(cost_cfg.health_port, 13134);
+
+        let k8s_ai_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::K8sAi], &empty)?;
+        assert!(k8s_ai_cfg.health_server_enabled);
+        assert_eq!(k8s_ai_cfg.health_port, 3876);
+
+        let res_ai_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::ResourceAi], &empty)?;
+        assert!(res_ai_cfg.health_server_enabled);
+        assert_eq!(res_ai_cfg.health_port, 3877);
+
+        let mut proxy_env = EnvSource::new();
+        proxy_env.set("http_proxy", "http://proxy.local:8080");
+        proxy_env.set("https_proxy", "http://sproxy.local:8443");
+        proxy_env.set("no_proxy", ".svc,.cluster.local,localhost");
+        let p_cfg = AgentRuntimeConfig::from_env(vec![CollectorKind::K8sLogs], &proxy_env)?;
+        assert_eq!(p_cfg.http_proxy.as_deref(), Some("http://proxy.local:8080"));
+        assert_eq!(
+            p_cfg.https_proxy.as_deref(),
+            Some("http://sproxy.local:8443")
+        );
+        assert_eq!(
+            p_cfg.no_proxy.as_deref(),
+            Some(".svc,.cluster.local,localhost")
+        );
+        Ok(())
     }
 }

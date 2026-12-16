@@ -148,7 +148,7 @@ where
         auth,
         Arc::new(store),
         Arc::new(CacheChallengeStore::new(cache)),
-        Arc::new(SsrfGuardedOidcHttpFetcher::default()),
+        Arc::new(SsrfGuardedOidcHttpFetcher::from_env(env)),
     )
     .map_err(|error| error.to_string())?
     .with_mailer(mailer)

@@ -243,6 +243,8 @@ pub fn span_status_retention_bucket(status_code: i32) -> &'static str {
 pub struct ResolvedPrimaryEntity {
     /// Primary entity id and type (`ServiceType`).
     pub entity: PrimaryEntity,
+    /// Human-readable name / identifier of the resolved entity (for `oneuptime.*.name` stamps).
+    pub entity_name: Option<String>,
     /// Optional flat retention override on the Service / Host / Cluster / RumApplication row.
     pub retain_telemetry_data_for_days: Option<i64>,
     /// Optional per-pillar / per-severity / per-status JSON retention config.
@@ -1072,6 +1074,7 @@ impl TelemetryServiceResolver {
                             id: res.service_id,
                             entity_type: RUM_APPLICATION_ENTITY_TYPE,
                         },
+                        entity_name: Some(app_id.to_string()),
                         retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
                         telemetry_retention_config: res.telemetry_retention_config,
                     });
@@ -1082,6 +1085,7 @@ impl TelemetryServiceResolver {
                     id: project_id.to_string(),
                     entity_type: UNKNOWN_ENTITY_TYPE,
                 },
+                entity_name: None,
                 retain_telemetry_data_for_days: None,
                 telemetry_retention_config: None,
             });
@@ -1089,7 +1093,8 @@ impl TelemetryServiceResolver {
 
         // 2. Named service (`pinned_service_name` -> `service.name` -> header -> container).
         if let Some(service_name) = self.service_name(project_id, attributes, filing).await {
-            let resolution = self.resolve_service(project_id, &service_name).await?;
+            let truncated_name = truncate_utf16(&service_name, SERVICE_NAME_MAX_LENGTH);
+            let resolution = self.resolve_service(project_id, &truncated_name).await?;
             if self
                 .claim_maintenance_fence("service", &resolution.service_id, None)
                 .await
@@ -1103,6 +1108,7 @@ impl TelemetryServiceResolver {
                     id: resolution.service_id,
                     entity_type: SERVICE_ENTITY_TYPE,
                 },
+                entity_name: Some(truncated_name),
                 retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                 telemetry_retention_config: resolution.telemetry_retention_config,
             });
@@ -1130,6 +1136,7 @@ impl TelemetryServiceResolver {
                         id: res.service_id,
                         entity_type: spec.kind.entity_type(),
                     },
+                    entity_name: Some(spec.identifier.to_string()),
                     retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
                     telemetry_retention_config: res.telemetry_retention_config,
                 });
@@ -1141,9 +1148,183 @@ impl TelemetryServiceResolver {
                 id: project_id.to_string(),
                 entity_type: UNKNOWN_ENTITY_TYPE,
             },
+            entity_name: None,
             retain_telemetry_data_for_days: None,
             telemetry_retention_config: None,
         })
+    }
+
+    /// Computes OneUptime cross-cutting resource attribution stamps
+    /// (`oneuptime.service.*`, `oneuptime.host.*`, `oneuptime.docker.host.*`,
+    /// `oneuptime.podman.host.*`, `oneuptime.kubernetes.cluster.*`,
+    /// `oneuptime.database.server.*`) matching `Telemetry.ts:525-596`.
+    pub async fn resolve_resource_stamps(
+        &self,
+        project_id: &str,
+        attributes: &[KeyValue],
+        resolved: &ResolvedPrimaryEntity,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut stamps = std::collections::BTreeMap::new();
+        let entity_id = resolved.entity.id.trim();
+        let entity_name = resolved
+            .entity_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if !entity_id.is_empty() {
+            match resolved.entity.entity_type {
+                SERVICE_ENTITY_TYPE => {
+                    stamps.insert("oneuptime.service.id".to_string(), entity_id.to_string());
+                    if let Some(name) = entity_name {
+                        stamps.insert("oneuptime.service.name".to_string(), name.to_string());
+                    }
+                }
+                HOST_ENTITY_TYPE => {
+                    stamps.insert("oneuptime.host.id".to_string(), entity_id.to_string());
+                    if let Some(name) = entity_name {
+                        stamps.insert("oneuptime.host.name".to_string(), name.to_string());
+                    }
+                }
+                DOCKER_HOST_ENTITY_TYPE => {
+                    stamps.insert(
+                        "oneuptime.docker.host.id".to_string(),
+                        entity_id.to_string(),
+                    );
+                    if let Some(name) = entity_name {
+                        stamps.insert("oneuptime.docker.host.name".to_string(), name.to_string());
+                    }
+                }
+                PODMAN_HOST_ENTITY_TYPE => {
+                    stamps.insert(
+                        "oneuptime.podman.host.id".to_string(),
+                        entity_id.to_string(),
+                    );
+                    if let Some(name) = entity_name {
+                        stamps.insert("oneuptime.podman.host.name".to_string(), name.to_string());
+                    }
+                }
+                KUBERNETES_CLUSTER_ENTITY_TYPE => {
+                    stamps.insert(
+                        "oneuptime.kubernetes.cluster.id".to_string(),
+                        entity_id.to_string(),
+                    );
+                    if let Some(name) = entity_name {
+                        stamps.insert(
+                            "oneuptime.kubernetes.cluster.name".to_string(),
+                            name.to_string(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Cross-cutting secondary stamps when a service runs on a K8s cluster, Docker/Podman host, or Host.
+        if !stamps.contains_key("oneuptime.kubernetes.cluster.id") {
+            if let Some(cluster_name) = string_attribute(attributes, "k8s.cluster.name") {
+                let spec = NonServiceResourceSpec {
+                    kind: NonServiceResourceKind::KubernetesCluster,
+                    identifier: cluster_name,
+                    rum_client_kind: None,
+                    os_type: None,
+                    os_version: None,
+                    host_id: None,
+                    host_type: None,
+                    sdk_language: None,
+                    agent_version: None,
+                };
+                if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
+                    stamps.insert(
+                        "oneuptime.kubernetes.cluster.id".to_string(),
+                        res.service_id,
+                    );
+                    stamps.insert(
+                        "oneuptime.kubernetes.cluster.name".to_string(),
+                        cluster_name.to_string(),
+                    );
+                }
+            }
+        }
+
+        if !stamps.contains_key("oneuptime.docker.host.id") {
+            if let Some(docker_host) = string_attribute(attributes, "docker.host.name") {
+                let spec = NonServiceResourceSpec {
+                    kind: NonServiceResourceKind::DockerHost,
+                    identifier: docker_host,
+                    rum_client_kind: None,
+                    os_type: None,
+                    os_version: None,
+                    host_id: None,
+                    host_type: None,
+                    sdk_language: None,
+                    agent_version: None,
+                };
+                if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
+                    stamps.insert("oneuptime.docker.host.id".to_string(), res.service_id);
+                    stamps.insert(
+                        "oneuptime.docker.host.name".to_string(),
+                        docker_host.to_string(),
+                    );
+                }
+            }
+        }
+
+        if !stamps.contains_key("oneuptime.podman.host.id") {
+            if let Some(podman_host) = string_attribute(attributes, "podman.host.name") {
+                let spec = NonServiceResourceSpec {
+                    kind: NonServiceResourceKind::PodmanHost,
+                    identifier: podman_host,
+                    rum_client_kind: None,
+                    os_type: None,
+                    os_version: None,
+                    host_id: None,
+                    host_type: None,
+                    sdk_language: None,
+                    agent_version: None,
+                };
+                if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
+                    stamps.insert("oneuptime.podman.host.id".to_string(), res.service_id);
+                    stamps.insert(
+                        "oneuptime.podman.host.name".to_string(),
+                        podman_host.to_string(),
+                    );
+                }
+            }
+        }
+
+        if !stamps.contains_key("oneuptime.host.id") {
+            if let Some(spec) = detect_host_only_resource(attributes) {
+                if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
+                    stamps.insert("oneuptime.host.id".to_string(), res.service_id);
+                    stamps.insert(
+                        "oneuptime.host.name".to_string(),
+                        spec.identifier.to_string(),
+                    );
+                }
+            }
+        }
+
+        // Preserve explicit database server stamps passed on collector resources.
+        if let Some(db_id) = string_attribute(attributes, "oneuptime.database.server.id")
+            .or_else(|| string_attribute(attributes, "database.server.id"))
+        {
+            stamps.insert(
+                "oneuptime.database.server.id".to_string(),
+                db_id.to_string(),
+            );
+            if let Some(db_name) = string_attribute(attributes, "oneuptime.database.server.name")
+                .or_else(|| string_attribute(attributes, "database.server.name"))
+                .or_else(|| string_attribute(attributes, "server.address"))
+            {
+                stamps.insert(
+                    "oneuptime.database.server.name".to_string(),
+                    db_name.to_string(),
+                );
+            }
+        }
+
+        stamps
     }
 
     async fn resolve_non_service_resource(
@@ -1218,6 +1399,18 @@ impl TelemetryServiceResolver {
         {
             return false;
         }
+        // Check shared Valkey fence across replicas so many pods don't each write `lastSeenAt`.
+        if self.shared.get(&fence_key).await.ok().flatten().is_some() {
+            let _ = self
+                .maintenance_fences
+                .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
+                .await;
+            return false;
+        }
+        let _ = self
+            .shared
+            .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
+            .await;
         let _ = self
             .maintenance_fences
             .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
@@ -1337,21 +1530,22 @@ impl TelemetryServiceResolver {
         project_id: &str,
         service_name: &str,
     ) -> Result<ServiceResolution, ServiceResolutionError> {
-        let key = format!("{project_id}:{}", same_text(service_name));
+        let bounded = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH);
+        let key = format!("{project_id}:{}", same_text(&bounded));
         if let Some(cached) = self.cached_resolution(&key).await {
             return Ok(cached);
         }
-        if let Some(found) = self.store.find_service(project_id, service_name).await? {
+        if let Some(found) = self.store.find_service(project_id, &bounded).await? {
             self.remember(&key, &found).await;
             return Ok(found);
         }
-        let resolution = match self.store.create_service(project_id, service_name).await {
+        let resolution = match self.store.create_service(project_id, &bounded).await {
             Ok(created) => created,
             Err(_) => self
                 .store
-                .find_service(project_id, service_name)
+                .find_service(project_id, &bounded)
                 .await?
-                .ok_or_else(|| ServiceResolutionError::NotFound(service_name.to_string()))?,
+                .ok_or_else(|| ServiceResolutionError::NotFound(bounded.clone()))?,
         };
         self.remember(&key, &resolution).await;
         Ok(resolution)
@@ -1455,28 +1649,49 @@ fn detect_non_service_infra_resource(
     }
 
     // 3. Infrastructure Host (`host.name` + OS/host signal, passing `not_a_host_reason`).
-    if not_a_host_reason(attributes).is_none() {
-        if let Some(host_name) = string_attribute(attributes, "host.name") {
-            let host_id = string_attribute(attributes, "host.id");
-            let host_type = string_attribute(attributes, "host.type");
-            let host_arch = string_attribute(attributes, "host.arch");
-            if os_type.is_some() || host_id.is_some() || host_arch.is_some() {
-                return Some(NonServiceResourceSpec {
-                    kind: NonServiceResourceKind::Host,
-                    identifier: host_name,
-                    rum_client_kind: None,
-                    os_type,
-                    os_version,
-                    host_id,
-                    host_type,
-                    sdk_language: None,
-                    agent_version,
-                });
-            }
-        }
-    }
+    detect_host_only_resource(attributes)
+}
 
+fn detect_host_only_resource(attributes: &[KeyValue]) -> Option<NonServiceResourceSpec<'_>> {
+    if not_a_host_reason(attributes).is_some() {
+        return None;
+    }
+    let host_name = string_attribute(attributes, "host.name")?;
+    let os_type = string_attribute(attributes, "os.type");
+    let os_version = string_attribute(attributes, "os.description")
+        .or_else(|| string_attribute(attributes, "os.version"));
+    let agent_version = string_attribute(attributes, "oneuptime.agent.version");
+    let host_id = string_attribute(attributes, "host.id");
+    let host_type = string_attribute(attributes, "host.type");
+    let host_arch = string_attribute(attributes, "host.arch");
+    if os_type.is_some() || host_id.is_some() || host_arch.is_some() {
+        return Some(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::Host,
+            identifier: host_name,
+            rum_client_kind: None,
+            os_type,
+            os_version,
+            host_id,
+            host_type,
+            sdk_language: None,
+            agent_version,
+        });
+    }
     None
+}
+
+fn truncate_utf16(input: &str, max_units: usize) -> String {
+    let mut units = 0usize;
+    let mut end_byte = 0usize;
+    for (idx, ch) in input.char_indices() {
+        let len16 = ch.len_utf16();
+        if units + len16 > max_units {
+            break;
+        }
+        units += len16;
+        end_byte = idx + ch.len_utf8();
+    }
+    input[..end_byte].to_string()
 }
 
 /// The shared cache's key of a resolution (`GlobalCache`'s `<namespace>-<key>`).

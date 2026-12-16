@@ -341,6 +341,13 @@ async fn start(app: &App, path: &str) -> Result<(StatusCode, Value), Box<dyn std
         let location = headers.get(header::LOCATION).ok_or("no Location")?;
         return Ok((status, json!(location.to_str()?)));
     }
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("text/html"))
+    {
+        return Ok((status, json!(String::from_utf8_lossy(&body))));
+    }
     Ok((status, json_of(&body)?))
 }
 
@@ -531,6 +538,13 @@ async fn post_form(
     if status.is_redirection() {
         let location = headers.get(header::LOCATION).ok_or("no Location")?;
         return Ok((status, json!(location.to_str()?)));
+    }
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("text/html"))
+    {
+        return Ok((status, json!(String::from_utf8_lossy(&body))));
     }
     Ok((status, json_of(&body)?))
 }

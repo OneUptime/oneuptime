@@ -1,11 +1,15 @@
-//! Live PostgreSQL + local HTTP server integration tests for `LiveControllerProber`
-//! and `LiveCloudConnectionClient` wired automatically by
-//! `CoreDomainState::with_refusing_providers` over `PgCoreStore` (`#14036`).
+//! Live PostgreSQL + local HTTP server integration tests for `LiveControllerProber`,
+//! `LiveCloudConnectionClient`, and Device Management test / read-now (`#14036`, `#14467`, `#14407`).
 
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::RsaKeyPair;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::LocalCacheBackend;
@@ -14,7 +18,10 @@ use ou_db_pg::{
     testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_domain_core::live_clients::{CLOUD_CONNECTION_READ_QUEUE, NETWORK_CONTROLLER_READ_QUEUE};
+use ou_domain_core::live_clients::{
+    CLOUD_CONNECTION_READ_QUEUE, CONNECTION_DISABLED_MESSAGE, DEVICE_MANAGEMENT_READ_QUEUE,
+    NETWORK_CONTROLLER_READ_QUEUE, WORKER_QUEUE_NAME,
+};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, CoreStore, LiveCloudConnectionClient,
@@ -64,29 +71,134 @@ async fn send_json(
 async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs() -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
 
-    // Spawn a local mock Meraki & Cloud HTTP server on an ephemeral port.
+    // Spawn a local mock Meraki + AWS STS + Azure Entra/ARM + GCP OAuth/Monitoring server.
     let mock_app = Router::new()
         .route(
             "/organizations",
             get(|headers: HeaderMap| async move {
-                let key = headers
-                    .get("x-cisco-meraki-api-key")
+                let auth = headers
+                    .get("authorization")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                if key == "good-meraki-key" {
+                if auth == "Bearer good-meraki-key-12345" {
                     (
                         StatusCode::OK,
-                        Json(json!([{ "id": "org-1", "name": "Acme" }, { "id": "org-2", "name": "Branch" }])),
+                        Json(json!([
+                            { "id": "org-1", "name": "Acme", "api": { "enabled": true } },
+                            { "id": "org-2", "name": "Branch", "api": { "enabled": true } }
+                        ])),
                     )
                 } else {
-                    (StatusCode::UNAUTHORIZED, Json(json!({ "errors": ["Invalid API key"] })))
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "errors": ["Invalid API key"] })),
+                    )
                 }
             }),
         )
         .route(
-            "/cloud-probe",
-            get(|| async { (StatusCode::OK, Json(json!({ "ok": true }))) }),
+            "/organizations/org-1/networks",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!([{ "id": "N_1", "name": "HQ" }, { "id": "N_2", "name": "DC" }])),
+                )
+            }),
+        )
+        .route(
+            "/organizations/org-1/devices",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!([{ "serial": "Q2QN-1", "productType": "appliance" }])),
+                )
+            }),
+        )
+        .route(
+            "/aws-sts",
+            post(|headers: HeaderMap, body: String| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if !auth.starts_with("AWS4-HMAC-SHA256 ") || auth.contains("BADKEY") {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        "<ErrorResponse><Error><Code>InvalidClientTokenId</Code><Message>The security token included in the request is invalid.</Message></Error></ErrorResponse>".to_string(),
+                    );
+                }
+                if body.contains("Action=GetCallerIdentity") {
+                    (
+                        StatusCode::OK,
+                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:user/oneuptime</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA123</AccessKeyId><SecretAccessKey>sec123</SecretAccessKey><SessionToken>tok123</SessionToken></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/azure/{tenant_id}/oauth2/v2.0/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({ "access_token": "azure-tok-123", "token_type": "Bearer" })),
+                )
+            }),
+        )
+        .route(
+            "/azure/subscriptions",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "value": [{
+                            "subscriptionId": "sub-1",
+                            "displayName": "Prod Sub",
+                            "state": "Enabled"
+                        }]
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/azure/subscriptions/sub-1/resources",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "value": [
+                            { "id": "/r1", "type": "Microsoft.Compute/virtualMachines", "location": "eastus" },
+                            { "id": "/r2", "type": "Microsoft.Storage/storageAccounts", "location": "eastus" }
+                        ]
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/gcp/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({ "access_token": "gcp-tok-123", "token_type": "Bearer" })),
+                )
+            }),
+        )
+        .route(
+            "/gcp/v3/projects/demo-proj/metricDescriptors",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "metricDescriptors": [{ "type": "compute.googleapis.com/instance/cpu/utilization" }]
+                    })),
+                )
+            }),
         );
+
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server_handle = tokio::spawn(async move {
@@ -97,7 +209,10 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     let project_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
     let cloud_conn_id = Uuid::new_v4();
+    let disabled_cloud_id = Uuid::new_v4();
     let ctrl_conn_id = Uuid::new_v4();
+    let mdm_conn_id = Uuid::new_v4();
+    let enc_secret = "live-clients-enc-secret";
 
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
@@ -117,11 +232,45 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     .execute(&pool)
     .await?;
 
+    let enc_aws_secrets =
+        ou_crypto::encrypt(r#"{"secretAccessKey":"saved-aws-secret"}"#, enc_secret);
     sqlx::query(
-        r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "version")
-           VALUES ($1, $2, 'Prod AWS', 'aws', '{}', true, 1)"#,
+        r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "version")
+           VALUES ($1, $2, 'Prod AWS', 'aws', '{"accessKeyId":"AKIA1234567890123456"}'::jsonb, $3, true, 1)"#,
     )
     .bind(cloud_conn_id)
+    .bind(project_id)
+    .bind(&enc_aws_secrets)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "secrets", "isEnabled", "version")
+           VALUES ($1, $2, 'Disabled AWS', 'aws', '{}', false, 1)"#,
+    )
+    .bind(disabled_cloud_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // Save an ENCRYPTED Meraki connection (regression for #14407 & #14467 Finding 2).
+    let enc_meraki_secrets =
+        ou_crypto::encrypt(r#"{"apiKey":"good-meraki-key-12345"}"#, enc_secret);
+    sqlx::query(
+        r#"INSERT INTO "NetworkControllerConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "version")
+           VALUES ($1, $2, 'HQ Meraki', 'meraki', '{"region":"global","organizationId":"org-1"}'::jsonb, $3, true, 1)"#,
+    )
+    .bind(ctrl_conn_id)
+    .bind(project_id)
+    .bind(&enc_meraki_secrets)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "DeviceManagementConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "version")
+           VALUES ($1, $2, 'HQ Esper', 'esper', '{"tenant":"acme"}'::jsonb, '{"apiKey":"esper-key"}', true, 1)"#,
+    )
+    .bind(mdm_conn_id)
     .bind(project_id)
     .execute(&pool)
     .await?;
@@ -157,19 +306,35 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         exp: None,
     })?;
 
-    // 1. Verify CoreDomainState::with_refusing_providers automatically wires live clients over PgCoreStore!
+    let cfg = CoreDomainConfig {
+        encryption_secret: enc_secret.to_string(),
+        ..CoreDomainConfig::default()
+    };
+
     let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
     let cache = Arc::new(LocalCacheBackend::new(1024));
     let auto_state = CoreDomainState::with_refusing_providers(
-        CoreDomainConfig::default(),
+        cfg.clone(),
         Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
         Arc::clone(&store),
         Arc::clone(&cache),
         &EnvSource::new(),
     );
-
-    // Calling read-now directly through the default auto-wired providers enqueues real PgJobQueue rows!
     let auto_app = build_router(Arc::new(auto_state));
+
+    // 1. Read-now enqueues named jobs onto the `"Worker"` queue (and refuses disabled connections).
+    let (st, disabled_err) = send_json(
+        &auto_app,
+        Method::POST,
+        &format!("/api/cloud-connection/{disabled_cloud_id}/read-now"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(disabled_err["message"], CONNECTION_DISABLED_MESSAGE);
+
     let (st, ctrl_read) = send_json(
         &auto_app,
         Method::POST,
@@ -185,7 +350,6 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         "controller read-now failed: {ctrl_read}"
     );
     assert_eq!(ctrl_read["queued"], true);
-    assert!(ctrl_read["jobId"].is_i64());
 
     let (st, cloud_read) = send_json(
         &auto_app,
@@ -198,36 +362,57 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     .await?;
     assert_eq!(st, StatusCode::OK, "cloud read-now failed: {cloud_read}");
     assert_eq!(cloud_read["queued"], true);
-    assert!(cloud_read["jobId"].is_i64());
 
-    // Confirm both jobs exist in PostgreSQL `ou_jobs` with the exact worker queue names!
+    let (st, mdm_read) = send_json(
+        &auto_app,
+        Method::POST,
+        &format!("/api/device-management-connection/{mdm_conn_id}/read-now"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "mdm read-now failed: {mdm_read}");
+    assert_eq!(mdm_read["queued"], true);
+
     let jobs = sqlx::query(r#"SELECT "queue", "payload" FROM "ou_jobs" ORDER BY "id" ASC"#)
         .fetch_all(&pool)
         .await?;
-    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs.len(), 3);
+    for j in &jobs {
+        assert_eq!(j.try_get::<String, _>("queue")?, WORKER_QUEUE_NAME);
+    }
     assert_eq!(
-        jobs[0].try_get::<String, _>("queue")?,
+        jobs[0].try_get::<Value, _>("payload")?["jobName"],
         NETWORK_CONTROLLER_READ_QUEUE
     );
     assert_eq!(
-        jobs[0].try_get::<Value, _>("payload")?["networkControllerConnectionId"],
+        jobs[0].try_get::<Value, _>("payload")?["data"]["connectionId"],
         ctrl_conn_id.to_string()
     );
     assert_eq!(
-        jobs[1].try_get::<String, _>("queue")?,
+        jobs[1].try_get::<Value, _>("payload")?["jobName"],
         CLOUD_CONNECTION_READ_QUEUE
     );
     assert_eq!(
-        jobs[1].try_get::<Value, _>("payload")?["cloudConnectionId"],
+        jobs[1].try_get::<Value, _>("payload")?["data"]["connectionId"],
         cloud_conn_id.to_string()
     );
+    assert_eq!(
+        jobs[2].try_get::<Value, _>("payload")?["jobName"],
+        DEVICE_MANAGEMENT_READ_QUEUE
+    );
+    assert_eq!(
+        jobs[2].try_get::<Value, _>("payload")?["data"]["connectionId"],
+        mdm_conn_id.to_string()
+    );
 
-    // 2. Verify live HTTP probing against our local mock server.
+    // 2. Verify live Meraki (unsaved org picker + saved encrypted key) & Cloud (AWS/Azure/GCP).
     let mut state = CoreDomainState::with_refusing_providers(
-        CoreDomainConfig::default(),
+        cfg.clone(),
         Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
-        store,
-        cache,
+        Arc::clone(&store),
+        Arc::clone(&cache),
         &EnvSource::new(),
     );
     state.controller_prober = Arc::new(LiveControllerProber::with_meraki_base_url(
@@ -236,69 +421,548 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     ));
     state.cloud_client = Arc::new(
         LiveCloudConnectionClient::new(pool.clone())
-            .with_probe_override_url(format!("{base_url}/cloud-probe")),
+            .with_probe_override_url(format!("{base_url}/aws-sts")),
     );
-    let mock_http_app = build_router(Arc::new(state));
+    let app = build_router(Arc::new(state));
 
+    // Meraki unsaved with 2 orgs -> returns status: "pass" + organizations list!
     let (st, ok_meraki) = send_json(
-        &mock_http_app,
+        &app,
         Method::POST,
         "/api/network-controller-connection/test",
         &owner_jwt,
         project_id,
-        Some(json!({ "secrets": { "apiKey": "good-meraki-key" } })),
+        Some(json!({ "provider": "meraki", "config": { "region": "global" }, "secrets": { "apiKey": "good-meraki-key-12345" } })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ok_meraki["status"], "ok");
-    assert_eq!(ok_meraki["organizationCount"], 2);
+    assert_eq!(ok_meraki["status"], "pass");
+    assert_eq!(ok_meraki["provider"], "meraki");
+    assert_eq!(ok_meraki["organizations"].as_array().map(Vec::len), Some(2));
 
-    let (st, bad_meraki) = send_json(
-        &mock_http_app,
+    // Meraki saved connection with ENCRYPTED secrets column (#14407 + #14467) -> decrypts & reads org-1 networks + appliances!
+    let (st, saved_meraki) = send_json(
+        &app,
         Method::POST,
         "/api/network-controller-connection/test",
         &owner_jwt,
         project_id,
-        Some(json!({ "secrets": { "apiKey": "wrong-key" } })),
+        Some(json!({ "connectionId": ctrl_conn_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "saved meraki failed: {saved_meraki}");
+    assert_eq!(saved_meraki["status"], "pass");
+    assert_eq!(saved_meraki["organizationId"], "org-1");
+    assert_eq!(saved_meraki["networkCount"], 2);
+    assert_eq!(saved_meraki["applianceCount"], 1);
+
+    // Meraki wrong key -> failureKind: "authentication" (NOT "auth").
+    let (st, bad_meraki) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-controller-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "secrets": { "apiKey": "wrong-key-12345" } })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(bad_meraki["status"], "fail");
-    assert_eq!(bad_meraki["failureKind"], "auth");
+    assert_eq!(bad_meraki["failureKind"], "authentication");
 
-    let (st, ok_cloud) = send_json(
-        &mock_http_app,
+    // AWS access key in config.accessKeyId (Dashboard contract!) -> pass + account.
+    let (st, ok_aws) = send_json(
+        &app,
         Method::POST,
         "/api/cloud-connection/test",
         &owner_jwt,
         project_id,
         Some(json!({
             "provider": "aws",
-            "config": { "roleArn": "arn:aws:iam::123456789012:role/OneUptimeReadOnly" },
-            "secrets": {}
+            "config": { "accessKeyId": "AKIA1234567890123456" },
+            "secrets": { "secretAccessKey": "super-secret-aws-key" }
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ok_cloud["status"], "ok");
+    assert_eq!(st, StatusCode::OK, "aws test failed: {ok_aws}");
+    assert_eq!(ok_aws["status"], "pass");
+    assert_eq!(ok_aws["accounts"], json!(["123456789012"]));
 
-    let (st, bad_cloud) = send_json(
-        &mock_http_app,
+    // AWS rejected 403 -> NEVER "pass" or "ok"! Must be fail/authentication.
+    let (st, rejected_aws) = send_json(
+        &app,
         Method::POST,
         "/api/cloud-connection/test",
         &owner_jwt,
         project_id,
         Some(json!({
             "provider": "aws",
-            "config": { "roleArn": "not-an-arn" },
-            "secrets": {}
+            "config": { "accessKeyId": "BADKEY12345678901234" },
+            "secrets": { "secretAccessKey": "wrong-secret" }
         })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(bad_cloud["status"], "fail");
-    assert_eq!(bad_cloud["failureKind"], "settings");
+    assert_eq!(rejected_aws["status"], "fail");
+    assert_eq!(rejected_aws["failureKind"], "authentication");
+
+    // Testing a SAVED cloud connection WITHOUT sending provider (Dashboard edit modal contract!).
+    let (st, saved_aws) = send_json(
+        &app,
+        Method::POST,
+        "/api/cloud-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "connectionId": cloud_conn_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "saved aws test failed: {saved_aws}");
+    assert_eq!(saved_aws["status"], "pass");
+    assert_eq!(saved_aws["provider"], "aws");
+
+    // Azure OAuth2 + subscriptions + resources -> status: "pass", resourceCount: 2.
+    let mut az_state = CoreDomainState::with_refusing_providers(
+        cfg.clone(),
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::clone(&store),
+        Arc::clone(&cache),
+        &EnvSource::new(),
+    );
+    az_state.cloud_client = Arc::new(
+        LiveCloudConnectionClient::new(pool.clone())
+            .with_probe_override_url(format!("{base_url}/azure")),
+    );
+    let az_app = build_router(Arc::new(az_state));
+    let (st, ok_azure) = send_json(
+        &az_app,
+        Method::POST,
+        "/api/cloud-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "provider": "azure",
+            "config": {
+                "tenantId": "11111111-1111-4111-8111-111111111111",
+                "clientId": "22222222-2222-4222-8222-222222222222"
+            },
+            "secrets": { "clientSecret": "azure-client-secret" }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "azure test failed: {ok_azure}");
+    assert_eq!(ok_azure["status"], "pass");
+    assert_eq!(ok_azure["resourceCount"], 2);
+    assert_eq!(ok_azure["accounts"], json!(["Prod Sub"]));
+
+    // GCP using Dashboard's `serviceAccountJson` field + real RSA JWT signing.
+    let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa keygen failed")?;
+    let der = kp.as_der().map_err(|_| "der export failed")?;
+    let pem = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----",
+        BASE64_STD.encode(der.as_ref())
+    );
+    let sa_json = json!({
+        "client_email": "oneuptime@demo-proj.iam.gserviceaccount.com",
+        "private_key": pem,
+        "project_id": "demo-proj"
+    })
+    .to_string();
+    let mut gcp_state = CoreDomainState::with_refusing_providers(
+        cfg,
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        store,
+        cache,
+        &EnvSource::new(),
+    );
+    gcp_state.cloud_client = Arc::new(
+        LiveCloudConnectionClient::new(pool.clone())
+            .with_probe_override_url(format!("{base_url}/gcp")),
+    );
+    let gcp_app = build_router(Arc::new(gcp_state));
+    let (st, ok_gcp) = send_json(
+        &gcp_app,
+        Method::POST,
+        "/api/cloud-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "provider": "gcp",
+            "config": {},
+            "secrets": { "serviceAccountJson": sa_json }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "gcp test failed: {ok_gcp}");
+    assert_eq!(ok_gcp["status"], "pass");
+    assert_eq!(ok_gcp["accounts"], json!(["demo-proj"]));
+    assert_eq!(ok_gcp["resourceCount"], 1);
 
     server_handle.abort();
+    Ok(())
+}
+
+/// Verifies Wave 3 live PG wiring in `ou-domain-core`:
+/// - `LiveCloudConnectionClient::run_ai_access_test` checks live `KubernetesAiAgent` / `ResourceAiAgent` status honestly
+/// - `/api/kubernetes-cluster/ai-access/{status,test,logs,insights}` reads real agent posture, `RunnerJob`/`AIRun`, and `AutoRemediationSuggestion`
+/// - `/api/resource-ai-access/{agent-key,organization-keys}` mints & persists `ouca_<account>_<64hex>` SHA-256 hashes in `CloudAccount.aiAgentKeys`
+/// - `/api/custom-notification-channel/page/{id}/acknowledge?token=<jwt>` authenticates via signed token and updates `UserOnCallLogTimeline` + `UserOnCallLog`
+#[tokio::test]
+async fn wave3_ai_agents_ouca_keys_and_custom_page_actions_on_postgres() -> TestResult {
+    let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let cluster_id = Uuid::new_v4();
+    let cloud_conn_id = Uuid::new_v4();
+    let cloud_acct_id = Uuid::new_v4();
+    let k8s_agent_id = Uuid::new_v4();
+    let ai_run_id = Uuid::new_v4();
+    let runner_job_id = Uuid::new_v4();
+    let suggestion_id = Uuid::new_v4();
+    let on_call_log_id = Uuid::new_v4();
+    let timeline_id = Uuid::new_v4();
+    let enc_secret = "wave3-test-encryption-secret-32b";
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+           VALUES ($1, 'Wave3 AI Proj', $2, 1)"#,
+    )
+    .bind(project_id)
+    .bind(format!("wave3-ai-{}", &project_id.to_string()[..8]))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version")
+           VALUES ($1, $2, 'Wave3 Owner', $3, 1)"#,
+    )
+    .bind(owner_id)
+    .bind(format!(
+        "wave3-owner-{}@acme.test",
+        &owner_id.to_string()[..8]
+    ))
+    .bind(format!("wave3-owner-{}", &owner_id.to_string()[..8]))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "projectId", "name", "slug", "clusterIdentifier", "version")
+           VALUES ($1, $2, 'prod-eks', 'prod-eks', 'prod-eks', 1)"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version")
+           VALUES ($1, $2, 'AWS Prod', 'aws', true, '{}', 1)"#,
+    )
+    .bind(cloud_conn_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "projectId", "cloudConnectionId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled", "version")
+           VALUES ($1, $2, $3, 'Prod AWS Account', 'aws', '123456789012', 'production', 'RecommendOnly', true, true, 1)"#,
+    )
+    .bind(cloud_acct_id)
+    .bind(project_id)
+    .bind(cloud_conn_id)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("wave3-jwt-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+    let owner_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+
+    let cfg = CoreDomainConfig {
+        encryption_secret: enc_secret.to_string(),
+        ..CoreDomainConfig::default()
+    };
+    let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let state = CoreDomainState::with_refusing_providers(
+        cfg,
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        store,
+        cache,
+        &EnvSource::new(),
+    );
+    let app = build_router(Arc::new(state));
+
+    // 1. Before any agent registers, K8s AI test-connection honestly reports reachable: false.
+    let (st, before_test) = send_json(
+        &app,
+        Method::POST,
+        "/api/kubernetes-cluster/ai-access/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "clusterId": cluster_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "before_test={before_test}");
+    assert_eq!(before_test["results"][0]["reachable"], false);
+    assert_eq!(before_test["results"][0]["status"], "fail");
+
+    // 2. Register live KubernetesAiAgent + AIRun + RunnerJob + AutoRemediationSuggestion.
+    sqlx::query(
+        r#"INSERT INTO "KubernetesAiAgent" ("_id", "projectId", "kubernetesClusterId", "agentVersion", "connectionStatus", "lastAliveAt", "lastRegisteredAt", "posture", "version")
+           VALUES ($1, $2, $3, '18.7.0', 'connected', now(), now(), '{"mode":"read-write"}'::jsonb, 1)"#,
+    )
+    .bind(k8s_agent_id)
+    .bind(project_id)
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "projectId", "title", "runType", "status", "analysisTldr", "attemptCount", "autoRetryCount", "codeFixRecommendation", "handedBackCount", "needsUserInput", "version")
+           VALUES ($1, $2, 'Investigate OOMKilled pod', 'Investigation', 'Completed', 'Memory limit hit 256Mi', 1, 0, 'None', 0, false, 1)"#,
+    )
+    .bind(ai_run_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "RunnerJob" ("_id", "projectId", "kubernetesClusterId", "aiRunId", "status", "origin", "script", "output", "exitCode", "claimDeadlineAt", "runsOnGlobalRunner", "stepId", "stepType", "timeoutInMs", "version")
+           VALUES ($1, $2, $3, $4, 'Completed', 'investigation', 'kubectl describe pod web-1', 'OOMKilled', 0, now() + interval '5 minutes', false, 'step-1', 'script', 30000, 1)"#,
+    )
+    .bind(runner_job_id)
+    .bind(project_id)
+    .bind(cluster_id)
+    .bind(ai_run_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "projectId", "kubernetesClusterId", "aiRunId", "status", "suggestionType", "rationaleMarkdown", "ruleNameSnapshot", "autoResolveOnRecovery", "executionMode", "version")
+           VALUES ($1, $2, $3, $4, 'Pending', 'MemoryIncrease', 'Increase container memory limit to 512Mi', 'OOM rule', false, 'Manual', 1)"#,
+    )
+    .bind(suggestion_id)
+    .bind(project_id)
+    .bind(cluster_id)
+    .bind(ai_run_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, status_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/kubernetes-cluster/ai-access/status",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "clusterId": cluster_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "status={status_json}");
+    assert_eq!(status_json["connected"], true);
+    assert_eq!(status_json["status"], "connected");
+    assert_eq!(status_json["agentVersion"], "18.7.0");
+    assert_eq!(status_json["posture"]["mode"], "read-write");
+    assert_eq!(status_json["gaps"], json!([]));
+
+    let (st, after_test) = send_json(
+        &app,
+        Method::POST,
+        "/api/kubernetes-cluster/ai-access/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "clusterId": cluster_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "after_test={after_test}");
+    assert_eq!(after_test["results"][0]["reachable"], true);
+    assert_eq!(after_test["results"][0]["status"], "pass");
+    assert_eq!(after_test["results"][0]["agentVersion"], "18.7.0");
+
+    let (st, logs_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/kubernetes-cluster/ai-access/logs",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "clusterId": cluster_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "logs={logs_json}");
+    assert_eq!(
+        logs_json["investigations"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(logs_json["investigations"][0]["output"], "OOMKilled");
+
+    let (st, insights_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/kubernetes-cluster/ai-access/insights",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "clusterId": cluster_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "insights={insights_json}");
+    assert_eq!(insights_json["insights"].as_array().map(Vec::len), Some(1));
+    assert_eq!(insights_json["insights"][0]["title"], "OOM rule");
+
+    // 3. Mint & persist `ouca_<account>_<64hex>` key into CloudAccount.aiAgentKeys.
+    let (st, key_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/resource-ai-access/agent-key",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "resourceType": "AwsAccount", "resourceId": cloud_acct_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "agent-key={key_json}");
+    let minted_key = key_json["agentKey"].as_str().ok_or("missing agentKey")?;
+    assert!(
+        minted_key.starts_with(&format!("ouca_{}_", cloud_acct_id)),
+        "unexpected key format: {minted_key}"
+    );
+    assert_eq!(minted_key.len(), "ouca_".len() + 36 + 1 + 64);
+
+    let stored_keys: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "aiAgentKeys" FROM "CloudAccount" WHERE "_id" = $1"#)
+            .bind(cloud_acct_id)
+            .fetch_one(&pool)
+            .await?;
+    let stored_keys = stored_keys.ok_or("aiAgentKeys was not persisted")?;
+    assert_eq!(stored_keys["pending"].as_array().map(Vec::len), Some(1));
+
+    // 4. Signed `?token=` page action acknowledges UserOnCallLogTimeline + UserOnCallLog.
+    let policy_id = Uuid::new_v4();
+    let exec_log_id = Uuid::new_v4();
+    let exec_log_timeline_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version")
+           VALUES ($1, $2, 'Primary', 'primary', 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "version")
+           VALUES ($1, $2, $3, 'Executing', 'Executing', 'Incident Created', 1)"#,
+    )
+    .bind(exec_log_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "status", "statusMessage", "userNotificationEventType", "isNextInRotation", "version")
+           VALUES ($1, $2, $3, $4, 'Executing', 'Executing', 'Incident Created', false, 1)"#,
+    )
+    .bind(exec_log_timeline_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "status", "statusMessage", "userNotificationEventType", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 'Executing', 'Executing', 'Incident Created', 1)"#,
+    )
+    .bind(on_call_log_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .bind(exec_log_timeline_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationLogId", "userId", "status", "statusMessage", "isAcknowledged", "userNotificationEventType", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'Sent', 'Sent', false, 'Incident Created', 1)"#,
+    )
+    .bind(timeline_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .bind(exec_log_timeline_id)
+    .bind(on_call_log_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    let now_secs = chrono::Utc::now().timestamp();
+    let page_token = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "purpose": "on-call-page",
+            "notification": timeline_id.to_string(),
+            "iat": now_secs,
+            "exp": now_secs + 3600,
+        }),
+        enc_secret,
+    )?;
+
+    // Wrong token must be refused with 401.
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/custom-notification-channel/page/{timeline_id}/acknowledge?token=invalid.jwt.tok"
+        ))
+        .body(Body::empty())?;
+    let bad_resp = app.clone().oneshot(bad_req).await?;
+    assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid signed token authenticates without cookies/headers and acknowledges both rows.
+    let ok_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/custom-notification-channel/page/{timeline_id}/acknowledge?token={page_token}"
+        ))
+        .body(Body::empty())?;
+    let ok_resp = app.clone().oneshot(ok_req).await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    let (tl_ack, tl_status): (bool, String) = sqlx::query_as(
+        r#"SELECT "isAcknowledged", "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(timeline_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(tl_ack);
+    assert_eq!(tl_status, "Acknowledged");
+
+    let log_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLog" WHERE "_id" = $1"#)
+            .bind(on_call_log_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(log_status, "Acknowledged");
+
     Ok(())
 }

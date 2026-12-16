@@ -27,6 +27,7 @@ pub mod product_check;
 pub mod product_freshness;
 pub mod reconciliation;
 pub mod reconciliation_compare;
+pub mod store_scanner;
 
 use crate::data_observability::metric_rows::MetricWriteError;
 

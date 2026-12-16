@@ -36,7 +36,8 @@ use crate::escalation::{
     pass_on_result_sentence, ExecutionLogRecord, ExecutionLogTimelineRecord,
     OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal, StartExecutionRequest,
     TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
-    UserOnCallLogTimelineRecord, PAGE_SCHEDULED_MESSAGE, SENDING_NOTIFICATION_TO_USER_MESSAGE,
+    UserOnCallLogTimelineRecord, ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGE_SCHEDULED_MESSAGE,
+    SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::fire_drill::{
     build_who_is_told_from_monitor, failure_to_preview, failure_to_start, fire_drill_event,
@@ -4099,6 +4100,23 @@ async fn test_page_person(
     // What the run comes to: paging the person, or - the page not sent - reaching nobody,
     // with the person's line saying why.
     if delivered {
+        let already_updated = state
+            .oncall_store
+            .list_execution_log_timelines(&exec_id)
+            .await?
+            .into_iter()
+            .find(|row| row.id.eq_ignore_ascii_case(&line_id))
+            .is_some_and(|row| row.status != "Executing");
+        if !already_updated {
+            state
+                .oncall_store
+                .set_execution_log_timeline_status(
+                    &line_id,
+                    "Notification Sent",
+                    ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+                )
+                .await?;
+        }
         run.status = OnCallDutyPolicyStatus::Executing;
         run.status_message = TEST_PAGE_SENT_TO_ONE.to_string();
         run.user_notification_event_count = 1;

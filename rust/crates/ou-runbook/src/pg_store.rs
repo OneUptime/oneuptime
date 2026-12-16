@@ -55,6 +55,85 @@ pub fn sha256_hex(secret: &str) -> String {
     out
 }
 
+/// Maximum accepted character length for a Cloud AI Agent key (`CLOUD_AI_AGENT_KEY_MAX_LENGTH`).
+pub const CLOUD_AI_AGENT_KEY_MAX_LENGTH: usize = 128;
+/// Required hex length of the random secret portion of a Cloud AI Agent key.
+const CLOUD_AI_AGENT_KEY_SECRET_LENGTH: usize = 64;
+/// Lifetime of a pending Cloud AI Agent key before it expires (24 hours).
+const CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS: i64 = 24;
+/// Claim lease window for due Data Observability stores handed to a Database Agent (15 minutes).
+const TABLE_HEALTH_CLAIM_MINUTES: i64 = 15;
+/// Default interval until next Data Observability collection after a successful report (60 minutes).
+const TABLE_HEALTH_SUCCESS_INTERVAL_MINUTES: i64 = 60;
+/// Default cap on Data Observability stores claimed per poll.
+pub const DATABASE_AGENT_STORES_PER_POLL: i64 = 4;
+
+/// Successful authentication of a `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudAiAgentAuthResult {
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Bound `CloudAccount._id`.
+    pub cloud_account_id: Uuid,
+    /// Cloud provider (`"AWS"`, `"Azure"`, `"GCP"`, etc.).
+    pub provider: String,
+    /// Cloud provider's native account identifier.
+    pub account_id: String,
+}
+
+/// Parses a `ouca_<cloudAccountId>_<64-lowercase-hex>` Cloud AI Agent key (`CloudAiAgentKey.ts`).
+pub fn parse_cloud_ai_agent_key(raw: &str) -> Option<(Uuid, &str)> {
+    if raw.is_empty() || raw.len() > CLOUD_AI_AGENT_KEY_MAX_LENGTH {
+        return None;
+    }
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split('_');
+    let prefix = parts.next()?;
+    let id_part = parts.next()?;
+    let secret_part = parts.next()?;
+    if parts.next().is_some() || prefix != "ouca" {
+        return None;
+    }
+    if id_part != id_part.to_ascii_lowercase() {
+        return None;
+    }
+    let cloud_account_id = Uuid::parse_str(id_part).ok()?;
+    if secret_part.len() != CLOUD_AI_AGENT_KEY_SECRET_LENGTH
+        || !secret_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    Some((cloud_account_id, secret_part))
+}
+
+/// Deterministic UUID for an in-memory cluster identity when no PostgreSQL `KubernetesCluster` row exists.
+pub fn deterministic_cluster_uuid(project_id: Uuid, cluster_identifier: &str) -> Uuid {
+    let mut digest = Sha256::new();
+    digest.update(format!("k8s-cluster:{project_id}:{cluster_identifier}").as_bytes());
+    let hash = digest.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Deterministic UUID for a resource identity when no explicit resource UUID is supplied.
+pub fn deterministic_resource_uuid(
+    project_id: Uuid,
+    resource_type: &str,
+    resource_identifier: &str,
+) -> Uuid {
+    let mut digest = Sha256::new();
+    digest.update(format!("{project_id}:{resource_type}:{resource_identifier}").as_bytes());
+    let hash = digest.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(bytes)
+}
+
 /// Constant-time check matching either a SHA-256 hex hash or a direct secret value.
 fn secret_matches_stored(presented: &str, stored_hash_or_plain: &str) -> bool {
     if stored_hash_or_plain.is_empty() || presented.is_empty() {
@@ -1421,12 +1500,13 @@ impl PgRunbookStore {
     }
 
     /// Atomically claims the next eligible `Pending` `RunnerJob` using PostgreSQL
-    /// `FOR UPDATE SKIP LOCKED`, setting `status = 'Claimed'`, `assignedAgentId`,
-    /// `claimedAt`, and `leaseExpiresAt`.
+    /// `FOR UPDATE SKIP LOCKED`, enforcing `claimDeadlineAt > now` and project scoping,
+    /// and setting `status = 'Claimed'`, `assignedAgentId`, `claimedAt`, and `leaseExpiresAt`.
     #[allow(clippy::too_many_arguments)]
     pub async fn claim_next_runner_job(
         &self,
         runner_id: Uuid,
+        project_id: Option<Uuid>,
         is_global_runner: bool,
         allowed_origins: &[RunnerJobOrigin],
         allowed_step_types: &[RunbookStepType],
@@ -1453,6 +1533,7 @@ impl PgRunbookStore {
                     FROM "RunnerJob" j
                     WHERE j."status" = 'Pending'
                       AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $4
                       AND (j."runsOnGlobalRunner" = true OR j."targetAgentId" = $1)
                       AND (j."targetAgentId" IS NULL OR j."targetAgentId" = $1)
                       AND j."origin" = ANY($2)
@@ -1489,6 +1570,8 @@ impl PgRunbookStore {
                     LEFT JOIN "KubernetesCluster" kc ON kc."_id" = j."kubernetesClusterId"
                     WHERE j."status" = 'Pending'
                       AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $4
+                      AND ($7::uuid IS NULL OR j."projectId" = $7)
                       AND j."targetAgentId" = $1
                       AND j."origin" = ANY($2)
                       AND j."stepType" = ANY($3)
@@ -1519,6 +1602,7 @@ impl PgRunbookStore {
             .bind(now)
             .bind(lease_expires_at)
             .bind(cluster_identifier)
+            .bind(project_id)
             .fetch_optional(&self.pool)
             .await?
         };
@@ -1529,11 +1613,13 @@ impl PgRunbookStore {
         Ok(self.get_job(job_id).await?.map(|(job, _)| job))
     }
 
-    /// Atomically claims the next `Pending` job for a dedicated Kubernetes AI agent or
-    /// Resource AI agent using `FOR UPDATE SKIP LOCKED`.
+    /// Atomically claims the next `Pending` AI-origin job for a dedicated Kubernetes AI agent or
+    /// Resource AI agent using `FOR UPDATE SKIP LOCKED`, enforcing `claimDeadlineAt > now`,
+    /// project scoping (`j."projectId" = project_id`), and AI-only origins.
     pub async fn claim_next_dedicated_ai_agent_job(
         &self,
         agent_id: Uuid,
+        project_id: Uuid,
         is_kubernetes_ai_agent: bool,
         expected_identifier: &str,
         now: DateTime<Utc>,
@@ -1549,6 +1635,10 @@ impl PgRunbookStore {
                     INNER JOIN "KubernetesCluster" kc ON kc."_id" = j."kubernetesClusterId"
                     WHERE j."status" = 'Pending'
                       AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $3
+                      AND j."projectId" = $5
+                      AND kc."projectId" = $5
+                      AND j."origin" = ANY(ARRAY['AiRemediation', 'AiInvestigation'])
                       AND j."targetKubernetesAiAgentId" = $1
                       AND j."stepType" = 'Kubectl'
                       AND kc."clusterIdentifier" = $2
@@ -1572,6 +1662,7 @@ impl PgRunbookStore {
             .bind(expected_identifier)
             .bind(now)
             .bind(lease_expires_at)
+            .bind(project_id)
             .fetch_optional(&self.pool)
             .await?
         } else {
@@ -1583,6 +1674,10 @@ impl PgRunbookStore {
                     INNER JOIN "ResourceAiAgent" ra ON ra."_id" = j."targetResourceAiAgentId"
                     WHERE j."status" = 'Pending'
                       AND j."deletedAt" IS NULL
+                      AND j."claimDeadlineAt" > $3
+                      AND j."projectId" = $5
+                      AND ra."projectId" = $5
+                      AND j."origin" = ANY(ARRAY['AiRemediation', 'AiInvestigation'])
                       AND j."targetResourceAiAgentId" = $1
                       AND j."stepType" = 'ResourceCommand'
                       AND ra."resourceIdentifier" = $2
@@ -1606,6 +1701,7 @@ impl PgRunbookStore {
             .bind(expected_identifier)
             .bind(now)
             .bind(lease_expires_at)
+            .bind(project_id)
             .fetch_optional(&self.pool)
             .await?
         };
@@ -1801,12 +1897,13 @@ impl PgRunbookStore {
         }))
     }
 
-    /// Inserts or updates a `KubernetesAiAgent` row, storing `sha256_hex(plaintext_key)` in `"keyHash"`.
+    /// Inserts or updates a `KubernetesAiAgent` row, storing `sha256_hex(plaintext_key)` in `"keyHash"`,
+    /// and returns the bound `"KubernetesCluster"."_id"` UUID.
     pub async fn upsert_kubernetes_ai_agent(
         &self,
         agent: &RegisteredKubernetesAiAgent,
         plaintext_key: &str,
-    ) -> Result<(), PgRunbookStoreError> {
+    ) -> Result<Uuid, PgRunbookStoreError> {
         let cluster_id = self
             .ensure_kubernetes_cluster(agent.project_id, &agent.cluster_identifier)
             .await?;
@@ -1840,7 +1937,7 @@ impl PgRunbookStore {
         .bind(connection_status_to_str(agent.connection_status))
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(cluster_id)
     }
 
     /// Updates `KubernetesAiAgent` liveness timestamp & connected status.
@@ -1972,26 +2069,48 @@ impl PgRunbookStore {
         }))
     }
 
-    /// Inserts or updates a `ResourceAiAgent` row, storing `sha256_hex(plaintext_key)` in `"keyHash"`.
+    /// Reads the stored `"resourceId"` UUID of a `ResourceAiAgent`.
+    pub async fn get_resource_ai_agent_resource_id(
+        &self,
+        agent_id: Uuid,
+    ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        let row: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT "resourceId"
+            FROM "ResourceAiAgent"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            LIMIT 1
+            "#,
+        )
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    /// Inserts or updates a `ResourceAiAgent` row, storing `sha256_hex(plaintext_key)` in `"keyHash"`,
+    /// and returns the bound `"resourceId"` UUID.
     pub async fn upsert_resource_ai_agent(
         &self,
         agent: &RegisteredResourceAiAgent,
         plaintext_key: &str,
-    ) -> Result<(), PgRunbookStoreError> {
+        explicit_resource_id: Option<Uuid>,
+    ) -> Result<Uuid, PgRunbookStoreError> {
         let key_hash = sha256_hex(plaintext_key);
         let now = agent.last_alive.unwrap_or_else(Utc::now);
-        let mut digest = Sha256::new();
-        digest.update(
-            format!(
-                "{}:{}:{}",
-                agent.project_id, agent.resource_type, agent.resource_identifier
-            )
-            .as_bytes(),
-        );
-        let hash = digest.finalize();
-        let mut uuid_bytes = [0u8; 16];
-        uuid_bytes.copy_from_slice(&hash[..16]);
-        let resource_id = Uuid::from_bytes(uuid_bytes);
+        let resource_id = match explicit_resource_id {
+            Some(rid) => rid,
+            None => self
+                .get_resource_ai_agent_resource_id(agent.id)
+                .await?
+                .unwrap_or_else(|| {
+                    deterministic_resource_uuid(
+                        agent.project_id,
+                        &agent.resource_type,
+                        &agent.resource_identifier,
+                    )
+                }),
+        };
 
         sqlx::query(
             r#"
@@ -2022,7 +2141,7 @@ impl PgRunbookStore {
         .bind(connection_status_to_str(agent.connection_status))
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(resource_id)
     }
 
     /// Updates `ResourceAiAgent` liveness timestamp & connected status.
@@ -2132,7 +2251,9 @@ impl PgRunbookStore {
     }
 
     /// Resolves a `"TelemetryIngestionKey"` token to its owning `projectId`
-    /// (checking enabled status, expiry, and both SHA-256 hash and raw key in constant time).
+    /// (checking enabled status, expiry, SHA-256 hash, raw key, and `ou_crypto`-encrypted
+    /// `SaltedAES` `secretKey` columns using `encryption_secret`/`previous_encryption_secret`
+    /// in constant time, `#14470` #1).
     pub async fn resolve_telemetry_ingest_project(
         &self,
         token: &str,
@@ -2163,11 +2284,482 @@ impl PgRunbookStore {
             let hash_matches = secret_key_hash
                 .as_deref()
                 .is_some_and(|h| timing_safe_equal(&token_hash, h));
-            if hash_matches || timing_safe_equal(token, &secret_key) {
+            let decrypted_matches = self
+                .decrypt_secret_column(Some(secret_key.clone()))
+                .is_some_and(|plain| timing_safe_equal(token, &plain));
+            if hash_matches || timing_safe_equal(token, &secret_key) || decrypted_matches {
                 return Ok(Some(project_id));
             }
         }
+
+        // Encrypted-at-rest fallback: when `"secretKey"` holds a `SaltedAES` ciphertext
+        // (`U2FsdGVkX1...`) without a populated `"secretKeyHash"`, decrypt with `ou_crypto`
+        // (honoring `encryption_secret` + `previous_encryption_secret` rotation).
+        if self.encryption_secret.is_some() {
+            let enc_rows = sqlx::query(
+                r#"
+                SELECT "projectId", "secretKey"
+                FROM "TelemetryIngestionKey"
+                WHERE "isEnabled" = true
+                  AND "deletedAt" IS NULL
+                  AND ("expiresAt" IS NULL OR "expiresAt" > $1)
+                  AND "secretKey" LIKE 'U2FsdGVkX1%'
+                "#,
+            )
+            .bind(now)
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in enc_rows {
+                let project_id: Uuid = row.try_get("projectId")?;
+                let secret_key: String = row.try_get("secretKey")?;
+                if let Some(plain) = self.decrypt_secret_column(Some(secret_key)) {
+                    if timing_safe_equal(token, &plain) {
+                        return Ok(Some(project_id));
+                    }
+                }
+            }
+        }
         Ok(None)
+    }
+
+    /// Authenticates a `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key against
+    /// `"CloudAccount"."aiAgentKeys"` (matching `CloudAiAgentKeyAuthentication.ts`, `#14470` #2).
+    ///
+    /// Promotes a matched non-expired `pending` key to `current` and sets
+    /// `isOwnKeyRequired = true` on `"CloudAccount"."aiAgentKeys"`.
+    pub async fn resolve_cloud_ai_agent_key(
+        &self,
+        presented_key: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<CloudAiAgentAuthResult>, PgRunbookStoreError> {
+        let Some((cloud_account_id, _)) = parse_cloud_ai_agent_key(presented_key) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT ca."_id", ca."projectId", ca."provider", ca."accountId", ca."aiAgentKeys"
+            FROM "CloudAccount" ca
+            INNER JOIN "Project" p ON p."_id" = ca."projectId"
+            WHERE ca."_id" = $1
+              AND ca."deletedAt" IS NULL
+              AND p."deletedAt" IS NULL
+              AND p."isBlocked" = false
+            LIMIT 1
+            "#,
+        )
+        .bind(cloud_account_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let project_id: Uuid = row.try_get("projectId")?;
+        let provider: String = row.try_get("provider")?;
+        let account_id: String = row.try_get("accountId")?;
+        let Some(mut keys_val) = row.try_get::<Option<Value>, _>("aiAgentKeys")? else {
+            return Ok(None);
+        };
+        let Some(keys_obj) = keys_val.as_object_mut() else {
+            return Ok(None);
+        };
+
+        let presented_hash = sha256_hex(presented_key.trim());
+
+        // 1. Check `current.hash`.
+        let matched_current = keys_obj
+            .get("current")
+            .and_then(Value::as_object)
+            .and_then(|c| c.get("hash"))
+            .and_then(Value::as_str)
+            .is_some_and(|h| timing_safe_equal(&presented_hash, h));
+
+        if matched_current {
+            return Ok(Some(CloudAiAgentAuthResult {
+                project_id,
+                cloud_account_id,
+                provider,
+                account_id,
+            }));
+        }
+
+        // 2. Check non-expired `pending` keys (within 24h of `madeAt`/`createdAt`).
+        let cutoff = now - ChronoDuration::hours(CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS);
+        let matched_pending_idx =
+            keys_obj
+                .get("pending")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().position(|entry| {
+                        let Some(obj) = entry.as_object() else {
+                            return false;
+                        };
+                        let Some(h) = obj.get("hash").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        let not_expired = obj
+                            .get("madeAt")
+                            .or_else(|| obj.get("createdAt"))
+                            .and_then(Value::as_str)
+                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                            .map(|dt| dt.with_timezone(&Utc))
+                            .is_none_or(|made_at| made_at >= cutoff);
+                        not_expired && timing_safe_equal(&presented_hash, h)
+                    })
+                });
+
+        let Some(idx) = matched_pending_idx else {
+            return Ok(None);
+        };
+
+        // Promote matched pending key to `current` and enforce `isOwnKeyRequired = true`.
+        if let Some(pending_arr) = keys_obj.get_mut("pending").and_then(Value::as_array_mut) {
+            let mut promoted = pending_arr.remove(idx);
+            if let Some(obj) = promoted.as_object_mut() {
+                obj.entry("firstUsedAt".to_string())
+                    .or_insert_with(|| Value::String(now.to_rfc3339()));
+            }
+            keys_obj.insert("current".to_string(), promoted);
+            keys_obj.insert("isOwnKeyRequired".to_string(), Value::Bool(true));
+            keys_obj.remove("revokedAt");
+            sqlx::query(
+                r#"
+                UPDATE "CloudAccount"
+                SET "aiAgentKeys" = $2,
+                    "updatedAt" = NOW(),
+                    "version" = "version" + 1
+                WHERE "_id" = $1 AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(cloud_account_id)
+            .bind(&keys_val)
+            .execute(&self.pool)
+            .await?;
+        }
+
+        Ok(Some(CloudAiAgentAuthResult {
+            project_id,
+            cloud_account_id,
+            provider,
+            account_id,
+        }))
+    }
+
+    /// Atomically claims due Data Observability `"DataStore"` rows for a Database Resource AI Agent
+    /// (`FOR NO KEY UPDATE SKIP LOCKED`, advancing `nextTableHealthCollectionAt` by 15 minutes).
+    pub async fn claim_due_data_observability_stores(
+        &self,
+        project_id: Uuid,
+        database_server_id: Uuid,
+        limit: i64,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Value>, PgRunbookStoreError> {
+        if limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let next_claim_at = now + ChronoDuration::minutes(TABLE_HEALTH_CLAIM_MINUTES);
+        let rows = sqlx::query(
+            r#"
+            WITH due AS (
+                SELECT ds."_id", ds."nextTableHealthCollectionAt" AS "dueAt"
+                FROM "DataStore" ds
+                INNER JOIN "Project" p ON ds."projectId" = p."_id"
+                WHERE ds."projectId" = $1
+                  AND (ds."tableHealthDatabaseServerId" = $2 OR ds."databaseServerId" = $2)
+                  AND ds."deletedAt" IS NULL
+                  AND ds."isTableHealthEnabled" = true
+                  AND ds."tableHealthRemovedAt" IS NULL
+                  AND ds."isArchived" = false
+                  AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $3)
+                  AND p."deletedAt" IS NULL
+                  AND p."isBlocked" = false
+                ORDER BY ds."nextTableHealthCollectionAt" ASC NULLS FIRST
+                LIMIT $5
+                FOR NO KEY UPDATE OF ds SKIP LOCKED
+            ),
+            claimed AS (
+                UPDATE "DataStore" AS ds
+                SET "tableHealthAttemptedAt" = $3,
+                    "nextTableHealthCollectionAt" = $4,
+                    "updatedAt" = NOW(),
+                    "version" = ds."version" + 1
+                FROM due
+                WHERE ds."_id" = due."_id"
+                RETURNING ds."_id", ds."name", ds."kind", ds."tableHealthDatabaseName",
+                          ds."scanExclusions", ds."tableHealthCollectedAt"
+            )
+            SELECT c."_id", c."name", c."kind", c."tableHealthDatabaseName",
+                   c."scanExclusions", c."tableHealthCollectedAt"
+            FROM claimed c
+            INNER JOIN due ON due."_id" = c."_id"
+            ORDER BY due."dueAt" ASC NULLS FIRST
+            "#,
+        )
+        .bind(project_id)
+        .bind(database_server_id)
+        .bind(now)
+        .bind(next_claim_at)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut stores = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let name: String = row.try_get("name")?;
+            let kind: String = row.try_get("kind")?;
+            let db_name: Option<String> = row.try_get("tableHealthDatabaseName")?;
+            let exclusions: Vec<String> = row
+                .try_get::<Option<Value>, _>("scanExclusions")?
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let last_collected: Option<DateTime<Utc>> = row.try_get("tableHealthCollectedAt")?;
+            let reads_view_lineage = last_collected
+                .is_none_or(|ts| now.signed_duration_since(ts) >= ChronoDuration::hours(1));
+            let kind_lower = kind.trim().to_ascii_lowercase();
+            let engine = match kind_lower.as_str() {
+                "postgresql" | "postgres" => "postgres",
+                "mysql" => "mysql",
+                "mariadb" => "mariadb",
+                "mongodb" | "mongo" => "mongodb",
+                "clickhouse" => "clickhouse",
+                other => other,
+            };
+            stores.push(json!({
+                "dataStoreId": id,
+                "storeId": id,
+                "storeName": name,
+                "engine": engine,
+                "databaseName": db_name,
+                "maxTables": 500,
+                "maxColumns": 200,
+                "exclusions": exclusions,
+                "checks": [],
+                "freshnessReads": [],
+                "waitWhenBusy": false,
+                "readsViewLineage": reads_view_lineage,
+            }));
+        }
+        Ok(stores)
+    }
+
+    /// Persists a Data Observability collection report from a Database Resource AI Agent onto
+    /// `"DataStore"` and upserts reported table rows into `"DataAsset"`, scoped strictly to
+    /// `(project_id, database_server_id)`.
+    pub async fn record_data_observability_report(
+        &self,
+        project_id: Uuid,
+        database_server_id: Uuid,
+        report: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let Some(store_id) = report
+            .get("dataStoreId")
+            .or_else(|| report.get("storeId"))
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        else {
+            return Ok(false);
+        };
+
+        let store_row = sqlx::query(
+            r#"
+            SELECT "_id", "name", "kind"
+            FROM "DataStore"
+            WHERE "_id" = $1
+              AND "projectId" = $2
+              AND ("tableHealthDatabaseServerId" = $3 OR "databaseServerId" = $3)
+              AND "deletedAt" IS NULL
+            LIMIT 1
+            "#,
+        )
+        .bind(store_id)
+        .bind(project_id)
+        .bind(database_server_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(store_row) = store_row else {
+            return Ok(false);
+        };
+        let store_name: String = store_row.try_get("name")?;
+        let store_kind: String = store_row.try_get("kind")?;
+
+        let error_msg = report
+            .get("error")
+            .or_else(|| report.get("errorMessage"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let succeeded = report
+            .get("succeeded")
+            .and_then(Value::as_bool)
+            .unwrap_or(error_msg.is_none());
+        let tables = report
+            .get("tables")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        if succeeded {
+            let next_at = now + ChronoDuration::minutes(TABLE_HEALTH_SUCCESS_INTERVAL_MINUTES);
+            let asset_count = i32::try_from(tables.len()).unwrap_or(i32::MAX);
+            let status_text = report
+                .get("status")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Healthy");
+
+            sqlx::query(
+                r#"
+                UPDATE "DataStore"
+                SET "tableHealthAttemptedAt" = $2,
+                    "tableHealthCollectedAt" = $2,
+                    "tableHealthStatus" = $3,
+                    "tableHealthMessage" = NULL,
+                    "tableHealthAssetCount" = $4,
+                    "nextTableHealthCollectionAt" = $5,
+                    "lastSeenAt" = $2,
+                    "updatedAt" = NOW(),
+                    "version" = "version" + 1
+                WHERE "_id" = $1 AND "projectId" = $6 AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(store_id)
+            .bind(now)
+            .bind(status_text)
+            .bind(asset_count)
+            .bind(next_at)
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+
+            for table in &tables {
+                let Some(table_name) = table
+                    .get("tableName")
+                    .or_else(|| table.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let schema_name = table
+                    .get("schemaName")
+                    .or_else(|| table.get("schema"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let asset_key = match schema_name {
+                    Some(sch) => format!("{sch}.{table_name}"),
+                    None => table_name.to_string(),
+                };
+                let row_count = table.get("rowCount").and_then(Value::as_i64);
+                let size_bytes = table
+                    .get("sizeInBytes")
+                    .or_else(|| table.get("totalBytes"))
+                    .and_then(Value::as_i64);
+
+                let existing_asset: Option<Uuid> = sqlx::query_scalar(
+                    r#"
+                    SELECT "_id"
+                    FROM "DataAsset"
+                    WHERE "projectId" = $1
+                      AND "dataStoreId" = $2
+                      AND "assetKey" = $3
+                      AND "deletedAt" IS NULL
+                    LIMIT 1
+                    "#,
+                )
+                .bind(project_id)
+                .bind(store_id)
+                .bind(&asset_key)
+                .fetch_optional(&self.pool)
+                .await?;
+
+                if let Some(asset_id) = existing_asset {
+                    sqlx::query(
+                        r#"
+                        UPDATE "DataAsset"
+                        SET "name" = $2,
+                            "schemaName" = COALESCE($3, "schemaName"),
+                            "rowCount" = COALESCE($4, "rowCount"),
+                            "sizeInBytes" = COALESCE($5, "sizeInBytes"),
+                            "lastCollectedAt" = $6,
+                            "dataStoreKind" = $7,
+                            "dataStoreName" = $8,
+                            "updatedAt" = NOW(),
+                            "version" = "version" + 1
+                        WHERE "_id" = $1
+                        "#,
+                    )
+                    .bind(asset_id)
+                    .bind(table_name)
+                    .bind(schema_name)
+                    .bind(row_count)
+                    .bind(size_bytes)
+                    .bind(now)
+                    .bind(&store_kind)
+                    .bind(&store_name)
+                    .execute(&self.pool)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO "DataAsset" (
+                            "_id", "createdAt", "updatedAt", "version", "projectId",
+                            "dataStoreId", "dataStoreKind", "dataStoreName",
+                            "assetKey", "assetKind", "name", "schemaName",
+                            "rowCount", "sizeInBytes", "isDropped", "lastCollectedAt"
+                        )
+                        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, 'Table', $7, $8, $9, $10, FALSE, $11)
+                        "#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(project_id)
+                    .bind(store_id)
+                    .bind(&store_kind)
+                    .bind(&store_name)
+                    .bind(&asset_key)
+                    .bind(table_name)
+                    .bind(schema_name)
+                    .bind(row_count)
+                    .bind(size_bytes)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await?;
+                }
+            }
+        } else {
+            let retry_at = now + ChronoDuration::minutes(TABLE_HEALTH_CLAIM_MINUTES);
+            sqlx::query(
+                r#"
+                UPDATE "DataStore"
+                SET "tableHealthAttemptedAt" = $2,
+                    "tableHealthStatus" = 'Error',
+                    "tableHealthMessage" = $3,
+                    "nextTableHealthCollectionAt" = $4,
+                    "updatedAt" = NOW(),
+                    "version" = "version" + 1
+                WHERE "_id" = $1 AND "projectId" = $5 AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(store_id)
+            .bind(now)
+            .bind(error_msg.unwrap_or("Data observability collection failed."))
+            .bind(retry_at)
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+        }
+
+        Ok(true)
     }
 
     /// Loads ephemeral `"RunbookSecret"` values for `project_id` and `names` at claim time.

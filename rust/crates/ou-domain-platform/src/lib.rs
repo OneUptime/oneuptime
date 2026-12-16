@@ -35,13 +35,17 @@ mod pg_status_page;
 pub mod pg_store;
 mod pg_subscribers;
 mod pg_topology;
+pub mod privacy_erasure;
 pub mod public_dashboard;
 pub mod public_form;
 pub mod request_transport;
 pub mod rule_run_permission;
 pub mod security_data;
 pub mod security_data_hooks;
+pub mod security_detection;
+pub mod security_playbook_blocklist;
 pub mod slo;
+pub mod slo_evaluator;
 pub mod state;
 pub mod status_page_content;
 pub mod status_page_subscribers;
@@ -65,6 +69,8 @@ use ou_security::{
     canonicalize_ip, get_embedded_ipv4, PublicDashboardRateLimitBucket, RateLimitDecision,
 };
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor};
+use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use state::{CallerPrincipal, CredentialKind, PlatformDomainState};
 use std::net::{IpAddr, Ipv4Addr};
@@ -584,4 +590,104 @@ fn routes(
     }
 
     caller::with_callers(root, auth).with_state(state)
+}
+
+/// Registers every real `ou-domain-platform` background worker executor on
+/// `registry` (overriding default stubs in `ou-workers`):
+/// - Security SIEM, Detection Rules, Threat Intel, Hunts, Watchlists, Entity Risk,
+///   Security Cases ops, and Blocklist Feed Health (`#14474`, `#14475`)
+/// - Security Playbook Engine & Blocklist Reconciler (`#14476`)
+/// - Data Security content scanning & Data Observability table health (`#14477`)
+/// - Unified SLO evaluation, burn-rate rules, and error-budget policy tiers (`#14461`)
+/// - GDPR Personal Data & RUM Session Erasure (`#14442`)
+pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    let detection_ops: Arc<dyn DomainJobExecutor> = Arc::new(
+        security_detection::SecurityDetectionAndOpsExecutor::new(deps.clone()),
+    );
+    for job_name in [
+        "DetectionRules:EvaluateDetectionRules",
+        "DetectionRules:EvaluateRealTime",
+        "SecurityEvents:PollSecurityEventConnections",
+        "SecurityEvents:RunSecurityEventConnection",
+        "SecurityEvents:ScanLogsForSecurityEvents",
+        "SecurityEvents:ScanTelemetryForSecurityEvents",
+        "SecurityEvents:ForwardSecurityEvents",
+        "ThreatIntel:PollThreatIntelFeeds",
+        "ThreatIntel:MatchThreatIntelIndicators",
+        "SecurityHunts:RunScheduledHunts",
+        "SecurityHunts:SendNotification",
+        "SecurityWatchlists:ReadListsFromUrls",
+        "SecurityWatchlists:RemoveExpiredValues",
+        "SecurityEntityRisk:Refresh",
+        "SecurityEntityRisk:RecomputeProject",
+        "SecurityCases:ReviewAiHolds",
+        "SecurityCases:WorkCasesWithAi",
+        "SecurityCases:CheckResponseTargets",
+        "SecurityCases:CheckResponseSteps",
+        "SecurityCases:CheckResponseStepsNow",
+        "SecurityCases:FollowLinkedPullRequests",
+        "SecurityCases:SendAiWeeklyDigest",
+        "SecurityCases:SendNotification",
+        "SecurityCases:CloseSourceAlerts",
+        "SecurityBlocklist:CheckFeedsAreRead",
+        "SecurityBlocklist:PurgeFeedFetches",
+    ] {
+        registry.register_job(job_name, Arc::clone(&detection_ops));
+    }
+
+    let playbooks_blocks: Arc<dyn DomainJobExecutor> =
+        Arc::new(security_playbook_blocklist::SecurityPlaybookBlocklistExecutor::new(deps.clone()));
+    for job_name in [
+        "SecurityPlaybooks:RunPlaybook",
+        "SecurityPlaybooks:RecoverRuns",
+        "SecurityBlocklist:ReconcileSecurityBlocklist",
+        "SecurityBlocklist:ReconcileProject",
+        "SecurityBlocklist:ExpireSecurityBlocks",
+        "SecurityAutomaticResponse:RecordBlocksTakingHold",
+        "SecurityAutomaticResponse:LiftOnDoubt",
+        "SecurityAutomaticResponse:Decide",
+        "SecurityAutomaticResponse:FinishTrials",
+    ] {
+        registry.register_job(job_name, Arc::clone(&playbooks_blocks));
+    }
+
+    let data_stores: Arc<dyn DomainJobExecutor> =
+        Arc::new(data_observability::store_scanner::DataStoreScannerExecutor::new(deps.clone()));
+    for job_name in [
+        "DataSecurity:ScanDueStores",
+        "DataSecurity:ScanStore",
+        "DataSecurity:Discover",
+        "DataSecurity:DiscoverProject",
+        "DataSecurity:ScanTelemetry",
+        "DataSecurity:ScanProjectTelemetry",
+        "DataSecurity:EvaluateAll",
+        "DataSecurity:EvaluateProject",
+        "DataSecurity:ReadDueConnections",
+        "DataSecurity:ReadConnection",
+        "DataObservability:CollectDueStores",
+        "DataObservability:CollectStore",
+        "DataObservability:SyncBiDashboards",
+        "DataObservability:DiscoverTableUsageForProjects",
+        "DataObservability:DiscoverTableUsage",
+        "DataObservability:CountWatchedTables",
+    ] {
+        registry.register_job(job_name, Arc::clone(&data_stores));
+    }
+
+    registry.register_job(
+        "Slo:EvaluateSlos",
+        Arc::new(slo_evaluator::SloEvaluateExecutor::new(deps.clone())),
+    );
+    registry.register_job(
+        "SecurityEvents:EraseUsers",
+        Arc::new(privacy_erasure::SecurityUserErasureExecutor::new(
+            deps.clone(),
+        )),
+    );
+    registry.register_job(
+        "Rum:ProcessSessionErasureRequests",
+        Arc::new(privacy_erasure::RumSessionErasureExecutor::new(
+            deps.clone(),
+        )),
+    );
 }

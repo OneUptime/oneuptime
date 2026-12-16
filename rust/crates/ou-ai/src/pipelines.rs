@@ -4,8 +4,8 @@
 //! and External MCP Servers.
 
 use crate::agentic::{
-    build_observability_toolbox_definitions, AgenticStepRunRequest, AgenticStepRunner,
-    InMemoryObservabilityExecutor, LlmCompletionBackend, ObservabilityToolExecutor,
+    AgenticStepRunRequest, AgenticStepRunner, InMemoryObservabilityExecutor, LlmCompletionBackend,
+    ObservabilityToolExecutor,
 };
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
@@ -20,6 +20,10 @@ use crate::governance::{
     AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::investigation::{
+    release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
+    run_agentic_investigation,
+};
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmType, SystemDnsLookup,
@@ -28,16 +32,25 @@ use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::remediation::{
+    approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
+    evaluate_rules_for_alert, evaluate_rules_for_incident, is_valid_plan_fingerprint,
+    post_remediation_feed, PLAN_CHANGED_MESSAGE,
+};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
     AiPipelineStore, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
-    AutoRemediationSuggestionRecord, BeginInvestigationInput, CodeFixAgentSource,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixRepositoryRecord, CompleteInvestigationInput, CreateConversationMessageInput,
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus,
     OpenPullRequestInput, ProjectAiStore, PullRequestRecord, UpsertConversationInput,
     UpsertExternalMcpServerInput,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
+use crate::toolbox::{
+    build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
+    ToolCallerContext,
+};
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -54,6 +67,7 @@ use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -677,6 +691,8 @@ pub struct AiState {
     closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
     /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
     first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
+    /// Optional read-only ClickHouse query client used by telemetry AI tools.
+    clickhouse_client: Option<Arc<dyn ClickHouseQueryClient>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -750,6 +766,7 @@ impl AiState {
             dashboard_url: None,
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
+            clickhouse_client: None,
         }
     }
 
@@ -835,6 +852,32 @@ impl AiState {
     ) -> Self {
         self.first_responder_hold_releaser = Some(releaser);
         self
+    }
+
+    /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse.
+    pub fn with_clickhouse_client(mut self, client: Arc<dyn ClickHouseQueryClient>) -> Self {
+        self.clickhouse_client = Some(client);
+        self
+    }
+
+    /// Resolves the project's configured `LLMProviderConfig` from PostgreSQL (decrypting
+    /// `apiKey` when encrypted), falling back to `self.default_provider` when running without
+    /// a Postgres-backed provider row.
+    async fn resolve_provider_config(&self, project_id: &str) -> LLMProviderConfig {
+        if let (Some(pool), Ok(pid)) = (
+            self.pipeline_store.pg_pool(),
+            Uuid::parse_str(project_id.trim()),
+        ) {
+            let (enc, prev) = self
+                .pipeline_store
+                .encryption_keys()
+                .map(|(s, p)| (Some(s), p))
+                .unwrap_or((None, None));
+            if let Ok(cfg) = resolve_project_llm_provider_config(pool, pid, None, enc, prev).await {
+                return cfg;
+            }
+        }
+        self.default_provider.clone()
     }
 
     async fn emit_closed_loop_event(&self, event: ClosedLoopEventNotification) {
@@ -1105,6 +1148,8 @@ impl AiState {
             RedactionOptions::default(),
         )
         .text;
+        let provider_cfg = self.resolve_provider_config(project_id).await;
+        let fallback_model = provider_cfg.llm_type.default_model().to_string();
         let req = LLMCompletionRequest {
             messages: vec![
                 LLMMessage::system("You are OneUptime AI SRE assistant. Be concise and factual."),
@@ -1119,7 +1164,7 @@ impl AiState {
             protect_request_parameters: true,
             include_provider_error_details: false,
             prompt_cache_key: None,
-            llm_provider_config: self.default_provider.clone(),
+            llm_provider_config: provider_cfg,
         }
         .into_interactive();
         let resp = self.llm_backend.complete(&req).await?;
@@ -1127,9 +1172,7 @@ impl AiState {
         self.record_usage_and_log_with_timing(
             project_id,
             feature,
-            resp.model_name
-                .as_deref()
-                .unwrap_or_else(|| self.default_provider.llm_type.default_model()),
+            resp.model_name.as_deref().unwrap_or(&fallback_model),
             &usage,
             incident_id,
             alert_id,
@@ -1809,7 +1852,7 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/telemetry-exception/dashboard-summary",
             post(exception_summary),
         )
-        // Auto-Remediation
+        // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
         .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
@@ -1820,6 +1863,23 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/auto-remediation/try-again",
             post(auto_remediation_try_again),
+        )
+        .route("/auto-remediation/round", post(auto_remediation_round))
+        .route(
+            "/auto-remediation/round-try-again",
+            post(auto_remediation_round_try_again),
+        )
+        .route(
+            "/auto-remediation/declared-code-owner",
+            post(auto_remediation_declared_code_owner),
+        )
+        .route(
+            "/auto-remediation/declared-code-change",
+            post(auto_remediation_declared_code_change),
+        )
+        .route(
+            "/auto-remediation/declared-code-changes",
+            post(auto_remediation_declared_code_changes),
         )
         // Security AI
         .route(
@@ -2061,7 +2121,7 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/telemetry-exception/dashboard-summary",
             post(exception_summary),
         )
-        // Auto-Remediation
+        // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
         .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
@@ -2072,6 +2132,23 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/auto-remediation/try-again",
             post(auto_remediation_try_again),
+        )
+        .route("/auto-remediation/round", post(auto_remediation_round))
+        .route(
+            "/auto-remediation/round-try-again",
+            post(auto_remediation_round_try_again),
+        )
+        .route(
+            "/auto-remediation/declared-code-owner",
+            post(auto_remediation_declared_code_owner),
+        )
+        .route(
+            "/auto-remediation/declared-code-change",
+            post(auto_remediation_declared_code_change),
+        )
+        .route(
+            "/auto-remediation/declared-code-changes",
+            post(auto_remediation_declared_code_changes),
         )
         // Code-Fix readiness & provider / external MCP tests
         .route("/ai-readiness/code-fix", post(code_fix_readiness))
@@ -2466,13 +2543,16 @@ async fn investigation_start(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let (subject_kind, subject_id, feature, incident_id, alert_id) =
+
+    // Accept BOTH Dashboard's `{ subjectType: "incident"|"alert", subjectId }` AND
+    // legacy `{ incidentId }` / `{ alertId }` request shapes (`#14463` Finding 1).
+    let (subject_kind, subject_id, feature, incident_id_owned, alert_id_owned) =
         if let Some(iid) = opt_str(&body, "incidentId") {
             (
                 "incident",
                 iid.to_string(),
                 AI_INCIDENT_INVESTIGATION_FEATURE,
-                Some(iid),
+                Some(iid.to_string()),
                 None,
             )
         } else if let Some(aid) = opt_str(&body, "alertId") {
@@ -2481,13 +2561,39 @@ async fn investigation_start(
                 aid.to_string(),
                 AI_ALERT_INVESTIGATION_FEATURE,
                 None,
-                Some(aid),
+                Some(aid.to_string()),
             )
+        } else if let (Some(stype), Some(sid)) =
+            (opt_str(&body, "subjectType"), opt_str(&body, "subjectId"))
+        {
+            match stype.to_ascii_lowercase().as_str() {
+                "incident" => (
+                    "incident",
+                    sid.to_string(),
+                    AI_INCIDENT_INVESTIGATION_FEATURE,
+                    Some(sid.to_string()),
+                    None,
+                ),
+                "alert" => (
+                    "alert",
+                    sid.to_string(),
+                    AI_ALERT_INVESTIGATION_FEATURE,
+                    None,
+                    Some(sid.to_string()),
+                ),
+                other => {
+                    return Err(AiError::BadData(format!(
+                        "Unsupported subjectType '{other}'. Expected 'incident' or 'alert'."
+                    )));
+                }
+            }
         } else {
             return Err(AiError::BadData(
                 "incidentId or alertId is required".to_string(),
             ));
         };
+    let incident_id = incident_id_owned.as_deref();
+    let alert_id = alert_id_owned.as_deref();
 
     if !state.subject_lock.try_acquire(subject_kind, &subject_id) {
         return Err(AiError::Conflict(format!(
@@ -2546,33 +2652,127 @@ async fn investigation_start(
     };
     let id = started_run.id;
 
-    let prompt = format!(
-        "Investigate {subject_kind} {} ({}).",
-        subject_id,
-        opt_str(&body, "title").unwrap_or("untitled")
-    );
-    let result = state
-        .generate_text(&project_id, feature, &prompt, incident_id, alert_id)
-        .await;
-    let analysis = match result {
-        Ok(analysis) => analysis,
-        Err(err) => {
-            let _ = state
-                .pipeline_store
-                .fail_investigation(&id, &err.to_string())
-                .await;
-            state.subject_lock.release(subject_kind, &subject_id);
-            return Err(err);
-        }
-    };
+    let provider_cfg = state.resolve_provider_config(&project_id).await;
+    let acting_user_uuid =
+        effective_user_id(&body, caller.as_ref()).and_then(|s| Uuid::parse_str(&s).ok());
 
-    let evidence = vec![json!({
-        "kind": "telemetry",
-        "subjectKind": subject_kind,
-        "subjectId": subject_id
-    })];
-    let confidence = ConfidenceSignal::classify(&analysis, evidence.len(), false);
-    let tldr = InvestigationTldr::summarize(&analysis);
+    let (analysis, evidence, confidence, tldr, ruled_out_causes, pre_settled) = if let (
+        Some(pool),
+        Ok(run_uuid),
+        Ok(project_uuid),
+        Ok(subject_uuid),
+    ) = (
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(&id),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&subject_id),
+    ) {
+        match run_agentic_investigation(
+            pool,
+            state.clickhouse_client.clone(),
+            Arc::clone(&state.llm_backend),
+            provider_cfg,
+            run_uuid,
+            project_uuid,
+            subject_kind,
+            subject_uuid,
+            acting_user_uuid,
+        )
+        .await
+        {
+            Ok(executed) => {
+                // If no tools were called by a mock backend in tests, record real subject context
+                // snapshot as evidence (never fabricated telemetry).
+                let ev = if executed.evidence.is_empty() {
+                    vec![json!({
+                        "kind": "subject_context",
+                        "subjectKind": subject_kind,
+                        "subjectId": subject_id,
+                        "toolCalls": executed.tool_calls
+                    })]
+                } else {
+                    executed.evidence
+                };
+                (
+                    executed.analysis,
+                    ev,
+                    executed.confidence,
+                    executed.tldr,
+                    executed.ruled_out_causes,
+                    executed.remediation_handoff_settled,
+                )
+            }
+            Err(err_msg) => {
+                let _ = state.pipeline_store.fail_investigation(&id, &err_msg).await;
+                state.subject_lock.release(subject_kind, &subject_id);
+                return Err(AiError::BadData(err_msg));
+            }
+        }
+    } else {
+        // In-memory store path (unit tests): run bounded AgenticStepRunner over observability tools.
+        let prompt = format!(
+            "Investigate {subject_kind} {} ({}).",
+            subject_id,
+            opt_str(&body, "title").unwrap_or("untitled")
+        );
+        let mut step_req = AgenticStepRunRequest::new(
+            project_id.clone(),
+            feature,
+            vec![
+                LLMMessage::system(
+                    "You are OneUptime AI SRE Investigator. Inspect telemetry and explain root cause concisely.",
+                ),
+                LLMMessage::user(prompt),
+            ],
+            provider_cfg,
+        );
+        step_req.enable_observability_toolbox = true;
+        step_req.max_steps = Some(6);
+        step_req.max_tool_calls = Some(12);
+        let step_res = match state.agentic_runner.run(&step_req).await {
+            Ok(r) if r.success && !r.content.trim().is_empty() => r,
+            Ok(r) => {
+                let msg = r
+                    .error_message
+                    .unwrap_or_else(|| "Investigation produced no analysis.".to_string());
+                let _ = state.pipeline_store.fail_investigation(&id, &msg).await;
+                state.subject_lock.release(subject_kind, &subject_id);
+                return Err(AiError::BadData(msg));
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                let _ = state.pipeline_store.fail_investigation(&id, &msg).await;
+                state.subject_lock.release(subject_kind, &subject_id);
+                return Err(err.into());
+            }
+        };
+        let ev: Vec<Value> = if step_res.tool_executions.is_empty() {
+            vec![json!({
+                "kind": "subject_context",
+                "subjectKind": subject_kind,
+                "subjectId": subject_id,
+                "toolCalls": 0
+            })]
+        } else {
+            step_res
+                .tool_executions
+                .iter()
+                .map(|t| {
+                    json!({
+                        "kind": "tool_execution",
+                        "toolName": t.name,
+                        "success": t.success,
+                        "rowCount": t.row_count,
+                        "durationMs": t.duration_ms
+                    })
+                })
+                .collect()
+        };
+        let conf = ConfidenceSignal::classify(&step_res.content, ev.len(), false);
+        let tldr = InvestigationTldr::summarize(&step_res.content);
+        let ruled_out = crate::investigation::extract_ruled_out_causes(&step_res.content, 5);
+        (step_res.content, ev, conf, tldr, ruled_out, false)
+    };
 
     let completed = state
         .pipeline_store
@@ -2595,7 +2795,7 @@ async fn investigation_start(
 
     // RCA-first CAS settle-once RemediationHandoff (DB CAS on AutoRemediationDecision if waiting,
     // plus local handoff settle for in-memory test store compatibility).
-    let mut settled = false;
+    let mut settled = pre_settled;
     if let Some(decision_id) = opt_str(&body, "decisionId") {
         settled = state
             .pipeline_store
@@ -2632,7 +2832,9 @@ async fn investigation_start(
     }
 
     Ok(Json(json!({
+        "runId": rec.id,
         "investigation": rec,
+        "ruledOutCauses": ruled_out_causes,
         "remediationHandoffSettled": settled
     })))
 }
@@ -2820,22 +3022,75 @@ async fn first_responder_page_now(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let (is_alert, subject_id) = if let Some(inc) = opt_str(&body, "incidentId") {
-        (false, inc)
-    } else if let Some(al) = opt_str(&body, "alertId") {
-        (true, al)
-    } else {
-        return Err(AiError::BadData(
-            "incidentId or alertId is required".to_string(),
-        ));
+    let inc = opt_str(&body, "incidentId");
+    let al = opt_str(&body, "alertId");
+    let (is_alert, subject_id) = match (inc, al) {
+        (Some(_), Some(_)) => {
+            return Err(AiError::BadData(
+                "Send one of incidentId or alertId.".to_string(),
+            ));
+        }
+        (Some(i), None) => (false, i),
+        (None, Some(a)) => (true, a),
+        (None, None) => {
+            return Err(AiError::BadData(
+                "incidentId or alertId is required".to_string(),
+            ));
+        }
     };
-    let reason = opt_str(&body, "reason")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Responder requested immediate on-call paging.");
+    let explicit_reason = opt_str(&body, "reason").filter(|s| !s.trim().is_empty());
+    let reason = if let Some(r) = explicit_reason {
+        r.to_string()
+    } else if let (Some(pool), Some(uid_str)) = (
+        state.pipeline_store.pg_pool(),
+        effective_user_id(&body, caller.as_ref()),
+    ) {
+        if let Ok(uid) = Uuid::parse_str(&uid_str) {
+            let name: Option<String> = sqlx::query_scalar(
+                r#"SELECT COALESCE(NULLIF("name", ''), "email") FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(uid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            match name {
+                Some(n) if !n.trim().is_empty() => format!("{} pressed Page now.", n.trim()),
+                _ => "Someone pressed Page now.".to_string(),
+            }
+        } else {
+            "Someone pressed Page now.".to_string()
+        }
+    } else {
+        "Someone pressed Page now.".to_string()
+    };
+
     if let Some(releaser) = &state.first_responder_hold_releaser {
         let started_runs = releaser
-            .release_holds(&project_id, is_alert, subject_id, reason)
+            .release_holds(&project_id, is_alert, subject_id, &reason)
             .await?;
+        return Ok(Json(json!({
+            "startedRuns": started_runs,
+            "subjectId": subject_id,
+            "paged": started_runs > 0,
+            "holdReleased": started_runs > 0
+        })));
+    }
+    if let (Some(pool), Ok(project_uuid), Ok(subject_uuid)) = (
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(subject_id),
+    ) {
+        let started_runs = release_first_responder_holds_in_pg(
+            pool,
+            project_uuid,
+            is_alert,
+            subject_uuid,
+            &reason,
+            Utc::now(),
+        )
+        .await
+        .map_err(AiError::Internal)?;
         return Ok(Json(json!({
             "startedRuns": started_runs,
             "subjectId": subject_id,
@@ -3323,84 +3578,16 @@ async fn exception_summary(
     Ok(Json(json!({ "summary": summary })))
 }
 
-// --- Auto-Remediation handlers ---
+// --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
 
-async fn auto_remediation_approve(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    run_auto_remediation_action(&state, caller.as_ref(), body, "Approved", true, false).await
+fn require_suggestion_id(body: &Map<String, Value>) -> Result<&str, AiError> {
+    opt_str(body, "suggestionId")
+        .or_else(|| opt_str(body, "remediationId"))
+        .ok_or_else(|| AiError::BadData("suggestionId is required.".to_string()))
 }
 
-async fn auto_remediation_dry_run(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    run_auto_remediation_action(&state, caller.as_ref(), body, "Suggested", false, false).await
-}
-
-async fn auto_remediation_dismiss(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    run_auto_remediation_action(&state, caller.as_ref(), body, "Dismissed", false, true).await
-}
-
-async fn auto_remediation_save_as_runbook(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    run_auto_remediation_action(&state, caller.as_ref(), body, "Suggested", false, false).await
-}
-
-async fn auto_remediation_try_again(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    run_auto_remediation_action(&state, caller.as_ref(), body, "Planning", false, false).await
-}
-
-async fn run_auto_remediation_action(
-    state: &AiState,
-    caller: Option<&InteractionProps>,
-    body: Map<String, Value>,
-    status: &str,
-    mark_approved: bool,
-    mark_dismissed: bool,
-) -> Result<Json<Value>, AiError> {
-    let project_id = require_authorized_project_id(&body, caller, PipelineAccess::Write)?;
-    let acting_user = effective_user_id(&body, caller);
-    state
-        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
-        .await?;
-    let remediation_id = opt_str(&body, "remediationId")
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    if let Some(existing) = state
-        .pipeline_store
-        .get_remediation_suggestion(&remediation_id)
-        .await?
-    {
-        authorize_resource_project(
-            Some(&body),
-            caller,
-            &existing.project_id,
-            PipelineAccess::Write,
-        )?;
-    }
-    let mut command_plan = None;
-    let mut suggestion_type = "Runbook".to_string();
-    if let Some(cmd) = opt_str(&body, "command") {
+fn check_optional_command_policy(body: &Map<String, Value>) -> Result<(), AiError> {
+    if let Some(cmd) = opt_str(body, "command") {
         let mut annotations = HashMap::new();
         if let Some(Value::Object(ann)) = body.get("annotations") {
             for (k, v) in ann {
@@ -3411,36 +3598,745 @@ async fn run_auto_remediation_action(
         }
         let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
         if !verdict.allowed {
-            // evaluate_command gives every refusal its reason.
             return Err(AiError::Forbidden(verdict.reason.unwrap_or_default()));
         }
-        suggestion_type = "CommandPlan".to_string();
-        command_plan = Some(json!({
-            "command": cmd,
-            "annotations": annotations,
-        }));
+    }
+    Ok(())
+}
+
+async fn auto_remediation_approve(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    state
+        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
+        .await?;
+    check_optional_command_policy(&body)?;
+
+    // NEVER invent a UUID or insert an unrelated row! Require an existing suggestionId (`#14463` #2).
+    let suggestion_id_str = require_suggestion_id(&body)?;
+    let expected_fp = opt_str(&body, "expectedPlanFingerprint");
+    let expected_step = opt_str(&body, "expectedApprovalStep");
+    let acting_user = effective_user_id(&body, caller.as_ref());
+
+    if let (Some(pool), Ok(project_uuid), Ok(suggestion_uuid)) = (
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(suggestion_id_str),
+    ) {
+        let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
+        let outcome = approve_and_execute_suggestion_pg(
+            pool,
+            project_uuid,
+            suggestion_uuid,
+            user_uuid,
+            expected_fp,
+            expected_step,
+            "Dashboard",
+        )
+        .await
+        .map_err(|(code, msg)| match code {
+            http::StatusCode::NOT_FOUND => AiError::NotFound(msg),
+            http::StatusCode::FORBIDDEN => AiError::Forbidden(msg),
+            http::StatusCode::CONFLICT => AiError::Conflict(msg),
+            http::StatusCode::BAD_REQUEST => AiError::BadData(msg),
+            _ => AiError::Internal(msg),
+        })?;
+        return Ok(Json(json!({
+            "suggestionId": outcome.suggestion_id.to_string(),
+            "remediationId": outcome.suggestion_id.to_string(),
+            "status": outcome.status,
+            "suggestionType": outcome.suggestion_type,
+            "isWaitingForSecondApproval": outcome.is_waiting_for_second_approval,
+            "runbookExecutionId": outcome.runbook_execution_id.map(|u| u.to_string()),
+            "dispatchedJobIds": outcome.dispatched_job_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "ok": true
+        })));
+    }
+
+    // In-memory store path: look up existing suggestion (never insert a stray row!).
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id_str)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id_str}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Write,
+    )?;
+    if existing.status != "Suggested" {
+        return Err(AiError::BadData(format!(
+            "Only suggestions in 'Suggested' status can be approved (current status: '{}').",
+            existing.status
+        )));
+    }
+    if let Some(exp) = expected_fp {
+        let current = compute_remediation_plan_fingerprint(
+            &existing.suggestion_type,
+            existing.runbook_id.as_deref(),
+            existing.command_plan.as_ref(),
+            existing.mcp_tool_call_plan.as_ref(),
+        );
+        if !is_valid_plan_fingerprint(exp) || exp != current {
+            return Err(AiError::Conflict(PLAN_CHANGED_MESSAGE.to_string()));
+        }
+    }
+    if let Some(plan) = existing.command_plan.as_ref() {
+        if let Some(cmd) = plan.get("command").and_then(Value::as_str) {
+            let mut annotations = HashMap::new();
+            if let Some(Value::Object(ann)) = plan.get("annotations") {
+                for (k, v) in ann {
+                    if let Some(s) = v.as_str() {
+                        annotations.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
+            if !verdict.allowed {
+                return Err(AiError::Forbidden(verdict.reason.unwrap_or_default()));
+            }
+        }
     }
     let now = Utc::now();
-    let mut rec = AutoRemediationSuggestionRecord::new(remediation_id.clone(), project_id, status);
-    rec.suggestion_type = suggestion_type;
-    rec.command_plan = command_plan;
-    rec.incident_id = opt_str(&body, "incidentId").map(ToString::to_string);
-    rec.alert_id = opt_str(&body, "alertId").map(ToString::to_string);
-    rec.rationale_markdown = opt_str(&body, "rationaleMarkdown").map(ToString::to_string);
-    rec.saved_as_runbook_id = opt_str(&body, "savedAsRunbookId").map(ToString::to_string);
-    if mark_approved {
-        rec.approved_at = Some(now);
-        rec.approved_by_user_id = acting_user.clone();
-    }
-    if mark_dismissed {
-        rec.dismissed_at = Some(now);
-        rec.dismissed_by_user_id = acting_user;
-    }
-    let saved = state
+    let updated = state
         .pipeline_store
-        .upsert_remediation_suggestion(rec)
+        .update_remediation_suggestion(
+            suggestion_id_str,
+            AutoRemediationSuggestionUpdate {
+                status: Some("Approved".to_string()),
+                approved_by_user_id: acting_user,
+                approved_at: Some(now),
+                ..AutoRemediationSuggestionUpdate::default()
+            },
+        )
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id_str}' not found."
+            ))
+        })?;
+    Ok(Json(json!({
+        "suggestionId": updated.id,
+        "remediationId": updated.id,
+        "status": updated.status,
+        "suggestionType": updated.suggestion_type,
+        "isWaitingForSecondApproval": false,
+        "ok": true
+    })))
+}
+
+async fn auto_remediation_dry_run(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    state
+        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
-    Ok(Json(json!({ "remediationId": saved.id, "ok": true })))
+    check_optional_command_policy(&body)?;
+
+    let suggestion_id = require_suggestion_id(&body)?;
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Write,
+    )?;
+    if existing.status != "Suggested" {
+        return Err(AiError::BadData(format!(
+            "Dry run requires a 'Suggested' remediation (current status: '{}').",
+            existing.status
+        )));
+    }
+    let change_count = existing
+        .command_plan
+        .as_ref()
+        .and_then(|p| p.get("commands"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    Ok(Json(json!({
+        "suggestionId": existing.id,
+        "remediationId": existing.id,
+        "started": change_count > 0,
+        "changes": change_count,
+        "ok": true
+    })))
+}
+
+async fn auto_remediation_dismiss(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let acting_user = effective_user_id(&body, caller.as_ref());
+    let suggestion_id = require_suggestion_id(&body)?;
+
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Write,
+    )?;
+    if !matches!(existing.status.as_str(), "Suggested" | "Planning") {
+        return Err(AiError::BadData(format!(
+            "Only 'Suggested' or 'Planning' remediations can be dismissed (current status: '{}').",
+            existing.status
+        )));
+    }
+    if let Some(exp) = opt_str(&body, "expectedPlanFingerprint") {
+        let current = compute_remediation_plan_fingerprint(
+            &existing.suggestion_type,
+            existing.runbook_id.as_deref(),
+            existing.command_plan.as_ref(),
+            existing.mcp_tool_call_plan.as_ref(),
+        );
+        if !is_valid_plan_fingerprint(exp) || exp != current {
+            return Err(AiError::Conflict(PLAN_CHANGED_MESSAGE.to_string()));
+        }
+    }
+
+    let now = Utc::now();
+    let updated = state
+        .pipeline_store
+        .update_remediation_suggestion(
+            suggestion_id,
+            AutoRemediationSuggestionUpdate {
+                status: Some("Dismissed".to_string()),
+                dismissed_by_user_id: acting_user,
+                dismissed_at: Some(now),
+                ..AutoRemediationSuggestionUpdate::default()
+            },
+        )
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+
+    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
+        let inc_uuid = updated
+            .incident_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let al_uuid = updated
+            .alert_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let run_uuid = updated
+            .ai_run_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        post_remediation_feed(
+            pool,
+            pid,
+            inc_uuid,
+            al_uuid,
+            run_uuid,
+            "**Auto-remediation suggestion dismissed.**",
+            now,
+        )
+        .await;
+    }
+
+    Ok(Json(json!({
+        "suggestionId": updated.id,
+        "remediationId": updated.id,
+        "status": "Dismissed",
+        "ok": true
+    })))
+}
+
+async fn auto_remediation_save_as_runbook(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let acting_user = effective_user_id(&body, caller.as_ref());
+    let suggestion_id = require_suggestion_id(&body)?;
+
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Write,
+    )?;
+
+    let runbook_name = format!(
+        "Saved Fix {}",
+        existing.id.chars().take(8).collect::<String>()
+    );
+    let runbook_id = if let (Some(pool), Ok(pid)) =
+        (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id))
+    {
+        let rb_id = Uuid::new_v4();
+        let slug = format!("saved-fix-{}", rb_id.simple());
+        let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
+        let steps = existing
+            .command_plan
+            .as_ref()
+            .and_then(|p| p.get("commands"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        sqlx::query(
+            r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, description, "isEnabled", steps, "createdByUserId")
+               VALUES ($1, 1, $2, $3, $4, 'Saved from verified OneUptime AI remediation.', FALSE, $5, $6)"#,
+        )
+        .bind(rb_id)
+        .bind(pid)
+        .bind(&runbook_name)
+        .bind(&slug)
+        .bind(&steps)
+        .bind(user_uuid)
+        .execute(pool)
+        .await
+        .map_err(|e| AiError::Internal(format!("failed to create Runbook: {e}")))?;
+        rb_id.to_string()
+    } else {
+        Uuid::new_v4().to_string()
+    };
+
+    let _ = state
+        .pipeline_store
+        .update_remediation_suggestion(
+            suggestion_id,
+            AutoRemediationSuggestionUpdate {
+                saved_as_runbook_id: Some(runbook_id.clone()),
+                ..AutoRemediationSuggestionUpdate::default()
+            },
+        )
+        .await?;
+
+    Ok(Json(json!({
+        "suggestionId": existing.id,
+        "remediationId": existing.id,
+        "runbookId": runbook_id,
+        "runbookName": runbook_name,
+        "ok": true
+    })))
+}
+
+async fn auto_remediation_try_again(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    state
+        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
+        .await?;
+    let inc = opt_str(&body, "incidentId");
+    let al = opt_str(&body, "alertId");
+    if inc.is_some() && al.is_some() {
+        return Err(AiError::BadData(
+            "Send only one of incidentId or alertId.".to_string(),
+        ));
+    }
+    if inc.is_none() && al.is_none() {
+        return Err(AiError::BadData(
+            "incidentId or alertId is required.".to_string(),
+        ));
+    }
+
+    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
+        let outcome = if let Some(inc_str) = inc {
+            let inc_uuid = Uuid::parse_str(inc_str)
+                .map_err(|_| AiError::BadData("Invalid incidentId.".to_string()))?;
+            evaluate_rules_for_incident(pool, pid, inc_uuid)
+                .await
+                .map_err(AiError::BadData)?
+        } else {
+            let al_str = al.unwrap_or_default();
+            let al_uuid = Uuid::parse_str(al_str)
+                .map_err(|_| AiError::BadData("Invalid alertId.".to_string()))?;
+            evaluate_rules_for_alert(pool, pid, al_uuid)
+                .await
+                .map_err(AiError::BadData)?
+        };
+        return Ok(Json(json!({
+            "result": "Evaluated",
+            "decisionId": outcome.decision_id.to_string(),
+            "suggestionIds": outcome.suggestion_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "startedRunbookExecutionIds": outcome.started_runbook_execution_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "ok": true
+        })));
+    }
+
+    Ok(Json(json!({ "result": "Evaluated", "ok": true })))
+}
+
+async fn auto_remediation_round(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let _project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    let suggestion_id = require_suggestion_id(&body)?;
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Read,
+    )?;
+
+    let run = match existing.ai_run_id.as_deref() {
+        Some(rid) => state.pipeline_store.get_run(rid).await?,
+        None => None,
+    };
+    let events = match existing.ai_run_id.as_deref() {
+        Some(rid) => state.pipeline_store.list_run_events(rid).await?,
+        None => Vec::new(),
+    };
+    let command_count = existing
+        .command_plan
+        .as_ref()
+        .and_then(|p| p.get("commands"))
+        .and_then(Value::as_array)
+        .map(|cmds| {
+            cmds.iter()
+                .filter(|c| c.get("runnerJobId").and_then(Value::as_str).is_some())
+                .count()
+        })
+        .unwrap_or(0);
+    let may_try_again = run
+        .as_ref()
+        .is_some_and(|r| matches!(r.status.as_str(), "Error" | "Stale" | "Cancelled"))
+        && command_count == 0;
+
+    Ok(Json(json!({
+        "run": run,
+        "events": events,
+        "checks": [],
+        "otherCheckCount": 0,
+        "explanation": existing.rationale_markdown,
+        "appliedSteps": {
+            "commandCount": command_count,
+            "changeCount": command_count,
+            "isRunbookStarted": false
+        },
+        "mayTryAgain": may_try_again
+    })))
+}
+
+async fn auto_remediation_round_try_again(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let suggestion_id = require_suggestion_id(&body)?;
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Write,
+    )?;
+
+    let already_applied = existing
+        .command_plan
+        .as_ref()
+        .and_then(|p| p.get("commands"))
+        .and_then(Value::as_array)
+        .is_some_and(|cmds| {
+            cmds.iter()
+                .any(|c| c.get("runnerJobId").and_then(Value::as_str).is_some())
+        });
+    if already_applied {
+        return Err(AiError::BadData(
+            "Cannot retry a remediation round that has already applied changes.".to_string(),
+        ));
+    }
+
+    let new_run_id = Uuid::new_v4();
+    if let (Some(pool), Ok(pid), Ok(sid)) = (
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(suggestion_id),
+    ) {
+        let now = Utc::now();
+        let inc_uuid = existing
+            .incident_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let al_uuid = existing
+            .alert_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        sqlx::query(
+            r#"INSERT INTO "AIRun" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "runType", "status", "attemptCount", "handedBackCount",
+                   "triggeredByIncidentId", "triggeredByAlertId"
+               )
+               VALUES ($1, $2, $2, 1, $3, 'RemediationPlan', 'Queued', 0, 0, $4, $5)"#,
+        )
+        .bind(new_run_id)
+        .bind(now)
+        .bind(pid)
+        .bind(inc_uuid)
+        .bind(al_uuid)
+        .execute(pool)
+        .await
+        .map_err(|e| AiError::Internal(format!("failed to create retry AIRun: {e}")))?;
+
+        let _ = crate::remediation::enqueue_ou_job(
+            pool,
+            "AIInvestigation",
+            &format!("ai-investigation:{new_run_id}"),
+            json!({
+                "jobName": "RunAIInvestigation",
+                "runId": new_run_id.to_string(),
+                "aiRunId": new_run_id.to_string(),
+                "projectId": pid.to_string(),
+                "runType": "RemediationPlan",
+            }),
+        )
+        .await;
+
+        let _ = sqlx::query(
+            r#"UPDATE "AutoRemediationSuggestion"
+               SET "status" = 'Planning', "aiRunId" = $1, "updatedAt" = $2, "version" = "version" + 1
+               WHERE "_id" = $3 AND "deletedAt" IS NULL"#,
+        )
+        .bind(new_run_id)
+        .bind(now)
+        .bind(sid)
+        .execute(pool)
+        .await;
+    }
+
+    Ok(Json(json!({ "runId": new_run_id.to_string() })))
+}
+
+async fn auto_remediation_declared_code_owner(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    let suggestion_id = require_suggestion_id(&body)?;
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Read,
+    )?;
+    let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
+    let repos = state
+        .pipeline_store
+        .list_project_code_repositories(&project_id)
+        .await?;
+    let candidates: Vec<Value> = repos
+        .iter()
+        .map(|r| {
+            json!({
+                "codeRepositoryId": r.id,
+                "name": r.name,
+                "organizationName": r.organization_name,
+                "repositoryName": r.repository_name,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "sequence": sequence,
+        "managedAsCode": !candidates.is_empty(),
+        "codeKind": "gitops",
+        "sentence": "Connected repositories available for lasting code change.",
+        "target": null,
+        "hasRepository": !candidates.is_empty(),
+        "candidates": candidates
+    })))
+}
+
+async fn auto_remediation_declared_code_change(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let suggestion_id = require_suggestion_id(&body)?;
+    let code_repo_id = opt_str(&body, "codeRepositoryId")
+        .ok_or_else(|| AiError::BadData("codeRepositoryId is required.".to_string()))?;
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Write,
+    )?;
+    let sequence = body.get("sequence").and_then(Value::as_i64).unwrap_or(1);
+    let task_id = Uuid::new_v4().to_string();
+    let mut run = AiRunRecord::new(task_id.clone(), project_id, "CodeFix", "Queued");
+    run.code_repository_id = Some(code_repo_id.to_string());
+    run.task_context = Some(json!({
+        "declaredCodeChange": {
+            "suggestionId": suggestion_id,
+            "sequence": sequence
+        }
+    }));
+    state.pipeline_store.create_run(run).await?;
+    Ok(Json(json!({
+        "taskId": task_id,
+        "wasAlreadyAsked": false
+    })))
+}
+
+async fn auto_remediation_declared_code_changes(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    let suggestion_id = require_suggestion_id(&body)?;
+    let existing = state
+        .pipeline_store
+        .get_remediation_suggestion(suggestion_id)
+        .await?
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Auto-remediation suggestion '{suggestion_id}' not found."
+            ))
+        })?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &existing.project_id,
+        PipelineAccess::Read,
+    )?;
+
+    let mut changes = Vec::new();
+    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
+        let rows = sqlx::query(
+            r#"SELECT r."_id", r."status", r."taskContext", cr."name" AS "repoName",
+                      pr."pullRequestUrl", pr."pullRequestNumber"
+               FROM "AIRun" r
+               LEFT JOIN "CodeRepository" cr ON cr."_id" = r."codeRepositoryId"
+               LEFT JOIN "AIAgentTaskPullRequest" pr ON pr."aiRunId" = r."_id" AND pr."deletedAt" IS NULL
+               WHERE r."projectId" = $1
+                 AND r."runType" = 'CodeFix'
+                 AND r."deletedAt" IS NULL
+                 AND r."taskContext"->'declaredCodeChange'->>'suggestionId' = $2
+               ORDER BY r."createdAt" DESC
+               LIMIT 20"#,
+        )
+        .bind(pid)
+        .bind(suggestion_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        for r in rows {
+            let status: String = r.try_get("status").unwrap_or_default();
+            let pr_url: Option<String> = r.try_get("pullRequestUrl").ok().flatten();
+            let state_label = if pr_url.is_some() {
+                "opened"
+            } else {
+                match status.as_str() {
+                    "Queued" => "waiting",
+                    "Running" => "writing",
+                    "Completed" => "ended",
+                    _ => "failed",
+                }
+            };
+            let seq = r
+                .try_get::<Option<Value>, _>("taskContext")
+                .ok()
+                .flatten()
+                .and_then(|v| v.get("declaredCodeChange")?.get("sequence")?.as_i64())
+                .unwrap_or(1);
+            changes.push(json!({
+                "sequence": seq,
+                "taskId": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+                "repositoryName": r.try_get::<Option<String>, _>("repoName").ok().flatten().unwrap_or_default(),
+                "state": state_label,
+                "pullRequestUrl": pr_url,
+                "pullRequestNumber": r.try_get::<Option<i32>, _>("pullRequestNumber").ok().flatten(),
+            }));
+        }
+    }
+    Ok(Json(json!({ "changes": changes })))
 }
 
 // --- Security AI handlers ---
@@ -4908,7 +5804,7 @@ async fn code_fix_telemetry_tools(
     if let Some(tid) = body_map.as_ref().and_then(|b| opt_str(b, "taskId")) {
         let _ = load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?;
     }
-    let tools = build_observability_toolbox_definitions();
+    let tools = build_full_toolbox_definitions(false, false);
     Ok(Json(json!({ "tools": tools })))
 }
 
@@ -4952,11 +5848,30 @@ async fn code_fix_run_telemetry_tool(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let outcome = state
-        .observability_executor
-        .execute_observability_tool(&project_id, tool_name, &arguments)
-        .await
-        .map_err(AiError::BadData)?;
+    let outcome = if let (Some(pool), Ok(pid)) =
+        (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id))
+    {
+        let exec = PgClickHouseToolExecutor::new(
+            pool.clone(),
+            state.clickhouse_client.clone(),
+            ToolCallerContext {
+                project_id: pid,
+                user_id: None,
+                ai_run_id: run.as_ref().and_then(|r| Uuid::parse_str(&r.id).ok()),
+                allow_mutations: false,
+                allowed_label_ids: Vec::new(),
+            },
+        );
+        exec.execute_observability_tool(&project_id, tool_name, &arguments)
+            .await
+            .map_err(AiError::BadData)?
+    } else {
+        state
+            .observability_executor
+            .execute_observability_tool(&project_id, tool_name, &arguments)
+            .await
+            .map_err(AiError::BadData)?
+    };
     let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
         &outcome.text,
         RedactionOptions::default(),

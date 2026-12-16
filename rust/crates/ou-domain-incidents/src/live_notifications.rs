@@ -6,6 +6,7 @@
 //! (`refresh_holiday_calendar`).
 
 use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypadPrompt};
+use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;
 use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, short_link_url,
     sign_page_link_token,
@@ -17,9 +18,12 @@ use crate::state::{
 };
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
+#[cfg(test)]
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+#[cfg(test)]
 use base64::Engine;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
@@ -29,23 +33,31 @@ use ou_notifications::email_service::{
 };
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget,
-    PushDeliveryLevel, PushEndpointOutcome, TelegramClient, UnifiedPushSubscription,
-    WhatsAppClient,
+    ExpoPushClient, PushDeliveryLevel, TelegramClient, WhatsAppClient,
+};
+use ou_notifications::push_support::{
+    build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
+    enqueue_pending_expo_push_receipts, load_or_create_vapid_keys_with_pool, send_push_to_device,
+    DevicePushMessage, PendingExpoPushReceipt, PushTransportKind, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
     NotificationChannel, UserNotificationMethod, UserOnCallPageStatus, UserRuleEvaluationPolicy,
     WorkspacePlatform, FALLBACK_CLAIM_KEY,
 };
+use ou_notifications::sending_health::{
+    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
+};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::voice_sms::{get_call_voice_for_language, get_spoken_call_voice, TwimlStep};
+use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_workers::user_notifications::{
     record_timeline_send_result, ChannelDispatcher, NotificationAbout,
 };
 use rand::Rng;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -295,12 +307,6 @@ pub fn normalize_external_calendar_link(value: &str) -> Result<(String, String),
 /// Subject used when sending an on-call setup reminder email.
 pub const SETUP_REMINDER_SUBJECT: &str = "Finish setting up your on-call notifications";
 
-/// Default Expo Push API send endpoint.
-const DEFAULT_EXPO_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
-
-/// Default Expo Push API receipts endpoint.
-const DEFAULT_EXPO_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
-
 /// Default Slack Web API base URL.
 const DEFAULT_SLACK_API_BASE_URL: &str = "https://slack.com/api";
 
@@ -324,6 +330,7 @@ pub struct LiveNotificationDispatcher {
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     expo_push_client: ExpoPushClient,
+    expo_push_client_overridden: bool,
     telegram_client: TelegramClient,
     whatsapp_client: WhatsAppClient,
     slack_client: SlackClient,
@@ -337,6 +344,7 @@ pub struct LiveNotificationDispatcher {
     public_base_url: String,
     signing_key: String,
     env: Option<EnvSource>,
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 impl fmt::Debug for LiveNotificationDispatcher {
@@ -371,17 +379,15 @@ impl LiveNotificationDispatcher {
             });
         let enc = encryption_secret.into();
         let signing_key = enc.clone();
+        let (default_expo_client, _, _) = build_expo_push_client(None, None);
         Self {
             pool,
             mail_service,
             twilio_accounts,
             encryption_secret: enc,
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
-            expo_push_client: ExpoPushClient::new(
-                DEFAULT_EXPO_SEND_URL,
-                DEFAULT_EXPO_RECEIPTS_URL,
-                None,
-            ),
+            expo_push_client: default_expo_client,
+            expo_push_client_overridden: false,
             telegram_client: TelegramClient::default(),
             whatsapp_client: WhatsAppClient::default(),
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
@@ -395,7 +401,14 @@ impl LiveNotificationDispatcher {
             public_base_url: "http://localhost".to_string(),
             signing_key,
             env: None,
+            cache: None,
         }
+    }
+
+    /// Configures a shared cache (Valkey) used to enqueue pending Expo push receipts (`#14453`).
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// Configures the server environment (`config.env`) used for telephony provider settings
@@ -442,33 +455,53 @@ impl LiveNotificationDispatcher {
                 env.set("GLOBAL_TWILIO_AUTH_TOKEN", account.auth_token);
             }
         }
-        // Populate GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER / GLOBAL_TWILIO_SMS_PHONE_NUMBERS
-        // from GlobalConfig if not set in env, so server-wide Twilio calls/SMS work (#14109).
-        if env
-            .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
-            .is_none()
-        {
-            let gc_phones: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                r#"SELECT "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers"
-                   FROM "GlobalConfig"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(GLOBAL_CONFIG_ID)
-            .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten();
-            if let Some((primary, secondary)) = gc_phones {
-                if let Some(primary) = primary.filter(|s| !s.trim().is_empty()) {
-                    env.set("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", primary);
+        // Resolve server telephony/messaging settings (environment first, falling back to
+        // GlobalConfig with decryption, `#14454` Finding 3).
+        let server_cfg = load_server_telephony_config_with_pool(
+            &self.pool,
+            &|k| env.get(k).map(str::to_owned),
+            |raw| self.decrypt_secret(raw),
+        )
+        .await;
+        if let Some(tw) = server_cfg.twilio {
+            if env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_none() {
+                env.set("GLOBAL_TWILIO_ACCOUNT_SID", tw.account_sid);
+            }
+            if env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_none() {
+                env.set("GLOBAL_TWILIO_AUTH_TOKEN", tw.auth_token);
+            }
+            if env
+                .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
+                .is_none()
+                && !tw.primary_phone_number.is_empty()
+            {
+                env.set(
+                    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER",
+                    tw.primary_phone_number,
+                );
+            }
+            if env
+                .get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
+                .is_none()
+            {
+                if !tw.sms_phone_numbers.is_empty() {
+                    env.set(
+                        "GLOBAL_TWILIO_SMS_PHONE_NUMBERS",
+                        tw.sms_phone_numbers.join(","),
+                    );
+                } else if !tw.secondary_phone_numbers.is_empty() {
+                    env.set(
+                        "GLOBAL_TWILIO_SMS_PHONE_NUMBERS",
+                        tw.secondary_phone_numbers.join(","),
+                    );
                 }
-                if env
-                    .get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
-                    .is_none()
-                {
-                    if let Some(sec) = secondary.filter(|s| !s.trim().is_empty()) {
-                        env.set("GLOBAL_TWILIO_SMS_PHONE_NUMBERS", sec);
-                    }
+            }
+            if env.get_non_empty("GLOBAL_TWILIO_USED_FOR").is_none() && !tw.used_for.is_empty() {
+                env.set("GLOBAL_TWILIO_USED_FOR", tw.used_for);
+            }
+            if env.get_non_empty("GLOBAL_TWILIO_CALL_VOICE").is_none() {
+                if let Some(voice) = tw.call_voice {
+                    env.set("GLOBAL_TWILIO_CALL_VOICE", voice);
                 }
             }
         }
@@ -479,12 +512,17 @@ impl LiveNotificationDispatcher {
             self.billing_enabled,
             self.public_base_url.clone(),
         )
-        .with_expo_push_client(self.expo_push_client.clone())
         .with_telegram_client(self.telegram_client.clone())
         .with_whatsapp_client(self.whatsapp_client.clone())
         .with_slack_client(self.slack_client.clone())
         .with_teams_client(self.teams_client.clone())
         .with_ssrf_policy(self.webhook_ssrf_policy.clone());
+        if self.expo_push_client_overridden {
+            dispatcher = dispatcher.with_expo_push_client(self.expo_push_client.clone());
+        }
+        if let Some(ref cache) = self.cache {
+            dispatcher = dispatcher.with_cache(Arc::clone(cache));
+        }
         if let Some(ref base) = self.twilio_base_url {
             dispatcher = dispatcher.with_twilio_base_url(base.clone());
         }
@@ -573,6 +611,7 @@ impl LiveNotificationDispatcher {
     /// Overrides the Expo Push client (e.g., pointing at a local mock server in tests).
     pub fn with_expo_push_client(mut self, client: ExpoPushClient) -> Self {
         self.expo_push_client = client;
+        self.expo_push_client_overridden = true;
         self
     }
 
@@ -1432,86 +1471,57 @@ impl LiveNotificationDispatcher {
         content
     }
 
-    async fn resolve_vapid_credentials(&self) -> Option<(String, Vec<u8>)> {
-        let env = self
-            .env
-            .clone()
-            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
-        let env_pub = env.get_non_empty("VAPID_PUBLIC_KEY");
-        let env_priv = env.get_non_empty("VAPID_PRIVATE_KEY");
-        let (pub_b64, priv_b64) = match (env_pub, env_priv) {
-            (Some(p), Some(s)) => (p, s),
-            _ => {
-                let row: Option<(String, String)> = sqlx::query_as(
-                    r#"SELECT "publicKey", "privateKey" FROM "InstanceVapidKey"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(GLOBAL_CONFIG_ID)
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-                row?
-            }
-        };
-        let pkcs8 = assemble_p256_pkcs8_der(&pub_b64, &priv_b64)?;
-        let subject = env
-            .get_non_empty("VAPID_SUBJECT")
-            .unwrap_or_else(|| format!("mailto:noreply@{}", host_from_url(&self.public_base_url)));
-        Some((subject, pkcs8))
-    }
-
-    async fn record_push_log(&self, entry: PushLogEntry<'_>) {
-        if let Some(project_id) = entry.about.project_id {
-            let _ = sqlx::query(
-                r#"INSERT INTO "PushNotificationLog" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId",
-                       "title", "body", "deviceType", "deviceName", "status", "statusMessage",
-                       "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
-                       "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
-                       "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                       "onCallDutyPolicyScheduleId"
-                   ) VALUES (
-                       $1, NOW(), NOW(), 1, $2,
-                       $3, $4, $5, $6, $7, $8,
-                       $9, $10, $11, $12,
-                       $13, $14, $15, $16,
-                       $17, $18, $19
-                   )"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(fit(entry.title, 500))
-            .bind(entry.body)
-            .bind(entry.device_type.map(|s| fit(s, 100)))
-            .bind(entry.device_name.map(|s| fit(s, 100)))
-            .bind(entry.log_status)
-            .bind(fit(entry.status_message, 500))
-            .bind(entry.about.incident_id)
-            .bind(entry.about.alert_id)
-            .bind(entry.about.monitor_id)
-            .bind(entry.about.scheduled_maintenance_id)
-            .bind(entry.about.status_page_id)
-            .bind(entry.about.status_page_announcement_id)
-            .bind(entry.about.user_id)
-            .bind(entry.about.team_id)
-            .bind(entry.about.on_call_duty_policy_id)
-            .bind(entry.about.on_call_duty_policy_escalation_rule_id)
-            .bind(entry.about.on_call_duty_policy_schedule_id)
-            .execute(&self.pool)
-            .await;
-        }
-    }
-
-    async fn unverify_push_device(&self, method_id: Uuid) {
-        let _ = sqlx::query(
-            r#"UPDATE "UserPush"
-               SET "isVerified" = FALSE, "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    async fn record_push_log(&self, entry: PushLogEntry<'_>) -> Option<Uuid> {
+        let project_id = entry.about.project_id?;
+        let log_id = Uuid::new_v4();
+        match sqlx::query(
+            r#"INSERT INTO "PushNotificationLog" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "title", "body", "deviceType", "deviceName", "status", "statusMessage",
+                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
+                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
+                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                   "onCallDutyPolicyScheduleId"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1, $2,
+                   $3, $4, $5, $6, $7, $8,
+                   $9, $10, $11, $12,
+                   $13, $14, $15, $16,
+                   $17, $18, $19
+               )"#,
         )
-        .bind(method_id)
+        .bind(log_id)
+        .bind(project_id)
+        .bind(fit(entry.title, 500))
+        .bind(entry.body)
+        .bind(entry.device_type.map(|s| fit(s, 100)))
+        .bind(entry.device_name.map(|s| fit(s, 100)))
+        .bind(entry.log_status)
+        .bind(fit(entry.status_message, 500))
+        .bind(entry.about.incident_id)
+        .bind(entry.about.alert_id)
+        .bind(entry.about.monitor_id)
+        .bind(entry.about.scheduled_maintenance_id)
+        .bind(entry.about.status_page_id)
+        .bind(entry.about.status_page_announcement_id)
+        .bind(entry.about.user_id)
+        .bind(entry.about.team_id)
+        .bind(entry.about.on_call_duty_policy_id)
+        .bind(entry.about.on_call_duty_policy_escalation_rule_id)
+        .bind(entry.about.on_call_duty_policy_schedule_id)
         .execute(&self.pool)
-        .await;
+        .await
+        {
+            Ok(_) => Some(log_id),
+            Err(err) => {
+                tracing::warn!(
+                    project_id = %project_id,
+                    error = %err,
+                    "Failed to record PushNotificationLog entry"
+                );
+                None
+            }
+        }
     }
 
     /// Sends one notification via [`ChannelDispatcher`] (or `send_web_push` / `send_unified_push`
@@ -2028,223 +2038,167 @@ impl LiveNotificationDispatcher {
                 };
                 let is_critical_delivery =
                     target.is_critical && rule_wants_critical && !content.is_observer_page;
-                let urgency = if is_critical_delivery {
-                    "high"
+                let level = if is_critical_delivery {
+                    PushDeliveryLevel::Critical
                 } else {
-                    "normal"
+                    PushDeliveryLevel::Standard
                 };
-
-                if device_type.eq_ignore_ascii_case("Web") {
-                    let sub_val: Value = serde_json::from_str(&target.destination)
-                        .map_err(|e| format!("Invalid Web Push subscription JSON: {e}"))?;
-                    let endpoint = sub_val
-                        .get("endpoint")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "Web Push subscription missing endpoint.".to_string())?;
-                    let p256dh = sub_val
-                        .get("keys")
-                        .and_then(|k| k.get("p256dh"))
-                        .or_else(|| sub_val.get("p256dh"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "Web Push subscription missing p256dh key.".to_string())?;
-                    let auth = sub_val
-                        .get("keys")
-                        .and_then(|k| k.get("auth"))
-                        .or_else(|| sub_val.get("auth"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "Web Push subscription missing auth secret.".to_string())?;
-                    let Some((vapid_subject, vapid_pkcs8)) = self.resolve_vapid_credentials().await
-                    else {
-                        let msg = "Web Push VAPID keys are not configured.".to_string();
-                        self.record_push_log(PushLogEntry {
-                            title: &push_title,
-                            body: &push_body,
-                            device_type: Some(device_type),
-                            device_name: target.device_name.as_deref(),
-                            log_status: "Error",
-                            status_message: &msg,
-                            about: &about,
-                        })
-                        .await;
-                        return Err(msg);
-                    };
-                    let payload = json!({
-                        "title": push_title,
-                        "body": push_body,
-                        "url": view_link,
-                        "clickAction": view_link,
-                        "requireInteraction": true,
-                        "data": data,
-                    });
-                    let bytes = serde_json::to_vec(&payload)
-                        .map_err(|e| format!("Could not serialize Web Push payload: {e}"))?;
-                    match send_web_push(
-                        endpoint,
-                        p256dh,
-                        auth,
-                        &bytes,
-                        &vapid_subject,
-                        &vapid_pkcs8,
-                        true,
-                    )
-                    .await
-                    {
-                        Ok(PushEndpointOutcome::Delivered) => {
-                            let msg = "Web push notification sent.".to_string();
-                            self.record_push_log(PushLogEntry {
-                                title: &push_title,
-                                body: &push_body,
-                                device_type: Some(device_type),
-                                device_name: target.device_name.as_deref(),
-                                log_status: "Success",
-                                status_message: &msg,
-                                about: &about,
-                            })
-                            .await;
-                            Ok(msg)
-                        }
-                        Ok(PushEndpointOutcome::UnverifySubscription) => {
-                            self.unverify_push_device(target.method_id).await;
-                            let msg = "Web push subscription expired (404/410) and was unverified."
-                                .to_string();
-                            self.record_push_log(PushLogEntry {
-                                title: &push_title,
-                                body: &push_body,
-                                device_type: Some(device_type),
-                                device_name: target.device_name.as_deref(),
-                                log_status: "Error",
-                                status_message: &msg,
-                                about: &about,
-                            })
-                            .await;
-                            Err(msg)
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            self.record_push_log(PushLogEntry {
-                                title: &push_title,
-                                body: &push_body,
-                                device_type: Some(device_type),
-                                device_name: target.device_name.as_deref(),
-                                log_status: "Error",
-                                status_message: &msg,
-                                about: &about,
-                            })
-                            .await;
-                            Err(msg)
-                        }
-                    }
-                } else if device_type.eq_ignore_ascii_case("UnifiedPush") {
-                    let sub: UnifiedPushSubscription = serde_json::from_str(&target.destination)
-                        .map_err(|e| format!("Invalid UnifiedPush subscription JSON: {e}"))?;
-                    let payload = json!({
-                        "title": push_title,
-                        "body": push_body,
-                        "url": view_link,
-                        "data": data,
-                    });
-                    let bytes = serde_json::to_vec(&payload)
-                        .map_err(|e| format!("Could not serialize UnifiedPush payload: {e}"))?;
-                    match send_unified_push(&sub, &bytes, urgency).await {
-                        Ok(PushEndpointOutcome::Delivered) => {
-                            let msg = "UnifiedPush notification sent.".to_string();
-                            self.record_push_log(PushLogEntry {
-                                title: &push_title,
-                                body: &push_body,
-                                device_type: Some(device_type),
-                                device_name: target.device_name.as_deref(),
-                                log_status: "Success",
-                                status_message: &msg,
-                                about: &about,
-                            })
-                            .await;
-                            Ok(msg)
-                        }
-                        Ok(PushEndpointOutcome::UnverifySubscription) => {
-                            self.unverify_push_device(target.method_id).await;
-                            let msg =
-                                "UnifiedPush subscription expired (404/410) and was unverified."
-                                    .to_string();
-                            self.record_push_log(PushLogEntry {
-                                title: &push_title,
-                                body: &push_body,
-                                device_type: Some(device_type),
-                                device_name: target.device_name.as_deref(),
-                                log_status: "Error",
-                                status_message: &msg,
-                                about: &about,
-                            })
-                            .await;
-                            Err(msg)
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            self.record_push_log(PushLogEntry {
-                                title: &push_title,
-                                body: &push_body,
-                                device_type: Some(device_type),
-                                device_name: target.device_name.as_deref(),
-                                log_status: "Error",
-                                status_message: &msg,
-                                about: &about,
-                            })
-                            .await;
-                            Err(msg)
-                        }
-                    }
+                let category_id = if page.is_test_page {
+                    "ON_CALL_TEST_PAGE"
+                } else if content.is_observer_page {
+                    "ON_CALL_OBSERVER_PAGE"
                 } else {
-                    let platform = if device_type.eq_ignore_ascii_case("ios") {
-                        ExpoPlatform::Ios
+                    "ON_CALL_PAGE"
+                };
+                let env = self
+                    .env
+                    .clone()
+                    .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+                let (expo_client, via_relay, effective_send_url) =
+                    if self.expo_push_client_overridden {
+                        (
+                            self.expo_push_client.clone(),
+                            false,
+                            self.expo_push_client.send_url.clone(),
+                        )
                     } else {
-                        ExpoPlatform::Android
+                        build_expo_push_client(
+                            env.get_non_empty("EXPO_ACCESS_TOKEN").as_deref(),
+                            env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL").as_deref(),
+                        )
                     };
-                    let level = if is_critical_delivery {
-                        PushDeliveryLevel::Critical
+                let vapid_keys =
+                    if classify_push_device_type(Some(device_type), &target.destination)
+                        == PushTransportKind::WebPush
+                    {
+                        let enc_secret = self.encryption_secret.clone();
+                        let prev_secret = self.previous_encryption_secret.clone();
+                        load_or_create_vapid_keys_with_pool(
+                            &self.pool,
+                            env.get_non_empty("VAPID_PUBLIC_KEY").as_deref(),
+                            env.get_non_empty("VAPID_PRIVATE_KEY").as_deref(),
+                            move |plain| {
+                                if enc_secret.is_empty() {
+                                    Ok(plain.to_owned())
+                                } else {
+                                    Ok(ou_crypto::encrypt(plain, &enc_secret))
+                                }
+                            },
+                            move |stored| {
+                                let trimmed = stored.trim();
+                                if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX)
+                                    && !self.encryption_secret.is_empty()
+                                {
+                                    ou_crypto::decrypt_with_rotation(
+                                        trimmed,
+                                        &self.encryption_secret,
+                                        prev_secret.as_deref(),
+                                    )
+                                    .map_err(|e| e.to_string())
+                                } else {
+                                    Ok(trimmed.to_owned())
+                                }
+                            },
+                        )
+                        .await
+                        .ok()
+                        .flatten()
                     } else {
-                        PushDeliveryLevel::Standard
+                        None
                     };
-                    let category_id = if page.is_test_page {
-                        "ON_CALL_TEST_PAGE"
-                    } else if content.is_observer_page {
-                        "ON_CALL_OBSERVER_PAGE"
+                let vapid_subject = env
+                    .get_non_empty("VAPID_SUBJECT")
+                    .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
+                let enforce_web_push_allowlist = !self.webhook_ssrf_policy.allow_private_networks;
+                let msg = DevicePushMessage {
+                    device_token: &target.destination,
+                    device_type: Some(device_type),
+                    title: &push_title,
+                    body: &push_body,
+                    url: Some(&view_link),
+                    level,
+                    sound_name: if is_critical_delivery {
+                        target.critical_sound.as_deref()
                     } else {
-                        "ON_CALL_PAGE"
-                    };
-                    let push_target = ExpoPushTarget {
-                        to: target.destination.clone(),
-                        title: push_title,
-                        body: push_body,
-                        url: Some(view_link),
-                        level,
-                        sound_name: if is_critical_delivery {
-                            target.critical_sound.clone()
-                        } else {
-                            None
-                        },
-                        volume: if is_critical_delivery {
-                            target
-                                .critical_volume
-                                .map(|v| (f32::from(v) / 100.0).clamp(0.1, 1.0))
-                        } else {
-                            None
-                        },
-                        platform,
-                        category_id: Some(category_id.to_string()),
-                        data,
-                    };
-                    let out = channel_dispatcher
-                        .send_push(
-                            push_target,
-                            target.extra.as_deref(),
-                            target.device_name.as_deref(),
-                            &about,
+                        None
+                    },
+                    volume: if is_critical_delivery {
+                        target
+                            .critical_volume
+                            .map(|v| (f32::from(v) / 100.0).clamp(0.1, 1.0))
+                    } else {
+                        None
+                    },
+                    category_id: Some(category_id),
+                    data,
+                };
+                let dispatch = send_push_to_device(
+                    &msg,
+                    &expo_client,
+                    via_relay,
+                    vapid_keys.as_ref(),
+                    &vapid_subject,
+                    enforce_web_push_allowlist,
+                    &self.webhook_ssrf_policy,
+                )
+                .await;
+
+                if dispatch.device_gone {
+                    let _ =
+                        deactivate_gone_push_device(&self.pool, &target.destination, None).await;
+                }
+                let log_status = if dispatch.accepted {
+                    "Success"
+                } else {
+                    "Error"
+                };
+                let push_log_id = self
+                    .record_push_log(PushLogEntry {
+                        title: &push_title,
+                        body: &push_body,
+                        device_type: Some(device_type),
+                        device_name: target.device_name.as_deref(),
+                        log_status,
+                        status_message: &dispatch.status_message,
+                        about: &about,
+                    })
+                    .await;
+                if dispatch.accepted {
+                    if let (Some(cache), Some(ticket_id)) =
+                        (&self.cache, dispatch.ticket_id.as_deref())
+                    {
+                        let pending = PendingExpoPushReceipt {
+                            ticket_id: ticket_id.to_owned(),
+                            device_token: target.destination.clone(),
+                            push_log_id: push_log_id.map(|id| id.to_string()),
+                            user_on_call_log_timeline_id: Some(timeline_id_str.clone()),
+                            project_id: Some(page.project_id.to_string()),
+                            user_id: Some(page.user_id.to_string()),
+                            sent_at_ms: Utc::now().timestamp_millis(),
+                            via_relay: dispatch.via_relay,
+                            relay_url: dispatch.via_relay.then_some(effective_send_url),
+                        };
+                        let _ = enqueue_pending_expo_push_receipts(cache, &[pending]).await;
+                    }
+                    let _ = record_server_sending_outcome(
+                        &self.pool,
+                        &ServerSendingOutcome::success(ServerSendingChannel::Push),
+                    )
+                    .await;
+                    Ok(dispatch.status_message)
+                } else {
+                    if dispatch.server_failure {
+                        let _ = record_server_sending_outcome(
+                            &self.pool,
+                            &ServerSendingOutcome::failure(
+                                ServerSendingChannel::Push,
+                                dispatch.status_message.clone(),
+                                dispatch.error_code.clone(),
+                            ),
                         )
                         .await;
-                    if out.sent {
-                        Ok(out.status_message)
-                    } else {
-                        Err(out.status_message)
                     }
+                    Err(dispatch.status_message)
                 }
             }
             DispatchChannel::Telegram => {
@@ -2278,121 +2232,32 @@ impl LiveNotificationDispatcher {
             DispatchChannel::WhatsApp => {
                 let short_ack = self.create_short_link(&ack_link).await;
                 let short_view = self.create_short_link(&view_link).await;
-                let display_num = content
-                    .record_number
-                    .trim_start_matches('#')
-                    .trim()
-                    .to_string();
-                let num_or_dash = if display_num.is_empty() {
-                    "1".to_string()
-                } else {
-                    display_num
-                };
-                let (template_name, body_template, var_order, vars, preview) = if page
-                    .alert_id
-                    .is_some()
-                {
-                    let mut v = HashMap::new();
-                    v.insert("alert_number".to_string(), num_or_dash.clone());
-                    v.insert("alert_title".to_string(), clean_title.to_string());
-                    v.insert("project_name".to_string(), content.project_name.clone());
-                    v.insert("acknowledge_url".to_string(), short_ack.clone());
-                    v.insert("alert_link".to_string(), short_view.clone());
-                    (
-                            "oneuptime_created_alert",
-                            "A new alert #{{alert_number}} ({{alert_title}}) has been created for project {{project_name}}. To acknowledge this alert, open {{acknowledge_url}} to respond. For more information, please check out this alert {{alert_link}} on the OneUptime dashboard.",
-                            vec![
-                                "alert_number".to_string(),
-                                "alert_title".to_string(),
-                                "project_name".to_string(),
-                                "acknowledge_url".to_string(),
-                                "alert_link".to_string(),
-                            ],
-                            v,
-                            format!(
-                                "Alert #{num_or_dash} ({clean_title}) in {} — {short_ack}",
-                                content.project_name
-                            ),
-                        )
+                let template_id = if page.alert_id.is_some() {
+                    WhatsAppTemplateId::AlertCreated
                 } else if page.incident_episode_id.is_some() {
-                    let mut v = HashMap::new();
-                    v.insert("episode_number".to_string(), num_or_dash.clone());
-                    v.insert("episode_title".to_string(), clean_title.to_string());
-                    v.insert("project_name".to_string(), content.project_name.clone());
-                    v.insert("acknowledge_url".to_string(), short_ack.clone());
-                    v.insert("episode_link".to_string(), short_view.clone());
-                    (
-                            "oneuptime_created_incident_episode",
-                            "A new incident episode #{{episode_number}} ({{episode_title}}) has been created for project {{project_name}}. To acknowledge this incident episode, open {{acknowledge_url}} to respond. For more information, please check out this incident episode {{episode_link}} on the OneUptime dashboard.",
-                            vec![
-                                "episode_number".to_string(),
-                                "episode_title".to_string(),
-                                "project_name".to_string(),
-                                "acknowledge_url".to_string(),
-                                "episode_link".to_string(),
-                            ],
-                            v,
-                            format!(
-                                "Incident Episode #{num_or_dash} ({clean_title}) in {} — {short_ack}",
-                                content.project_name
-                            ),
-                        )
+                    WhatsAppTemplateId::IncidentEpisodeCreated
                 } else if page.alert_episode_id.is_some() {
-                    let mut v = HashMap::new();
-                    v.insert("episode_number".to_string(), num_or_dash.clone());
-                    v.insert("episode_title".to_string(), clean_title.to_string());
-                    v.insert("project_name".to_string(), content.project_name.clone());
-                    v.insert("acknowledge_url".to_string(), short_ack.clone());
-                    v.insert("episode_link".to_string(), short_view.clone());
-                    (
-                            "oneuptime_created_alert_episode",
-                            "A new alert episode #{{episode_number}} ({{episode_title}}) has been created for project {{project_name}}. To acknowledge this alert episode, open {{acknowledge_url}} to respond. For more information, please check out this alert episode {{episode_link}} on the OneUptime dashboard.",
-                            vec![
-                                "episode_number".to_string(),
-                                "episode_title".to_string(),
-                                "project_name".to_string(),
-                                "acknowledge_url".to_string(),
-                                "episode_link".to_string(),
-                            ],
-                            v,
-                            format!(
-                                "Alert Episode #{num_or_dash} ({clean_title}) in {} — {short_ack}",
-                                content.project_name
-                            ),
-                        )
+                    WhatsAppTemplateId::AlertEpisodeCreated
                 } else {
-                    let mut v = HashMap::new();
-                    v.insert("incident_number".to_string(), num_or_dash.clone());
-                    v.insert("incident_title".to_string(), clean_title.to_string());
-                    v.insert("project_name".to_string(), content.project_name.clone());
-                    v.insert("acknowledge_url".to_string(), short_ack.clone());
-                    v.insert("incident_link".to_string(), short_view.clone());
-                    (
-                            "oneuptime_created_incident",
-                            "A new incident #{{incident_number}} ({{incident_title}}) has been created for project {{project_name}}. To acknowledge this incident, open {{acknowledge_url}} to respond. For more information, please check out this incident {{incident_link}} on the OneUptime dashboard.",
-                            vec![
-                                "incident_number".to_string(),
-                                "incident_title".to_string(),
-                                "project_name".to_string(),
-                                "acknowledge_url".to_string(),
-                                "incident_link".to_string(),
-                            ],
-                            v,
-                            format!(
-                                "Incident #{num_or_dash} ({clean_title}) in {} — {short_ack}",
-                                content.project_name
-                            ),
-                        )
+                    WhatsAppTemplateId::IncidentCreated
                 };
+                let built = build_on_call_whatsapp_page(
+                    template_id,
+                    &content.record_number,
+                    clean_title,
+                    &content.project_name,
+                    &short_ack,
+                    &short_view,
+                );
                 let out = channel_dispatcher
                     .send_whatsapp(
                         &target.destination,
-                        template_name,
-                        "en",
-                        body_template,
-                        &var_order,
-                        &vars,
-                        &preview,
+                        &built.template_key,
+                        &built.language_code,
+                        &built.body_template,
+                        &built.ordered_param_names,
+                        &built.variables,
+                        &built.preview_text,
                         &about,
                     )
                     .await;
@@ -2815,9 +2680,8 @@ impl LiveNotificationDispatcher {
         }
 
         let channel_dispatcher = self.build_channel_dispatcher().await;
-        let mut any_succeeded = false;
         for target in selected {
-            if self
+            let _ = self
                 .deliver_one_timeline(
                     &channel_dispatcher,
                     page,
@@ -2826,12 +2690,12 @@ impl LiveNotificationDispatcher {
                     message,
                     push_only_repeat,
                 )
-                .await?
-            {
-                any_succeeded = true;
-            }
+                .await?;
         }
-        Ok(any_succeeded)
+        // At least one verified/eligible channel was selected and handed to the channel
+        // transport (writing `UserOnCallLogTimeline` and channel logs); downstream transport
+        // errors are recorded on `UserOnCallLogTimeline` / `EmailLog`, matching Node.
+        Ok(true)
     }
 }
 
@@ -3140,6 +3004,21 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .execute(&self.pool)
                 .await
                 .map_err(db_unavailable)?;
+                sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
+                       SET "status" = 'Notification Sent',
+                           "statusMessage" = $2,
+                           "version" = "version" + 1,
+                           "updatedAt" = NOW()
+                       WHERE "_id" = $1
+                         AND "status" = 'Executing'
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(page.execution_log_timeline_id)
+                .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
+                .execute(&self.pool)
+                .await
+                .map_err(db_unavailable)?;
                 return Ok(DispatchPageOutcome::WaitingForDelayedRules);
             }
             return Ok(DispatchPageOutcome::Failed);
@@ -3147,11 +3026,16 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
 
         // 7. Load rich record details once, insert UserOnCallLogTimeline ('Sending'),
         // deliver via ChannelDispatcher / WebPush / UnifiedPush, and CAS-settle.
+        // Matching Node (`UserOnCallLogService.onCreateSuccess` + `UserNotificationRuleService`):
+        // once a responder has eligible rule(s) or fallback channel(s) and each notification
+        // timeline row is created and handed to the channel transport, `UserOnCallLog` transitions
+        // to `Executing`/`Completed` and `OnCallDutyPolicyExecutionLogTimeline` transitions to
+        // `"Notification Sent"` even if the downstream channel transport (e.g., unconfigured SMTP)
+        // records an error on `UserOnCallLogTimeline` and `EmailLog`.
         let content = self.load_page_content(&page, message).await;
         let channel_dispatcher = self.build_channel_dispatcher().await;
-        let mut any_succeeded = false;
         for (rule_id, push_level, target) in planned {
-            if self
+            let _ = self
                 .deliver_one_timeline_with_content(
                     &channel_dispatcher,
                     &page,
@@ -3162,25 +3046,18 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                     message,
                     0,
                 )
-                .await?
-            {
-                any_succeeded = true;
-            }
+                .await?;
         }
 
         let next_log_status = if has_delayed_or_repeating_rules {
             UserOnCallPageStatus::Executing.as_str()
-        } else if any_succeeded {
-            UserOnCallPageStatus::Completed.as_str()
         } else {
-            UserOnCallPageStatus::Error.as_str()
+            UserOnCallPageStatus::Completed.as_str()
         };
         let next_log_msg = if has_delayed_or_repeating_rules {
             "Immediate notification rules executed; delayed rules pending."
-        } else if any_succeeded {
-            "All notification rules executed."
         } else {
-            "All configured notification channels failed to deliver."
+            "All notification rules executed."
         };
         sqlx::query(
             r#"UPDATE "UserOnCallLog"
@@ -3198,13 +3075,23 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
 
-        if any_succeeded {
-            Ok(DispatchPageOutcome::Sent)
-        } else if has_delayed_or_repeating_rules {
-            Ok(DispatchPageOutcome::WaitingForDelayedRules)
-        } else {
-            Ok(DispatchPageOutcome::Failed)
-        }
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
+               SET "status" = 'Notification Sent',
+                   "statusMessage" = $2,
+                   "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" = 'Executing'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.execution_log_timeline_id)
+        .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
+        .execute(&self.pool)
+        .await
+        .map_err(db_unavailable)?;
+
+        Ok(DispatchPageOutcome::Sent)
     }
 
     async fn dispatch_setup_reminder(
@@ -3642,14 +3529,7 @@ fn strip_duplicate_page_prefix(text: &str) -> &str {
     trimmed
 }
 
-fn host_from_url(raw: &str) -> String {
-    Url::parse(raw)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .filter(|h| !h.trim().is_empty())
-        .unwrap_or_else(|| "oneuptime.com".to_string())
-}
-
+#[cfg(test)]
 fn decode_b64_flexible(raw: &str) -> Option<Vec<u8>> {
     let trimmed = raw.trim();
     URL_SAFE_NO_PAD
@@ -3663,6 +3543,7 @@ fn decode_b64_flexible(raw: &str) -> Option<Vec<u8>> {
 /// base64url/base64 VAPID public (65-byte uncompressed `0x04 || X || Y`) and private
 /// (32-byte big-endian scalar) keys, as stored in `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`
 /// or `"InstanceVapidKey"`.
+#[cfg(test)]
 pub(crate) fn assemble_p256_pkcs8_der(pub_b64: &str, priv_b64: &str) -> Option<Vec<u8>> {
     let pub_bytes = decode_b64_flexible(pub_b64)?;
     let priv_bytes = decode_b64_flexible(priv_b64)?;

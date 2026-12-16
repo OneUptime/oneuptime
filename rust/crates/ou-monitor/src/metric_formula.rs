@@ -1706,6 +1706,7 @@ pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTim
     let series_breakdown: Vec<Value> = result
         .series
         .iter()
+        .take(PROMQL_MONITOR_MAX_SERIES)
         .map(|s| {
             let pts: Vec<Value> = s
                 .points
@@ -1717,9 +1718,17 @@ pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTim
                     })
                 })
                 .collect();
+            let mut label_map = Map::new();
+            for (k, v) in &s.labels {
+                if k != "__name__" {
+                    label_map.insert(k.clone(), Value::String(v.clone()));
+                }
+            }
+            let fp = crate::grouping::compute_series_fingerprint(&label_map);
             json!({
-                "labels": s.labels,
-                "aggregatedResults": [{ "data": pts }],
+                "fingerprint": fp,
+                "labels": label_map,
+                "aggregatedResults": [{ "alias": "a", "data": pts }],
             })
         })
         .collect();

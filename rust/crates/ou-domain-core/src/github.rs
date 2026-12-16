@@ -23,6 +23,11 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use ou_auth::HttpProtocol;
 use ou_crypto::timing_safe_equal;
+use ou_db_ch::{
+    build_deployment_status_change_entry, build_release_change_entry,
+    parse_github_deployment_status, parse_github_release, write_change_event_to_clickhouse,
+    GitHubChangeRepository, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1740,16 +1745,11 @@ async fn handle_deployment_status_event(
     delivery_id: Option<&str>,
     payload: &Value,
 ) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    let ds = payload.get("deployment_status");
-    let ds_state = ds
-        .and_then(|d| d.get("state"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !matches!(ds_state, "success" | "failure" | "error" | "inactive") {
+    let Some(parsed_event) = parse_github_deployment_status(payload) else {
         return Ok(GitHubWebhookHandlingResult::not_handled(
             "deployment-status-not-actionable",
         ));
-    }
+    };
     let (Some((org, repo)), Some(installation_id)) =
         (extract_repo(payload), extract_installation_id(payload))
     else {
@@ -1766,16 +1766,40 @@ async fn handle_deployment_status_event(
             "repository-not-connected",
         ));
     };
-    if let Some(ds_id) = ds
-        .and_then(|d| d.get("id"))
-        .and_then(Value::as_u64)
+    let dedupe_id = parsed_event
+        .deployment_status_id
         .map(|id| format!("{}:{id}", code_repo.project_id))
-        .or_else(|| delivery_id.map(|d| format!("{}:{d}", code_repo.project_id)))
-    {
-        if !claim_dedupe_key(state, DEPLOYMENT_STATUS_DEDUPE_PREFIX, &ds_id).await {
+        .or_else(|| delivery_id.map(|d| format!("{}:{d}", code_repo.project_id)));
+    if let Some(ref ds_id) = dedupe_id {
+        if !claim_dedupe_key(state, DEPLOYMENT_STATUS_DEDUPE_PREFIX, ds_id).await {
             return Ok(GitHubWebhookHandlingResult::not_handled(
                 "duplicate-deployment-status",
             ));
+        }
+    }
+    let gh_repo = GitHubChangeRepository {
+        organization_name: org,
+        repository_name: repo,
+    };
+    let entry =
+        build_deployment_status_change_entry(&gh_repo, &parsed_event, delivery_id, Utc::now());
+    if let Some(ch) = state.clickhouse.as_ref() {
+        if let Err(err) = write_change_event_to_clickhouse(
+            ch,
+            &code_repo.project_id,
+            &entry,
+            None,
+            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+            None,
+        )
+        .await
+        {
+            if let Some(ref ds_id) = dedupe_id {
+                release_dedupe_key(state, DEPLOYMENT_STATUS_DEDUPE_PREFIX, ds_id).await;
+            }
+            return Err(DomainError::Internal(format!(
+                "Failed to write GitHub deployment_status change event to ClickHouse: {err}"
+            )));
         }
     }
     Ok(GitHubWebhookHandlingResult::handled(
@@ -1789,15 +1813,11 @@ async fn handle_release_event(
     delivery_id: Option<&str>,
     payload: &Value,
 ) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    let action = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if action != "published" {
+    let Some(parsed_release) = parse_github_release(payload) else {
         return Ok(GitHubWebhookHandlingResult::not_handled(
             "release-not-actionable",
         ));
-    }
+    };
     let (Some((org, repo)), Some(installation_id)) =
         (extract_repo(payload), extract_installation_id(payload))
     else {
@@ -1814,17 +1834,39 @@ async fn handle_release_event(
             "repository-not-connected",
         ));
     };
-    if let Some(rel_id) = payload
-        .get("release")
-        .and_then(|r| r.get("id"))
-        .and_then(Value::as_u64)
+    let dedupe_id = parsed_release
+        .release_id
         .map(|id| format!("{}:{id}", code_repo.project_id))
-        .or_else(|| delivery_id.map(|d| format!("{}:{d}", code_repo.project_id)))
-    {
-        if !claim_dedupe_key(state, RELEASE_DEDUPE_PREFIX, &rel_id).await {
+        .or_else(|| delivery_id.map(|d| format!("{}:{d}", code_repo.project_id)));
+    if let Some(ref rel_id) = dedupe_id {
+        if !claim_dedupe_key(state, RELEASE_DEDUPE_PREFIX, rel_id).await {
             return Ok(GitHubWebhookHandlingResult::not_handled(
                 "duplicate-release",
             ));
+        }
+    }
+    let gh_repo = GitHubChangeRepository {
+        organization_name: org,
+        repository_name: repo,
+    };
+    let entry = build_release_change_entry(&gh_repo, &parsed_release, delivery_id, Utc::now());
+    if let Some(ch) = state.clickhouse.as_ref() {
+        if let Err(err) = write_change_event_to_clickhouse(
+            ch,
+            &code_repo.project_id,
+            &entry,
+            None,
+            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+            None,
+        )
+        .await
+        {
+            if let Some(ref rel_id) = dedupe_id {
+                release_dedupe_key(state, RELEASE_DEDUPE_PREFIX, rel_id).await;
+            }
+            return Err(DomainError::Internal(format!(
+                "Failed to write GitHub release change event to ClickHouse: {err}"
+            )));
         }
     }
     Ok(GitHubWebhookHandlingResult::handled(
@@ -2253,14 +2295,24 @@ impl GitHubClient for LiveGitHubClient {
             encode_uri_component(owner),
             encode_uri_component(repo),
         );
-        let _ = self
+        let resp = self
             .http_client()?
             .post(&url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")
             .json(&json!({ "body": body }))
             .send()
-            .await;
+            .await
+            .map_err(|err| {
+                DomainError::Internal(format!("GitHub comment request failed: {err}"))
+            })?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(DomainError::Internal(format!(
+                "GitHub create_issue_comment failed with HTTP {status}: {text}"
+            )));
+        }
         Ok(())
     }
 
@@ -2279,14 +2331,24 @@ impl GitHubClient for LiveGitHubClient {
             encode_uri_component(owner),
             encode_uri_component(repo),
         );
-        let _ = self
+        let resp = self
             .http_client()?
             .post(&url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")
             .json(&json!({ "content": reaction }))
             .send()
-            .await;
+            .await
+            .map_err(|err| {
+                DomainError::Internal(format!("GitHub reaction request failed: {err}"))
+            })?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(DomainError::Internal(format!(
+                "GitHub add_comment_reaction failed with HTTP {status}: {text}"
+            )));
+        }
         Ok(())
     }
 }

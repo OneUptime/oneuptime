@@ -984,6 +984,22 @@ async fn billing_enabled_mounts_all_telemetry_ingest_routers_and_enforces_payg_a
     })
     .await?;
     let mounts = mounted(&server).await?;
+    assert!(
+        server.routes.mqtt_broker().is_some(),
+        "expected MQTT broker to mount when FeatureSet::Telemetry is enabled"
+    );
+    let metrics = get(
+        &server.router,
+        "/metrics",
+        &[("host", "ingest.example.com")],
+    )
+    .await?;
+    assert_eq!(metrics.status, 200, "{}", metrics.body);
+    assert!(
+        metrics.body.contains("oneuptime_telemetry_wal_"),
+        "expected WAL metrics on /metrics: {}",
+        metrics.body
+    );
     let mounted_names: Vec<&str> = mounts.mounted.iter().map(|m| m.router).collect();
     for expected in [
         "ou_ingest::compatible::router",
@@ -1330,6 +1346,15 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert_eq!(first.status, 200, "{}", first.body);
     let second = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
     assert_eq!(second.status, 429, "{}", second.body);
+
+    // `/metrics` exposes both runtime Prometheus metrics and telemetry WAL metrics (#14434).
+    let metrics = get(router, "/metrics", &own).await?;
+    assert_eq!(metrics.status, 200, "{}", metrics.body);
+    assert!(
+        metrics.body.contains("oneuptime_telemetry_wal_"),
+        "expected WAL metrics on /metrics: {}",
+        metrics.body
+    );
 
     Ok(())
 }

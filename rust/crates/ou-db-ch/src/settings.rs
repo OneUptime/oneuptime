@@ -11,6 +11,10 @@ pub const DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK: u64 = 1_000;
 pub const DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: u64 = 100 * 1024 * 1024;
 /// Default ClickHouse `async_insert_busy_timeout_ms` (1,000 ms, matching Node's `TelemetryFanInWriter`).
 pub const DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS: u64 = 1_000;
+/// Default concurrent table inserts during WAL draining (`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` = 4).
+pub const DEFAULT_MAX_CONCURRENT_INSERTS: usize = 4;
+/// Default maximum merged NDJSON payload bytes per ClickHouse insert (`TELEMETRY_FANIN_MAX_BATCH_BYTES` = 32 MiB).
+pub const DEFAULT_MAX_MERGED_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 /// 3 GiB default per-query memory ceiling.
 pub const DEFAULT_MAX_MEMORY_USAGE_BYTES: u64 = 3_221_225_472;
@@ -432,6 +436,10 @@ pub struct ClickHouseInsertSettings {
     /// `async_insert_busy_timeout_ms` in milliseconds (default `1000`).
     /// Ignored when `async_insert` is `false`.
     pub async_insert_busy_timeout_ms: u64,
+    /// Maximum number of concurrent per-table ClickHouse inserts during WAL drain (default `4`).
+    pub max_concurrent_inserts: usize,
+    /// Maximum merged NDJSON payload size per ClickHouse insert during WAL drain (default `32 MiB`).
+    pub max_merged_batch_bytes: usize,
     /// Additional validated ClickHouse HTTP settings appended as query parameters.
     pub additional_settings: BTreeMap<String, String>,
 }
@@ -444,6 +452,8 @@ impl Default for ClickHouseInsertSettings {
             wait_for_async_insert: true,
             async_insert_max_data_size_bytes: DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES,
             async_insert_busy_timeout_ms: DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+            max_concurrent_inserts: DEFAULT_MAX_CONCURRENT_INSERTS,
+            max_merged_batch_bytes: DEFAULT_MAX_MERGED_BATCH_BYTES,
             additional_settings: BTreeMap::new(),
         }
     }
@@ -451,7 +461,7 @@ impl Default for ClickHouseInsertSettings {
 
 impl ClickHouseInsertSettings {
     /// Builds insert settings from `env`, reading Node's registered telemetry
-    /// ClickHouse async-insert settings through `EnvSource`.
+    /// ClickHouse async-insert and fan-in concurrency settings through `EnvSource`.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
         let mut wait_for_async_insert = env.parse_bool(
@@ -483,6 +493,22 @@ impl ClickHouseInsertSettings {
             &mut warnings,
         ))
         .unwrap_or(DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS);
+        let max_concurrent_inserts = usize::try_from(env.parse_int(
+            "TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS",
+            i64::try_from(DEFAULT_MAX_CONCURRENT_INSERTS).unwrap_or(4),
+            Some(1),
+            Some(64),
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_INSERTS);
+        let max_merged_batch_bytes = usize::try_from(env.parse_int(
+            "TELEMETRY_FANIN_MAX_BATCH_BYTES",
+            i64::try_from(DEFAULT_MAX_MERGED_BATCH_BYTES).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_MAX_MERGED_BATCH_BYTES);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -492,6 +518,8 @@ impl ClickHouseInsertSettings {
             wait_for_async_insert,
             async_insert_max_data_size_bytes: max_data_size,
             async_insert_busy_timeout_ms: busy_timeout_ms,
+            max_concurrent_inserts,
+            max_merged_batch_bytes,
             additional_settings: BTreeMap::new(),
         }
     }

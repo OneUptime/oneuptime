@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+use super::feeds::{self, FeedRecordKind};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
 };
@@ -38,6 +39,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
+use ou_model_hooks::feed::{BLUE_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::service_references::check_create_for_table;
@@ -678,6 +680,21 @@ struct CarriedIncidentAlerts {
     carry_over_alert_owners: bool,
 }
 
+/// Rows captured before an incident/alert/episode update so `on_update_success` knows each
+/// record's `projectId` for feed items and on-call rule re-evaluation.
+#[derive(Debug, Clone)]
+struct RecordUpdateCarry {
+    rows: Vec<(String, String)>,
+}
+
+/// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can
+/// release paused monitors, recount affected episodes, and cancel active on-call runs.
+#[derive(Debug, Clone)]
+struct RecordDeleteCarry {
+    rows: Vec<PgRow>,
+    episode_ids: Vec<String>,
+}
+
 #[async_trait]
 impl ModelHooks for RecordHooks {
     /// `Incident` applies an `IncidentTemplate` in `before_incident` before validating
@@ -715,35 +732,115 @@ impl ModelHooks for RecordHooks {
         if self.record == Record::Incident {
             self.before_incident_update(ctx, &mut update_by).await?;
         }
+        let needs_rows = has_record_feed_update(&update_by.data)
+            || update_by.data.contains_key("incidentSeverityId")
+            || update_by.data.contains_key("alertSeverityId")
+            || update_by.data.contains_key("title")
+            || update_by.data.contains_key("description")
+            || update_by.data.contains_key("labels");
+        if needs_rows {
+            let select = columns(&["_id", "projectId"]);
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let pairs: Vec<(String, String)> = rows
+                .iter()
+                .filter_map(|r| {
+                    let id = id_of(r, "_id");
+                    let pid = id_of(r, "projectId");
+                    (!id.is_empty() && !pid.is_empty()).then_some((id, pid))
+                })
+                .collect();
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(RecordUpdateCarry { rows: pairs }),
+            ));
+        }
         Ok(OnUpdate::new(update_by))
     }
 
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
+        let carried_rows = on_update
+            .carry_forward
+            .take::<RecordUpdateCarry>()
+            .map(|c| c.rows)
+            .unwrap_or_default();
+
+        let feed_kind = match self.record {
+            Record::Incident => FeedRecordKind::Incident,
+            Record::Alert => FeedRecordKind::Alert,
+        };
+        let noun = self.record.names().noun;
+        if has_record_feed_update(data) {
+            let updated_set: HashSet<String> = updated_ids
+                .iter()
+                .map(|id| id.to_string().to_lowercase())
+                .collect();
+            let targets: Vec<(String, String)> = if !carried_rows.is_empty() {
+                carried_rows
+                    .iter()
+                    .filter(|(id, _)| updated_set.contains(&id.to_lowercase()))
+                    .cloned()
+                    .collect()
+            } else if let Some(tenant) = on_update.update_by.props.tenant_id.as_deref() {
+                updated_ids
+                    .iter()
+                    .map(|id| (id.to_string(), tenant.to_string()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for (rec_id, proj_id) in &targets {
+                post_record_update_feeds(
+                    ctx,
+                    feed_kind,
+                    noun,
+                    proj_id,
+                    rec_id,
+                    data,
+                    &on_update.update_by.props,
+                )
+                .await;
+            }
+        }
+
         let affects_rules = data.contains_key("incidentSeverityId")
             || data.contains_key("alertSeverityId")
             || data.contains_key("title")
             || data.contains_key("description")
             || data.contains_key("labels");
         if affects_rules {
-            if let (Some(ref pool), Some(tenant)) = (
-                &self.postgres,
-                on_update.update_by.props.tenant_id.as_deref(),
-            ) {
-                if let Ok(proj_uuid) = Uuid::parse_str(tenant) {
-                    let kind = match self.record {
-                        Record::Incident => TriggeredRecordKind::Incident,
-                        Record::Alert => TriggeredRecordKind::Alert,
-                    };
-                    for &rec_id in updated_ids {
-                        let _ =
+            if let Some(ref pool) = self.postgres {
+                let kind = match self.record {
+                    Record::Incident => TriggeredRecordKind::Incident,
+                    Record::Alert => TriggeredRecordKind::Alert,
+                };
+                for &rec_id in updated_ids {
+                    let rec_id_str = rec_id.to_string();
+                    let proj_str = carried_rows
+                        .iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case(&rec_id_str))
+                        .map(|(_, p)| p.as_str())
+                        .or(on_update.update_by.props.tenant_id.as_deref());
+                    if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
+                        if let Err(err) =
                             reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
-                                .await;
+                                .await
+                        {
+                            tracing::error!(
+                                record_id = %rec_id,
+                                project_id = %proj_uuid,
+                                error = %err,
+                                "Failed to re-evaluate waiting on-call runs on record update"
+                            );
+                        }
                     }
                 }
             }
@@ -751,10 +848,10 @@ impl ModelHooks for RecordHooks {
         Ok(())
     }
 
-    /// Node's `onCreateSuccess`, in its chain's order, each step logged and gone on from as
-    /// Node's are: the record's first state, what a monitor handed over with it, the owners
-    /// its create named, its owners' "Created" notification let go, its on-call rules and
-    /// policies' real pages, and episode grouping.
+    /// Node's `onCreateSuccess`, in its chain's order: the record's first state, what a monitor
+    /// handed over with it, linked alerts (propagating failures), the owners its create named,
+    /// its created feed item + deferred follow-up job, its owners' "Created" notification let go,
+    /// its on-call rules and policies' real pages, and episode grouping.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -783,7 +880,7 @@ impl ModelHooks for RecordHooks {
             None
         };
         if let Some(alerts) = carried_alerts {
-            let link_res = apply_carried_incident_alerts(
+            apply_carried_incident_alerts(
                 ctx,
                 &record_id,
                 &project_id,
@@ -791,12 +888,7 @@ impl ModelHooks for RecordHooks {
                 &create_by.props,
                 &alerts,
             )
-            .await;
-            or_logged(
-                link_res,
-                (),
-                "Linking/acknowledging alerts failed in IncidentService.onCreateSuccess",
-            );
+            .await?;
         }
         // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
         let misc = &create_by.misc_data_props;
@@ -817,6 +909,61 @@ impl ModelHooks for RecordHooks {
             (),
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
+
+        // Activity feed entry + deferred RecordCreatedFollowUp job (`#14421` Finding 3).
+        let (feed_kind, created_event, number_label) = match self.record {
+            Record::Incident => (
+                FeedRecordKind::Incident,
+                "IncidentCreated",
+                created
+                    .get("incidentNumberWithPrefix")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "Incident".to_string()),
+            ),
+            Record::Alert => (
+                FeedRecordKind::Alert,
+                "AlertCreated",
+                created
+                    .get("alertNumberWithPrefix")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "Alert".to_string()),
+            ),
+        };
+        let title = created
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled");
+        let label_title = match self.record {
+            Record::Incident => format!("Incident **{number_label}** created: {title}"),
+            Record::Alert => format!("Alert **{number_label}** created: {title}"),
+        };
+        let description = created
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            &project_id,
+            &record_id,
+            created_event,
+            label_title,
+            description,
+            Some(RED_500.to_string()),
+            &create_by.props,
+        )
+        .await;
+        feeds::enqueue_record_created_follow_up(self.postgres.as_ref(), names.table, &record_id)
+            .await;
+
         release_created_notification(self.postgres.as_ref(), names, &created).await;
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
@@ -854,8 +1001,285 @@ impl ModelHooks for RecordHooks {
                     names.service
                 ),
             );
+
+            // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
+            let ai_subject_kind = match self.record {
+                Record::Incident => "incident",
+                Record::Alert => "alert",
+            };
+            let inv_res =
+                ou_ai::trigger_investigation_on_create(pool, proj_uuid, ai_subject_kind, rec_uuid)
+                    .await;
+            or_logged(
+                inv_res.map(|_| ()),
+                (),
+                &format!(
+                    "AI investigation trigger failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+
+            let rem_res = match self.record {
+                Record::Incident => {
+                    ou_ai::evaluate_rules_for_incident(pool, proj_uuid, rec_uuid).await
+                }
+                Record::Alert => ou_ai::evaluate_rules_for_alert(pool, proj_uuid, rec_uuid).await,
+            };
+            or_logged(
+                rem_res.map(|_| ()),
+                (),
+                &format!(
+                    "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
         }
         Ok(created)
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = match self.record {
+            Record::Incident => {
+                columns(&["_id", "projectId", "incidentEpisodeId", "holdsMonitors"])
+            }
+            Record::Alert => columns(&["_id", "projectId", "alertEpisodeId"]),
+        };
+        if self.record == Record::Incident {
+            select.insert("monitors".to_string(), json!({"_id": true}));
+        }
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        let mut episode_ids_set: HashSet<String> = HashSet::new();
+        let (ep_col, member_table, member_rec_col, member_ep_col) = match self.record {
+            Record::Incident => (
+                "incidentEpisodeId",
+                "IncidentEpisodeMember",
+                "incidentId",
+                "incidentEpisodeId",
+            ),
+            Record::Alert => (
+                "alertEpisodeId",
+                "AlertEpisodeMember",
+                "alertId",
+                "alertEpisodeId",
+            ),
+        };
+        let mut rec_ids: Vec<String> = Vec::new();
+        for row in &rows {
+            let rid = id_of(row, "_id");
+            if !rid.is_empty() {
+                rec_ids.push(rid);
+            }
+            let ep_id = id_of(row, ep_col);
+            if !ep_id.is_empty() {
+                episode_ids_set.insert(ep_id.to_lowercase());
+            }
+        }
+        if !rec_ids.is_empty() {
+            let member_rows = find_rows(
+                ctx,
+                member_table,
+                object([(
+                    member_rec_col,
+                    json!({"_type": "Includes", "value": rec_ids}),
+                )]),
+                columns(&[member_ep_col]),
+                None,
+                super::LIMIT_PER_PROJECT,
+            )
+            .await?;
+            for m in member_rows {
+                let eid = id_of(&m, member_ep_col);
+                if !eid.is_empty() {
+                    episode_ids_set.insert(eid.to_lowercase());
+                }
+            }
+        }
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(RecordDeleteCarry {
+                rows,
+                episode_ids: episode_ids_set.into_iter().collect(),
+            }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let carried = on_delete.carry_forward.take::<RecordDeleteCarry>();
+        let deleted_set: HashSet<String> = deleted_ids
+            .iter()
+            .map(|id| id.to_string().to_lowercase())
+            .collect();
+
+        // 1. For deleted Incidents: restore monitors paused by manual incidents.
+        if self.record == Record::Incident {
+            if let Some(ref carry) = carried {
+                for row in &carry.rows {
+                    let rec_id = id_of(row, "_id");
+                    if !deleted_set.contains(&rec_id.to_lowercase()) {
+                        continue;
+                    }
+                    let holds_monitors = row.get("holdsMonitors") != Some(&Value::Bool(false));
+                    if !holds_monitors {
+                        continue;
+                    }
+                    let project_id = id_of(row, "projectId");
+                    if project_id.is_empty() {
+                        continue;
+                    }
+                    let mut monitor_ids: Vec<String> = row
+                        .get("monitors")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|m| m.get("_id").and_then(read_id).or_else(|| read_id(m)))
+                        .collect();
+                    if monitor_ids.is_empty() {
+                        if let (Some(pool), Ok(inc_uuid)) =
+                            (self.postgres.as_ref(), Uuid::parse_str(&rec_id))
+                        {
+                            match sqlx::query_scalar::<_, Uuid>(
+                                r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1"#,
+                            )
+                            .bind(inc_uuid)
+                            .fetch_all(pool)
+                            .await
+                            {
+                                Ok(ids) => {
+                                    monitor_ids = ids.into_iter().map(|u| u.to_string()).collect();
+                                }
+                                Err(err) => {
+                                    tracing::error!(
+                                        incident_id = %rec_id,
+                                        error = %err,
+                                        "Failed to read IncidentMonitor rows for deleted incident"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if !monitor_ids.is_empty() {
+                        if let Err(err) = feeds::release_monitors_for_incident(
+                            ctx,
+                            self.postgres.as_ref(),
+                            &project_id,
+                            &monitor_ids,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                incident_id = %rec_id,
+                                project_id = %project_id,
+                                error = %err,
+                                "Failed to release monitors for deleted incident"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Soft-delete orphaned episode members, recount affected episodes, and cancel active
+        //    on-call runs triggered by the deleted incidents/alerts.
+        if let Some(ref pool) = self.postgres {
+            let (
+                member_table,
+                member_rec_col,
+                member_ep_col,
+                episode_table,
+                count_col,
+                record_table,
+                run_col,
+                noun,
+            ) = match self.record {
+                Record::Incident => (
+                    "IncidentEpisodeMember",
+                    "incidentId",
+                    "incidentEpisodeId",
+                    "IncidentEpisode",
+                    "incidentCount",
+                    "Incident",
+                    "triggeredByIncidentId",
+                    "incident",
+                ),
+                Record::Alert => (
+                    "AlertEpisodeMember",
+                    "alertId",
+                    "alertEpisodeId",
+                    "AlertEpisode",
+                    "alertCount",
+                    "Alert",
+                    "triggeredByAlertId",
+                    "alert",
+                ),
+            };
+
+            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{member_table}"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "{member_rec_col}" = ANY($1) AND "deletedAt" IS NULL"#
+            )))
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                tracing::error!(
+                    table = member_table,
+                    error = %err,
+                    "Failed to soft-delete episode members for deleted records"
+                );
+            }
+
+            if let Some(ref carry) = carried {
+                for ep_id in &carry.episode_ids {
+                    if let Ok(ep_uuid) = Uuid::parse_str(ep_id) {
+                        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                            r#"UPDATE "{episode_table}"
+                               SET "{count_col}" = (
+                                   SELECT COUNT(*)::int
+                                   FROM "{member_table}" m
+                                   JOIN "{record_table}" r ON r."_id" = m."{member_rec_col}"
+                                   WHERE m."{member_ep_col}" = $1
+                                     AND m."deletedAt" IS NULL
+                                     AND r."deletedAt" IS NULL
+                               ),
+                               "updatedAt" = NOW()
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                        )))
+                        .bind(ep_uuid)
+                        .execute(pool)
+                        .await
+                        {
+                            tracing::error!(
+                                episode_id = %ep_uuid,
+                                error = %err,
+                                "Failed to recount episode after member record deletion"
+                            );
+                        }
+                    }
+                }
+            }
+
+            cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
+        }
+
+        Ok(())
     }
 }
 
@@ -1225,15 +1649,18 @@ async fn apply_carried_incident_alerts(
             if let Some(ref uid) = caller_props.user_id {
                 link_row.insert("createdByUserId".to_string(), json!(uid));
             }
-            let linked = ctx
-                .service
+            ctx.service
                 .create_with(link_table, CreateBy::new(link_row, root.clone()))
-                .await;
-            or_logged(
-                linked.map(|_| ()),
-                (),
-                "Creating IncidentAlert link failed in IncidentService.onCreateSuccess",
-            );
+                .await
+                .map_err(|err| {
+                    tracing::error!(
+                        incident_id = %incident_id,
+                        alert_id = %alert_id,
+                        error = %err,
+                        "Creating IncidentAlert link failed in IncidentService.onCreateSuccess"
+                    );
+                    err
+                })?;
         }
     }
 
@@ -1304,15 +1731,18 @@ async fn apply_carried_incident_alerts(
                     ("userId", json!(uid)),
                     ("isOwnerNotified", json!(true)),
                 ]);
-                let added = ctx
-                    .service
+                ctx.service
                     .create_with(owner_user_table, CreateBy::new(row, root.clone()))
-                    .await;
-                or_logged(
-                    added.map(|_| ()),
-                    (),
-                    "Carrying over alert user owner failed in IncidentService.onCreateSuccess",
-                );
+                    .await
+                    .map_err(|err| {
+                        tracing::error!(
+                            incident_id = %incident_id,
+                            user_id = %uid,
+                            error = %err,
+                            "Carrying over alert user owner failed in IncidentService.onCreateSuccess"
+                        );
+                        err
+                    })?;
             }
         }
         let owner_team_table = table("IncidentOwnerTeam")?;
@@ -1340,15 +1770,18 @@ async fn apply_carried_incident_alerts(
                     ("teamId", json!(tid)),
                     ("isOwnerNotified", json!(true)),
                 ]);
-                let added = ctx
-                    .service
+                ctx.service
                     .create_with(owner_team_table, CreateBy::new(row, root.clone()))
-                    .await;
-                or_logged(
-                    added.map(|_| ()),
-                    (),
-                    "Carrying over alert team owner failed in IncidentService.onCreateSuccess",
-                );
+                    .await
+                    .map_err(|err| {
+                        tracing::error!(
+                            incident_id = %incident_id,
+                            team_id = %tid,
+                            error = %err,
+                            "Carrying over alert team owner failed in IncidentService.onCreateSuccess"
+                        );
+                        err
+                    })?;
             }
         }
     }
@@ -1409,15 +1842,18 @@ async fn apply_carried_incident_alerts(
                 if let Some(ref uid) = caller_props.user_id {
                     tl_row.insert("createdByUserId".to_string(), json!(uid));
                 }
-                let acked = ctx
-                    .service
+                ctx.service
                     .create_with(tl_table, CreateBy::new(tl_row, root.clone()))
-                    .await;
-                or_logged(
-                    acked.map(|_| ()),
-                    (),
-                    "Acknowledging linked alert failed in IncidentService.onCreateSuccess",
-                );
+                    .await
+                    .map_err(|err| {
+                        tracing::error!(
+                            incident_id = %incident_id,
+                            alert_id = %alert_id,
+                            error = %err,
+                            "Acknowledging linked alert failed in IncidentService.onCreateSuccess"
+                        );
+                        err
+                    })?;
             }
         }
     }
@@ -2367,6 +2803,13 @@ impl ModelHooks for TimelineHooks {
         let root = InteractionProps::root();
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
         let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
+        let had_before = matches!(
+            &held,
+            Some(TimelineCreate {
+                before: Some(_),
+                ..
+            })
+        );
         if let Some(TimelineCreate {
             before: Some(before),
             after,
@@ -2384,11 +2827,11 @@ impl ModelHooks for TimelineHooks {
                     .await?;
             }
         }
+        let [state_column, _] = names.timeline_state_keys;
+        let rec_id_str = id_of(&created, names.record_column);
+        let state_id_str = id_of(&created, state_column);
+        let proj_id_str = id_of(&created, "projectId");
         if !is_set(&created, "endsAt") {
-            let [state_column, _] = names.timeline_state_keys;
-            let rec_id_str = id_of(&created, names.record_column);
-            let state_id_str = id_of(&created, state_column);
-            let proj_id_str = id_of(&created, "projectId");
             let record = object([("_id", json!(&rec_id_str))]);
             let state = object([(names.state_keys[0], json!(&state_id_str))]);
             let props = follow_on_props(&on_create.create_by.props);
@@ -2405,7 +2848,7 @@ impl ModelHooks for TimelineHooks {
                     Record::Incident => TriggeredRecordKind::Incident,
                     Record::Alert => TriggeredRecordKind::Alert,
                 };
-                let _ = on_record_state_changed(
+                if let Err(err) = on_record_state_changed(
                     pool,
                     kind,
                     proj_uuid,
@@ -2413,6 +2856,67 @@ impl ModelHooks for TimelineHooks {
                     names.state_table,
                     state_uuid,
                     Utc::now(),
+                )
+                .await
+                {
+                    tracing::error!(
+                        record_id = %rec_uuid,
+                        project_id = %proj_uuid,
+                        error = %err,
+                        "Failed to update on-call runs on state change"
+                    );
+                }
+            }
+        }
+        if had_before && !proj_id_str.is_empty() && !rec_id_str.is_empty() {
+            let (state_name, state_color) =
+                feeds::read_state_name_and_color(ctx, names.state_table, &state_id_str).await;
+            let (feed_kind, event_type, headline) = match self.record {
+                Record::Incident => (
+                    FeedRecordKind::Incident,
+                    "IncidentStateChanged",
+                    format!("Incident state changed to **{state_name}**."),
+                ),
+                Record::Alert => (
+                    FeedRecordKind::Alert,
+                    "AlertStateChanged",
+                    format!("Alert state changed to **{state_name}**."),
+                ),
+            };
+            let more_info = created
+                .get("rootCause")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|rc| format!("**Root Cause:**\n\n{rc}"));
+            let defer_feed = on_create
+                .create_by
+                .misc_data_props
+                .get("deferStateChangeFeed")
+                == Some(&json!(true));
+            if defer_feed {
+                let tl_id = id_of(&created, "_id");
+                feeds::enqueue_record_state_change_follow_up(
+                    self.postgres.as_ref(),
+                    names.table,
+                    &rec_id_str,
+                    &proj_id_str,
+                    &tl_id,
+                    &headline,
+                    &state_color,
+                )
+                .await;
+            } else {
+                feeds::write_feed_entry(
+                    ctx.service,
+                    feed_kind,
+                    &proj_id_str,
+                    &rec_id_str,
+                    event_type,
+                    headline,
+                    more_info,
+                    Some(state_color),
+                    &on_create.create_by.props,
                 )
                 .await;
             }
@@ -2712,6 +3216,44 @@ impl ModelHooks for EpisodeHooks {
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
 
+        // Activity feed entry + deferred RecordCreatedFollowUp job (`#14421` Finding 3).
+        let ep_feed_kind = match self.episode {
+            EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
+            EpisodeRecord::Alert => FeedRecordKind::AlertEpisode,
+        };
+        let ep_number = created
+            .get("episodeNumberWithPrefix")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "Episode".to_string());
+        let ep_title = created
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled");
+        let ep_desc = created
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        feeds::write_feed_entry(
+            ctx.service,
+            ep_feed_kind,
+            &project_id,
+            &record_id,
+            "EpisodeCreated",
+            format!("Episode **{ep_number}** created: {ep_title}"),
+            ep_desc,
+            Some(RED_500.to_string()),
+            &create_by.props,
+        )
+        .await;
+        feeds::enqueue_record_created_follow_up(self.postgres.as_ref(), names.table, &record_id)
+            .await;
+
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&project_id),
@@ -2737,35 +3279,140 @@ impl ModelHooks for EpisodeHooks {
         Ok(created)
     }
 
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let needs_rows = has_record_feed_update(&update_by.data)
+            || update_by.data.contains_key("incidentSeverityId")
+            || update_by.data.contains_key("alertSeverityId")
+            || update_by.data.contains_key("title")
+            || update_by.data.contains_key("description")
+            || update_by.data.contains_key("labels");
+        if needs_rows {
+            let select = columns(&["_id", "projectId"]);
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let pairs: Vec<(String, String)> = rows
+                .iter()
+                .filter_map(|r| {
+                    let id = id_of(r, "_id");
+                    let pid = id_of(r, "projectId");
+                    (!id.is_empty() && !pid.is_empty()).then_some((id, pid))
+                })
+                .collect();
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(RecordUpdateCarry { rows: pairs }),
+            ));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
+        let carried_rows = on_update
+            .carry_forward
+            .take::<RecordUpdateCarry>()
+            .map(|c| c.rows)
+            .unwrap_or_default();
+
+        let feed_kind = match self.episode {
+            EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
+            EpisodeRecord::Alert => FeedRecordKind::AlertEpisode,
+        };
+        if has_record_feed_update(data) {
+            let updated_set: HashSet<String> = updated_ids
+                .iter()
+                .map(|id| id.to_string().to_lowercase())
+                .collect();
+            let targets: Vec<(String, String)> = if !carried_rows.is_empty() {
+                carried_rows
+                    .iter()
+                    .filter(|(id, _)| updated_set.contains(&id.to_lowercase()))
+                    .cloned()
+                    .collect()
+            } else if let Some(tenant) = on_update.update_by.props.tenant_id.as_deref() {
+                updated_ids
+                    .iter()
+                    .map(|id| (id.to_string(), tenant.to_string()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for (rec_id, proj_id) in &targets {
+                post_episode_update_feeds(
+                    ctx,
+                    feed_kind,
+                    proj_id,
+                    rec_id,
+                    data,
+                    &on_update.update_by.props,
+                )
+                .await;
+            }
+        }
+
         let affects_rules = data.contains_key("incidentSeverityId")
             || data.contains_key("alertSeverityId")
             || data.contains_key("title")
             || data.contains_key("description")
             || data.contains_key("labels");
         if affects_rules {
-            if let (Some(ref pool), Some(tenant)) = (
-                &self.postgres,
-                on_update.update_by.props.tenant_id.as_deref(),
-            ) {
-                if let Ok(proj_uuid) = Uuid::parse_str(tenant) {
-                    let kind = match self.episode {
-                        EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
-                        EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
-                    };
-                    for &rec_id in updated_ids {
-                        let _ =
+            if let Some(ref pool) = self.postgres {
+                let kind = match self.episode {
+                    EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
+                    EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
+                };
+                for &rec_id in updated_ids {
+                    let rec_id_str = rec_id.to_string();
+                    let proj_str = carried_rows
+                        .iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case(&rec_id_str))
+                        .map(|(_, p)| p.as_str())
+                        .or(on_update.update_by.props.tenant_id.as_deref());
+                    if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
+                        if let Err(err) =
                             reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
-                                .await;
+                                .await
+                        {
+                            tracing::error!(
+                                episode_id = %rec_id,
+                                project_id = %proj_uuid,
+                                error = %err,
+                                "Failed to re-evaluate waiting on-call runs on episode update"
+                            );
+                        }
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(ref pool) = self.postgres {
+            let (run_col, noun) = match self.episode {
+                EpisodeRecord::Incident => ("triggeredByIncidentEpisodeId", "incident episode"),
+                EpisodeRecord::Alert => ("triggeredByAlertEpisodeId", "alert episode"),
+            };
+            cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
         }
         Ok(())
     }
@@ -2982,6 +3629,13 @@ impl ModelHooks for EpisodeTimelineHooks {
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
         let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
 
+        let had_before = matches!(
+            &held,
+            Some(TimelineCreate {
+                before: Some(_),
+                ..
+            })
+        );
         if let Some(TimelineCreate {
             before: Some(before),
             after,
@@ -3000,11 +3654,11 @@ impl ModelHooks for EpisodeTimelineHooks {
             }
         }
 
+        let [state_column, _] = names.timeline_state_keys;
+        let episode_id = id_of(&created, names.record_column);
+        let project_id = id_of(&created, "projectId");
+        let state_id = id_of(&created, state_column);
         if !is_set(&created, "endsAt") {
-            let [state_column, _] = names.timeline_state_keys;
-            let episode_id = id_of(&created, names.record_column);
-            let project_id = id_of(&created, "projectId");
-            let state_id = id_of(&created, state_column);
             let mut update = object([(names.state_keys[0], json!(&state_id))]);
             if !project_id.is_empty() && !state_id.is_empty() {
                 let states = project_states_for_table(ctx, names.state_table, &project_id).await?;
@@ -3038,7 +3692,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                     EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
                     EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
                 };
-                let _ = on_record_state_changed(
+                if let Err(err) = on_record_state_changed(
                     pool,
                     kind,
                     proj_uuid,
@@ -3046,6 +3700,60 @@ impl ModelHooks for EpisodeTimelineHooks {
                     names.state_table,
                     state_uuid,
                     Utc::now(),
+                )
+                .await
+                {
+                    tracing::error!(
+                        episode_id = %ep_uuid,
+                        project_id = %proj_uuid,
+                        error = %err,
+                        "Failed to update on-call runs on episode state change"
+                    );
+                }
+            }
+        }
+        if had_before && !project_id.is_empty() && !episode_id.is_empty() {
+            let (state_name, state_color) =
+                feeds::read_state_name_and_color(ctx, names.state_table, &state_id).await;
+            let feed_kind = match self.episode {
+                EpisodeRecord::Incident => FeedRecordKind::IncidentEpisode,
+                EpisodeRecord::Alert => FeedRecordKind::AlertEpisode,
+            };
+            let headline = format!("Episode state changed to **{state_name}**.");
+            let more_info = created
+                .get("rootCause")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|rc| format!("**Root Cause:**\n\n{rc}"));
+            let defer_feed = on_create
+                .create_by
+                .misc_data_props
+                .get("deferStateChangeFeed")
+                == Some(&json!(true));
+            if defer_feed {
+                let tl_id = id_of(&created, "_id");
+                feeds::enqueue_record_state_change_follow_up(
+                    self.postgres.as_ref(),
+                    names.table,
+                    &episode_id,
+                    &project_id,
+                    &tl_id,
+                    &headline,
+                    &state_color,
+                )
+                .await;
+            } else {
+                feeds::write_feed_entry(
+                    ctx.service,
+                    feed_kind,
+                    &project_id,
+                    &episode_id,
+                    "EpisodeStateChanged",
+                    headline,
+                    more_info,
+                    Some(state_color),
+                    &on_create.create_by.props,
                 )
                 .await;
             }
@@ -3114,7 +3822,7 @@ async fn timeline_on_before_delete(
         return Ok(OnDelete::new(delete_by));
     }
 
-    let select = columns(&[spec.record_column, "startsAt", "endsAt"]);
+    let select = columns(&["_id", spec.record_column, "startsAt", "endsAt"]);
     let to_be_deleted = ctx
         .service
         .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
@@ -3451,6 +4159,13 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
         let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
 
+        let had_before = matches!(
+            &held,
+            Some(TimelineCreate {
+                before: Some(_),
+                ..
+            })
+        );
         if let Some(TimelineCreate {
             before: Some(before),
             after,
@@ -3469,16 +4184,32 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             }
         }
 
+        let maint_id = id_of(&created, "scheduledMaintenanceId");
+        let state_id = id_of(&created, "scheduledMaintenanceStateId");
+        let project_id = id_of(&created, "projectId");
         if !is_set(&created, "endsAt") {
-            let record = object([("_id", json!(id_of(&created, "scheduledMaintenanceId")))]);
-            let state = object([(
-                "currentScheduledMaintenanceStateId",
-                json!(id_of(&created, "scheduledMaintenanceStateId")),
-            )]);
+            let record = object([("_id", json!(&maint_id))]);
+            let state = object([("currentScheduledMaintenanceStateId", json!(&state_id))]);
             let props = follow_on_props(&on_create.create_by.props);
             ctx.service
                 .update_one_by(table("ScheduledMaintenance")?, record, state, &props)
                 .await?;
+        }
+        if had_before && !project_id.is_empty() && !maint_id.is_empty() {
+            let (state_name, state_color) =
+                feeds::read_state_name_and_color(ctx, "ScheduledMaintenanceState", &state_id).await;
+            feeds::write_feed_entry(
+                ctx.service,
+                FeedRecordKind::ScheduledMaintenance,
+                &project_id,
+                &maint_id,
+                "ScheduledMaintenanceStateChanged",
+                format!("Scheduled maintenance state changed to **{state_name}**."),
+                None,
+                Some(state_color),
+                &on_create.create_by.props,
+            )
+            .await;
         }
 
         drop(held);
@@ -3522,6 +4253,274 @@ fn follow_on_props(by: &InteractionProps) -> InteractionProps {
     props.workflow_id.clone_from(&by.workflow_id);
     props.workflow_name.clone_from(&by.workflow_name);
     props
+}
+
+fn has_record_feed_update(data: &PgRow) -> bool {
+    data.contains_key("rootCause")
+        || data.contains_key("remediationNotes")
+        || data.contains_key("postmortemNote")
+        || data.contains_key("title")
+        || data.contains_key("description")
+        || data.contains_key("incidentSeverityId")
+        || data.contains_key("alertSeverityId")
+        || data.contains_key("labels")
+}
+
+async fn post_record_update_feeds(
+    ctx: HookContext<'_>,
+    feed_kind: FeedRecordKind,
+    noun: &str,
+    project_id: &str,
+    record_id: &str,
+    data: &PgRow,
+    props: &InteractionProps,
+) {
+    if let Some(rc) = data.get("rootCause").and_then(Value::as_str) {
+        let trimmed = rc.trim();
+        let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            project_id,
+            record_id,
+            "RootCause",
+            "Root cause was updated.",
+            more,
+            Some(BLUE_500.to_string()),
+            props,
+        )
+        .await;
+    }
+    if let Some(notes) = data.get("remediationNotes").and_then(Value::as_str) {
+        let trimmed = notes.trim();
+        let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            project_id,
+            record_id,
+            "RemediationNotes",
+            "Remediation notes were updated.",
+            more,
+            Some(BLUE_500.to_string()),
+            props,
+        )
+        .await;
+    }
+    if feed_kind == FeedRecordKind::Incident {
+        if let Some(pm) = data.get("postmortemNote").and_then(Value::as_str) {
+            let trimmed = pm.trim();
+            let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            feeds::write_feed_entry(
+                ctx.service,
+                feed_kind,
+                project_id,
+                record_id,
+                "PostmortemNote",
+                "Postmortem note was updated.",
+                more,
+                Some(BLUE_500.to_string()),
+                props,
+            )
+            .await;
+        }
+    }
+    let mut changed_fields: Vec<&str> = Vec::new();
+    if data.contains_key("title") {
+        changed_fields.push("title");
+    }
+    if data.contains_key("description") {
+        changed_fields.push("description");
+    }
+    if data.contains_key("incidentSeverityId") || data.contains_key("alertSeverityId") {
+        changed_fields.push("severity");
+    }
+    if data.contains_key("labels") {
+        changed_fields.push("labels");
+    }
+    if !changed_fields.is_empty() {
+        let event_type = match feed_kind {
+            FeedRecordKind::Incident => "IncidentUpdated",
+            _ => "AlertUpdated",
+        };
+        let label = changed_fields.join(", ");
+        let capitalized = if noun == "incident" {
+            "Incident"
+        } else {
+            "Alert"
+        };
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            project_id,
+            record_id,
+            event_type,
+            format!("{capitalized} updated ({label})."),
+            None,
+            Some(BLUE_500.to_string()),
+            props,
+        )
+        .await;
+    }
+}
+
+async fn post_episode_update_feeds(
+    ctx: HookContext<'_>,
+    feed_kind: FeedRecordKind,
+    project_id: &str,
+    record_id: &str,
+    data: &PgRow,
+    props: &InteractionProps,
+) {
+    if let Some(rc) = data.get("rootCause").and_then(Value::as_str) {
+        let trimmed = rc.trim();
+        let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            project_id,
+            record_id,
+            "RootCause",
+            "Episode root cause was updated.",
+            more,
+            Some(BLUE_500.to_string()),
+            props,
+        )
+        .await;
+    }
+    if feed_kind == FeedRecordKind::IncidentEpisode {
+        if let Some(notes) = data.get("remediationNotes").and_then(Value::as_str) {
+            let trimmed = notes.trim();
+            let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            feeds::write_feed_entry(
+                ctx.service,
+                feed_kind,
+                project_id,
+                record_id,
+                "RemediationNotes",
+                "Episode remediation notes were updated.",
+                more,
+                Some(BLUE_500.to_string()),
+                props,
+            )
+            .await;
+        }
+        if let Some(pm) = data.get("postmortemNote").and_then(Value::as_str) {
+            let trimmed = pm.trim();
+            let more = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            feeds::write_feed_entry(
+                ctx.service,
+                feed_kind,
+                project_id,
+                record_id,
+                "PostmortemNote",
+                "Episode postmortem note was updated.",
+                more,
+                Some(BLUE_500.to_string()),
+                props,
+            )
+            .await;
+        }
+    }
+    if data.contains_key("incidentSeverityId") || data.contains_key("alertSeverityId") {
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            project_id,
+            record_id,
+            "SeverityChanged",
+            "Episode severity was updated.",
+            None,
+            Some(BLUE_500.to_string()),
+            props,
+        )
+        .await;
+    }
+    let mut changed_fields: Vec<&str> = Vec::new();
+    if data.contains_key("title") {
+        changed_fields.push("title");
+    }
+    if data.contains_key("description") {
+        changed_fields.push("description");
+    }
+    if data.contains_key("labels") {
+        changed_fields.push("labels");
+    }
+    if !changed_fields.is_empty() {
+        let label = changed_fields.join(", ");
+        feeds::write_feed_entry(
+            ctx.service,
+            feed_kind,
+            project_id,
+            record_id,
+            "EpisodeUpdated",
+            format!("Episode updated ({label})."),
+            None,
+            Some(BLUE_500.to_string()),
+            props,
+        )
+        .await;
+    }
+}
+
+/// Cancels all active `OnCallDutyPolicyExecutionLog` runs and their active `UserOnCallLog` rows
+/// triggered by any of `deleted_ids` on `run_column`.
+async fn cancel_active_on_call_runs_for_records(
+    pool: &PgPool,
+    run_column: &str,
+    deleted_ids: &[Uuid],
+    noun: &str,
+) {
+    let run_msg = format!("Execution stopped because the {noun} was deleted.");
+    let page_msg = format!("Stopped because the {noun} was deleted.");
+    let stopped_runs: Result<Vec<Uuid>, sqlx::Error> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "status" = 'Execution Completed',
+                   "statusMessage" = $2,
+                   "acknowledgementTimeoutStartedAt" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "{run_column}" = ANY($1)
+                 AND "status" IN ('Scheduled', 'Started', 'Executing', 'Waiting')
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#
+        )))
+        .bind(deleted_ids)
+        .bind(&run_msg)
+        .fetch_all(pool)
+        .await;
+
+    match stopped_runs {
+        Ok(run_ids) if !run_ids.is_empty() => {
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "UserOnCallLog"
+                   SET "status" = 'Completed',
+                       "statusMessage" = $2,
+                       "updatedAt" = NOW()
+                   WHERE "onCallDutyPolicyExecutionLogId" = ANY($1)
+                     AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(&run_ids)
+            .bind(&page_msg)
+            .execute(pool)
+            .await
+            {
+                tracing::error!(
+                    error = %err,
+                    "Failed to cancel active UserOnCallLog rows for deleted record"
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::error!(
+                column = run_column,
+                error = %err,
+                "Failed to cancel active OnCallDutyPolicyExecutionLog rows for deleted record"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

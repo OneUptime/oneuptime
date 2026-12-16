@@ -94,6 +94,7 @@ IMAGES=(
 	nginx
 	podman-agent
 	probe
+	resource-ai-agent
 	runner
 	sip-voice-gateway
 	test

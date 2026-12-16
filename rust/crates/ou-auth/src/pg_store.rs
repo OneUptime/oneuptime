@@ -1941,7 +1941,8 @@ impl IdentityStore for PgIdentityStore {
             return Ok(false);
         };
         let manages: Option<bool> = sqlx::query_scalar(
-            r#"SELECT "manageSignInWithSso" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            r#"SELECT COALESCE("manageSignInWithSso", false) AND COALESCE("requireSsoForLogin", false)
+               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project)
         .fetch_optional(&self.pool)
@@ -2379,6 +2380,30 @@ impl IdentityStore for PgIdentityStore {
             .next())
     }
 
+    async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
+        let Some(provider_id) = id_of(id) else {
+            return Ok(None);
+        };
+        for table in &OIDC_TABLES {
+            let sql = format!(
+                r#"SELECT "nameClaimName" FROM "{}" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+                table.table
+            );
+            if let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(provider_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed)?
+            {
+                let claim: Option<String> = row.try_get("nameClaimName").map_err(failed)?;
+                return Ok(claim
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()));
+            }
+        }
+        Ok(None)
+    }
+
     async fn get_project_sso_binding(
         &self,
         provider_id: &str,
@@ -2521,7 +2546,10 @@ impl IdentityStore for PgIdentityStore {
             if let Some(row) = room {
                 let limit: Option<i32> = row.try_get("seatLimit").map_err(failed)?;
                 let people: i64 = row.try_get("people").map_err(failed)?;
-                if limit.is_some_and(|limit| people >= i64::from(limit)) {
+                if limit
+                    .filter(|&l| l > 0)
+                    .is_some_and(|limit| people >= i64::from(limit))
+                {
                     return Ok(SsoTeamMembershipOutcome::NoRoom);
                 }
             }
@@ -2586,6 +2614,64 @@ impl IdentityStore for PgIdentityStore {
             .into_iter()
             .map(|project| project.to_string())
             .collect())
+    }
+
+    async fn has_any_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project)
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn accept_pending_project_invitations(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(0);
+        };
+        let res = sqlx::query(
+            r#"UPDATE "TeamMember"
+               SET "hasAcceptedInvitation" = true,
+                   "invitationAcceptedAt" = NOW(),
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "userId" = $2
+                 AND COALESCE("hasAcceptedInvitation", false) = false
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(user)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let accepted = usize::try_from(res.rows_affected()).unwrap_or(0);
+        if accepted > 0 {
+            if let Err(err) =
+                crate::default_notification_settings::seed_default_notification_settings_for_user(
+                    &self.pool, project, user,
+                )
+                .await
+            {
+                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO invitation accept");
+            }
+        }
+        Ok(accepted)
     }
 
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {

@@ -774,14 +774,99 @@ fn rewrite_watchlist_operators(value: &mut Value, loaded: &HashMap<String, Loade
     }
 }
 
+/// Normalizes a watchlist value (trims whitespace and strips matching enclosing quotes,
+/// aligned with `ou_security::watchlist::normalize_watchlist_value`).
+fn normalize_watchlist_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Returns `true` when `entity_type` represents an IP address watchlist (matching Node's
+/// `"IP Address"` as well as legacy `"IPAddress"`, `"IpAddress"`, `"IP"`, `"CIDR"`).
+pub(crate) fn is_ip_entity_type(entity_type: &str) -> bool {
+    let norm = entity_type.trim().to_ascii_lowercase();
+    matches!(norm.as_str(), "ip address" | "ipaddress" | "ip" | "cidr")
+}
+
+/// Returns `true` when `entity_type` represents a file hash watchlist (matching Node's
+/// `"File Hash"` as well as legacy `"FileHash"` and `"Hash"`).
+pub(crate) fn is_file_hash_entity_type(entity_type: &str) -> bool {
+    let norm = entity_type.trim().to_ascii_lowercase();
+    matches!(norm.as_str(), "file hash" | "filehash" | "hash")
+}
+
+/// Returns `true` when `source` represents a Threat Intel Feed watchlist (matching Node's
+/// `"Threat Intel Feed"` as well as legacy `"ThreatIntelFeed"`).
+pub(crate) fn is_threat_intel_feed_source(source: &str) -> bool {
+    let norm = source.trim().to_ascii_lowercase();
+    matches!(norm.as_str(), "threat intel feed" | "threatintelfeed")
+}
+
 fn indicator_types_for_entity_type(entity_type: &str) -> Vec<&'static str> {
-    match entity_type {
-        "IPAddress" | "IP" => vec!["ipv4-addr", "ipv6-addr"],
-        "Domain" => vec!["domain-name"],
-        "URL" => vec!["url"],
-        "FileHash" | "Hash" => vec!["file-hash"],
-        "Email" => vec!["email-addr"],
+    if is_ip_entity_type(entity_type) {
+        return vec!["ipv4-addr", "ipv6-addr"];
+    }
+    if is_file_hash_entity_type(entity_type) {
+        return vec!["file-hash-sha256", "file-hash-sha1", "file-hash-md5"];
+    }
+    match entity_type.trim().to_ascii_lowercase().as_str() {
+        "domain" => vec!["domain-name"],
+        "url" => vec!["url"],
+        "email" => vec!["email-addr"],
         _ => Vec::new(),
+    }
+}
+
+fn build_loaded_watchlist(
+    entity_type: &str,
+    source: &str,
+    threat_intel_feed_id: Option<Uuid>,
+    project_id: &str,
+    values: Option<&[String]>,
+) -> LoadedWatchlist {
+    let mut exact_values = Vec::new();
+    let mut patterns = Vec::new();
+    let mut ranges = Vec::new();
+    let mut threat_intel_feed = None;
+
+    if is_threat_intel_feed_source(source) {
+        if let Some(feed_id) = threat_intel_feed_id {
+            let types = indicator_types_for_entity_type(entity_type);
+            threat_intel_feed = Some(json!({
+                "projectId": project_id,
+                "feedId": feed_id.to_string(),
+                "indicatorTypes": types,
+            }));
+        }
+    } else if let Some(values) = values {
+        let is_ip_list = is_ip_entity_type(entity_type);
+        for raw in values {
+            let v = normalize_watchlist_value(raw);
+            if v.is_empty() {
+                continue;
+            }
+            if is_ip_list && is_valid_ip_cidr(&v) {
+                ranges.push(v);
+            } else if v.contains('*') || v.contains('?') {
+                patterns.push(v.to_lowercase());
+            } else {
+                exact_values.push(v.to_lowercase());
+            }
+        }
+    }
+
+    LoadedWatchlist {
+        exact_values,
+        patterns,
+        ranges,
+        threat_intel_feed,
     }
 }
 
@@ -898,7 +983,7 @@ pub async fn bind_security_watchlists(
             .try_get::<Option<Uuid>, _>("threatIntelFeedId")
             .ok()
             .flatten();
-        if source != "ThreatIntelFeed" {
+        if !is_threat_intel_feed_source(&source) {
             manual_ids.push(id);
         }
         raw_wls.push(RawWl {
@@ -964,39 +1049,13 @@ pub async fn bind_security_watchlists(
     let mut total_bytes = 0usize;
 
     for wl in raw_wls {
-        let mut exact_values = Vec::new();
-        let mut patterns = Vec::new();
-        let mut ranges = Vec::new();
-        let mut threat_intel_feed = None;
-
-        if wl.source == "ThreatIntelFeed" {
-            if let Some(feed_id) = wl.threat_intel_feed_id {
-                let types = indicator_types_for_entity_type(&wl.entity_type);
-                threat_intel_feed = Some(json!({
-                    "projectId": project_id,
-                    "feedId": feed_id.to_string(),
-                    "indicatorTypes": types,
-                }));
-            }
-        } else if let Some(values) = items_by_wl.get(&wl.id) {
-            let is_ip_list = matches!(wl.entity_type.as_str(), "IPAddress" | "IP" | "CIDR");
-            for v in values {
-                if is_ip_list && is_valid_ip_cidr(v) {
-                    ranges.push(v.clone());
-                } else if v.contains('*') || v.contains('?') {
-                    patterns.push(v.to_lowercase());
-                } else {
-                    exact_values.push(v.to_lowercase());
-                }
-            }
-        }
-
-        let entry = LoadedWatchlist {
-            exact_values,
-            patterns,
-            ranges,
-            threat_intel_feed,
-        };
+        let entry = build_loaded_watchlist(
+            &wl.entity_type,
+            &wl.source,
+            wl.threat_intel_feed_id,
+            &project_id,
+            items_by_wl.get(&wl.id).map(Vec::as_slice),
+        );
         total_bytes += entry.estimated_url_bytes();
         loaded.insert(wl.name_key, entry);
     }
@@ -1013,4 +1072,138 @@ pub async fn bind_security_watchlists(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_ch::StatementGenerator;
+    use ou_schema_ir::find_ch_table;
+
+    #[test]
+    fn watchlist_entity_and_source_normalization_matches_ou_security() {
+        for ip in [
+            "IP Address",
+            "ip address",
+            "IPAddress",
+            "IpAddress",
+            "IP",
+            "CIDR",
+        ] {
+            assert!(is_ip_entity_type(ip), "expected IP entity type for {ip}");
+            assert_eq!(
+                indicator_types_for_entity_type(ip),
+                vec!["ipv4-addr", "ipv6-addr"]
+            );
+        }
+
+        for fh in ["File Hash", "file hash", "FileHash", "Hash"] {
+            assert!(
+                is_file_hash_entity_type(fh),
+                "expected File Hash entity type for {fh}"
+            );
+            assert_eq!(
+                indicator_types_for_entity_type(fh),
+                vec!["file-hash-sha256", "file-hash-sha1", "file-hash-md5"]
+            );
+        }
+
+        assert_eq!(
+            indicator_types_for_entity_type("Domain"),
+            vec!["domain-name"]
+        );
+        assert_eq!(indicator_types_for_entity_type("URL"), vec!["url"]);
+        assert_eq!(indicator_types_for_entity_type("Email"), vec!["email-addr"]);
+
+        assert!(is_threat_intel_feed_source("Threat Intel Feed"));
+        assert!(is_threat_intel_feed_source("ThreatIntelFeed"));
+        assert!(is_threat_intel_feed_source("  threat intel feed "));
+        assert!(!is_threat_intel_feed_source("Manual"));
+        assert!(!is_threat_intel_feed_source("Values"));
+    }
+
+    #[test]
+    fn ip_address_watchlist_compiles_ipv4_and_ipv6_cidrs_with_is_ip_address_in_range(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = "11111111-1111-1111-1111-111111111111";
+        let values = vec![
+            "10.20.0.0/16".to_string(),
+            "\"2001:db8::/32\"".to_string(),
+            "192.0.2.55".to_string(),
+            "198.51.100.*".to_string(),
+        ];
+        let loaded =
+            build_loaded_watchlist("IP Address", "Manual", None, project_id, Some(&values));
+        assert_eq!(
+            loaded.ranges,
+            vec!["10.20.0.0/16".to_string(), "2001:db8::/32".to_string()]
+        );
+        assert_eq!(loaded.exact_values, vec!["192.0.2.55".to_string()]);
+        assert_eq!(loaded.patterns, vec!["198.51.100.*".to_string()]);
+
+        let mut query = Map::new();
+        query.insert(
+            "principalIp".to_string(),
+            json!({ "_type": "OnWatchlist", "value": "Blocked IPs" }),
+        );
+        let mut map = HashMap::new();
+        map.insert(normalize_watchlist_name_key("Blocked IPs"), loaded);
+        for v in query.values_mut() {
+            rewrite_watchlist_operators(v, &map);
+        }
+
+        let sec_table =
+            find_ch_table("SecurityEventItemV1").ok_or("SecurityEventItemV1 table not found")?;
+        let gen = StatementGenerator::new(sec_table, "oneuptime");
+        let where_stmt = gen.to_where_statement(&query, None)?;
+        assert!(
+            where_stmt.sql.contains("isIPAddressInRange("),
+            "expected isIPAddressInRange in compiled ClickHouse WHERE SQL: {}",
+            where_stmt.sql
+        );
+        assert!(where_stmt.sql.contains("isIPv4String("));
+        assert!(where_stmt.sql.contains("isIPv6String("));
+        let param_values: Vec<&str> = where_stmt.params.values().map(String::as_str).collect();
+        assert!(
+            param_values.contains(&"10.20.0.0/16")
+                || where_stmt
+                    .params
+                    .values()
+                    .any(|v| v.eq_ignore_ascii_case(&hex::encode("10.20.0.0/16"))),
+            "expected IPv4 CIDR in query params: {:?}",
+            where_stmt.params
+        );
+        assert!(
+            param_values.contains(&"2001:db8::/32")
+                || where_stmt
+                    .params
+                    .values()
+                    .any(|v| v.eq_ignore_ascii_case(&hex::encode("2001:db8::/32"))),
+            "expected IPv6 CIDR in query params: {:?}",
+            where_stmt.params
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn threat_intel_feed_source_and_file_hash_indicator_types_bind_properly() {
+        let feed_id = Uuid::nil();
+        let loaded = build_loaded_watchlist(
+            "File Hash",
+            "Threat Intel Feed",
+            Some(feed_id),
+            "11111111-1111-1111-1111-111111111111",
+            None,
+        );
+        let feed = loaded.threat_intel_feed.as_ref();
+        assert!(feed.is_some(), "expected Threat Intel Feed to bind");
+        assert_eq!(
+            feed.and_then(|f| f.get("indicatorTypes")),
+            Some(&json!([
+                "file-hash-sha256",
+                "file-hash-sha1",
+                "file-hash-md5"
+            ]))
+        );
+    }
 }

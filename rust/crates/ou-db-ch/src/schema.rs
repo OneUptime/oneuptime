@@ -39,12 +39,42 @@ pub enum ObjectKind {
     MaterializedView,
 }
 
+/// Column definition parsed from a baseline `CREATE TABLE` statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineColumnDef {
+    /// Column name (unquoted).
+    pub name: String,
+    /// Column type, default, and codec clause without trailing comma.
+    pub definition: String,
+}
+
+/// Skip index definition parsed from a baseline `CREATE TABLE` statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineSkipIndex {
+    /// Skip index name (e.g. `idx_severity`).
+    pub name: String,
+    /// Full definition following `INDEX ` (without trailing comma).
+    pub definition: String,
+}
+
+/// Projection definition parsed from a baseline `CREATE TABLE` statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineProjection {
+    /// Projection name (e.g. `proj_severity_histogram_v2`).
+    pub name: String,
+    /// Full definition following `PROJECTION ` (without trailing comma).
+    pub definition: String,
+}
+
 /// One table or materialized view of the baseline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaselineObject {
     name: String,
     kind: ObjectKind,
     columns: Vec<String>,
+    column_definitions: Vec<BaselineColumnDef>,
+    skip_indexes: Vec<BaselineSkipIndex>,
+    projections: Vec<BaselineProjection>,
     statement: String,
 }
 
@@ -64,10 +94,86 @@ impl BaselineObject {
         &self.columns
     }
 
+    /// Its parsed column definitions (`name` + type/default/codec).
+    pub fn column_definitions(&self) -> &[BaselineColumnDef] {
+        &self.column_definitions
+    }
+
+    /// Its parsed skip indexes (`INDEX ...`).
+    pub fn skip_indexes(&self) -> &[BaselineSkipIndex] {
+        &self.skip_indexes
+    }
+
+    /// Its parsed projections (`PROJECTION ...`).
+    pub fn projections(&self) -> &[BaselineProjection] {
+        &self.projections
+    }
+
+    /// Whether this object uses the ClickHouse `Distributed` engine.
+    pub fn is_distributed(&self) -> bool {
+        self.statement.contains(DISTRIBUTED_ENGINE)
+    }
+
+    /// Whether this object is a local storage table (`Table` and not `Distributed`).
+    pub fn is_storage_table(&self) -> bool {
+        self.kind == ObjectKind::Table && !self.is_distributed()
+    }
+
     /// Its statement as the baseline holds it, placeholders and all.
     pub fn statement(&self) -> &str {
         &self.statement
     }
+}
+
+/// Table in the target ClickHouse database recording applied schema migrations.
+pub const SCHEMA_MIGRATIONS_TABLE: &str = "ou_ch_schema_migrations";
+
+/// A versioned, idempotent ClickHouse schema or data migration applied `ON CLUSTER`
+/// and recorded in [`SCHEMA_MIGRATIONS_TABLE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickHouseSchemaMigration {
+    /// Stable unique migration name (e.g. `"20261216_001_normalize_log_severity_text"`).
+    pub name: &'static str,
+    /// Human-readable description of what this migration changes.
+    pub description: &'static str,
+    /// Tables that must exist in the target baseline/database before running.
+    pub required_tables: &'static [&'static str],
+    /// SQL statements with optional `__OU_DATABASE__` and `__OU_CLUSTER__` placeholders.
+    pub statements: &'static [&'static str],
+}
+
+/// Built-in ClickHouse schema/repair migrations shipped with this release.
+pub const BUILTIN_CLICKHOUSE_MIGRATIONS: &[ClickHouseSchemaMigration] = &[
+    ClickHouseSchemaMigration {
+        name: "20261216_001_normalize_log_severity_text",
+        description: "Canonicalize non-OneUptime LogItemV3Local severityText values (INFO/WARN/ERROR/etc.) to OneUptime's 7 canonical severity words",
+        required_tables: &["LogItemV3Local"],
+        statements: &[
+            "ALTER TABLE __OU_DATABASE__.LogItemV3Local ON CLUSTER '__OU_CLUSTER__' \
+             UPDATE severityText = multiIf(\
+                 severityNumber >= 21, 'Fatal', \
+                 severityNumber >= 17, 'Error', \
+                 severityNumber >= 13, 'Warning', \
+                 severityNumber >= 9, 'Information', \
+                 severityNumber >= 5, 'Debug', \
+                 severityNumber >= 1, 'Trace', \
+                 lowerUTF8(trimBoth(severityText)) IN ('fatal', 'ftl', 'crit', 'critical', 'alert', 'emerg', 'emergency', 'panic', 'dpanic', 'catastrophic'), 'Fatal', \
+                 lowerUTF8(trimBoth(severityText)) IN ('error', 'err', 'severe', 'fail', 'failed', 'failure'), 'Error', \
+                 lowerUTF8(trimBoth(severityText)) IN ('warning', 'warn', 'wrn'), 'Warning', \
+                 lowerUTF8(trimBoth(severityText)) IN ('information', 'info', 'inf', 'notice', 'ok', 'normal'), 'Information', \
+                 lowerUTF8(trimBoth(severityText)) IN ('debug', 'dbg'), 'Debug', \
+                 lowerUTF8(trimBoth(severityText)) IN ('trace', 'trc', 'verbose', 'vrb', 'finest', 'finer', 'fine', 'all', 'silly'), 'Trace', \
+                 'Unspecified'\
+             ) \
+             WHERE severityText NOT IN ('Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Trace', 'Unspecified') \
+             SETTINGS mutations_sync = 1",
+        ],
+    },
+];
+
+/// Returns the ordered list of built-in ClickHouse migrations shipped with this release.
+pub fn builtin_clickhouse_migrations() -> &'static [ClickHouseSchemaMigration] {
+    BUILTIN_CLICKHOUSE_MIGRATIONS
 }
 
 /// The ClickHouse baseline: every table and materialized view, in the order
@@ -143,12 +249,78 @@ fn object(name: String, lines: &[&str]) -> Result<BaselineObject, String> {
             "the statement for {name} does not create {DATABASE_PLACEHOLDER}.{name}"
         )));
     };
-    // A column line, as SHOW CREATE prints it: four spaces, then the quoted name.
-    let columns = statement
-        .lines()
-        .filter_map(|line| line.strip_prefix("    `"))
-        .filter_map(|rest| rest.split_once('`').map(|(column, _)| column.to_string()))
-        .collect::<Vec<_>>();
+    let mut columns = Vec::new();
+    let mut column_definitions = Vec::new();
+    let mut skip_indexes = Vec::new();
+    let mut projections = Vec::new();
+
+    let stmt_lines: Vec<&str> = statement.lines().collect();
+    let mut idx = 0usize;
+    while idx < stmt_lines.len() {
+        let line = stmt_lines[idx];
+        if line.starts_with("ENGINE = ") || line.starts_with("AS SELECT") {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("    `") {
+            if let Some((column, after)) = rest.split_once('`') {
+                let def = after.trim().trim_end_matches(',').trim();
+                columns.push(column.to_string());
+                column_definitions.push(BaselineColumnDef {
+                    name: column.to_string(),
+                    definition: def.to_string(),
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("    INDEX ") {
+            let def = rest.trim().trim_end_matches(',').trim();
+            if let Some(idx_name) = def.split_whitespace().next() {
+                skip_indexes.push(BaselineSkipIndex {
+                    name: idx_name.to_string(),
+                    definition: def.to_string(),
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("    PROJECTION ") {
+            let first = rest.trim();
+            if let Some(proj_name) = first.split_whitespace().next() {
+                let mut block_lines = vec![first.to_string()];
+                let mut depth: i32 = first
+                    .chars()
+                    .map(|c| match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    })
+                    .sum();
+                let mut saw_paren = first.contains('(');
+                while (!saw_paren || depth > 0) && idx + 1 < stmt_lines.len() {
+                    idx += 1;
+                    let next_line = stmt_lines[idx];
+                    if next_line.contains('(') {
+                        saw_paren = true;
+                    }
+                    for c in next_line.chars() {
+                        match c {
+                            '(' => depth += 1,
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    block_lines.push(next_line.trim().to_string());
+                }
+                let def = block_lines
+                    .join("\n")
+                    .trim()
+                    .trim_end_matches(',')
+                    .trim()
+                    .to_string();
+                projections.push(BaselineProjection {
+                    name: proj_name.to_string(),
+                    definition: def,
+                });
+            }
+        }
+        idx += 1;
+    }
+
     if columns.is_empty() {
         return Err(invalid(format!("{name} has no columns")));
     }
@@ -156,6 +328,9 @@ fn object(name: String, lines: &[&str]) -> Result<BaselineObject, String> {
         name,
         kind,
         columns,
+        column_definitions,
+        skip_indexes,
+        projections,
         statement,
     })
 }
@@ -213,6 +388,36 @@ impl ClusterTarget {
     /// The cluster.
     pub fn cluster(&self) -> &str {
         &self.cluster
+    }
+
+    /// Renders `__OU_DATABASE__` and `__OU_CLUSTER__` placeholders inside a SQL statement.
+    pub fn render_sql(&self, sql: &str) -> String {
+        sql.replace(DATABASE_PLACEHOLDER, &self.database)
+            .replace(CLUSTER_PLACEHOLDER, &self.cluster)
+    }
+
+    /// Renders an idempotent `ALTER TABLE ... ON CLUSTER ... ADD COLUMN IF NOT EXISTS` DDL.
+    pub fn render_add_column(&self, table: &str, col: &BaselineColumnDef) -> String {
+        format!(
+            "ALTER TABLE {}.{} ON CLUSTER '{}' ADD COLUMN IF NOT EXISTS `{}` {}",
+            self.database, table, self.cluster, col.name, col.definition
+        )
+    }
+
+    /// Renders an idempotent `ALTER TABLE ... ON CLUSTER ... ADD INDEX IF NOT EXISTS` DDL.
+    pub fn render_add_index(&self, table: &str, index: &BaselineSkipIndex) -> String {
+        format!(
+            "ALTER TABLE {}.{} ON CLUSTER '{}' ADD INDEX IF NOT EXISTS {}",
+            self.database, table, self.cluster, index.definition
+        )
+    }
+
+    /// Renders an idempotent `ALTER TABLE ... ON CLUSTER ... ADD PROJECTION IF NOT EXISTS` DDL.
+    pub fn render_add_projection(&self, table: &str, proj: &BaselineProjection) -> String {
+        format!(
+            "ALTER TABLE {}.{} ON CLUSTER '{}' ADD PROJECTION IF NOT EXISTS {}",
+            self.database, table, self.cluster, proj.definition
+        )
     }
 
     /// The statement that creates `object` here, if it is not there yet.
@@ -273,6 +478,18 @@ pub struct ClickHouseSchemaReport {
     pub created: Vec<String>,
     /// Those that were there already.
     pub existing: usize,
+    /// Missing columns added to existing tables (`table -> columns`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub added_columns: BTreeMap<String, Vec<String>>,
+    /// Missing skip indexes added to existing storage tables (`table -> index names`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub added_indexes: BTreeMap<String, Vec<String>>,
+    /// Missing projections added to existing storage tables (`table -> projection names`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub added_projections: BTreeMap<String, Vec<String>>,
+    /// Versioned ClickHouse schema migrations applied during this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_migrations: Vec<String>,
 }
 
 /// What `apply_clickhouse_baseline` would do, found without changing anything.
@@ -285,15 +502,136 @@ pub struct ClickHouseSchemaPlan {
     pub database_exists: bool,
     /// Tables and materialized views it would create.
     pub missing: Vec<String>,
-    /// Columns that existing tables lack, which this release does not add.
+    /// Columns that existing tables lack and that will be added via `ALTER TABLE ... ADD COLUMN`.
     pub missing_columns: BTreeMap<String, Vec<String>>,
+    /// Skip indexes that existing storage tables lack and that will be added.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing_indexes: BTreeMap<String, Vec<String>>,
+    /// Projections that existing storage tables lack and that will be added.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing_projections: BTreeMap<String, Vec<String>>,
+    /// Built-in ClickHouse schema migrations not yet recorded in [`SCHEMA_MIGRATIONS_TABLE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_migrations: Vec<String>,
+}
+
+fn applicable_builtin_migrations(baseline: &ClickHouseBaseline) -> Vec<ClickHouseSchemaMigration> {
+    let names: BTreeSet<&str> = baseline.objects.iter().map(|o| o.name.as_str()).collect();
+    BUILTIN_CLICKHOUSE_MIGRATIONS
+        .iter()
+        .copied()
+        .filter(|m| m.required_tables.iter().all(|req| names.contains(req)))
+        .collect()
+}
+
+/// Inspects which migrations in `migrations` have not yet been recorded in
+/// [`SCHEMA_MIGRATIONS_TABLE`] in `target.database`.
+pub async fn plan_clickhouse_migrations(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+    migrations: &[ClickHouseSchemaMigration],
+) -> Result<Vec<String>, ClickHouseError> {
+    if migrations.is_empty() {
+        return Ok(Vec::new());
+    }
+    let applied = applied_migration_names(client, target).await?;
+    Ok(migrations
+        .iter()
+        .filter(|m| !applied.contains(m.name))
+        .map(|m| m.name.to_string())
+        .collect())
+}
+
+/// Creates [`SCHEMA_MIGRATIONS_TABLE`] `ON CLUSTER` if needed and executes every
+/// unapplied migration in `migrations` in order, recording each applied name.
+pub async fn apply_clickhouse_migrations(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+    migrations: &[ClickHouseSchemaMigration],
+) -> Result<Vec<String>, ClickHouseError> {
+    if migrations.is_empty() {
+        return Ok(Vec::new());
+    }
+    let create_table_sql = format!(
+        "CREATE TABLE IF NOT EXISTS {}.{} ON CLUSTER '{}' \
+         (`name` String, `appliedAt` DateTime DEFAULT now()) \
+         ENGINE = ReplicatedMergeTree('/clickhouse/tables/{{uuid}}/{{shard}}', '{{replica}}') \
+         ORDER BY name",
+        target.database, SCHEMA_MIGRATIONS_TABLE, target.cluster
+    );
+    client
+        .execute_on_server(&create_table_sql)
+        .await
+        .map_err(|err| {
+            ClickHouseError::Schema(format!("creating {SCHEMA_MIGRATIONS_TABLE} failed: {err}"))
+        })?;
+
+    let applied_existing = applied_migration_names(client, target).await?;
+    let mut newly_applied = Vec::new();
+    for migration in migrations {
+        if applied_existing.contains(migration.name) {
+            continue;
+        }
+        for sql in migration.statements {
+            let rendered = target.render_sql(sql);
+            client.execute_on_server(&rendered).await.map_err(|err| {
+                ClickHouseError::Schema(format!(
+                    "ClickHouse migration {} failed: {err}",
+                    migration.name
+                ))
+            })?;
+        }
+        let escaped = migration.name.replace('\'', "''");
+        let insert_sql = format!(
+            "INSERT INTO {}.{} (`name`) VALUES ('{escaped}')",
+            target.database, SCHEMA_MIGRATIONS_TABLE
+        );
+        client.execute_on_server(&insert_sql).await.map_err(|err| {
+            ClickHouseError::Schema(format!(
+                "recording ClickHouse migration {} failed: {err}",
+                migration.name
+            ))
+        })?;
+        newly_applied.push(migration.name.to_string());
+    }
+    Ok(newly_applied)
+}
+
+async fn applied_migration_names(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<BTreeSet<String>, ClickHouseError> {
+    let exists_sql = format!(
+        "SELECT count() FROM system.tables WHERE database = '{}' AND name = '{}'",
+        target.database, SCHEMA_MIGRATIONS_TABLE
+    );
+    let count = match client.execute_on_server(&exists_sql).await {
+        Ok(text) => parse_count(&text).unwrap_or(0),
+        Err(_) => return Ok(BTreeSet::new()),
+    };
+    if count == 0 {
+        return Ok(BTreeSet::new());
+    }
+    let text = client
+        .execute_on_server(&format!(
+            "SELECT DISTINCT name FROM {}.{} FORMAT TSVRaw",
+            target.database, SCHEMA_MIGRATIONS_TABLE
+        ))
+        .await?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// Looks at the server: what `apply_clickhouse_baseline` would do.
 ///
 /// On a multi-node cluster (or when connected to a server outside the cluster),
 /// inspects every replica via `clusterAllReplicas(...)` so newly joined shards,
-/// added replicas, or wiped disks still receive `CREATE ... IF NOT EXISTS ON CLUSTER`.
+/// added replicas, or wiped disks still receive `CREATE ... IF NOT EXISTS ON CLUSTER`,
+/// and missing columns, skip indexes, projections, and schema migrations are detected.
 pub async fn plan_clickhouse_baseline(
     client: &ClickHouseClient,
     baseline: &ClickHouseBaseline,
@@ -301,6 +639,7 @@ pub async fn plan_clickhouse_baseline(
 ) -> Result<ClickHouseSchemaPlan, ClickHouseError> {
     let cluster_hosts = query_cluster_hosts(client, target).await?;
     let cluster_found = cluster_hosts.hosts > 0;
+    let applicable_migrations = applicable_builtin_migrations(baseline);
 
     if !cluster_found || (cluster_hosts.hosts == 1 && cluster_hosts.is_local) {
         let database_exists = query_count(
@@ -319,11 +658,35 @@ pub async fn plan_clickhouse_baseline(
             .filter(|object| !existing.contains_key(&object.name))
             .map(|object| object.name.clone())
             .collect();
+        let existing_idx = existing_skip_indexes(client, target)
+            .await
+            .unwrap_or_default();
+        let existing_proj = existing_projections(client, target)
+            .await
+            .unwrap_or_default();
+        let pending_migrations = if database_exists {
+            plan_clickhouse_migrations(client, target, &applicable_migrations)
+                .await
+                .unwrap_or_else(|_| {
+                    applicable_migrations
+                        .iter()
+                        .map(|m| m.name.to_string())
+                        .collect()
+                })
+        } else {
+            applicable_migrations
+                .iter()
+                .map(|m| m.name.to_string())
+                .collect()
+        };
         return Ok(ClickHouseSchemaPlan {
             cluster_found,
             database_exists,
             missing,
             missing_columns: missing_columns(baseline, &existing),
+            missing_indexes: missing_indexes(baseline, &existing, &existing_idx),
+            missing_projections: missing_projections(baseline, &existing, &existing_proj),
+            pending_migrations,
         });
     }
 
@@ -347,11 +710,41 @@ pub async fn plan_clickhouse_baseline(
                 &state.table_host_counts,
                 &state.column_host_counts,
             );
+            let missing_idx = missing_indexes_across_cluster(
+                baseline,
+                &state.table_host_counts,
+                &state.index_host_counts,
+                state.inspected_indexes,
+            );
+            let missing_proj = missing_projections_across_cluster(
+                baseline,
+                &state.table_host_counts,
+                &state.projection_host_counts,
+                state.inspected_projections,
+            );
+            let pending_migrations = if state.database_hosts > 0 {
+                plan_clickhouse_migrations(client, target, &applicable_migrations)
+                    .await
+                    .unwrap_or_else(|_| {
+                        applicable_migrations
+                            .iter()
+                            .map(|m| m.name.to_string())
+                            .collect()
+                    })
+            } else {
+                applicable_migrations
+                    .iter()
+                    .map(|m| m.name.to_string())
+                    .collect()
+            };
             Ok(ClickHouseSchemaPlan {
                 cluster_found: true,
                 database_exists: state.database_hosts >= cluster_hosts.hosts,
                 missing,
                 missing_columns: missing_cols,
+                missing_indexes: missing_idx,
+                missing_projections: missing_proj,
+                pending_migrations,
             })
         }
         Err(err) => {
@@ -363,19 +756,27 @@ pub async fn plan_clickhouse_baseline(
                 "Could not inspect every ClickHouse replica via clusterAllReplicas; falling back to issuing idempotent CREATE ... IF NOT EXISTS ON CLUSTER for every baseline object"
             );
             let local_existing = existing_columns(client, target).await.unwrap_or_default();
+            let pending_migrations = applicable_migrations
+                .iter()
+                .map(|m| m.name.to_string())
+                .collect();
             Ok(ClickHouseSchemaPlan {
                 cluster_found: true,
                 database_exists: false,
                 missing: baseline.objects.iter().map(|o| o.name.clone()).collect(),
                 missing_columns: missing_columns(baseline, &local_existing),
+                missing_indexes: BTreeMap::new(),
+                missing_projections: BTreeMap::new(),
+                pending_migrations,
             })
         }
     }
 }
 
 /// Creates the database and every table and materialized view of `baseline`
-/// that is not there yet, on the cluster; then checks that those that were
-/// there have every column.
+/// that is not there yet on every host of the cluster, reconciles any missing
+/// columns, skip indexes, and projections on existing tables via `ALTER TABLE ... ON CLUSTER`,
+/// and runs applicable built-in versioned ClickHouse migrations.
 pub async fn apply_clickhouse_baseline(
     client: &ClickHouseClient,
     baseline: &ClickHouseBaseline,
@@ -387,9 +788,6 @@ pub async fn apply_clickhouse_baseline(
             "ClickHouse has no cluster named '{}' (CLICKHOUSE_CLUSTER_NAME). OneUptime creates its tables on a cluster: the ClickHouse it ships runs the one-node cluster of Clickhouse/config.d/cluster.xml, and one you run yourself needs a cluster of that name in its remote_servers, with Keeper",
             target.cluster
         )));
-    }
-    if !plan.missing_columns.is_empty() {
-        return Err(behind(&plan.missing_columns));
     }
     if !plan.database_exists {
         client
@@ -413,10 +811,127 @@ pub async fn apply_clickhouse_baseline(
             })?;
         created.push(object.name.clone());
     }
+
+    // Reconcile missing columns on existing tables (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`).
+    let objects_by_name: BTreeMap<&str, &BaselineObject> = baseline
+        .objects
+        .iter()
+        .map(|o| (o.name.as_str(), o))
+        .collect();
+    let mut added_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unfixable_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (table_name, missing_cols) in &plan.missing_columns {
+        let Some(object) = objects_by_name.get(table_name.as_str()).copied() else {
+            continue;
+        };
+        if object.kind != ObjectKind::Table {
+            unfixable_columns.insert(table_name.clone(), missing_cols.clone());
+            continue;
+        }
+        let col_defs: BTreeMap<&str, &BaselineColumnDef> = object
+            .column_definitions
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        for col_name in missing_cols {
+            let Some(col_def) = col_defs.get(col_name.as_str()).copied() else {
+                unfixable_columns
+                    .entry(table_name.clone())
+                    .or_default()
+                    .push(col_name.clone());
+                continue;
+            };
+            let ddl = target.render_add_column(table_name, col_def);
+            client.execute_on_server(&ddl).await.map_err(|err| {
+                ClickHouseError::Schema(format!(
+                    "adding missing column {table_name}.{col_name} failed: {err}"
+                ))
+            })?;
+            added_columns
+                .entry(table_name.clone())
+                .or_default()
+                .push(col_name.clone());
+        }
+    }
+    if !unfixable_columns.is_empty() {
+        return Err(behind(&unfixable_columns));
+    }
+
+    // Reconcile missing skip indexes on existing storage tables.
+    let mut added_indexes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (table_name, missing_idx) in &plan.missing_indexes {
+        let Some(object) = objects_by_name.get(table_name.as_str()).copied() else {
+            continue;
+        };
+        if !object.is_storage_table() {
+            continue;
+        }
+        let idx_defs: BTreeMap<&str, &BaselineSkipIndex> = object
+            .skip_indexes
+            .iter()
+            .map(|i| (i.name.as_str(), i))
+            .collect();
+        for idx_name in missing_idx {
+            let Some(idx_def) = idx_defs.get(idx_name.as_str()).copied() else {
+                continue;
+            };
+            let ddl = target.render_add_index(table_name, idx_def);
+            client.execute_on_server(&ddl).await.map_err(|err| {
+                ClickHouseError::Schema(format!(
+                    "adding missing skip index {table_name}.{idx_name} failed: {err}"
+                ))
+            })?;
+            added_indexes
+                .entry(table_name.clone())
+                .or_default()
+                .push(idx_name.clone());
+        }
+    }
+
+    // Reconcile missing projections on existing storage tables.
+    let mut added_projections: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (table_name, missing_proj) in &plan.missing_projections {
+        let Some(object) = objects_by_name.get(table_name.as_str()).copied() else {
+            continue;
+        };
+        if !object.is_storage_table() {
+            continue;
+        }
+        let proj_defs: BTreeMap<&str, &BaselineProjection> = object
+            .projections
+            .iter()
+            .map(|p| (p.name.as_str(), p))
+            .collect();
+        for proj_name in missing_proj {
+            let Some(proj_def) = proj_defs.get(proj_name.as_str()).copied() else {
+                continue;
+            };
+            let ddl = target.render_add_projection(table_name, proj_def);
+            client.execute_on_server(&ddl).await.map_err(|err| {
+                ClickHouseError::Schema(format!(
+                    "adding missing projection {table_name}.{proj_name} failed: {err}"
+                ))
+            })?;
+            added_projections
+                .entry(table_name.clone())
+                .or_default()
+                .push(proj_name.clone());
+        }
+    }
+
+    // Apply applicable built-in versioned ClickHouse migrations.
+    let applicable_migrations = applicable_builtin_migrations(baseline);
+    let applied_migrations =
+        apply_clickhouse_migrations(client, target, &applicable_migrations).await?;
+
     Ok(ClickHouseSchemaReport {
         database_created: !plan.database_exists,
         existing: baseline.objects.len() - created.len(),
         created,
+        added_columns,
+        added_indexes,
+        added_projections,
+        applied_migrations,
     })
 }
 
@@ -427,7 +942,7 @@ fn behind(missing_columns: &BTreeMap<String, Vec<String>>) -> ClickHouseError {
         .collect::<Vec<_>>()
         .join("; ");
     ClickHouseError::Schema(format!(
-        "ClickHouse was last migrated by an older OneUptime release: these tables lack columns this release reads: {tables}. Run the migrate job of the Node release of this version first (it adds them), then this one"
+        "ClickHouse was last migrated by an older OneUptime release: these objects lack columns this release reads and cannot be altered in place: {tables}"
     ))
 }
 
@@ -442,6 +957,10 @@ struct ClusterSchemaState {
     database_hosts: u64,
     table_host_counts: BTreeMap<String, u64>,
     column_host_counts: BTreeMap<(String, String), u64>,
+    index_host_counts: BTreeMap<(String, String), u64>,
+    projection_host_counts: BTreeMap<(String, String), u64>,
+    inspected_indexes: bool,
+    inspected_projections: bool,
 }
 
 async fn query_cluster_hosts(
@@ -502,10 +1021,44 @@ async fn inspect_cluster_state(
         .await?;
     let column_host_counts = parse_table_column_counts(&columns_text)?;
 
+    let (index_host_counts, inspected_indexes) = match client
+        .execute_on_server(&format!(
+            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.data_skipping_indices) \
+             WHERE database = '{}' GROUP BY table, name FORMAT TSVRaw",
+            target.cluster, target.database
+        ))
+        .await
+    {
+        Ok(text) => (
+            parse_table_column_counts(&text).unwrap_or_default(),
+            !text.trim().is_empty() || !table_host_counts.is_empty(),
+        ),
+        Err(_) => (BTreeMap::new(), false),
+    };
+
+    let (projection_host_counts, inspected_projections) = match client
+        .execute_on_server(&format!(
+            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.projections) \
+             WHERE database = '{}' GROUP BY table, name FORMAT TSVRaw",
+            target.cluster, target.database
+        ))
+        .await
+    {
+        Ok(text) => (
+            parse_table_column_counts(&text).unwrap_or_default(),
+            !text.trim().is_empty() || !table_host_counts.is_empty(),
+        ),
+        Err(_) => (BTreeMap::new(), false),
+    };
+
     Ok(ClusterSchemaState {
         database_hosts,
         table_host_counts,
         column_host_counts,
+        index_host_counts,
+        projection_host_counts,
+        inspected_indexes,
+        inspected_projections,
     })
 }
 
@@ -603,6 +1156,166 @@ async fn existing_columns(
         columns.extend(fields.filter(|c| !c.is_empty()).map(str::to_string));
     }
     Ok(tables)
+}
+
+fn missing_indexes_across_cluster(
+    baseline: &ClickHouseBaseline,
+    table_host_counts: &BTreeMap<String, u64>,
+    index_host_counts: &BTreeMap<(String, String), u64>,
+    inspected: bool,
+) -> BTreeMap<String, Vec<String>> {
+    if !inspected {
+        return BTreeMap::new();
+    }
+    baseline
+        .objects
+        .iter()
+        .filter(|o| o.is_storage_table() && !o.skip_indexes.is_empty())
+        .filter_map(|object| {
+            let table_hosts = table_host_counts.get(&object.name).copied().unwrap_or(0);
+            if table_hosts == 0 {
+                return None;
+            }
+            let missing: Vec<String> = object
+                .skip_indexes
+                .iter()
+                .filter(|idx| {
+                    index_host_counts
+                        .get(&(object.name.clone(), idx.name.clone()))
+                        .copied()
+                        .unwrap_or(0)
+                        < table_hosts
+                })
+                .map(|idx| idx.name.clone())
+                .collect();
+            (!missing.is_empty()).then(|| (object.name.clone(), missing))
+        })
+        .collect()
+}
+
+fn missing_projections_across_cluster(
+    baseline: &ClickHouseBaseline,
+    table_host_counts: &BTreeMap<String, u64>,
+    projection_host_counts: &BTreeMap<(String, String), u64>,
+    inspected: bool,
+) -> BTreeMap<String, Vec<String>> {
+    if !inspected {
+        return BTreeMap::new();
+    }
+    baseline
+        .objects
+        .iter()
+        .filter(|o| o.is_storage_table() && !o.projections.is_empty())
+        .filter_map(|object| {
+            let table_hosts = table_host_counts.get(&object.name).copied().unwrap_or(0);
+            if table_hosts == 0 {
+                return None;
+            }
+            let missing: Vec<String> = object
+                .projections
+                .iter()
+                .filter(|proj| {
+                    projection_host_counts
+                        .get(&(object.name.clone(), proj.name.clone()))
+                        .copied()
+                        .unwrap_or(0)
+                        < table_hosts
+                })
+                .map(|proj| proj.name.clone())
+                .collect();
+            (!missing.is_empty()).then(|| (object.name.clone(), missing))
+        })
+        .collect()
+}
+
+async fn existing_skip_indexes(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<BTreeMap<String, BTreeSet<String>>, ClickHouseError> {
+    let text = client
+        .execute_on_server(&format!(
+            "SELECT table, name FROM system.data_skipping_indices WHERE database = '{}' FORMAT TSVRaw",
+            target.database
+        ))
+        .await?;
+    Ok(parse_table_pair_set(&text))
+}
+
+async fn existing_projections(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<BTreeMap<String, BTreeSet<String>>, ClickHouseError> {
+    let text = client
+        .execute_on_server(&format!(
+            "SELECT table, name FROM system.projections WHERE database = '{}' FORMAT TSVRaw",
+            target.database
+        ))
+        .await?;
+    Ok(parse_table_pair_set(&text))
+}
+
+fn parse_table_pair_set(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        if let Some((table, name)) = line.split_once('\t') {
+            if !table.is_empty() && !name.is_empty() {
+                out.entry(table.to_string())
+                    .or_default()
+                    .insert(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn missing_indexes(
+    baseline: &ClickHouseBaseline,
+    existing_tables: &BTreeMap<String, BTreeSet<String>>,
+    existing_idx: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    baseline
+        .objects
+        .iter()
+        .filter(|o| o.is_storage_table() && !o.skip_indexes.is_empty())
+        .filter_map(|object| {
+            if !existing_tables.contains_key(&object.name) {
+                return None;
+            }
+            let present = existing_idx.get(&object.name);
+            let missing: Vec<String> = object
+                .skip_indexes
+                .iter()
+                .filter(|idx| !present.is_some_and(|set| set.contains(&idx.name)))
+                .map(|idx| idx.name.clone())
+                .collect();
+            (!missing.is_empty()).then(|| (object.name.clone(), missing))
+        })
+        .collect()
+}
+
+fn missing_projections(
+    baseline: &ClickHouseBaseline,
+    existing_tables: &BTreeMap<String, BTreeSet<String>>,
+    existing_proj: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    baseline
+        .objects
+        .iter()
+        .filter(|o| o.is_storage_table() && !o.projections.is_empty())
+        .filter_map(|object| {
+            if !existing_tables.contains_key(&object.name) {
+                return None;
+            }
+            let present = existing_proj.get(&object.name);
+            let missing: Vec<String> = object
+                .projections
+                .iter()
+                .filter(|proj| !present.is_some_and(|set| set.contains(&proj.name)))
+                .map(|proj| proj.name.clone())
+                .collect();
+            (!missing.is_empty()).then(|| (object.name.clone(), missing))
+        })
+        .collect()
 }
 
 fn missing_columns(
@@ -794,6 +1507,10 @@ mod tests {
             database_created: true,
             created: vec!["A".into()],
             existing: 2,
+            added_columns: BTreeMap::new(),
+            added_indexes: BTreeMap::new(),
+            added_projections: BTreeMap::new(),
+            applied_migrations: Vec::new(),
         };
         let value = serde_json::to_value(&report)?;
         assert_eq!(value["databaseCreated"], true);
@@ -806,6 +1523,9 @@ mod tests {
             database_exists: false,
             missing: vec!["A".into()],
             missing_columns: BTreeMap::new(),
+            missing_indexes: BTreeMap::new(),
+            missing_projections: BTreeMap::new(),
+            pending_migrations: Vec::new(),
         };
         let value = serde_json::to_value(&plan)?;
         assert_eq!(value["clusterFound"], true);
@@ -1003,7 +1723,8 @@ mod tests {
         assert!(ddl[0].contains("Events_mv ON CLUSTER 'prod'"));
         mock.handle.abort();
 
-        // Case 2: Both hosts have Events, but one host is missing column `time`.
+        // Case 2: Both hosts have Events, but one host is missing column `time`:
+        // apply_clickhouse_baseline now reconciles it via ALTER TABLE ... ON CLUSTER ADD COLUMN IF NOT EXISTS.
         let mock2 = spawn_mock_schema_server(|sql| {
             if sql.contains("FROM system.clusters") {
                 ("200 OK", "2\t1\n".to_string())
@@ -1022,6 +1743,8 @@ mod tests {
                      Events_mv\tprojectId\t2\nEvents_mv\ttime\t2\n"
                         .to_string(),
                 )
+            } else if sql.contains("system.data_skipping_indices") {
+                ("200 OK", "EventsLocal\tidx_time\t2\n".to_string())
             } else {
                 ("200 OK", String::new())
             }
@@ -1031,10 +1754,13 @@ mod tests {
         let plan = plan_clickhouse_baseline(&mock2.client, &baseline, &target).await?;
         assert!(plan.missing.is_empty());
         assert_eq!(plan.missing_columns["Events"], ["time"]);
-        assert!(matches!(
-            apply_clickhouse_baseline(&mock2.client, &baseline, &target).await,
-            Err(ClickHouseError::Schema(msg)) if msg.contains("Events (time)")
-        ));
+        let healed_col = apply_clickhouse_baseline(&mock2.client, &baseline, &target).await?;
+        assert_eq!(healed_col.added_columns["Events"], ["time"]);
+        assert!(mock2.seen.lock().iter().any(|q| {
+            q.starts_with(
+                "ALTER TABLE telemetry.Events ON CLUSTER 'prod' ADD COLUMN IF NOT EXISTS `time` DateTime",
+            )
+        }));
         mock2.handle.abort();
 
         // Case 3: clusterAllReplicas fails (e.g. missing REMOTE grant) -> conservative fallback

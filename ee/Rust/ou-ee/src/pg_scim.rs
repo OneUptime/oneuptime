@@ -6,34 +6,44 @@
 //! `User`, `Team`, `TeamMember`, `StatusPagePrivateUser`, `StatusPagePrivateUserSession`,
 //! and `Project`.
 
+use crate::billing::BillingMailer;
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::scim::{
-    bad_token_request, callers_project, evaluate_below_plan_scim, generate_scim_client_secret,
-    group_to_scim_json, hash_scim_bearer_token, hyphenated_uuid, is_same_scim_name,
-    is_stored_bearer_hash, listed_member_ids, may_update, parse_scim_filter, parse_scim_json_body,
-    plan_scim_group_patch, read_bulk_request, read_scim_access_token, requested_user_active,
+    bad_token_request, callers_project, evaluate_below_plan_scim, extract_scim_account_email,
+    extract_scim_account_name, extract_scim_phone_number, generate_scim_client_secret,
+    hash_scim_bearer_token, hyphenated_uuid, is_same_scim_name, is_stored_bearer_hash,
+    listed_member_ids, may_update, merge_scim_user_attributes, paginate_scim_list,
+    parse_oauth_token_params, parse_scim_filter, parse_scim_json_body, plan_scim_group_patch,
+    read_bulk_request, read_scim_access_token, requested_user_active,
     revoke_previous_secret_response, rotate_secret_response, rotated_secret_columns, scim_answer,
     scim_deleted, scim_error_response, scim_group_patch_below_plan, scim_json_response,
+    scim_resource_types_json, scim_schemas_json, scim_service_provider_config_json,
     scim_unauthorized, sign_scim_access_token, token_client_credentials, token_response,
-    unanswered_user_filter, user_to_scim_json, BelowPlanDecision, BulkAction, BulkDone,
-    BulkOperation, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
+    unanswered_user_filter, BelowPlanDecision, BulkAction, BulkDone, BulkOperation,
+    ScimBearerVerifyOutcome, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
     ScimGroupPatchAction, ScimGroupRecord, ScimUpdateBelowPlan, ScimUserRecord,
     ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM,
-    PROJECT_GROUP_NOT_FOUND, PROJECT_USER_NOT_FOUND, SCIM_BULK_MAX_OPERATIONS,
-    SCIM_BULK_RESPONSE_SCHEMA, SCIM_GROUP_SCHEMA, SCIM_LIST_SCHEMA, SCIM_MAX_BODY_BYTES,
-    SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR, UNASSIGNED_TEAM_NAME,
+    PROJECT_GROUP_NOT_FOUND, PROJECT_USER_NOT_FOUND, SCIM_BULK_RESPONSE_SCHEMA, SCIM_GROUP_SCHEMA,
+    SCIM_MAX_BODY_BYTES, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR,
+    UNASSIGNED_TEAM_NAME,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
-use chrono::{DateTime, Utc};
-use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_auth::account_links::hash_link_token;
+use ou_auth::crypto_tokens::{PasswordHash, TokenSigningKey};
+use ou_auth::default_notification_settings::{
+    seed_default_notification_settings_for_user,
+    seed_default_notification_settings_for_user_all_projects,
+};
+use ou_auth::leave_cleanup::cleanup_user_on_project_leave;
+use ou_auth::oidc::is_valid_email;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
     OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -94,6 +104,19 @@ pub struct PgScimStore {
     is_billing_enabled: bool,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    mailer: Option<Arc<dyn BillingMailer>>,
+    dashboard_url: String,
+}
+
+/// Full SCIM User resource row rendered with RFC 7643 attributes & metadata (`#14489` #3, #12).
+#[derive(Debug, Clone)]
+pub(crate) struct PgScimUserView {
+    pub(crate) record: ScimUserRecord,
+    pub(crate) external_id: Option<String>,
+    pub(crate) email: String,
+    pub(crate) scim_attributes: Map<String, Value>,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) updated_at: DateTime<Utc>,
 }
 
 impl fmt::Debug for PgScimStore {
@@ -337,6 +360,8 @@ impl PgScimStore {
             is_billing_enabled,
             encryption_secret: "secret".to_string(),
             previous_encryption_secret: None,
+            mailer: None,
+            dashboard_url: String::new(),
         }
     }
 
@@ -351,6 +376,15 @@ impl PgScimStore {
         self
     }
 
+    /// Configures mailer + public URL for hosted `InviteMember` emails (`#14489` #8) and
+    /// Status Page SCIM welcome/set-password emails (`#14489` #11).
+    #[must_use]
+    pub fn with_mailer(mut self, mailer: Arc<dyn BillingMailer>, dashboard_url: String) -> Self {
+        self.mailer = Some(mailer);
+        self.dashboard_url = dashboard_url.trim_end_matches('/').to_string();
+        self
+    }
+
     /// Active encryption secret used for SCIM bearer token hashing.
     pub fn encryption_secret(&self) -> &str {
         &self.encryption_secret
@@ -359,6 +393,83 @@ impl PgScimStore {
     /// Optional previous encryption secret during key rotation.
     pub fn previous_encryption_secret(&self) -> Option<&str> {
         self.previous_encryption_secret.as_deref()
+    }
+
+    /// Rehashes a bearer token matched under `ENCRYPTION_SECRET_PREVIOUS` (or legacy format)
+    /// into the current `ENCRYPTION_SECRET` and clears `"EncryptionSecretPendingRehash"` (`#14489` #9).
+    pub async fn rehash_bearer_token(
+        &self,
+        scim_id: Uuid,
+        is_status_page: bool,
+        previous_stored: &str,
+        presented: &str,
+    ) -> Result<(), sqlx::Error> {
+        let new_hash = hash_scim_bearer_token(presented, &self.encryption_secret);
+        let (table, sql) = if is_status_page {
+            (
+                STATUS_PAGE_SCIM_TABLE,
+                r#"UPDATE "StatusPageSCIM" SET "bearerToken" = $2, "updatedAt" = NOW()
+                   WHERE _id = $1 AND "bearerToken" = $3 AND "deletedAt" IS NULL"#,
+            )
+        } else {
+            (
+                PROJECT_SCIM_TABLE,
+                r#"UPDATE "ProjectSCIM" SET "bearerToken" = $2, "updatedAt" = NOW()
+                   WHERE _id = $1 AND "bearerToken" = $3 AND "deletedAt" IS NULL"#,
+            )
+        };
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(scim_id)
+            .bind(&new_hash)
+            .bind(previous_stored)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            r#"DELETE FROM "EncryptionSecretPendingRehash"
+               WHERE "credentialTable" = $1 AND "credentialColumn" = 'bearerToken' AND "credentialId" = $2"#,
+        )
+        .bind(table)
+        .bind(scim_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Repairs existing SCIM-provisioned `"User"` rows that were created unverified or without
+    /// a generated password, verifying them and seeding default notification rules (`#14489` #1).
+    pub async fn repair_unverified_scim_users(&self) -> Result<u64, sqlx::Error> {
+        let user_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT u._id
+               FROM "User" u
+               JOIN "ProjectSCIMUser" su ON su."userId" = u._id AND su."deletedAt" IS NULL
+               WHERE u."deletedAt" IS NULL AND COALESCE(u."isEmailVerified", false) = false"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut repaired = 0u64;
+        for uid in user_ids {
+            let salt = PasswordHash::generate_salt();
+            let pw_hash =
+                PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
+                    .unwrap_or_default();
+            sqlx::query(
+                r#"UPDATE "User"
+                   SET "isEmailVerified" = true,
+                       password = COALESCE(password, $2),
+                       "passwordSalt" = COALESCE("passwordSalt", $3),
+                       "isPasswordGenerated" = CASE WHEN password IS NULL THEN true ELSE "isPasswordGenerated" END,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(uid)
+            .bind(&pw_hash)
+            .bind(&salt)
+            .execute(&self.pool)
+            .await?;
+            seed_default_notification_settings_for_user_all_projects(&self.pool, uid).await?;
+            repaired += 1;
+        }
+        Ok(repaired)
     }
 
     /// Loads one `"ProjectSCIM"` connection joined with its `"Project"."planName"`
@@ -693,13 +804,137 @@ impl PgScimStore {
         Ok(cap_scim_name(stored.as_deref(), 100))
     }
 
+    /// Enforces `Project.seatLimit` (`> 0`) before adding a new person to `project_id` (`#14489` #7).
+    async fn assert_project_seat_available(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), ScimFailure> {
+        let already_in_project: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_fail)?;
+        if already_in_project {
+            return Ok(());
+        }
+        let seat_limit: Option<i32> = sqlx::query_scalar(
+            r#"SELECT "seatLimit" FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_fail)?
+        .flatten();
+        if let Some(limit) = seat_limit.filter(|&l| l > 0) {
+            let distinct_users: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_fail)?;
+            if distinct_users >= i64::from(limit) {
+                return Err(ScimFailure::bad_request(
+                    "This project has reached its seat limit. Upgrade the plan or increase the seat limit to add more users.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforces self-hosted Enterprise license `userLimit` before creating a new `"User"` (`#14489` #7).
+    async fn assert_enterprise_user_limit(
+        &self,
+        license: &LicenseProvider,
+    ) -> Result<(), ScimFailure> {
+        if self.is_billing_enabled {
+            return Ok(());
+        }
+        let user_limit = license
+            .get_snapshot(Utc::now())
+            .await
+            .user_limit
+            .filter(|&l| l > 0);
+        if let Some(limit) = user_limit {
+            let active_users: i64 =
+                sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User" WHERE "deletedAt" IS NULL"#)
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(db_fail)?;
+            if active_users >= limit as i64 {
+                return Err(ScimFailure::bad_request(&format!(
+                    "Enterprise license user limit ({limit}) has been reached."
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes `user_id` from the specified `team_ids` only, preserving manual/other team
+    /// memberships and refusing to remove the last member of any team with
+    /// `"shouldHaveAtLeastOneMember" = true` unless `skip_last_member_guard` is set (`#14489` #5).
+    async fn remove_user_from_teams_guarded(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+        team_ids: &[Uuid],
+        skip_last_member_guard: bool,
+    ) -> Result<(), sqlx::Error> {
+        for &team_id in team_ids {
+            if !skip_last_member_guard {
+                let needs_member: bool = sqlx::query_scalar(
+                    r#"SELECT COALESCE("shouldHaveAtLeastOneMember", false)
+                       FROM "Team"
+                       WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(team_id)
+                .bind(project_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .unwrap_or(false);
+                if needs_member {
+                    let count: i64 = sqlx::query_scalar(
+                        r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
+                           WHERE "projectId" = $1 AND "teamId" = $2 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(project_id)
+                    .bind(team_id)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    if count <= 1 {
+                        continue;
+                    }
+                }
+            }
+            sqlx::query(
+                r#"UPDATE "TeamMember"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(team_id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn ensure_team_membership(
         &self,
         project_id: Uuid,
         team_id: Uuid,
         user_id: Uuid,
         invitee_name: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<(), ScimFailure> {
         let exists: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT _id FROM "TeamMember"
                WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL
@@ -709,14 +944,32 @@ impl PgScimStore {
         .bind(team_id)
         .bind(user_id)
         .fetch_optional(&self.pool)
-        .await?;
+        .await
+        .map_err(db_fail)?;
         if exists.is_some() {
             return Ok(());
         }
-        let accept = self.should_accept_membership(project_id, user_id).await?;
+        self.assert_project_seat_available(project_id, user_id)
+            .await?;
+        let had_any_membership: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_fail)?;
+        let accept = self
+            .should_accept_membership(project_id, user_id)
+            .await
+            .map_err(db_fail)?;
         let resolved_name = self
             .resolve_invitee_name(project_id, user_id, invitee_name)
-            .await?;
+            .await
+            .map_err(db_fail)?;
         let accepted_at = accept.then(Utc::now);
         sqlx::query(
             r#"INSERT INTO "TeamMember"
@@ -732,9 +985,48 @@ impl PgScimStore {
         .bind(accepted_at)
         .bind(resolved_name.as_deref())
         .execute(&self.pool)
-        .await?;
+        .await
+        .map_err(db_fail)?;
         if accept {
-            seed_default_notification_settings_for_user(&self.pool, project_id, user_id).await?;
+            seed_default_notification_settings_for_user(&self.pool, project_id, user_id)
+                .await
+                .map_err(db_fail)?;
+        } else if self.is_billing_enabled && !had_any_membership {
+            // Hosted first invitation into the project: send InviteMember email (#14489 #8).
+            if let Some(mailer) = &self.mailer {
+                let (to_email, project_name): (String, String) = sqlx::query_as(
+                    r#"SELECT u.email, COALESCE(p.name, 'OneUptime')
+                       FROM "User" u
+                       JOIN "Project" p ON p._id = $2 AND p."deletedAt" IS NULL
+                       WHERE u._id = $1 AND u."deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(user_id)
+                .bind(project_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db_fail)?;
+                let sign_in_url = format!("{}/accounts", self.dashboard_url);
+                let mut vars = Map::new();
+                vars.insert(
+                    "projectName".to_string(),
+                    Value::String(project_name.clone()),
+                );
+                vars.insert(
+                    "registerLink".to_string(),
+                    Value::String(sign_in_url.clone()),
+                );
+                vars.insert("signInLink".to_string(), Value::String(sign_in_url));
+                let _ = mailer
+                    .send_template(
+                        &to_email,
+                        &format!("You have been invited to {project_name}"),
+                        "InviteMember.hbs",
+                        vars,
+                        Some(project_id),
+                    )
+                    .await;
+            }
         }
         Ok(())
     }
@@ -745,9 +1037,15 @@ impl PgScimStore {
         project_id: Uuid,
         user_id: Uuid,
         invitee_name: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
-        let real = self.real_group_ids_for_user(project_id, user_id).await?;
-        let unassigned_id = self.ensure_unassigned_team(project_id).await?;
+    ) -> Result<(), ScimFailure> {
+        let real = self
+            .real_group_ids_for_user(project_id, user_id)
+            .await
+            .map_err(db_fail)?;
+        let unassigned_id = self
+            .ensure_unassigned_team(project_id)
+            .await
+            .map_err(db_fail)?;
         if real.is_empty() {
             self.ensure_team_membership(project_id, unassigned_id, user_id, invitee_name)
                 .await?;
@@ -761,7 +1059,8 @@ impl PgScimStore {
             .bind(unassigned_id)
             .bind(user_id)
             .execute(&self.pool)
-            .await?;
+            .await
+            .map_err(db_fail)?;
         }
         Ok(())
     }
@@ -830,22 +1129,125 @@ impl PgScimStore {
         }
     }
 
-    /// Lists Project SCIM users matching `terms`.
+    /// Renders a full RFC 7643 SCIM User JSON object from stored attributes + metadata (`#14489` #12).
+    pub(crate) fn render_user_view(base_url: &str, view: &PgScimUserView) -> Value {
+        let mut obj = Map::new();
+        obj.insert("schemas".into(), serde_json::json!([SCIM_USER_SCHEMA]));
+        obj.insert("id".into(), Value::String(view.record.id.clone()));
+        if let Some(ext) = &view.external_id {
+            obj.insert("externalId".into(), Value::String(ext.clone()));
+        }
+        obj.insert(
+            "userName".into(),
+            Value::String(view.record.user_name.clone()),
+        );
+        if let Some(name_val) = view.scim_attributes.get("name") {
+            obj.insert("name".into(), name_val.clone());
+        }
+        obj.insert(
+            "displayName".into(),
+            Value::String(view.record.display_name.clone()),
+        );
+        if let Some(emails_val) = view.scim_attributes.get("emails") {
+            obj.insert("emails".into(), emails_val.clone());
+        } else {
+            obj.insert(
+                "emails".into(),
+                serde_json::json!([{ "value": view.email, "primary": true }]),
+            );
+        }
+        if let Some(phones_val) = view.scim_attributes.get("phoneNumbers") {
+            obj.insert("phoneNumbers".into(), phones_val.clone());
+        }
+        obj.insert("active".into(), Value::Bool(view.record.active));
+        obj.insert(
+            "meta".into(),
+            serde_json::json!({
+                "resourceType": "User",
+                "created": view.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "lastModified": view.updated_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "location": format!("{base_url}/Users/{}", view.record.id),
+            }),
+        );
+        Value::Object(obj)
+    }
+
+    /// Renders a full RFC 7643 SCIM Group JSON object with member `display` and `$ref` (`#14489` #12).
+    pub(crate) async fn render_group_json(
+        &self,
+        base_url: &str,
+        g: &ScimGroupRecord,
+    ) -> Result<Value, ScimFailure> {
+        let member_uuids: Vec<Uuid> = g
+            .members
+            .iter()
+            .filter_map(|id| hyphenated_uuid(id))
+            .collect();
+        let display_by_id: HashMap<Uuid, String> = if member_uuids.is_empty() {
+            HashMap::new()
+        } else {
+            let rows: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
+                r#"SELECT _id, name, email FROM "User" WHERE _id = ANY($1) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&member_uuids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_fail)?;
+            rows.into_iter()
+                .map(|(id, name, email)| {
+                    let label = name.filter(|n| !n.trim().is_empty()).unwrap_or(email);
+                    (id, label)
+                })
+                .collect()
+        };
+        let members: Vec<Value> = g
+            .members
+            .iter()
+            .map(|id| {
+                let mut m = Map::new();
+                m.insert("value".into(), Value::String(id.clone()));
+                if let Some(display) = hyphenated_uuid(id).and_then(|u| display_by_id.get(&u)) {
+                    m.insert("display".into(), Value::String(display.clone()));
+                }
+                m.insert(
+                    "$ref".into(),
+                    Value::String(format!("{base_url}/Users/{id}")),
+                );
+                Value::Object(m)
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "schemas": [SCIM_GROUP_SCHEMA],
+            "id": g.id,
+            "displayName": g.display_name,
+            "members": members,
+            "meta": {
+                "resourceType": "Group",
+                "location": format!("{base_url}/Groups/{}", g.id),
+            }
+        }))
+    }
+
+    /// Lists Project SCIM users matching `terms` (with case-sensitive `externalId` match, `#14489` #12).
     pub(crate) async fn list_project_users(
         &self,
         conn: &PgScimConnection,
         terms: &[ScimFilterTerm],
-    ) -> Result<Vec<ScimUserRecord>, ScimFailure> {
+    ) -> Result<Vec<PgScimUserView>, ScimFailure> {
         type ScimUserRow = (
             Uuid,
             Option<String>,
             Option<String>,
             bool,
+            Option<Value>,
+            DateTime<Utc>,
+            DateTime<Utc>,
             String,
             Option<String>,
         );
         let rows: Vec<ScimUserRow> = sqlx::query_as(
             r#"SELECT su."userId", su."userName", su."externalId", su."isActive",
+                          su."scimAttributes", su."createdAt", su."updatedAt",
                           u.email, u.name
                    FROM "ProjectSCIMUser" su
                    JOIN "User" u ON u._id = su."userId" AND u."deletedAt" IS NULL
@@ -858,23 +1260,32 @@ impl PgScimStore {
         .map_err(db_fail)?;
 
         let mut out = Vec::new();
-        for (user_id, scim_user_name, external_id, is_active, email, display_name) in rows {
-            let user_name = scim_user_name.unwrap_or(email);
+        for (
+            user_id,
+            scim_user_name,
+            external_id,
+            is_active,
+            scim_attrs_val,
+            created_at,
+            updated_at,
+            email,
+            display_name,
+        ) in rows
+        {
+            let user_name = scim_user_name.unwrap_or_else(|| email.clone());
             let id_str = user_id.to_string();
             let matches = terms.iter().all(|term| {
-                let expected = term
+                let raw_expected = term
                     .value
                     .as_str()
-                    .map_or_else(|| term.value.to_string(), ToString::to_string)
-                    .to_lowercase();
+                    .map_or_else(|| term.value.to_string(), ToString::to_string);
                 match term.attribute.as_str() {
-                    "username" => user_name.to_lowercase() == expected,
-                    "id" => id_str.to_lowercase() == expected,
+                    "username" => user_name.eq_ignore_ascii_case(&raw_expected),
+                    "id" => id_str.eq_ignore_ascii_case(&raw_expected),
+                    // RFC 7643 §3.1: externalId is caseExact (#14489 #12).
                     _ => {
                         term.attribute == "externalid"
-                            && external_id
-                                .as_deref()
-                                .is_some_and(|e| e.to_lowercase() == expected)
+                            && external_id.as_deref() == Some(raw_expected.as_str())
                     }
                 }
             });
@@ -885,12 +1296,26 @@ impl PgScimStore {
                 .real_group_ids_for_user(conn.project_id, user_id)
                 .await
                 .map_err(db_fail)?;
-            out.push(ScimUserRecord {
-                id: id_str,
-                display_name: display_name.unwrap_or_else(|| user_name.clone()),
-                user_name,
-                active: is_active,
-                groups,
+            let scim_attributes = scim_attrs_val
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let resolved_display =
+                extract_scim_account_name(&Value::Object(scim_attributes.clone()))
+                    .or(display_name)
+                    .unwrap_or_else(|| user_name.clone());
+            out.push(PgScimUserView {
+                record: ScimUserRecord {
+                    id: id_str,
+                    display_name: resolved_display,
+                    user_name,
+                    active: is_active,
+                    groups,
+                },
+                external_id,
+                email,
+                scim_attributes,
+                created_at,
+                updated_at,
             });
         }
         Ok(out)
@@ -901,10 +1326,21 @@ impl PgScimStore {
         &self,
         conn: &PgScimConnection,
         user_id_raw: &str,
-    ) -> Result<ScimUserRecord, ScimFailure> {
+    ) -> Result<PgScimUserView, ScimFailure> {
         let user_id = parse_uuid_or_not_found(user_id_raw, PROJECT_USER_NOT_FOUND)?;
-        let row: Option<(Option<String>, bool, String, Option<String>)> = sqlx::query_as(
-            r#"SELECT su."userName", su."isActive", u.email, u.name
+        type OneScimUserRow = (
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<Value>,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            String,
+            Option<String>,
+        );
+        let row: Option<OneScimUserRow> = sqlx::query_as(
+            r#"SELECT su."userName", su."externalId", su."isActive", su."scimAttributes",
+                      su."createdAt", su."updatedAt", u.email, u.name
                FROM "ProjectSCIMUser" su
                JOIN "User" u ON u._id = su."userId" AND u."deletedAt" IS NULL
                WHERE su."projectScimId" = $1 AND su."userId" = $2 AND su."deletedAt" IS NULL
@@ -915,29 +1351,55 @@ impl PgScimStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_fail)?;
-        let Some((scim_user_name, is_active, email, display_name)) = row else {
+        let Some((
+            scim_user_name,
+            external_id,
+            is_active,
+            scim_attrs_val,
+            created_at,
+            updated_at,
+            email,
+            display_name,
+        )) = row
+        else {
             return Err(ScimFailure::not_found(PROJECT_USER_NOT_FOUND));
         };
-        let user_name = scim_user_name.unwrap_or(email);
+        let user_name = scim_user_name.unwrap_or_else(|| email.clone());
         let groups = self
             .real_group_ids_for_user(conn.project_id, user_id)
             .await
             .map_err(db_fail)?;
-        Ok(ScimUserRecord {
-            id: user_id.to_string(),
-            display_name: display_name.unwrap_or_else(|| user_name.clone()),
-            user_name,
-            active: is_active,
-            groups,
+        let scim_attributes = scim_attrs_val
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let resolved_display = extract_scim_account_name(&Value::Object(scim_attributes.clone()))
+            .or(display_name)
+            .unwrap_or_else(|| user_name.clone());
+        Ok(PgScimUserView {
+            record: ScimUserRecord {
+                id: user_id.to_string(),
+                display_name: resolved_display,
+                user_name,
+                active: is_active,
+                groups,
+            },
+            external_id,
+            email,
+            scim_attributes,
+            created_at,
+            updated_at,
         })
     }
 
-    /// Provisions a Project SCIM user into `"User"`, `"ProjectSCIMUser"`, and `"TeamMember"`.
+    /// Provisions a Project SCIM user into `"User"` (verified + generated password, `#14489` #1),
+    /// `"ProjectSCIMUser"` (with 409 uniqueness conflict, `#14489` #6, and stored `scimAttributes`,
+    /// `#14489` #3/#12), and `"TeamMember"` (enforcing license & project seat limits, `#14489` #7).
     pub(crate) async fn create_project_user(
         &self,
         conn: &PgScimConnection,
         body: &serde_json::Value,
-    ) -> Result<ScimUserRecord, ScimFailure> {
+        license: &LicenseProvider,
+    ) -> Result<PgScimUserView, ScimFailure> {
         if !conn.auto_provision_users {
             return Err(ScimFailure::bad_request(PROJECT_AUTO_PROVISION_DISABLED));
         }
@@ -947,13 +1409,35 @@ impl PgScimStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ScimFailure::bad_request("userName is required"))?;
-        let email = user_name.to_ascii_lowercase();
-        let display_name = body
-            .get("displayName")
+        let email = extract_scim_account_email(body).ok_or_else(|| {
+            ScimFailure::bad_request("A valid email address is required in userName or emails")
+        })?;
+        let account_name = extract_scim_account_name(body);
+        let phone = extract_scim_phone_number(body);
+        let external_id = body
+            .get("externalId")
             .and_then(|v| v.as_str())
-            .unwrap_or(user_name);
-        let external_id = body.get("externalId").and_then(|v| v.as_str());
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let active = requested_user_active(body, true).unwrap_or(true);
+        let scim_attrs = merge_scim_user_attributes(&Map::new(), body, true);
+
+        // Check duplicate by userName on this SCIM connection -> 409 uniqueness (#14489 #6).
+        let dup_by_username: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "ProjectSCIMUser"
+               WHERE "projectScimId" = $1 AND lower("userName") = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(conn.config.id)
+        .bind(user_name.to_ascii_lowercase())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_fail)?;
+        if dup_by_username.is_some() {
+            return Err(ScimFailure::conflict(
+                "User already exists in this SCIM connection",
+            ));
+        }
 
         let existing_user: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT _id FROM "User" WHERE lower(email) = $1 AND "deletedAt" IS NULL LIMIT 1"#,
@@ -963,19 +1447,59 @@ impl PgScimStore {
         .await
         .map_err(db_fail)?;
 
-        let stored_user_name = cap_scim_name(Some(display_name), 50);
+        if let Some(existing_uid) = existing_user {
+            let dup_by_user: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT _id FROM "ProjectSCIMUser"
+                   WHERE "projectScimId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(conn.config.id)
+            .bind(existing_uid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_fail)?;
+            if dup_by_user.is_some() {
+                return Err(ScimFailure::conflict(
+                    "User already exists in this SCIM connection",
+                ));
+            }
+        } else {
+            self.assert_enterprise_user_limit(license).await?;
+        }
+
+        // Check project seat limit before inserting a new User so we don't leave orphan accounts.
+        if active {
+            if let Some(existing_uid) = existing_user {
+                self.assert_project_seat_available(conn.project_id, existing_uid)
+                    .await?;
+            } else {
+                self.assert_project_seat_available(conn.project_id, Uuid::nil())
+                    .await?;
+            }
+        }
+
+        let stored_user_name = cap_scim_name(account_name.as_deref(), 50);
         let user_id = match existing_user {
             Some(id) => id,
             None => {
                 let id = Uuid::new_v4();
+                let salt = PasswordHash::generate_salt();
+                let pw_hash =
+                    PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
+                        .map_err(password_hash_fail)?;
                 sqlx::query(
-                    r#"INSERT INTO "User" (_id, version, name, email, slug)
-                       VALUES ($1, 1, $2, $3, $4)"#,
+                    r#"INSERT INTO "User"
+                       (_id, version, name, email, slug, password, "passwordSalt",
+                        "isPasswordGenerated", "isEmailVerified", "companyPhoneNumber")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7)"#,
                 )
                 .bind(id)
                 .bind(stored_user_name.as_deref())
                 .bind(&email)
                 .bind(slug_for("user", id))
+                .bind(&pw_hash)
+                .bind(&salt)
+                .bind(phone.as_deref())
                 .execute(&self.pool)
                 .await
                 .map_err(db_fail)?;
@@ -983,158 +1507,209 @@ impl PgScimStore {
             }
         };
 
-        let existing_link: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id FROM "ProjectSCIMUser"
-               WHERE "projectScimId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
+        let insert_link = sqlx::query(
+            r#"INSERT INTO "ProjectSCIMUser"
+               (_id, version, "projectId", "projectScimId", "userId",
+                "isActive", "userName", "externalId", "scimAttributes")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)"#,
         )
+        .bind(Uuid::new_v4())
+        .bind(conn.project_id)
         .bind(conn.config.id)
         .bind(user_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_fail)?;
-
-        if let Some(link_id) = existing_link {
-            sqlx::query(
-                r#"UPDATE "ProjectSCIMUser"
-                   SET "isActive" = $2, "userName" = $3, "externalId" = COALESCE($4, "externalId"),
-                       "updatedAt" = NOW()
-                   WHERE _id = $1"#,
-            )
-            .bind(link_id)
-            .bind(active)
-            .bind(user_name)
-            .bind(external_id)
-            .execute(&self.pool)
-            .await
-            .map_err(db_fail)?;
-        } else {
-            sqlx::query(
-                r#"INSERT INTO "ProjectSCIMUser"
-                   (_id, version, "projectId", "projectScimId", "userId",
-                    "isActive", "userName", "externalId")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(conn.project_id)
-            .bind(conn.config.id)
-            .bind(user_id)
-            .bind(active)
-            .bind(user_name)
-            .bind(external_id)
-            .execute(&self.pool)
-            .await
-            .map_err(db_fail)?;
+        .bind(active)
+        .bind(user_name)
+        .bind(external_id)
+        .bind(Value::Object(scim_attrs))
+        .execute(&self.pool)
+        .await;
+        if let Err(err) = insert_link {
+            if err
+                .as_database_error()
+                .and_then(|d| d.code())
+                .is_some_and(|c| c == "23505")
+            {
+                return Err(ScimFailure::conflict(
+                    "User already exists in this SCIM connection",
+                ));
+            }
+            return Err(db_fail(err));
         }
 
         if active {
+            let invitee_label = account_name.as_deref().unwrap_or(user_name);
             if !conn.enable_push_groups && !conn.default_team_ids.is_empty() {
                 for &team_id in &conn.default_team_ids {
                     self.ensure_team_membership(
                         conn.project_id,
                         team_id,
                         user_id,
-                        Some(display_name),
+                        Some(invitee_label),
                     )
-                    .await
-                    .map_err(db_fail)?;
+                    .await?;
                 }
             }
-            self.reconcile_unassigned_membership(conn.project_id, user_id, Some(display_name))
-                .await
-                .map_err(db_fail)?;
+            self.reconcile_unassigned_membership(conn.project_id, user_id, Some(invitee_label))
+                .await?;
         }
         self.get_project_user(conn, &user_id.to_string()).await
     }
 
-    /// Updates or deprovisions a Project SCIM user.
+    /// Updates or deprovisions a Project SCIM user (full PUT & PATCH attributes + account policy
+    /// + default-team-only guarded removal + project leave clean-up, `#14489` #2, #3, #5).
     pub(crate) async fn update_project_user(
         &self,
         conn: &PgScimConnection,
         user_id_raw: &str,
         body: &serde_json::Value,
         is_put: bool,
+        base_url: &str,
     ) -> Result<serde_json::Value, ScimFailure> {
-        let mut user = self.get_project_user(conn, user_id_raw).await?;
-        let user_id = parse_uuid_or_not_found(&user.id, PROJECT_USER_NOT_FOUND)?;
-        if let Some(active) = requested_user_active(body, is_put) {
-            user.active = active;
+        let current = self.get_project_user(conn, user_id_raw).await?;
+        let user_id = parse_uuid_or_not_found(&current.record.id, PROJECT_USER_NOT_FOUND)?;
+        let merged_attrs = merge_scim_user_attributes(&current.scim_attributes, body, is_put);
+        let merged_val = Value::Object(merged_attrs.clone());
+
+        let next_user_name = merged_attrs
+            .get("userName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| current.record.user_name.clone());
+        let next_external_id = merged_attrs
+            .get("externalId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let next_active = requested_user_active(body, is_put).unwrap_or(current.record.active);
+        let next_name = extract_scim_account_name(&merged_val);
+        let next_phone = extract_scim_phone_number(&merged_val);
+        let next_email = extract_scim_account_email(&merged_val);
+
+        sqlx::query(
+            r#"UPDATE "ProjectSCIMUser"
+               SET "isActive" = $3,
+                   "userName" = $4,
+                   "externalId" = $5,
+                   "scimAttributes" = $6,
+                   "updatedAt" = NOW()
+               WHERE "projectScimId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(conn.config.id)
+        .bind(user_id)
+        .bind(next_active)
+        .bind(&next_user_name)
+        .bind(next_external_id.as_deref())
+        .bind(&merged_val)
+        .execute(&self.pool)
+        .await
+        .map_err(db_fail)?;
+
+        if let Some(invitee_name) = cap_scim_name(next_name.as_deref(), 100) {
             sqlx::query(
-                r#"UPDATE "ProjectSCIMUser"
-                   SET "isActive" = $3, "updatedAt" = NOW()
-                   WHERE "projectScimId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+                r#"UPDATE "TeamMember"
+                   SET "inviteeName" = $3, "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND "userId" = $2
+                     AND "hasAcceptedInvitation" = false
+                     AND "deletedAt" IS NULL"#,
             )
-            .bind(conn.config.id)
+            .bind(conn.project_id)
             .bind(user_id)
-            .bind(active)
+            .bind(&invitee_name)
             .execute(&self.pool)
             .await
             .map_err(db_fail)?;
-            if !active && conn.auto_deprovision_users {
+        }
+
+        // Apply ProjectSCIMAccountPolicy (#14489 #3): only modify User profile if this project manages the account.
+        if self
+            .may_change_user_name(conn.project_id, user_id)
+            .await
+            .map_err(db_fail)?
+        {
+            if let Some(capped_name) = cap_scim_name(next_name.as_deref(), 50) {
+                sqlx::query(r#"UPDATE "User" SET name = $2, "updatedAt" = NOW() WHERE _id = $1"#)
+                    .bind(user_id)
+                    .bind(&capped_name)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(db_fail)?;
+            }
+            if let Some(ref phone) = next_phone {
                 sqlx::query(
-                    r#"UPDATE "TeamMember"
-                       SET "deletedAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+                    r#"UPDATE "User" SET "companyPhoneNumber" = $2, "updatedAt" = NOW() WHERE _id = $1"#,
                 )
-                .bind(conn.project_id)
                 .bind(user_id)
+                .bind(phone)
                 .execute(&self.pool)
                 .await
                 .map_err(db_fail)?;
-                user.groups.clear();
-            } else if active && !conn.enable_push_groups && !conn.config.below_plan {
-                let put_name = body.get("displayName").and_then(Value::as_str);
-                for &team_id in &conn.default_team_ids {
-                    self.ensure_team_membership(conn.project_id, team_id, user_id, put_name)
+            }
+            if !self.is_billing_enabled {
+                if let Some(ref email) = next_email {
+                    if !email.eq_ignore_ascii_case(&current.email) {
+                        let taken: bool = sqlx::query_scalar(
+                            r#"SELECT EXISTS(
+                                   SELECT 1 FROM "User"
+                                   WHERE lower(email) = $1 AND _id <> $2 AND "deletedAt" IS NULL
+                               )"#,
+                        )
+                        .bind(email)
+                        .bind(user_id)
+                        .fetch_one(&self.pool)
                         .await
                         .map_err(db_fail)?;
-                }
-                user.groups = self
-                    .real_group_ids_for_user(conn.project_id, user_id)
-                    .await
-                    .map_err(db_fail)?;
-            }
-        }
-        if is_put {
-            if let Some(name) = body.get("displayName").and_then(Value::as_str) {
-                user.display_name = name.to_string();
-                if let Some(invitee_name) = cap_scim_name(Some(name), 100) {
-                    sqlx::query(
-                        r#"UPDATE "TeamMember"
-                           SET "inviteeName" = $3, "updatedAt" = NOW()
-                           WHERE "projectId" = $1
-                             AND "userId" = $2
-                             AND "hasAcceptedInvitation" = false
-                             AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(conn.project_id)
-                    .bind(user_id)
-                    .bind(&invitee_name)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(db_fail)?;
-                }
-                if self
-                    .may_change_user_name(conn.project_id, user_id)
-                    .await
-                    .map_err(db_fail)?
-                {
-                    let capped_name = cap_scim_name(Some(name), 50);
-                    sqlx::query(
-                        r#"UPDATE "User" SET name = $2, "updatedAt" = NOW() WHERE _id = $1"#,
-                    )
-                    .bind(user_id)
-                    .bind(capped_name.as_deref())
-                    .execute(&self.pool)
-                    .await
-                    .map_err(db_fail)?;
+                        if !taken {
+                            sqlx::query(
+                                r#"UPDATE "User" SET email = $2, "updatedAt" = NOW() WHERE _id = $1"#,
+                            )
+                            .bind(user_id)
+                            .bind(email)
+                            .execute(&self.pool)
+                            .await
+                            .map_err(db_fail)?;
+                        }
+                    }
                 }
             }
         }
-        Ok(user_to_scim_json(&user))
+
+        if let Some(active) = requested_user_active(body, is_put) {
+            if !active && conn.auto_deprovision_users && !conn.enable_push_groups {
+                self.remove_user_from_teams_guarded(
+                    conn.project_id,
+                    user_id,
+                    &conn.default_team_ids,
+                    false,
+                )
+                .await
+                .map_err(db_fail)?;
+                let _ = cleanup_user_on_project_leave(&self.pool, conn.project_id, user_id)
+                    .await
+                    .map_err(db_fail)?;
+            } else if active && !conn.enable_push_groups && !conn.config.below_plan {
+                for &team_id in &conn.default_team_ids {
+                    self.ensure_team_membership(
+                        conn.project_id,
+                        team_id,
+                        user_id,
+                        next_name.as_deref(),
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        let refreshed = self.get_project_user(conn, &user_id.to_string()).await?;
+        Ok(Self::render_user_view(base_url, &refreshed))
     }
 
-    /// Deletes a Project SCIM user link and removes all project team memberships.
+    /// Deletes a Project SCIM user link, removing ONLY configured default teams (when Push Groups
+    /// is off, respecting `shouldHaveAtLeastOneMember`) + `"Unassigned"`, and running project-leave
+    /// clean-up once no accepted memberships remain (`#14489` #2, #5).
     pub(crate) async fn delete_project_user(
         &self,
         conn: &PgScimConnection,
@@ -1167,16 +1742,33 @@ impl PgScimStore {
         .execute(&self.pool)
         .await
         .map_err(db_fail)?;
-        sqlx::query(
-            r#"UPDATE "TeamMember"
-               SET "deletedAt" = NOW(), "updatedAt" = NOW()
-               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        if !conn.enable_push_groups && !conn.default_team_ids.is_empty() {
+            self.remove_user_from_teams_guarded(
+                conn.project_id,
+                user_id,
+                &conn.default_team_ids,
+                false,
+            )
+            .await
+            .map_err(db_fail)?;
+        }
+        let unassigned_team: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "Team"
+               WHERE "projectId" = $1 AND name = $2 AND "deletedAt" IS NULL LIMIT 1"#,
         )
         .bind(conn.project_id)
-        .bind(user_id)
-        .execute(&self.pool)
+        .bind(UNASSIGNED_TEAM_NAME)
+        .fetch_optional(&self.pool)
         .await
         .map_err(db_fail)?;
+        if let Some(unassigned_id) = unassigned_team {
+            self.remove_user_from_teams_guarded(conn.project_id, user_id, &[unassigned_id], true)
+                .await
+                .map_err(db_fail)?;
+        }
+        let _ = cleanup_user_on_project_leave(&self.pool, conn.project_id, user_id)
+            .await
+            .map_err(db_fail)?;
         Ok(())
     }
 
@@ -1302,14 +1894,12 @@ impl PgScimStore {
             .filter(|u| valid_users.contains(u))
         {
             self.ensure_team_membership(conn.project_id, team_id, uid, None)
-                .await
-                .map_err(db_fail)?;
+                .await?;
             touched.insert(uid);
         }
         for uid in touched {
             self.reconcile_unassigned_membership(conn.project_id, uid, None)
-                .await
-                .map_err(db_fail)?;
+                .await?;
         }
         Ok(())
     }
@@ -1415,6 +2005,7 @@ impl PgScimStore {
         conn: &PgScimConnection,
         group_id_raw: &str,
         operations: Option<&serde_json::Value>,
+        base_url: &str,
     ) -> Result<serde_json::Value, ScimFailure> {
         let group = self.get_project_group(conn, group_id_raw).await?;
         let team_id = parse_uuid_or_not_found(&group.id, PROJECT_GROUP_NOT_FOUND)?;
@@ -1464,7 +2055,7 @@ impl PgScimStore {
         self.sync_group_members_diff(conn, team_id, &group.members, &next_members)
             .await?;
         let refreshed = self.get_project_group(conn, &group.id).await?;
-        Ok(group_to_scim_json(&refreshed))
+        self.render_group_json(base_url, &refreshed).await
     }
 
     /// Replaces a SCIM group's name and member list (PUT).
@@ -1473,6 +2064,7 @@ impl PgScimStore {
         conn: &PgScimConnection,
         group_id_raw: &str,
         body: &serde_json::Value,
+        base_url: &str,
     ) -> Result<serde_json::Value, ScimFailure> {
         let group = self.get_project_group(conn, group_id_raw).await?;
         let team_id = parse_uuid_or_not_found(&group.id, PROJECT_GROUP_NOT_FOUND)?;
@@ -1495,7 +2087,7 @@ impl PgScimStore {
         self.sync_group_members_diff(conn, team_id, &group.members, &desired)
             .await?;
         let refreshed = self.get_project_group(conn, &group.id).await?;
-        Ok(group_to_scim_json(&refreshed))
+        self.render_group_json(base_url, &refreshed).await
     }
 
     /// Soft-deletes a SCIM group `"Team"` and its `"TeamMember"` rows.
@@ -1532,8 +2124,7 @@ impl PgScimStore {
         .map_err(db_fail)?;
         for uid in members.iter().filter_map(|s| hyphenated_uuid(s)) {
             self.reconcile_unassigned_membership(conn.project_id, uid, None)
-                .await
-                .map_err(db_fail)?;
+                .await?;
         }
         Ok(())
     }
@@ -1543,10 +2134,11 @@ impl PgScimStore {
         &self,
         conn: &PgScimConnection,
         terms: &[ScimFilterTerm],
-    ) -> Result<Vec<ScimUserRecord>, ScimFailure> {
+    ) -> Result<Vec<PgScimUserView>, ScimFailure> {
         let status_page_id = conn.status_page_id.unwrap_or_default();
-        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-            r#"SELECT _id, email FROM "StatusPagePrivateUser"
+        type StatusPageUserRow = (Uuid, Option<String>, DateTime<Utc>, DateTime<Utc>);
+        let rows: Vec<StatusPageUserRow> = sqlx::query_as(
+            r#"SELECT _id, email, "createdAt", "updatedAt" FROM "StatusPagePrivateUser"
                WHERE "projectId" = $1 AND "statusPageId" = $2 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC"#,
         )
@@ -1558,7 +2150,7 @@ impl PgScimStore {
 
         Ok(rows
             .into_iter()
-            .filter_map(|(id, email)| {
+            .filter_map(|(id, email, created_at, updated_at)| {
                 let email = email?;
                 let matches = terms.iter().all(|term| {
                     let expected = term
@@ -1568,12 +2160,19 @@ impl PgScimStore {
                         .to_lowercase();
                     email.to_lowercase() == expected
                 });
-                matches.then(|| ScimUserRecord {
-                    id: id.to_string(),
-                    display_name: email.clone(),
-                    user_name: email,
-                    active: true,
-                    groups: BTreeSet::new(),
+                matches.then(|| PgScimUserView {
+                    record: ScimUserRecord {
+                        id: id.to_string(),
+                        display_name: email.clone(),
+                        user_name: email.clone(),
+                        active: true,
+                        groups: BTreeSet::new(),
+                    },
+                    external_id: None,
+                    email,
+                    scim_attributes: Map::new(),
+                    created_at,
+                    updated_at,
                 })
             })
             .collect())
@@ -1584,11 +2183,11 @@ impl PgScimStore {
         &self,
         conn: &PgScimConnection,
         user_id_raw: &str,
-    ) -> Result<ScimUserRecord, ScimFailure> {
+    ) -> Result<PgScimUserView, ScimFailure> {
         let status_page_id = conn.status_page_id.unwrap_or_default();
         let user_id = parse_uuid_or_not_found(user_id_raw, "User not found")?;
-        let email: Option<String> = sqlx::query_scalar(
-            r#"SELECT email FROM "StatusPagePrivateUser"
+        let row: Option<(Option<String>, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT email, "createdAt", "updatedAt" FROM "StatusPagePrivateUser"
                WHERE _id = $1 AND "projectId" = $2 AND "statusPageId" = $3 AND "deletedAt" IS NULL
                LIMIT 1"#,
         )
@@ -1597,41 +2196,60 @@ impl PgScimStore {
         .bind(status_page_id)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_fail)?
-        .flatten();
-        let Some(email) = email else {
+        .map_err(db_fail)?;
+        let Some((Some(email), created_at, updated_at)) = row else {
             return Err(ScimFailure::not_found("User not found"));
         };
-        Ok(ScimUserRecord {
-            id: user_id.to_string(),
-            display_name: email.clone(),
-            user_name: email,
-            active: true,
-            groups: BTreeSet::new(),
+        Ok(PgScimUserView {
+            record: ScimUserRecord {
+                id: user_id.to_string(),
+                display_name: email.clone(),
+                user_name: email.clone(),
+                active: true,
+                groups: BTreeSet::new(),
+            },
+            external_id: None,
+            email,
+            scim_attributes: Map::new(),
+            created_at,
+            updated_at,
         })
     }
 
-    /// Creates a `"StatusPagePrivateUser"` row.
+    /// Creates a `"StatusPagePrivateUser"` row with email validation, generated password, and
+    /// welcome/set-password email when the status page does not require SSO (`#14489` #11).
     pub(crate) async fn create_status_page_user(
         &self,
         conn: &PgScimConnection,
         body: &serde_json::Value,
-    ) -> Result<ScimUserRecord, ScimFailure> {
+    ) -> Result<PgScimUserView, ScimFailure> {
         if !conn.auto_provision_users {
             return Err(ScimFailure::bad_request(
                 STATUS_PAGE_AUTO_PROVISION_DISABLED,
             ));
         }
         let status_page_id = conn.status_page_id.unwrap_or_default();
-        let user_name = body
+        let raw_email = body
             .get("userName")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| ScimFailure::bad_request("userName is required"))?;
-        let email = user_name.to_ascii_lowercase();
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id FROM "StatusPagePrivateUser"
+            .or_else(|| {
+                body.get("emails")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|e| e.get("value"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .ok_or_else(|| ScimFailure::bad_request("Email is required for user creation"))?;
+        if !is_valid_email(raw_email) {
+            return Err(ScimFailure::bad_request("Email is not in valid format"));
+        }
+        let email = raw_email.to_ascii_lowercase();
+        let existing: Option<(Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT _id, "createdAt", "updatedAt" FROM "StatusPagePrivateUser"
                WHERE "projectId" = $1 AND "statusPageId" = $2 AND lower(email) = $3 AND "deletedAt" IS NULL
                LIMIT 1"#,
         )
@@ -1641,75 +2259,142 @@ impl PgScimStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_fail)?;
-        let id = match existing {
-            Some(id) => id,
+        let (id, created_at, updated_at) = match existing {
+            Some(found) => found,
             None => {
                 let id = Uuid::new_v4();
+                let salt = PasswordHash::generate_salt();
+                let pw_hash =
+                    PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
+                        .map_err(password_hash_fail)?;
+                let reset_raw = Uuid::new_v4().to_string();
+                let reset_hash = hash_link_token(&reset_raw, &self.encryption_secret);
+                let reset_exp = Utc::now() + ChronoDuration::days(7);
+                let now = Utc::now();
                 sqlx::query(
                     r#"INSERT INTO "StatusPagePrivateUser"
-                       (_id, version, "projectId", "statusPageId", email, "isSsoUser")
-                       VALUES ($1, 1, $2, $3, $4, true)"#,
+                       (_id, version, "projectId", "statusPageId", email,
+                        password, "passwordSalt", "resetPasswordToken", "resetPasswordExpires",
+                        "isSsoUser")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, false)"#,
                 )
                 .bind(id)
                 .bind(conn.project_id)
                 .bind(status_page_id)
                 .bind(&email)
+                .bind(&pw_hash)
+                .bind(&salt)
+                .bind(&reset_hash)
+                .bind(reset_exp)
                 .execute(&self.pool)
                 .await
                 .map_err(db_fail)?;
-                id
+
+                if let Some(mailer) = &self.mailer {
+                    let sp_info: Option<(String, bool)> = sqlx::query_as(
+                        r#"SELECT COALESCE(name, 'Status Page'), COALESCE("requireSsoForLogin", false)
+                           FROM "StatusPage"
+                           WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+                    )
+                    .bind(status_page_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(db_fail)?;
+                    if let Some((sp_name, false)) = sp_info {
+                        let link = format!(
+                            "{}/status-page/{status_page_id}/reset-password/{reset_raw}",
+                            self.dashboard_url
+                        );
+                        let mut vars = Map::new();
+                        vars.insert("statusPageName".to_string(), Value::String(sp_name.clone()));
+                        vars.insert("resetPasswordLink".to_string(), Value::String(link));
+                        let _ = mailer
+                            .send_template(
+                                &email,
+                                &format!("You have been invited to {sp_name}"),
+                                "StatusPageWelcomeEmail.hbs",
+                                vars,
+                                Some(conn.project_id),
+                            )
+                            .await;
+                    }
+                }
+                (id, now, now)
             }
         };
-        Ok(ScimUserRecord {
-            id: id.to_string(),
-            display_name: email.clone(),
-            user_name: email,
-            active: true,
-            groups: BTreeSet::new(),
+        Ok(PgScimUserView {
+            record: ScimUserRecord {
+                id: id.to_string(),
+                display_name: email.clone(),
+                user_name: email.clone(),
+                active: true,
+                groups: BTreeSet::new(),
+            },
+            external_id: None,
+            email,
+            scim_attributes: Map::new(),
+            created_at,
+            updated_at,
         })
     }
 
-    /// Updates or deactivates a `"StatusPagePrivateUser"` (revoking `"StatusPagePrivateUserSession"` on deactivate).
+    /// Updates or deactivates a `"StatusPagePrivateUser"`, supporting PATCH & PUT `userName`/
+    /// `emails` updates with email validation and hard-deleting on deactivate (`#14489` #11).
     pub(crate) async fn update_status_page_user(
         &self,
         conn: &PgScimConnection,
         user_id_raw: &str,
         body: &serde_json::Value,
         is_put: bool,
+        base_url: &str,
     ) -> Result<serde_json::Value, ScimFailure> {
         let mut user = self.get_status_page_user(conn, user_id_raw).await?;
-        let user_id = parse_uuid_or_not_found(&user.id, "User not found")?;
+        let user_id = parse_uuid_or_not_found(&user.record.id, "User not found")?;
         if requested_user_active(body, is_put) == Some(false) {
             if conn.auto_deprovision_users {
                 self.delete_status_page_user(conn, user_id_raw).await?;
             }
-            user.active = false;
-            return Ok(user_to_scim_json(&user));
+            user.record.active = false;
+            return Ok(Self::render_user_view(base_url, &user));
         }
-        if is_put {
-            if let Some(new_email) = body
-                .get("userName")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let lowered = new_email.to_ascii_lowercase();
-                sqlx::query(
-                    r#"UPDATE "StatusPagePrivateUser" SET email = $2, "updatedAt" = NOW() WHERE _id = $1"#,
-                )
-                .bind(user_id)
-                .bind(&lowered)
-                .execute(&self.pool)
-                .await
-                .map_err(db_fail)?;
-                user.user_name = lowered.clone();
-                user.display_name = lowered;
+        let merged = merge_scim_user_attributes(&Map::new(), body, is_put);
+        let raw_next_email = merged
+            .get("userName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                merged
+                    .get("emails")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|e| e.get("value"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(candidate) = raw_next_email {
+            if !is_valid_email(candidate) {
+                return Err(ScimFailure::bad_request("Email is not in valid format"));
             }
+            let lowered = candidate.to_ascii_lowercase();
+            sqlx::query(
+                r#"UPDATE "StatusPagePrivateUser" SET email = $2, "updatedAt" = NOW() WHERE _id = $1"#,
+            )
+            .bind(user_id)
+            .bind(&lowered)
+            .execute(&self.pool)
+            .await
+            .map_err(db_fail)?;
+            user.record.user_name = lowered.clone();
+            user.record.display_name = lowered.clone();
+            user.email = lowered;
         }
-        Ok(user_to_scim_json(&user))
+        Ok(Self::render_user_view(base_url, &user))
     }
 
-    /// Soft-deletes a `"StatusPagePrivateUser"` and revokes all its `"StatusPagePrivateUserSession"` rows.
+    /// Hard-deletes a `"StatusPagePrivateUser"` (cascading its sessions so address and password
+    /// hash do not linger, `#14489` #11).
     pub(crate) async fn delete_status_page_user(
         &self,
         conn: &PgScimConnection,
@@ -1723,8 +2408,7 @@ impl PgScimStore {
         let status_page_id = conn.status_page_id.unwrap_or_default();
         let user_id = parse_uuid_or_not_found(user_id_raw, "User not found")?;
         let res = sqlx::query(
-            r#"UPDATE "StatusPagePrivateUser"
-               SET "deletedAt" = NOW(), "updatedAt" = NOW()
+            r#"DELETE FROM "StatusPagePrivateUser"
                WHERE _id = $1 AND "projectId" = $2 AND "statusPageId" = $3 AND "deletedAt" IS NULL"#,
         )
         .bind(user_id)
@@ -1736,20 +2420,6 @@ impl PgScimStore {
         if res.rows_affected() == 0 {
             return Err(ScimFailure::not_found("User not found"));
         }
-        sqlx::query(
-            r#"UPDATE "StatusPagePrivateUserSession"
-               SET "isRevoked" = true,
-                   "revokedAt" = NOW(),
-                   "revokedReason" = 'scim-deprovisioned',
-                   "updatedAt" = NOW()
-               WHERE "statusPagePrivateUserId" = $1
-                 AND "isRevoked" = false
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(user_id)
-        .execute(&self.pool)
-        .await
-        .map_err(db_fail)?;
         Ok(())
     }
 }
@@ -1924,16 +2594,48 @@ async fn pg_gate_and_auth(
             Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
             None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
         },
-        None => connection
-            .filter(|conn| {
-                conn.config.verify_bearer_token_with_secrets(
+        None => match connection {
+            Some(conn) => {
+                let outcome = conn.config.verify_bearer_token_outcome(
                     bearer,
                     Some(state.store.encryption_secret()),
                     state.store.previous_encryption_secret(),
-                )
-            })
-            .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
+                );
+                match outcome {
+                    ScimBearerVerifyOutcome::MatchedCurrent => Ok(conn),
+                    ScimBearerVerifyOutcome::MatchedNeedsRehash => {
+                        let prev = conn.config.bearer_token_hash.as_deref().unwrap_or_default();
+                        let _ = state
+                            .store
+                            .rehash_bearer_token(conn.config.id, is_status_page, prev, bearer)
+                            .await;
+                        Ok(conn)
+                    }
+                    ScimBearerVerifyOutcome::Rejected => {
+                        Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM))
+                    }
+                }
+            }
+            None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
+        },
     }
+}
+
+fn scim_base_url(state: &PgScimApiState, scim_id: &str, is_status_page: bool) -> String {
+    let base = state.public_url.trim_end_matches('/');
+    if is_status_page {
+        format!("{base}/identity/status-page-scim/v2/{scim_id}")
+    } else {
+        format!("{base}/identity/scim/v2/{scim_id}")
+    }
+}
+
+fn scim_created_response(status: StatusCode, location: &str, body: Value) -> Response {
+    let mut resp = scim_json_response(status, body);
+    if let Ok(val) = HeaderValue::from_str(location) {
+        resp.headers_mut().insert(header::LOCATION, val);
+    }
+    resp
 }
 
 async fn pg_scim_oauth_token(
@@ -1945,9 +2647,7 @@ async fn pg_scim_oauth_token(
     if let Err(refusal) = pg_scim_license_gate(&state, now).await {
         return refusal;
     }
-    let params: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
-        .into_owned()
-        .collect();
+    let params = parse_oauth_token_params(&body);
     let outcome = async {
         match params.get("grant_type").map(String::as_str) {
             None | Some("") => {
@@ -2003,19 +2703,8 @@ async fn pg_spc(state: &PgScimApiState, scim_id: &str, headers: &HeaderMap, sp: 
     if let Err(resp) = pg_gate_and_auth(state, scim_id, headers, sp).await {
         return resp;
     }
-    scim_json_response(
-        StatusCode::OK,
-        serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
-            "patch": { "supported": true },
-            "bulk": {
-                "supported": true,
-                "maxOperations": SCIM_BULK_MAX_OPERATIONS,
-                "maxPayloadSize": 1048576
-            },
-            "filter": { "supported": true, "maxResults": 200 }
-        }),
-    )
+    let base = scim_base_url(state, scim_id, sp);
+    scim_json_response(StatusCode::OK, scim_service_provider_config_json(&base))
 }
 
 async fn pg_project_spc(
@@ -2044,13 +2733,10 @@ async fn pg_project_schemas(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
+    let base = scim_base_url(&state, &scim_id, false);
     Ok(scim_json_response(
         StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": 2,
-            "Resources": [{ "id": SCIM_USER_SCHEMA }, { "id": SCIM_GROUP_SCHEMA }]
-        }),
+        scim_schemas_json(&base, false),
     ))
 }
 
@@ -2060,13 +2746,10 @@ async fn pg_status_page_schemas(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     pg_gate_and_auth(&state, &scim_id, &headers, true).await?;
+    let base = scim_base_url(&state, &scim_id, true);
     Ok(scim_json_response(
         StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": 1,
-            "Resources": [{ "id": SCIM_USER_SCHEMA }]
-        }),
+        scim_schemas_json(&base, true),
     ))
 }
 
@@ -2076,13 +2759,10 @@ async fn pg_project_resource_types(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
+    let base = scim_base_url(&state, &scim_id, false);
     Ok(scim_json_response(
         StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": 2,
-            "Resources": [{ "id": "User" }, { "id": "Group" }]
-        }),
+        scim_resource_types_json(&base, false),
     ))
 }
 
@@ -2092,30 +2772,35 @@ async fn pg_status_page_resource_types(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     pg_gate_and_auth(&state, &scim_id, &headers, true).await?;
+    let base = scim_base_url(&state, &scim_id, true);
     Ok(scim_json_response(
         StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": 1,
-            "Resources": [{ "id": "User" }]
-        }),
+        scim_resource_types_json(&base, true),
     ))
 }
 
 #[derive(Deserialize)]
 struct ScimListQuery {
     filter: Option<String>,
+    #[serde(rename = "startIndex")]
+    start_index: Option<i64>,
+    count: Option<i64>,
 }
 
 async fn pg_list_users(
     state: &PgScimApiState,
     scim_id: &str,
-    filter: Option<&str>,
+    q: &ScimListQuery,
     headers: &HeaderMap,
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(state, scim_id, headers, is_status_page).await?;
-    let terms = match filter.filter(|f| !f.is_empty()).map(parse_scim_filter) {
+    let terms = match q
+        .filter
+        .as_deref()
+        .filter(|f| !f.is_empty())
+        .map(parse_scim_filter)
+    {
         Some(Ok(t)) if !t.is_empty() => t,
         Some(_) => {
             return Ok(scim_error_response(
@@ -2139,14 +2824,14 @@ async fn pg_list_users(
         state.store.list_project_users(&conn, &terms).await
     }
     .map_err(ScimFailure::into_response)?;
-    let resources: Vec<serde_json::Value> = list.iter().map(user_to_scim_json).collect();
+    let base = scim_base_url(state, scim_id, is_status_page);
+    let resources: Vec<serde_json::Value> = list
+        .iter()
+        .map(|u| PgScimStore::render_user_view(&base, u))
+        .collect();
     Ok(scim_json_response(
         StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": resources.len(),
-            "Resources": resources
-        }),
+        paginate_scim_list(resources, q.start_index, q.count),
     ))
 }
 
@@ -2156,7 +2841,7 @@ async fn pg_project_list_users(
     Query(q): Query<ScimListQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
-    pg_list_users(&state, &scim_id, q.filter.as_deref(), &headers, false).await
+    pg_list_users(&state, &scim_id, &q, &headers, false).await
 }
 
 async fn pg_status_page_list_users(
@@ -2165,7 +2850,7 @@ async fn pg_status_page_list_users(
     Query(q): Query<ScimListQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
-    pg_list_users(&state, &scim_id, q.filter.as_deref(), &headers, true).await
+    pg_list_users(&state, &scim_id, &q, &headers, true).await
 }
 
 fn scim_route_path(is_status_page: bool, scim_id: &str, suffix: &str) -> String {
@@ -2221,11 +2906,16 @@ async fn pg_create_user(
     let outcome = if is_status_page {
         state.store.create_status_page_user(&conn, &body).await
     } else {
-        state.store.create_project_user(&conn, &body).await
+        state
+            .store
+            .create_project_user(&conn, &body, &state.license)
+            .await
     };
+    let base = scim_base_url(state, scim_id, is_status_page);
     match outcome {
         Ok(u) => {
-            let resp_json = user_to_scim_json(&u);
+            let resp_json = PgScimStore::render_user_view(&base, &u);
+            let location = format!("{base}/Users/{}", u.record.id);
             state
                 .store
                 .record_scim_log(
@@ -2237,14 +2927,18 @@ async fn pg_create_user(
                         http_method: "POST",
                         request_path: path,
                         http_status_code: 201,
-                        affected_user_email: Some(u.user_name.clone()),
+                        affected_user_email: Some(u.email.clone()),
                         affected_group_name: None,
                         request_body: Some(&body),
                         response_body: Some(&resp_json),
                     },
                 )
                 .await;
-            Ok(scim_json_response(StatusCode::CREATED, resp_json))
+            Ok(scim_created_response(
+                StatusCode::CREATED,
+                &location,
+                resp_json,
+            ))
         }
         Err(failure) => {
             let failure_body = failure.body();
@@ -2295,12 +2989,13 @@ async fn pg_project_get_user(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
+    let base = scim_base_url(&state, &scim_id, false);
     Ok(scim_answer(
         state
             .store
             .get_project_user(&conn, &user_id)
             .await
-            .map(|u| user_to_scim_json(&u)),
+            .map(|u| PgScimStore::render_user_view(&base, &u)),
     ))
 }
 
@@ -2310,12 +3005,13 @@ async fn pg_status_page_get_user(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, true).await?;
+    let base = scim_base_url(&state, &scim_id, true);
     Ok(scim_answer(
         state
             .store
             .get_status_page_user(&conn, &user_id)
             .await
-            .map(|u| user_to_scim_json(&u)),
+            .map(|u| PgScimStore::render_user_view(&base, &u)),
     ))
 }
 
@@ -2364,15 +3060,16 @@ async fn pg_modify_user(
                 ));
             }
         };
+    let base = scim_base_url(state, scim_id, is_status_page);
     let outcome = if is_status_page {
         state
             .store
-            .update_status_page_user(&conn, user_id, &effective, is_put)
+            .update_status_page_user(&conn, user_id, &effective, is_put, &base)
             .await
     } else {
         state
             .store
-            .update_project_user(&conn, user_id, &effective, is_put)
+            .update_project_user(&conn, user_id, &effective, is_put, &base)
             .await
     };
     match &outcome {
@@ -2519,6 +3216,7 @@ async fn pg_status_page_delete_user(
 async fn pg_project_list_groups(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
+    Query(q): Query<ScimListQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
@@ -2527,14 +3225,20 @@ async fn pg_project_list_groups(
         .list_project_groups(&conn)
         .await
         .map_err(ScimFailure::into_response)?;
-    let resources: Vec<serde_json::Value> = groups.iter().map(group_to_scim_json).collect();
+    let base = scim_base_url(&state, &scim_id, false);
+    let mut resources = Vec::with_capacity(groups.len());
+    for g in &groups {
+        resources.push(
+            state
+                .store
+                .render_group_json(&base, g)
+                .await
+                .map_err(ScimFailure::into_response)?,
+        );
+    }
     Ok(scim_json_response(
         StatusCode::OK,
-        serde_json::json!({
-            "schemas": [SCIM_LIST_SCHEMA],
-            "totalResults": resources.len(),
-            "Resources": resources
-        }),
+        paginate_scim_list(resources, q.start_index, q.count),
     ))
 }
 
@@ -2579,6 +3283,7 @@ async fn pg_project_create_group(
             &msg,
         ));
     }
+    let base = scim_base_url(&state, &scim_id, false);
     match state.store.create_project_group(&conn, &body).await {
         Ok((g, created)) => {
             let status = if created {
@@ -2586,7 +3291,12 @@ async fn pg_project_create_group(
             } else {
                 StatusCode::OK
             };
-            let resp_json = group_to_scim_json(&g);
+            let resp_json = state
+                .store
+                .render_group_json(&base, &g)
+                .await
+                .map_err(ScimFailure::into_response)?;
+            let location = format!("{base}/Groups/{}", g.id);
             state
                 .store
                 .record_scim_log(
@@ -2609,7 +3319,7 @@ async fn pg_project_create_group(
                     },
                 )
                 .await;
-            Ok(scim_json_response(status, resp_json))
+            Ok(scim_created_response(status, &location, resp_json))
         }
         Err(failure) => {
             let failure_body = failure.body();
@@ -2642,13 +3352,12 @@ async fn pg_project_get_group(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
-    Ok(scim_answer(
-        state
-            .store
-            .get_project_group(&conn, &group_id)
-            .await
-            .map(|g| group_to_scim_json(&g)),
-    ))
+    let base = scim_base_url(&state, &scim_id, false);
+    let rendered = match state.store.get_project_group(&conn, &group_id).await {
+        Ok(g) => state.store.render_group_json(&base, &g).await,
+        Err(e) => Err(e),
+    };
+    Ok(scim_answer(rendered))
 }
 
 async fn pg_project_put_group(
@@ -2668,10 +3377,11 @@ async fn pg_project_put_group(
             &conn.config.stopped_message(),
         ));
     }
+    let base = scim_base_url(&state, &scim_id, false);
     Ok(scim_answer(
         state
             .store
-            .replace_project_group(&conn, &group_id, &body)
+            .replace_project_group(&conn, &group_id, &body, &base)
             .await,
     ))
 }
@@ -2684,10 +3394,11 @@ async fn pg_project_patch_group(
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
     let body = parse_scim_json_body(&body)?;
+    let base = scim_base_url(&state, &scim_id, false);
     Ok(scim_answer(
         state
             .store
-            .patch_project_group(&conn, &group_id, body.get("Operations"))
+            .patch_project_group(&conn, &group_id, body.get("Operations"), &base)
             .await,
     ))
 }
@@ -2786,57 +3497,54 @@ async fn pg_run_bulk_op(
         location,
         response,
     };
-    let prefix = if is_status_page {
-        format!(
-            "{}/identity/status-page-scim/v2/{scim_id}/Users",
-            state.public_url
-        )
-    } else {
-        format!("{}/identity/scim/v2/{scim_id}/Users", state.public_url)
-    };
+    let base = scim_base_url(state, scim_id, is_status_page);
+    let prefix = format!("{base}/Users");
     let groups = format!("/scim/v2/{scim_id}/Groups");
     match (op.resource_type, op.action, is_status_page) {
         ("Users", BulkAction::Create, false) => {
-            let u = state.store.create_project_user(conn, op.data).await?;
+            let u = state
+                .store
+                .create_project_user(conn, op.data, &state.license)
+                .await?;
             Ok(done(
                 "201",
-                format!("{prefix}/{}", u.id),
-                Some(user_to_scim_json(&u)),
+                format!("{prefix}/{}", u.record.id),
+                Some(PgScimStore::render_user_view(&base, &u)),
             ))
         }
         ("Users", BulkAction::Create, true) => {
             let u = state.store.create_status_page_user(conn, op.data).await?;
             Ok(done(
                 "201",
-                format!("{prefix}/{}", u.id),
-                Some(user_to_scim_json(&u)),
+                format!("{prefix}/{}", u.record.id),
+                Some(PgScimStore::render_user_view(&base, &u)),
             ))
         }
         ("Users", BulkAction::Replace(id), false) => {
             let u = state
                 .store
-                .update_project_user(conn, id, op.data, true)
+                .update_project_user(conn, id, op.data, true, &base)
                 .await?;
             Ok(done("200", format!("{prefix}/{id}"), Some(u)))
         }
         ("Users", BulkAction::Replace(id), true) => {
             let u = state
                 .store
-                .update_status_page_user(conn, id, op.data, true)
+                .update_status_page_user(conn, id, op.data, true, &base)
                 .await?;
             Ok(done("200", format!("{prefix}/{id}"), Some(u)))
         }
         ("Users", BulkAction::Patch(id), false) => {
             let u = state
                 .store
-                .update_project_user(conn, id, op.data, false)
+                .update_project_user(conn, id, op.data, false, &base)
                 .await?;
             Ok(done("200", format!("{prefix}/{id}"), Some(u)))
         }
         ("Users", BulkAction::Patch(id), true) => {
             let u = state
                 .store
-                .update_status_page_user(conn, id, op.data, false)
+                .update_status_page_user(conn, id, op.data, false, &base)
                 .await?;
             Ok(done("200", format!("{prefix}/{id}"), Some(u)))
         }
@@ -2851,20 +3559,20 @@ async fn pg_run_bulk_op(
         ("Groups", BulkAction::Create, false) => {
             let (g, created) = state.store.create_project_group(conn, op.data).await?;
             let status = if created { "201" } else { "200" };
-            Ok(done(
-                status,
-                format!("{groups}/{}", g.id),
-                Some(group_to_scim_json(&g)),
-            ))
+            let rendered = state.store.render_group_json(&base, &g).await?;
+            Ok(done(status, format!("{groups}/{}", g.id), Some(rendered)))
         }
         ("Groups", BulkAction::Replace(id), false) => {
-            let g = state.store.replace_project_group(conn, id, op.data).await?;
+            let g = state
+                .store
+                .replace_project_group(conn, id, op.data, &base)
+                .await?;
             Ok(done("200", format!("{groups}/{id}"), Some(g)))
         }
         ("Groups", BulkAction::Patch(id), false) => {
             let g = state
                 .store
-                .patch_project_group(conn, id, op.data.get("Operations"))
+                .patch_project_group(conn, id, op.data.get("Operations"), &base)
                 .await?;
             Ok(done("200", format!("{groups}/{id}"), Some(g)))
         }
@@ -2872,7 +3580,7 @@ async fn pg_run_bulk_op(
             state.store.delete_project_group(conn, id).await?;
             Ok(done("204", format!("{groups}/{id}"), None))
         }
-        (resource_type, _, _) => Err(ScimFailure::bad_request(format!(
+        (resource_type, _, _) => Err(ScimFailure::bad_request(&format!(
             "Unknown resource type: {resource_type}"
         ))),
     }
@@ -3003,4 +3711,36 @@ async fn pg_revoke_previous_status_page_secret(
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_revoke_previous_secret(&state, &id, &caller, true).await
+}
+
+fn password_hash_fail(err: ou_auth::AuthError) -> ScimFailure {
+    ScimFailure::internal(&format!("Password hash failed: {err}"))
+}
+
+#[cfg(test)]
+mod wave3f_pg_scim_unit_tests {
+    use super::*;
+
+    #[test]
+    fn password_hash_fail_and_invalid_location_header_fallbacks() {
+        let fail = password_hash_fail(ou_auth::AuthError::Internal("scrypt error".to_string()));
+        assert_eq!(fail.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(fail.detail.contains("Password hash failed: scrypt error"));
+
+        let resp_ok = scim_created_response(
+            StatusCode::CREATED,
+            "https://oneuptime.test/scim/v2/1/Users/1",
+            serde_json::json!({ "id": "1" }),
+        );
+        assert_eq!(resp_ok.status(), StatusCode::CREATED);
+        assert!(resp_ok.headers().get(header::LOCATION).is_some());
+
+        let resp = scim_created_response(
+            StatusCode::CREATED,
+            "https://invalid\nlocation",
+            serde_json::json!({ "id": "1" }),
+        );
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert!(resp.headers().get(header::LOCATION).is_none());
+    }
 }

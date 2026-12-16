@@ -28,6 +28,9 @@ tests/ai-agent_test.yaml renders the older shapes and checks that they do.
 {{- $writeNamespaces := $settings.writeNamespaces | default list -}}
 {{- $image := $aiAgent.image | default dict -}}
 {{- $imageRepository := $image.repository | default "oneuptime/agent" -}}
+{{- if regexMatch "(^|/)kubernetes-ai-agent$" (toString $imageRepository) }}
+{{- fail (printf "aiAgent.image.repository (%s) names the removed Node kubernetes-ai-agent image, which crashes when passed --collector=k8s-ai. Switch aiAgent.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $imageRepository) }}
+{{- end }}
 {{- /*
 A published chart carries its release's version in .Chart.AppVersion (the
 release pipeline packages it with --version <release> --app-version <release>

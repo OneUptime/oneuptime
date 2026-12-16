@@ -8,20 +8,31 @@
 //! its hooks in its own module.
 
 mod calendar_feeds;
+mod feeds;
 mod incident_templates;
 mod incidents;
 mod oncall;
+mod postmortem_hooks;
+mod public_notes;
 mod records;
 mod shift_reminder_logs;
 mod state_lists;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
+pub(crate) use feeds::enqueue_episode_members_added_post;
 pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
-    ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE, ON_CALL_POLICY_REQUIRED_MESSAGE,
-    ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
+    LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
+    ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
+};
+pub use postmortem_hooks::MAX_POSTMORTEM_VERSION_NAME_LENGTH;
+pub use public_notes::{
+    APPROVAL_STEP_NEEDS_APPROVER_MESSAGE, ATTACHMENTS_OF_PUBLISHED_NOTE_MESSAGE,
+    LAST_APPROVAL_STEP_WHILE_ON_MESSAGE, NOTE_CHANGED_MEANWHILE_MESSAGE,
+    ONE_NOTE_AT_A_TIME_MESSAGE, PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE,
+    PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE,
 };
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
@@ -32,12 +43,25 @@ use ou_model_hooks::js;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+/// Optional live collaborative postmortem Markdown reader supplied by the app layer
+/// (reading live Yjs state + pending edits from `ou-realtime` before falling back to
+/// `IncidentPostmortemDocument.writtenMarkdown` / `Incident.postmortemNote`).
+pub type PostmortemMarkdownReader = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Option<String>, DbError>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// The most rows Node reads of a project's list in one go (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// What these hooks need beside the service each write runs through.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct IncidentsHookDeps {
     /// Whether this server bills its projects (`BILLING_ENABLED`, Node's `IsBillingEnabled`):
@@ -50,6 +74,21 @@ pub struct IncidentsHookDeps {
     pub postgres: Option<PgPool>,
     /// Installation encryption secret for private-title episode grouping HMAC keys.
     pub encryption_secret: String,
+    /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
+    pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
+}
+
+impl fmt::Debug for IncidentsHookDeps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncidentsHookDeps")
+            .field("billing_enabled", &self.billing_enabled)
+            .field("has_postgres", &self.postgres.is_some())
+            .field(
+                "has_postmortem_markdown_reader",
+                &self.postmortem_markdown_reader.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl IncidentsHookDeps {
@@ -59,6 +98,7 @@ impl IncidentsHookDeps {
             billing_enabled,
             postgres: None,
             encryption_secret: String::new(),
+            postmortem_markdown_reader: None,
         }
     }
 
@@ -76,6 +116,14 @@ impl IncidentsHookDeps {
         self.encryption_secret = secret.into();
         self
     }
+
+    /// These deps, with `reader` providing live collaborative postmortem Markdown for
+    /// `IncidentPostmortemVersion` snapshots.
+    #[must_use]
+    pub fn with_postmortem_markdown_reader(mut self, reader: PostmortemMarkdownReader) -> Self {
+        self.postmortem_markdown_reader = Some(reader);
+        self
+    }
 }
 
 /// Registers the hooks of every model this crate owns into `registry`.
@@ -90,6 +138,9 @@ pub fn register_model_hooks(
     calendar_feeds::register(registry)?;
     shift_reminder_logs::register(registry)?;
     state_lists::register(registry, deps.postgres.as_ref())?;
+    feeds::register(registry, deps)?;
+    public_notes::register(registry, deps)?;
+    postmortem_hooks::register(registry, deps)?;
     Ok(())
 }
 

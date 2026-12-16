@@ -13,9 +13,9 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
     KeyPair, RsaKeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED,
     ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_FIXED, ECDSA_P521_SHA512_ASN1,
-    ECDSA_P521_SHA512_FIXED, RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
-    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
-    RSA_PKCS1_SHA256,
+    ECDSA_P521_SHA512_FIXED, RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
+    RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
+    RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_SHA256,
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -721,19 +721,42 @@ pub fn extract_public_key_from_der_cert(der: &[u8]) -> Result<CertPublicKey, Aut
 }
 
 /// Decodes PEM certificate body (with or without `-----BEGIN CERTIFICATE-----` headers) to DER.
+/// When multiple PEM blocks are present (e.g. certificate chain), takes only the first block
+/// just like Node's crypto (`#14488` Finding 14).
 pub fn decode_pem_certificate_der(pem_or_b64: &str) -> Result<Vec<u8>, AuthError> {
-    let cleaned: String = pem_or_b64
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
-        .collect();
-    if cleaned.is_empty() {
+    let mut in_block = false;
+    let mut saw_begin = false;
+    let mut first_block = String::new();
+    for raw_line in pem_or_b64.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("-----BEGIN ") {
+            if saw_begin {
+                break;
+            }
+            saw_begin = true;
+            in_block = true;
+            continue;
+        }
+        if line.starts_with("-----END ") {
+            if in_block {
+                break;
+            }
+            continue;
+        }
+        if !saw_begin || in_block {
+            first_block.push_str(line);
+        }
+    }
+    if first_block.is_empty() {
         return Err(AuthError::BadData(
             "Public Certificate not found".to_string(),
         ));
     }
     STANDARD
-        .decode(cleaned)
+        .decode(first_block)
         .map_err(|_| AuthError::BadData("Invalid X.509 certificate base64 encoding.".to_string()))
 }
 
@@ -1025,12 +1048,12 @@ pub fn verify_signature_bytes(
 ) -> Result<(), AuthError> {
     let ok = match (pub_key, alg_uri) {
         (CertPublicKey::Rsa { pkcs1_der }, SIG_RSA_SHA1) => {
-            UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, pkcs1_der)
+            UnparsedPublicKey::new(&RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY, pkcs1_der)
                 .verify(message, signature)
                 .is_ok()
         }
         (CertPublicKey::Rsa { pkcs1_der }, SIG_RSA_SHA256) => {
-            UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pkcs1_der)
+            UnparsedPublicKey::new(&RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, pkcs1_der)
                 .verify(message, signature)
                 .is_ok()
         }
@@ -1040,7 +1063,7 @@ pub fn verify_signature_bytes(
                 .is_ok()
         }
         (CertPublicKey::Rsa { pkcs1_der }, SIG_RSA_SHA512) => {
-            UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA512, pkcs1_der)
+            UnparsedPublicKey::new(&RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY, pkcs1_der)
                 .verify(message, signature)
                 .is_ok()
         }
@@ -1150,8 +1173,10 @@ fn parse_c14n_method(elem: &XmlElement) -> Result<C14nOptions, AuthError> {
 
 fn parse_reference_transforms(reference: &XmlElement) -> Result<(bool, C14nOptions), AuthError> {
     let mut has_enveloped = false;
+    // Matches xml-crypto 6.1.2 (`lib/signed-xml.js:573-576`): when a Reference specifies only
+    // the enveloped transform (and no explicit canonicalization transform), inclusive C14N is used (#14488 #14).
     let mut c14n = C14nOptions {
-        exclusive: true,
+        exclusive: false,
         with_comments: false,
         inclusive_prefixes: Vec::new(),
         omit_node_id: None,

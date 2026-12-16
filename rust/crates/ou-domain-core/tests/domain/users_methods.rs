@@ -654,15 +654,13 @@ async fn telegram_verification_info_is_for_the_rows_owner() -> TestResult {
 
     let reply = info(ROW).await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "itemId": ROW,
-            "chatId": "424242",
-            "isVerified": false,
-            "verificationCommand": "/verify first-token",
-        })
-    );
+    assert_eq!(reply.json["itemId"], ROW);
+    assert_eq!(reply.json["chatId"], "424242");
+    assert_eq!(reply.json["isVerified"], false);
+    assert_eq!(reply.json["verificationCode"], "first-token");
+    assert_eq!(reply.json["startCommand"], "/start first-token");
+    assert!(reply.json.get("telegramBotUsername").is_some());
+    assert!(reply.json.get("deepLinkUrl").is_some());
     for id in [OTHER_ROW, "5e000000-0000-4000-8000-0000000000ff", "nope"] {
         info(id)
             .await?

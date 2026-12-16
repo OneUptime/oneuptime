@@ -50,10 +50,10 @@ use crate::invitation_sso_sign_in;
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
 use crate::oidc::{
-    build_oidc_authorization_url, build_oidc_state_cookie, complete_oidc_code_exchange,
-    discover_oidc_provider, evaluate_provider_sign_in_gate, is_valid_email,
-    verify_oidc_state_cookie, ExistingProviderUser, GoogleSignIn, MicrosoftSignIn,
-    MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoHandOffRequest, MobileSsoSignIn,
+    build_oidc_authorization_url, build_oidc_state_cookie,
+    complete_oidc_code_exchange_with_name_claim, discover_oidc_provider,
+    evaluate_provider_sign_in_gate, is_valid_email, verify_oidc_state_cookie, ExistingProviderUser,
+    GoogleSignIn, MicrosoftSignIn, MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoSignIn,
     OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
     OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
     MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
@@ -90,8 +90,9 @@ use crate::saml::{
     is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
     ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
     SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider,
-    SamlSingleLogout, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+    SamlSingleLogout, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
+    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_ERROR,
     PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
     SAML_SIGN_OUT_NOT_CONFIRMED_TITLE, SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
     SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
@@ -2207,8 +2208,11 @@ async fn handle_forgot_password(
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
         return Ok(empty_success());
     };
-    let settings = state.store.get_global_settings().await?;
-    if settings.is_sso_required && !user.is_master_admin {
+    if state
+        .store
+        .is_user_managed_by_sso(&user.id, user.is_master_admin)
+        .await?
+    {
         return Ok(empty_success());
     }
     let (lifetime, page, kind, subject) = if user.password_hash.is_empty() {
@@ -4366,39 +4370,7 @@ async fn finish_social_provider_sign_in(
     let is_new_account = existing.is_none();
     let user = match existing {
         Some(existing) => existing,
-        None => {
-            let salt = PasswordHash::generate_salt();
-            let hash = PasswordHash::hash(
-                &generate_opaque_token(),
-                &salt,
-                &state.config.encryption_secret,
-            )?;
-            state
-                .store
-                .create_user_with_attribution(
-                    UserRecord {
-                        id: Uuid::new_v4().to_string(),
-                        email: email.to_ascii_lowercase(),
-                        name: name.unwrap_or("User").to_string(),
-                        timezone: None,
-                        clock_format: None,
-                        profile_pic_id: None,
-                        password_hash: hash,
-                        password_salt: Some(salt),
-                        is_password_generated: true,
-                        is_email_verified: true,
-                        is_blocked: false,
-                        is_master_admin: false,
-                        enable_two_factor_auth: false,
-                        reset_password_token: None,
-                        reset_password_expires_at: None,
-                        magic_link_token: None,
-                        magic_link_expires_at: None,
-                    },
-                    attribution,
-                )
-                .await?
-        }
+        None => create_sso_or_provider_user(state, email, name, attribution).await?,
     };
 
     let sign_in_method = if provider.path == "google" {
@@ -4668,24 +4640,9 @@ async fn start_saml_redirect(
     let mut relay_state = query.get("RelayState").cloned();
 
     if is_mobile {
-        let flow_id = if let (Some(ch), Some(m), Some(st)) = (
-            query.get("codeChallenge"),
-            query.get("codeChallengeMethod"),
-            query.get("state"),
-        ) {
-            Some(
-                MobileSsoHandOff::start_flow(
-                    state.challenges.as_ref(),
-                    &MobileSsoHandOffRequest {
-                        code_challenge: ch.clone(),
-                        code_challenge_method: m.clone(),
-                        state: st.clone(),
-                    },
-                )
-                .await?,
-            )
-        } else {
-            None
+        let flow_id = match start_provider_mobile_flow(state, query, true).await {
+            Ok(id) => id,
+            Err(resp) => return Ok(resp),
         };
         cookies.push(MobileSsoHandOff::build_intent_cookie(
             &provider.id,
@@ -5856,28 +5813,9 @@ async fn start_oidc_redirect(
     let params = OidcAuthParameters::generate();
     let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let is_again = is_sign_in_again_requested(query) && !is_mobile;
-    let mobile_flow_id = if is_mobile {
-        if let (Some(ch), Some(m), Some(st)) = (
-            query.get("codeChallenge"),
-            query.get("codeChallengeMethod"),
-            query.get("state"),
-        ) {
-            Some(
-                MobileSsoHandOff::start_flow(
-                    state.challenges.as_ref(),
-                    &MobileSsoHandOffRequest {
-                        code_challenge: ch.clone(),
-                        code_challenge_method: m.clone(),
-                        state: st.clone(),
-                    },
-                )
-                .await?,
-            )
-        } else {
-            None
-        }
-    } else {
-        None
+    let mobile_flow_id = match start_provider_mobile_flow(state, query, is_mobile).await {
+        Ok(id) => id,
+        Err(resp) => return Ok(resp),
     };
 
     let payload = OidcStateCookiePayload {
@@ -5974,7 +5912,8 @@ async fn exchange_oidc_code(
         return Err(oidc_exchange_refusal(AuthError::BadData(why.to_string())));
     }
 
-    let outcome = complete_oidc_code_exchange(
+    let name_claim = state.store.find_oidc_name_claim(&provider.id).await?;
+    let outcome = complete_oidc_code_exchange_with_name_claim(
         state.oidc_fetcher.as_ref(),
         &provider.discovery_url,
         &provider.client_id,
@@ -5984,6 +5923,7 @@ async fn exchange_oidc_code(
         &stored.code_verifier,
         &stored.nonce,
         &provider.email_claim,
+        name_claim.as_deref(),
         None,
     )
     .await
@@ -6535,6 +6475,95 @@ async fn handle_form_oidc_callback(
 // Shared Project / Global SSO Completion Helpers
 // ============================================================================
 
+const PROJECT_SSO_IDENTITY_MISMATCH_TITLE: &str = "This account is linked to someone else.";
+const PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE: &str = "Your identity provider signed you in as a different user from the one this OneUptime account is linked to through this project's single sign-on, so you were not signed in. If your account in the identity provider was created again, ask an admin of this project to remove you from the project and add you back.";
+const PROJECT_SSO_SIGN_IN_REFUSED_MESSAGE: &str =
+    "Sign in to OneUptime another way, or ask your OneUptime administrator for help.";
+const SSO_NO_TEAMS_TITLE: &str = "No teams added.";
+const SSO_NO_TEAMS_MESSAGE: &str = "No teams have been added to this SSO config. Please contact your admin and have default teams added.";
+const SSO_NO_TEAMS_ERROR: &str = "sso_no_default_teams";
+const SSO_NO_ROOM_TITLE: &str = "No room in this project.";
+const SSO_NO_ROOM_MESSAGE: &str = "This project's plan has no room for another person, so you were not added to it. Ask an admin of the project to free a seat or change its plan, then sign in again.";
+const SSO_NO_ROOM_ERROR: &str = "sso_project_full";
+const DEFAULT_INVITE_MESSAGE: &str = "You must be invited to a project on this OneUptime instance before you can sign in with SSO. Please contact your administrator.";
+const DEFAULT_NO_PROJECT_MESSAGE: &str = "You are not a member of any project on this OneUptime instance. Please contact your administrator to be invited.";
+const GLOBAL_SSO_NO_PROJECT_ACCESS_MESSAGE: &str = "This SSO provider does not grant access to any project you are a member of. Please contact your administrator.";
+const ACCOUNT_BLOCKED_MESSAGE: &str =
+    "Your account has been blocked. Please contact your administrator.";
+
+fn is_mobile_sso_callback(
+    provider_id: &str,
+    headers: &HeaderMap,
+    relay_state: Option<&str>,
+    oidc_mobile_flow: Option<Option<&str>>,
+) -> bool {
+    let cookies = request_cookies(headers);
+    let intent_val = cookies
+        .get(&MobileSsoHandOff::intent_cookie_name(provider_id))
+        .map(String::as_str);
+    oidc_mobile_flow.is_some()
+        || relay_state.is_some_and(|rs| rs == "mobile" || rs.starts_with("mobile:"))
+        || intent_val.is_some()
+}
+
+fn sso_message_response(
+    title: &str,
+    message: &str,
+    mobile_error: &str,
+    is_mobile: bool,
+) -> Response {
+    if is_mobile {
+        let url = MobileSsoHandOff::build_error_url(mobile_error, Some(message));
+        return found(&url).unwrap_or_else(IntoResponse::into_response);
+    }
+    message_page::response(title, message)
+}
+
+async fn create_sso_or_provider_user(
+    state: &IdentityAppState,
+    email: &str,
+    name: Option<&str>,
+    attribution: Option<&SignUpAttribution>,
+) -> Result<UserRecord, AuthError> {
+    state
+        .seat_limit_checker
+        .assert_seat_available_for_new_user()
+        .await?;
+    let salt = PasswordHash::generate_salt();
+    let hash = PasswordHash::hash(
+        &generate_opaque_token(),
+        &salt,
+        &state.config.encryption_secret,
+    )?;
+    let record = UserRecord {
+        id: Uuid::new_v4().to_string(),
+        email: email.to_ascii_lowercase(),
+        name: name.unwrap_or_default().to_string(),
+        timezone: None,
+        clock_format: None,
+        profile_pic_id: None,
+        password_hash: hash,
+        password_salt: Some(salt),
+        is_password_generated: true,
+        is_email_verified: true,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: false,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    };
+    if attribution.is_some() {
+        state
+            .store
+            .create_user_with_attribution(record, attribution)
+            .await
+    } else {
+        state.store.upsert_user(record).await
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn complete_project_sso_login(
     state: &IdentityAppState,
@@ -6554,6 +6583,7 @@ async fn complete_project_sso_login(
     saml_sign_in: Option<SamlSessionSignIn>,
     sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
+    let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
         let bound = state
@@ -6561,7 +6591,12 @@ async fn complete_project_sso_login(
             .get_project_sso_binding(provider_id, &u.id)
             .await?;
         if ProjectSsoIdentityBinding::is_bound_to_another_person(bound.as_deref(), object_id) {
-            return Err(project_sso_identity_mismatch());
+            return Ok(sso_message_response(
+                PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
+                PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
+                PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+                is_mobile,
+            ));
         }
     }
 
@@ -6615,63 +6650,44 @@ async fn complete_project_sso_login(
                     }
                 });
             }
-            return Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "title": PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
-                    "message": PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
-                })),
-            )
-                .into_response());
+            return Ok(sso_message_response(
+                PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
+                PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+                PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR,
+                is_mobile,
+            ));
         }
         ProjectSsoGateOutcome::Refused => {
-            return Err(AuthError::Forbidden(
-                PROJECT_SSO_SIGN_IN_REFUSED_TITLE.to_string(),
+            return Ok(sso_message_response(
+                PROJECT_SSO_SIGN_IN_REFUSED_TITLE,
+                PROJECT_SSO_SIGN_IN_REFUSED_MESSAGE,
+                PROJECT_SSO_SIGN_IN_REFUSED_ERROR,
+                is_mobile,
             ));
         }
         ProjectSsoGateOutcome::NoTeams => {
-            return Err(AuthError::BadData("No teams added.".to_string()));
+            return Ok(sso_message_response(
+                SSO_NO_TEAMS_TITLE,
+                SSO_NO_TEAMS_MESSAGE,
+                SSO_NO_TEAMS_ERROR,
+                is_mobile,
+            ));
         }
         ProjectSsoGateOutcome::SignIn => {}
     }
 
     // Past the gate, an account that exists signs in as itself and an
     // address with none gets one (should_provision_new_user).
+    let mut newly_verified = false;
     let mut user = if let Some(mut u) = existing {
         if !u.is_email_verified {
             u.is_email_verified = true;
             u = state.store.upsert_user(u).await?;
+            newly_verified = true;
         }
         u
     } else {
-        let salt = PasswordHash::generate_salt();
-        let hash = PasswordHash::hash(
-            &generate_opaque_token(),
-            &salt,
-            &state.config.encryption_secret,
-        )?;
-        state
-            .store
-            .upsert_user(UserRecord {
-                id: Uuid::new_v4().to_string(),
-                email: email.to_ascii_lowercase(),
-                name: name.unwrap_or("User").to_string(),
-                timezone: None,
-                clock_format: None,
-                profile_pic_id: None,
-                password_hash: hash,
-                password_salt: Some(salt),
-                is_password_generated: true,
-                is_email_verified: true,
-                is_blocked: false,
-                is_master_admin: false,
-                enable_two_factor_auth: false,
-                reset_password_token: None,
-                reset_password_expires_at: None,
-                magic_link_token: None,
-                magic_link_expires_at: None,
-            })
-            .await?
+        create_sso_or_provider_user(state, email, name, None).await?
     };
 
     if let Some(oid) = object_id {
@@ -6680,16 +6696,52 @@ async fn complete_project_sso_login(
         let store = &state.store;
         let binding = store.bind_project_sso_identity(provider_id, &user.id, oid);
         let bound = binding.await?;
-        bound
-            .then_some(())
-            .ok_or_else(project_sso_identity_mismatch)?;
+        if !bound {
+            return Ok(sso_message_response(
+                PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
+                PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
+                PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+                is_mobile,
+            ));
+        }
     }
 
-    let user_projects = state.store.user_projects(&user.id).await?;
-    if !user_projects.contains(project_id) {
+    let has_membership = state
+        .store
+        .has_any_project_membership(project_id, &user.id)
+        .await?;
+    if has_membership {
+        let _ = state
+            .store
+            .accept_pending_project_invitations(project_id, &user.id)
+            .await?;
+    } else {
         let store = &state.store;
-        let added = store.add_user_to_project_teams(project_id, &user.id, &joinable_teams);
-        team_membership_result(added.await?)?;
+        let added = store
+            .add_user_to_project_teams(project_id, &user.id, &joinable_teams)
+            .await?;
+        match added {
+            SsoTeamMembershipOutcome::Added => {}
+            SsoTeamMembershipOutcome::NoRoom => {
+                return Ok(sso_message_response(
+                    SSO_NO_ROOM_TITLE,
+                    SSO_NO_ROOM_MESSAGE,
+                    SSO_NO_ROOM_ERROR,
+                    is_mobile,
+                ));
+            }
+            SsoTeamMembershipOutcome::NoTeams => {
+                return Ok(sso_message_response(
+                    SSO_NO_TEAMS_TITLE,
+                    SSO_NO_TEAMS_MESSAGE,
+                    SSO_NO_TEAMS_ERROR,
+                    is_mobile,
+                ));
+            }
+        }
+    }
+    if newly_verified {
+        state.store.on_email_verified(&user.id).await?;
     }
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
@@ -6737,7 +6789,9 @@ async fn complete_project_sso_login(
         MobileSsoSignIn {
             access_token: access_token.clone(),
             refresh_token: session.refresh_token.clone(),
-            refresh_token_expires_at: session.refresh_token_expires_at.to_rfc3339(),
+            refresh_token_expires_at: session
+                .refresh_token_expires_at
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
             user_id: user.id.clone(),
             email: user.email.clone(),
             name: user.name.clone(),
@@ -6770,23 +6824,6 @@ async fn complete_project_sso_login(
     redirect_with_cookies(&dashboard, &cookies)
 }
 
-/// The refusal of a project SSO sign-in whose person the provider bound to
-/// another identity.
-fn project_sso_identity_mismatch() -> AuthError {
-    AuthError::Forbidden(PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string())
-}
-
-/// Whether joining the project's SSO teams let the person in.
-fn team_membership_result(outcome: SsoTeamMembershipOutcome) -> Result<(), AuthError> {
-    match outcome {
-        SsoTeamMembershipOutcome::Added => Ok(()),
-        SsoTeamMembershipOutcome::NoRoom => {
-            Err(AuthError::Forbidden("No room in this project.".to_string()))
-        }
-        SsoTeamMembershipOutcome::NoTeams => Err(AuthError::BadData("No teams added.".to_string())),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn complete_global_sso_login(
     state: &IdentityAppState,
@@ -6804,10 +6841,16 @@ async fn complete_global_sso_login(
     saml_sign_in: Option<SamlSessionSignIn>,
     sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
+    let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
     let user = match state.store.find_user_by_email(email).await? {
         Some(u) => {
             if u.is_blocked {
-                return Err(AuthError::Forbidden("Account blocked.".to_string()));
+                return Ok(sso_message_response(
+                    "Account blocked.",
+                    ACCOUNT_BLOCKED_MESSAGE,
+                    "account_blocked",
+                    is_mobile,
+                ));
             }
             u
         }
@@ -6815,36 +6858,14 @@ async fn complete_global_sso_login(
             if GlobalSsoProvisioning::newcomer_refusal(disable_sign_up_with_sso, attachments)
                 .is_some()
             {
-                return Err(AuthError::Forbidden("You need to be invited.".to_string()));
+                return Ok(sso_message_response(
+                    "You need to be invited.",
+                    DEFAULT_INVITE_MESSAGE,
+                    "invitation_required",
+                    is_mobile,
+                ));
             }
-            let salt = PasswordHash::generate_salt();
-            let hash = PasswordHash::hash(
-                &generate_opaque_token(),
-                &salt,
-                &state.config.encryption_secret,
-            )?;
-            state
-                .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: email.to_ascii_lowercase(),
-                    name: name.unwrap_or("User").to_string(),
-                    timezone: None,
-                    clock_format: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: true,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    reset_password_token: None,
-                    reset_password_expires_at: None,
-                    magic_link_token: None,
-                    magic_link_expires_at: None,
-                })
-                .await?
+            create_sso_or_provider_user(state, email, name, None).await?
         }
     };
 
@@ -6860,9 +6881,27 @@ async fn complete_global_sso_login(
     refresh_all_permissions(state, &user).await?;
 
     let projects = state.store.user_projects(&user.id).await?;
-    if GlobalSsoProvisioning::is_restricted_from_every_project(attachments, &projects) {
-        return Err(AuthError::Forbidden(
-            "This single sign-on provider is not attached to any of your projects.".to_string(),
+    let restricted_providers = state
+        .store
+        .list_global_providers_kept_to_attached_projects()
+        .await?;
+    let is_restricted_provider = restricted_providers.iter().any(|id| id == provider_id);
+    if is_restricted_provider
+        && GlobalSsoProvisioning::is_restricted_from_every_project(attachments, &projects)
+    {
+        return Ok(sso_message_response(
+            "No project access.",
+            GLOBAL_SSO_NO_PROJECT_ACCESS_MESSAGE,
+            "no_project_access",
+            is_mobile,
+        ));
+    }
+    if projects.is_empty() {
+        return Ok(sso_message_response(
+            "No project access.",
+            DEFAULT_NO_PROJECT_MESSAGE,
+            "no_project_access",
+            is_mobile,
         ));
     }
 
@@ -6909,7 +6948,9 @@ async fn complete_global_sso_login(
         MobileSsoSignIn {
             access_token: access_token.clone(),
             refresh_token: session.refresh_token.clone(),
-            refresh_token_expires_at: session.refresh_token_expires_at.to_rfc3339(),
+            refresh_token_expires_at: session
+                .refresh_token_expires_at
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
             user_id: user.id.clone(),
             email: user.email.clone(),
             name: user.name.clone(),
@@ -6967,20 +7008,9 @@ async fn maybe_complete_mobile_sso(
         intent_val,
         cookie_protocol,
     );
-    let Some(fid) = flow_id else {
-        return Ok(None);
-    };
-    let Some(req) = MobileSsoHandOff::take_flow(state.challenges.as_ref(), &fid).await? else {
-        let err_url = MobileSsoHandOff::build_error_url(
-            MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
-            Some(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE),
-        );
-        return found(&err_url).map(Some);
-    };
-    let (_code, callback_url) =
-        MobileSsoHandOff::create_authorization_code(state.challenges.as_ref(), &req, &sign_in)
-            .await?;
-    found(&callback_url).map(Some)
+    respond_to_mobile_sso_success(state, flow_id.as_deref(), sign_in)
+        .await
+        .map(Some)
 }
 
 // ============================================================================
@@ -8443,11 +8473,33 @@ mod tests {
     }
 
     #[test]
-    fn joining_the_teams_lets_in_only_when_added() {
-        assert!(team_membership_result(SsoTeamMembershipOutcome::Added).is_ok());
-        let no_room = team_membership_result(SsoTeamMembershipOutcome::NoRoom);
-        assert!(matches!(no_room, Err(AuthError::Forbidden(_))));
-        let no_teams = team_membership_result(SsoTeamMembershipOutcome::NoTeams);
-        assert!(matches!(no_teams, Err(AuthError::BadData(_))));
+    fn sso_message_renders_html_for_browser_and_deep_link_for_mobile() {
+        let html = sso_message_response(
+            SSO_NO_ROOM_TITLE,
+            SSO_NO_ROOM_MESSAGE,
+            SSO_NO_ROOM_ERROR,
+            false,
+        );
+        assert_eq!(html.status(), StatusCode::OK);
+        assert!(html
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("text/html")));
+
+        let mobile = sso_message_response(
+            SSO_NO_ROOM_TITLE,
+            SSO_NO_ROOM_MESSAGE,
+            SSO_NO_ROOM_ERROR,
+            true,
+        );
+        assert_eq!(mobile.status(), StatusCode::FOUND);
+        let loc = mobile
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(loc.starts_with("oneuptime://sso-callback?"));
+        assert!(loc.contains("error=sso_project_full"));
     }
 }

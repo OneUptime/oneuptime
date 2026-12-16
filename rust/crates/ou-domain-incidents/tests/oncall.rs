@@ -867,10 +867,7 @@ async fn a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached() -> 
     assert_eq!(run.user_notification_event_count, 1);
     assert_eq!(
         lines_of(&w, run_id, MEMBER).await?,
-        [(
-            "Executing".to_string(),
-            "Sending notification to user.".to_string()
-        )]
+        [("Notification Sent".to_string(), "Alert Sent".to_string())]
     );
     let pages = w.pages(run_id).await?;
     assert_eq!(pages.len(), 1);
@@ -1355,10 +1352,7 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     // once it is written, wrote its notification on it.
     assert_eq!(
         lines_of(&w, &first.id, MEMBER).await?,
-        [(
-            "Executing".to_string(),
-            "Sending notification to user.".to_string()
-        )]
+        [("Notification Sent".to_string(), "Alert Sent".to_string())]
     );
     let pages = w.pages(&first.id).await?;
     assert_eq!(pages.len(), 1);
@@ -1409,7 +1403,7 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     );
     assert_eq!(
         line_statuses(&w, &first.id, MEMBER).await?,
-        ["Executing", "Passed On"]
+        ["Notification Sent", "Passed On"]
     );
 
     // THIRD acknowledges: their page is completed, with when it was acknowledged.
@@ -1425,7 +1419,7 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     assert_eq!(wire["acknowledgedAt"], json!(t0()));
     assert_eq!(
         line_statuses(&w, &first.id, THIRD).await?,
-        ["Executing", "Successfully Acknowledged"]
+        ["Notification Sent", "Successfully Acknowledged"]
     );
 
     // A page that cannot be delivered is an error, and its line says it did not go out.
@@ -1756,7 +1750,10 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
         UserNotificationExecutionStatus::Scheduled
     );
     assert!(w.run(&run.id).await?.passed_on_user_ids.is_empty());
-    assert_eq!(line_statuses(&w, &run.id, MEMBER).await?, ["Executing"]);
+    assert_eq!(
+        line_statuses(&w, &run.id, MEMBER).await?,
+        ["Notification Sent"]
+    );
 
     // Picking the next level is no pick; then the page is theirs no more.
     let (_, body) = w
@@ -1766,7 +1763,7 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
     assert_eq!(body["answers"][0]["advance"]["skippedRuleIds"], json!([]));
     assert_eq!(
         line_statuses(&w, &run.id, MEMBER).await?,
-        ["Executing", "Passed On"]
+        ["Notification Sent", "Passed On"]
     );
     let (_, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(body["answers"][0]["refusal"], "AlreadyPassedOn");

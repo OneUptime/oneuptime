@@ -2685,6 +2685,19 @@ pub struct AlternativeProviderConfig {
     pub locale: Option<String>,
     /// Whether binary/text TCP transports (SMPP / SNPP) use TLS.
     pub use_tls: bool,
+    /// Optional CallLog UUID forwarded as `callId` to SIP Voice Gateway (`#14454` Finding 2).
+    pub call_id: Option<String>,
+    /// Optional DTMF keypad action URLs (`"1"` acknowledge, `"2"` escalate, `"3"` resolve)
+    /// forwarded as `actions` to SIP Voice Gateway (`#14454` Finding 2).
+    pub actions: Option<BTreeMap<String, String>>,
+    /// Optional per-project SIP PBX override (`{ pbxHost, pbxPort, transport, domain, username, password, fromNumber }`).
+    pub sip_override: Option<Value>,
+    /// Optional HTTP request timeout override in milliseconds (SIP Voice Gateway default 30,000 ms).
+    pub timeout_ms: Option<u64>,
+    /// Optional custom CA certificate PEM trusted for private gateway TLS connections.
+    pub custom_ca_pem: Option<String>,
+    /// Whether TLS certificate verification is enforced (default `true`; set `Some(false)` for self-signed private gateways).
+    pub reject_unauthorized: Option<bool>,
 }
 
 impl Default for AlternativeProviderConfig {
@@ -2702,6 +2715,12 @@ impl Default for AlternativeProviderConfig {
             voice: None,
             locale: None,
             use_tls: false,
+            call_id: None,
+            actions: None,
+            sip_override: None,
+            timeout_ms: None,
+            custom_ca_pem: None,
+            reject_unauthorized: None,
         }
     }
 }
@@ -2724,6 +2743,12 @@ impl std::fmt::Debug for AlternativeProviderConfig {
             .field("voice", &self.voice)
             .field("locale", &self.locale)
             .field("use_tls", &self.use_tls)
+            .field("call_id", &self.call_id)
+            .field("has_actions", &self.actions.is_some())
+            .field("has_sip_override", &self.sip_override.is_some())
+            .field("timeout_ms", &self.timeout_ms)
+            .field("has_custom_ca_pem", &self.custom_ca_pem.is_some())
+            .field("reject_unauthorized", &self.reject_unauthorized)
             .finish()
     }
 }
@@ -3010,6 +3035,17 @@ async fn build_pinned_telephony_client(
     timeout: Duration,
     ca_bundle: Option<&OsStr>,
 ) -> Result<Client, TelephonyError> {
+    build_pinned_telephony_client_with_tls(policy, raw_url, timeout, ca_bundle, None, true).await
+}
+
+async fn build_pinned_telephony_client_with_tls(
+    policy: &SsrfPolicy,
+    raw_url: &str,
+    timeout: Duration,
+    ca_bundle: Option<&OsStr>,
+    custom_ca_pem: Option<&str>,
+    reject_unauthorized: bool,
+) -> Result<Client, TelephonyError> {
     let parsed = Url::parse(raw_url).map_err(|e| {
         TelephonyError::Validation(format!("invalid telephony provider base URL: {e}"))
     })?;
@@ -3059,15 +3095,22 @@ async fn build_pinned_telephony_client(
                 "telephony provider URL blocked by SSRF policy: {e}"
             ))
         })?;
-    let mut builder = match ca_bundle {
-        Some(path) => trusting_only(
+    let mut builder = match (
+        ca_bundle,
+        custom_ca_pem.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(path), _) => trusting_only(
             Client::builder(),
             &ca_bundle_contents(path).map_err(TelephonyError::Transport)?,
         ),
-        None => trusting_process_roots(Client::builder()),
+        (None, Some(pem)) => trusting_only(Client::builder(), pem.as_bytes()),
+        (None, None) => trusting_process_roots(Client::builder()),
     }
     .redirect(redirect::Policy::none())
     .timeout(timeout);
+    if !reject_unauthorized {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
     if let Some(Host::Domain(domain)) = validated.host() {
         builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
     }
@@ -3222,11 +3265,27 @@ impl AlternativeTelephonyDispatcher {
             })?;
         }
 
-        let client = build_pinned_telephony_client(
-            &self.ssrf_policy,
+        let effective_policy = if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+            // SIP Voice Gateway runs on-prem / sidecar (e.g. `http://sip-voice-gateway:3500`,
+            // `ProviderHttpClient` `mode: "private"` in Node, `#14454` Finding 2).
+            let mut p = self.ssrf_policy.clone();
+            p.allow_private_networks = true;
+            p
+        } else {
+            self.ssrf_policy.clone()
+        };
+        let timeout = if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+            Duration::from_millis(cfg.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000))
+        } else {
+            Duration::from_secs(20)
+        };
+        let client = build_pinned_telephony_client_with_tls(
+            &effective_policy,
             &cfg.base_url,
-            Duration::from_secs(20),
+            timeout,
             None,
+            cfg.custom_ca_pem.as_deref(),
+            cfg.reject_unauthorized.unwrap_or(true),
         )
         .await?;
 
@@ -3614,12 +3673,18 @@ impl AlternativeTelephonyDispatcher {
                 }
             }
             TelephonyProviderKind::SipVoiceGateway => {
-                let call_id = Uuid::new_v4().to_string();
+                let call_id = cfg
+                    .call_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
                 let mut payload = Map::new();
                 payload.insert("callId".to_owned(), json!(call_id));
                 payload.insert("to".to_owned(), json!(to));
                 if !cfg.from.trim().is_empty() {
-                    payload.insert("from".to_owned(), json!(cfg.from));
+                    payload.insert("from".to_owned(), json!(cfg.from.trim()));
                 }
                 payload.insert("message".to_owned(), json!(fitted));
                 if let Some(lang) = cfg
@@ -3631,6 +3696,9 @@ impl AlternativeTelephonyDispatcher {
                 {
                     payload.insert("language".to_owned(), json!(lang));
                 }
+                if let Some(actions) = cfg.actions.as_ref().filter(|a| !a.is_empty()) {
+                    payload.insert("actions".to_owned(), json!(actions));
+                }
                 if let Some(cb) = cfg
                     .status_callback_url
                     .as_deref()
@@ -3639,16 +3707,17 @@ impl AlternativeTelephonyDispatcher {
                 {
                     payload.insert("statusCallbackUrl".to_owned(), json!(cb));
                 }
+                if let Some(sip) = cfg.sip_override.as_ref().filter(|v| !v.is_null()) {
+                    payload.insert("sip".to_owned(), sip.clone());
+                }
                 let raw_body = Value::Object(payload).to_string();
                 let mut req = client
-                    .post(format!("{base}/v1/calls"))
+                    .post(format!("{base}/call"))
                     .header(http::header::CONTENT_TYPE, "application/json")
                     .body(raw_body.clone());
-                if !cfg.api_key.is_empty() {
-                    let sig = sign_sip_voice_gateway_payload(&raw_body, &cfg.api_key);
-                    req = req
-                        .bearer_auth(&cfg.api_key)
-                        .header(HeaderName::from_static("x-oneuptime-signature"), sig);
+                if !cfg.api_key.trim().is_empty() {
+                    let sig = sign_sip_voice_gateway_payload(&raw_body, cfg.api_key.trim());
+                    req = req.header(HeaderName::from_static("x-oneuptime-signature"), sig);
                 }
                 req
             }
@@ -3665,11 +3734,81 @@ impl AlternativeTelephonyDispatcher {
             });
         }
         let parsed: Value = serde_json::from_str(&text).unwrap_or_default();
+        if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+            if let Some(outcome) = parsed
+                .get("outcome")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+            {
+                if outcome == "failed" {
+                    let msg = parsed
+                        .get("statusMessage")
+                        .and_then(Value::as_str)
+                        .unwrap_or("SIP Voice Gateway reported call failed.")
+                        .to_owned();
+                    return Err(TelephonyError::Provider {
+                        provider: "SipVoiceGateway".to_owned(),
+                        status_code: status.as_u16(),
+                        message: msg,
+                    });
+                }
+            }
+        }
         Ok(ProviderDispatchResult {
             provider: cfg.kind,
-            external_id: provider_message_id(&parsed),
+            external_id: provider_message_id(&parsed).or_else(|| {
+                if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+                    cfg.call_id.clone()
+                } else {
+                    None
+                }
+            }),
             status_code: status.as_u16(),
         })
+    }
+
+    /// Calls `POST {base}/test` on a SIP Voice Gateway (`packages/SipVoiceGateway/src/Server.ts`).
+    pub async fn test_sip_voice_gateway(
+        &self,
+        cfg: &AlternativeProviderConfig,
+    ) -> Result<Value, TelephonyError> {
+        let base = cfg.base_url.trim_end_matches('/');
+        let mut policy = self.ssrf_policy.clone();
+        policy.allow_private_networks = true;
+        let timeout = Duration::from_millis(cfg.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000));
+        let client = build_pinned_telephony_client_with_tls(
+            &policy,
+            &cfg.base_url,
+            timeout,
+            None,
+            cfg.custom_ca_pem.as_deref(),
+            cfg.reject_unauthorized.unwrap_or(true),
+        )
+        .await?;
+        let mut payload = Map::new();
+        if let Some(sip) = cfg.sip_override.as_ref().filter(|v| !v.is_null()) {
+            payload.insert("sip".to_owned(), sip.clone());
+        }
+        let raw_body = Value::Object(payload).to_string();
+        let mut req = client
+            .post(format!("{base}/test"))
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(raw_body.clone());
+        if !cfg.api_key.trim().is_empty() {
+            let sig = sign_sip_voice_gateway_payload(&raw_body, cfg.api_key.trim());
+            req = req.header(HeaderName::from_static("x-oneuptime-signature"), sig);
+        }
+        let resp = req.send().await.map_err(request_error)?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(TelephonyError::Provider {
+                provider: "SipVoiceGateway".to_owned(),
+                status_code: status.as_u16(),
+                message: text,
+            });
+        }
+        Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })))
     }
 
     /// A request to Azure Communication Services signed with its access key (HMAC-SHA256

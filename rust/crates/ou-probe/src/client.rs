@@ -1616,6 +1616,7 @@ mod tests {
             security_name: None,
             security_level: None,
             engine_id: None,
+            signed_by: None,
             context_name: None,
         };
         client

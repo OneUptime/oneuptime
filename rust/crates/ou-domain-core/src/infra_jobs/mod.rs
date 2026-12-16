@@ -11,9 +11,12 @@
 //! - [`packet_capture`]: the two clocks of a packet capture, `PacketCapture:FailStaleCaptures`
 //!   and `PacketCapture:DeleteExpiredCaptures`.
 
+pub mod connection_reads;
 pub mod connection_tests;
 pub mod discovered_device_age_out;
+pub mod openstack;
 pub mod packet_capture;
+pub mod xcp_ng_token_expiry;
 
 use ou_notifications::email_templates::{replace_product_name, ONEUPTIME_PRODUCT_NAME};
 use ou_notifications::handlebars::is_js_space;
@@ -23,9 +26,12 @@ use ou_workers::{BrandingSource, ExecutorDeps};
 /// Puts the jobs of this module on the worker's executors, reading and writing through
 /// `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    connection_reads::register_executors(registry, deps);
     connection_tests::register_executors(registry, deps);
     discovered_device_age_out::register_executors(registry, deps);
+    openstack::register_executors(registry, deps);
     packet_capture::register_executors(registry, deps);
+    xcp_ng_token_expiry::register_executors(registry, deps);
 }
 
 /// `text` in the installation's own name (`ProductBrandingText.brandText`): each "OneUptime"

@@ -37,8 +37,16 @@ use crate::email_address::new_email;
 use crate::email_service::{EmailSendOptions, OutgoingEmail};
 use crate::email_settings::{js_text, project_smtp_config_to_email_server, MailTransportType};
 use crate::email_templates::EmailEnvelope;
-use crate::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
-use crate::voice_sms::{TwilioClient, TwimlStep};
+use crate::messaging_push::PushDeliveryLevel;
+use crate::push_support::{
+    build_expo_push_client, send_push_to_device, DevicePushMessage, DEFAULT_VAPID_SUBJECT,
+};
+use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::voice_sms::{
+    build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
+    GatewayPayloadInput, TwilioClient, TwimlStep,
+};
+use chrono::Utc;
 
 // ============================================================================
 // Constants matching Node's Common/Types
@@ -548,7 +556,113 @@ pub(crate) async fn handle_server_test_sms(
 }
 
 async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Response {
-    let Some(twilio) = &state.twilio_client else {
+    // 1. Check GlobalConfig/env unified server telephony config when data_store is attached.
+    let server_cfg = match &state.data_store {
+        Some(store) => store.load_server_telephony_config().await.ok(),
+        None => None,
+    };
+
+    if let Some(cfg) = server_cfg.as_ref() {
+        if let Some(alt_cfg) = cfg.sms_alt_provider.as_ref() {
+            let provider_name = super::alt_callbacks::provider_kind_db_name(alt_cfg.kind);
+            return match state
+                .alternative_dispatcher
+                .dispatch(alt_cfg, to, SERVER_TEST_SMS_TEXT, false)
+                .await
+            {
+                Ok(_) => {
+                    if let Some(store) = &state.data_store {
+                        let _ = store
+                            .record_server_sending_health(&ServerSendingOutcome::success(
+                                ServerSendingChannel::Sms,
+                            ))
+                            .await;
+                    }
+                    server_test_answer("SMS", "accepted", to, Some(provider_name), None)
+                }
+                Err(err) => {
+                    if let Some(store) = &state.data_store {
+                        let _ = store
+                            .record_server_sending_health(&ServerSendingOutcome::failure(
+                                ServerSendingChannel::Sms,
+                                err.to_string(),
+                                None,
+                            ))
+                            .await;
+                    }
+                    server_test_answer(
+                        "SMS",
+                        "refused",
+                        to,
+                        Some(provider_name),
+                        Some(&err.to_string()),
+                    )
+                }
+            };
+        }
+        if let Some((url, secret)) = cfg.gateway_config() {
+            let gw = CallAndSmsGatewayClient::new(url, secret);
+            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+                event: CallAndSmsGatewayEvent::Sms,
+                id: Uuid::new_v4().to_string(),
+                sent_at: Utc::now(),
+                to: Some(to.to_owned()),
+                message: SERVER_TEST_SMS_TEXT.to_owned(),
+                is_sensitive: false,
+                project: None,
+                actions: None,
+                in_language: None,
+                status_callback_url: None,
+            });
+            let outcome = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+            if outcome.delivered {
+                if let Some(store) = &state.data_store {
+                    let _ = store
+                        .record_server_sending_health(&ServerSendingOutcome::success(
+                            ServerSendingChannel::Sms,
+                        ))
+                        .await;
+                }
+                return server_test_answer(
+                    "SMS",
+                    "accepted",
+                    to,
+                    Some("Call and SMS Gateway"),
+                    None,
+                );
+            }
+            let reason = if outcome.message.trim().is_empty() {
+                "Gateway refused the test SMS.".to_owned()
+            } else {
+                outcome.message
+            };
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::failure(
+                        ServerSendingChannel::Sms,
+                        reason.clone(),
+                        None,
+                    ))
+                    .await;
+            }
+            return server_test_answer(
+                "SMS",
+                "refused",
+                to,
+                Some("Call and SMS Gateway"),
+                Some(&reason),
+            );
+        }
+    }
+
+    let global_twilio = server_cfg
+        .as_ref()
+        .and_then(|c| c.twilio_credentials(false))
+        .map(|(sid, tok, from)| {
+            TwilioClient::new(sid, tok, from, state.twilio_api_base_url_override.clone())
+        });
+    let twilio_ref = state.twilio_client.as_deref().or(global_twilio.as_ref());
+    let Some(twilio) = twilio_ref else {
         return server_test_answer(
             "SMS",
             "not-set-up",
@@ -558,8 +672,26 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
         );
     };
     match twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await {
-        Ok(_) => server_test_answer("SMS", "accepted", to, Some("Twilio"), None),
+        Ok(_) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::success(
+                        ServerSendingChannel::Sms,
+                    ))
+                    .await;
+            }
+            server_test_answer("SMS", "accepted", to, Some("Twilio"), None)
+        }
         Err(err) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::failure(
+                        ServerSendingChannel::Sms,
+                        err.to_string(),
+                        None,
+                    ))
+                    .await;
+            }
             server_test_answer("SMS", "refused", to, Some("Twilio"), Some(&err.to_string()))
         }
     }
@@ -605,7 +737,116 @@ async fn send_server_test_call(
     to: &str,
     language: &str,
 ) -> Response {
-    let Some(twilio) = &state.twilio_client else {
+    let server_cfg = match &state.data_store {
+        Some(store) => store.load_server_telephony_config().await.ok(),
+        None => None,
+    };
+
+    if let Some(cfg) = server_cfg.as_ref() {
+        if let Some(mut alt_cfg) = cfg.call_alt_provider.clone() {
+            if alt_cfg.locale.is_none() {
+                alt_cfg.locale = Some(language.to_owned());
+            }
+            alt_cfg.call_id = Some(Uuid::new_v4().to_string());
+            let provider_name = super::alt_callbacks::provider_kind_db_name(alt_cfg.kind);
+            return match state
+                .alternative_dispatcher
+                .dispatch(&alt_cfg, to, SERVER_TEST_CALL_TEXT, true)
+                .await
+            {
+                Ok(_) => {
+                    if let Some(store) = &state.data_store {
+                        let _ = store
+                            .record_server_sending_health(&ServerSendingOutcome::success(
+                                ServerSendingChannel::Call,
+                            ))
+                            .await;
+                    }
+                    server_test_answer("Call", "accepted", to, Some(provider_name), None)
+                }
+                Err(err) => {
+                    if let Some(store) = &state.data_store {
+                        let _ = store
+                            .record_server_sending_health(&ServerSendingOutcome::failure(
+                                ServerSendingChannel::Call,
+                                err.to_string(),
+                                None,
+                            ))
+                            .await;
+                    }
+                    server_test_answer(
+                        "Call",
+                        "refused",
+                        to,
+                        Some(provider_name),
+                        Some(&err.to_string()),
+                    )
+                }
+            };
+        }
+        if let Some((url, secret)) = cfg.gateway_config() {
+            let gw = CallAndSmsGatewayClient::new(url, secret);
+            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+                event: CallAndSmsGatewayEvent::Call,
+                id: Uuid::new_v4().to_string(),
+                sent_at: Utc::now(),
+                to: Some(to.to_owned()),
+                message: SERVER_TEST_CALL_TEXT.to_owned(),
+                is_sensitive: false,
+                project: None,
+                actions: None,
+                in_language: None,
+                status_callback_url: None,
+            });
+            let outcome = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
+            if outcome.delivered {
+                if let Some(store) = &state.data_store {
+                    let _ = store
+                        .record_server_sending_health(&ServerSendingOutcome::success(
+                            ServerSendingChannel::Call,
+                        ))
+                        .await;
+                }
+                return server_test_answer(
+                    "Call",
+                    "accepted",
+                    to,
+                    Some("Call and SMS Gateway"),
+                    None,
+                );
+            }
+            let reason = if outcome.message.trim().is_empty() {
+                "Gateway refused the test call.".to_owned()
+            } else {
+                outcome.message
+            };
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::failure(
+                        ServerSendingChannel::Call,
+                        reason.clone(),
+                        None,
+                    ))
+                    .await;
+            }
+            return server_test_answer(
+                "Call",
+                "refused",
+                to,
+                Some("Call and SMS Gateway"),
+                Some(&reason),
+            );
+        }
+    }
+
+    let global_twilio = server_cfg
+        .as_ref()
+        .and_then(|c| c.twilio_credentials(true))
+        .map(|(sid, tok, from)| {
+            TwilioClient::new(sid, tok, from, state.twilio_api_base_url_override.clone())
+        });
+    let twilio_ref = state.twilio_client.as_deref().or(global_twilio.as_ref());
+    let Some(twilio) = twilio_ref else {
         return server_test_answer(
             "Call",
             "not-set-up",
@@ -624,18 +865,41 @@ async fn send_server_test_call(
         .make_call(to, &steps, language, None, None, None)
         .await
     {
-        Ok(_) => server_test_answer("Call", "accepted", to, Some("Twilio"), None),
-        Err(err) => server_test_answer(
-            "Call",
-            "refused",
-            to,
-            Some("Twilio"),
-            Some(&err.to_string()),
-        ),
+        Ok(_) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::success(
+                        ServerSendingChannel::Call,
+                    ))
+                    .await;
+            }
+            server_test_answer("Call", "accepted", to, Some("Twilio"), None)
+        }
+        Err(err) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::failure(
+                        ServerSendingChannel::Call,
+                        err.to_string(),
+                        None,
+                    ))
+                    .await;
+            }
+            server_test_answer(
+                "Call",
+                "refused",
+                to,
+                Some("Twilio"),
+                Some(&err.to_string()),
+            )
+        }
     }
 }
 
 /// `POST /server-test/push` — master admin test push to their own registered devices.
+/// Dispatches each device by `deviceType` (Web Push, UnifiedPush, Expo direct or OneUptime Relay),
+/// inspects every ticket/response truthfully, and deactivates `DeviceNotRegistered`/404/410 rows
+/// (`#14453` Findings 1–3, `#14455` Finding 1).
 pub(crate) async fn handle_server_test_push(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -649,7 +913,20 @@ pub(crate) async fn handle_server_test_push(
         Ok(a) => a,
         Err(refusal) => return refusal,
     };
-    let Some(expo) = &state.expo_client else {
+    let devices = match (&admin.user_id, &state.data_store) {
+        (Some(uid), Some(store)) => store.list_user_push_devices(uid).await.unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let (fallback_expo, fallback_via_relay) = if state.expo_client.is_none() {
+        let (client, via_relay, _) = build_expo_push_client(
+            std::env::var("EXPO_ACCESS_TOKEN").ok().as_deref(),
+            std::env::var("PUSH_NOTIFICATION_RELAY_URL").ok().as_deref(),
+        );
+        (Some(client), via_relay)
+    } else {
+        (None, false)
+    };
+    let Some(expo_client) = state.expo_client.as_deref().or(fallback_expo.as_ref()) else {
         return server_test_answer(
             "Push",
             "not-set-up",
@@ -658,47 +935,122 @@ pub(crate) async fn handle_server_test_push(
             Some("Push notifications are not configured on this OneUptime server."),
         );
     };
-    let devices = match (&admin.user_id, &state.data_store) {
-        (Some(uid), Some(store)) => store.list_user_push_devices(uid).await.unwrap_or_default(),
-        _ => Vec::new(),
+    let via_relay = state.expo_client.is_none() && fallback_via_relay;
+    let vapid_keys = match &state.data_store {
+        Some(store) => store.load_or_create_vapid_keys().await.ok().flatten(),
+        None => None,
     };
+    let vapid_subject = std::env::var("VAPID_SUBJECT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
+
     if devices.is_empty() {
         return server_test_answer(
             "Push",
             "not-set-up",
             "",
-            Some("Expo"),
+            Some(if via_relay {
+                "OneUptime Push Relay"
+            } else {
+                "Expo"
+            }),
             Some(
                 "You have no phone or browser registered for push notifications. Register one under User Settings > Notification Methods in the Dashboard.",
             ),
         );
     }
+
     let device_names: Vec<String> = devices.iter().map(|d| d.device_name.clone()).collect();
     let to_summary = device_names.join(", ");
-    let messages: Vec<ExpoPushTarget> = devices
-        .iter()
-        .map(|d| ExpoPushTarget {
-            to: d.device_token.clone(),
-            title: SERVER_TEST_PUSH_TITLE.to_owned(),
-            body: SERVER_TEST_PUSH_TEXT.to_owned(),
+
+    let mut accepted_count = 0usize;
+    let mut failure_reasons: Vec<String> = Vec::new();
+    let mut provider_used: Option<&'static str> = None;
+    let mut saw_server_failure = false;
+
+    for device in &devices {
+        let msg = DevicePushMessage {
+            device_token: &device.device_token,
+            device_type: Some(device.device_type.as_str()),
+            title: SERVER_TEST_PUSH_TITLE,
+            body: SERVER_TEST_PUSH_TEXT,
             url: None,
             level: PushDeliveryLevel::Standard,
-            sound_name: Some("default".to_owned()),
+            sound_name: Some("default"),
             volume: None,
-            platform: ExpoPlatform::default(),
             category_id: None,
             data: BTreeMap::new(),
-        })
-        .collect();
-    match expo.send_batch(&messages).await {
-        Ok(_) => server_test_answer("Push", "accepted", &to_summary, Some("Expo"), None),
-        Err(err) => server_test_answer(
+        };
+        let outcome = send_push_to_device(
+            &msg,
+            expo_client,
+            via_relay,
+            vapid_keys.as_ref(),
+            &vapid_subject,
+            true,
+            &state.webhook_ssrf_policy,
+        )
+        .await;
+        if provider_used.is_none() {
+            provider_used = Some(outcome.provider_label);
+        }
+        if outcome.device_gone {
+            if let Some(store) = &state.data_store {
+                let _ = store.deactivate_push_device(&device.device_token).await;
+            }
+        }
+        if outcome.accepted {
+            accepted_count += 1;
+        } else {
+            saw_server_failure |= outcome.server_failure;
+            failure_reasons.push(format!(
+                "{}: {}",
+                device.device_name, outcome.status_message
+            ));
+        }
+    }
+
+    if accepted_count > 0 {
+        if let Some(store) = &state.data_store {
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::success(
+                    ServerSendingChannel::Push,
+                ))
+                .await;
+        }
+        let partial_note = if failure_reasons.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Delivered to {accepted_count}/{} devices. Failures: {}",
+                devices.len(),
+                failure_reasons.join("; ")
+            ))
+        };
+        server_test_answer(
             "Push",
-            "refused",
+            "accepted",
             &to_summary,
-            Some("Expo"),
-            Some(&err.to_string()),
-        ),
+            provider_used,
+            partial_note.as_deref(),
+        )
+    } else {
+        let reason = failure_reasons.join("; ");
+        if let Some(store) = &state.data_store {
+            let health_outcome = if saw_server_failure {
+                ServerSendingOutcome::failure(ServerSendingChannel::Push, reason.clone(), None)
+            } else {
+                ServerSendingOutcome::recipient_refusal(
+                    ServerSendingChannel::Push,
+                    &to_summary,
+                    reason.clone(),
+                    None,
+                )
+            };
+            let _ = store.record_server_sending_health(&health_outcome).await;
+        }
+        server_test_answer("Push", "refused", &to_summary, provider_used, Some(&reason))
     }
 }
 
@@ -843,6 +1195,18 @@ async fn resolve_twilio_for_config(
 
     if let Some(client) = &state.twilio_client {
         return Ok(Arc::clone(client));
+    }
+    if let Some(store) = &state.data_store {
+        if let Ok(server_cfg) = store.load_server_telephony_config().await {
+            if let Some((sid, tok, from)) = server_cfg.twilio_credentials(true) {
+                return Ok(Arc::new(TwilioClient::new(
+                    sid,
+                    tok,
+                    from,
+                    state.twilio_api_base_url_override.clone(),
+                )));
+            }
+        }
     }
 
     Err(answers::exception_answer(

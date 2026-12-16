@@ -12,10 +12,11 @@ use crate::config::ConfigError;
 use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use reqwest::Client;
+use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fs;
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing::warn;
@@ -163,12 +164,27 @@ pub struct ProxmoxClient {
 impl ProxmoxClient {
     /// Constructs a new `ProxmoxClient`.
     pub fn new(config: ProxmoxClientConfig) -> AgentResult<Self> {
-        let http = Client::builder()
-            .timeout(config.timeout)
-            .danger_accept_invalid_certs(!config.verify_tls)
-            .build()
-            // rustls + webpki roots: building only fails if the TLS backend itself is broken.
-            .map_err(std::io::Error::other)?;
+        Self::new_with_ca(config, None)
+    }
+
+    /// Constructs a new `ProxmoxClient`, optionally trusting a custom PEM CA bundle (`PVE_CA_FILE`).
+    pub fn new_with_ca(config: ProxmoxClientConfig, ca_file: Option<&str>) -> AgentResult<Self> {
+        let mut builder = Client::builder().timeout(config.timeout);
+        if let Some(ca_path) = ca_file.map(str::trim).filter(|p| !p.is_empty()) {
+            let pem = fs::read(ca_path).map_err(|e| {
+                AgentError::Other(format!("failed to read PVE_CA_FILE '{ca_path}': {e}"))
+            })?;
+            for cert in reqwest::Certificate::from_pem_bundle(&pem)
+                .map_err(|e| AgentError::Http(format!("invalid PVE_CA_FILE '{ca_path}': {e}")))?
+            {
+                builder = builder.add_root_certificate(cert);
+            }
+            // When an explicit CA bundle is supplied, verify certificates against it.
+            builder = builder.danger_accept_invalid_certs(false);
+        } else {
+            builder = builder.danger_accept_invalid_certs(!config.verify_tls);
+        }
+        let http = builder.build().map_err(std::io::Error::other)?;
         Ok(Self { config, http })
     }
 
@@ -244,20 +260,53 @@ impl ProxmoxClient {
 
     /// Issues an authenticated GET request against `/api2/json<path>` on `candidate`.
     pub async fn get_api_json(&self, candidate: &str, api_path: &str) -> AgentResult<Value> {
+        self.request_api_json(Method::GET, candidate, api_path, None)
+            .await
+    }
+
+    /// Issues an authenticated REST API call (`GET`, `POST`, `PUT`, `DELETE`) against
+    /// `/api2/json<path>` on `candidate`, optionally sending form-encoded parameters.
+    pub async fn request_api_json(
+        &self,
+        method: Method,
+        candidate: &str,
+        api_path: &str,
+        form_params: Option<&[(String, String)]>,
+    ) -> AgentResult<Value> {
         let base = format_pve_base_url(candidate);
-        let url = format!("{base}/api2/json{api_path}");
-        let mut req = self.http.get(&url).header("Accept", "application/json");
+        let path = if api_path.starts_with('/') {
+            api_path.to_string()
+        } else {
+            format!("/{api_path}")
+        };
+        let url = format!("{base}/api2/json{path}");
+        let mut req = self
+            .http
+            .request(method.clone(), &url)
+            .header("Accept", "application/json");
         if let Some(hdr) = self.auth_header() {
             req = req.header("Authorization", hdr);
+        }
+        if let Some(params) = form_params {
+            if !params.is_empty() {
+                req = req.form(params);
+            }
         }
         let resp = req
             .send()
             .await
-            .map_err(|e| AgentError::Http(format!("Proxmox GET {api_path} failed: {e}")))?;
+            .map_err(|e| AgentError::Http(format!("Proxmox {method} {path} failed: {e}")))?;
         let status = resp.status();
         if !status.is_success() {
+            let body_snippet: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
             return Err(AgentError::Http(format!(
-                "Proxmox GET {api_path} returned HTTP {}",
+                "Proxmox {method} {path} returned HTTP {}: {body_snippet}",
                 status.as_u16()
             )));
         }

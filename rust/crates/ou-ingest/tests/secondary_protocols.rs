@@ -959,11 +959,22 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
 
     // 3. Security Events (OCSF, UDM, CrowdSec, NeuVector, generic via Basic & ?format=)
     let sec_events = json!([
-        {"class_uid": 3002, "category_uid": 3, "message": "SSH login", "severity": "High"},
-        {"metadata": {"event_type": "USER_LOGIN"}, "security_result": {"severity": "CRITICAL"}},
-        {"scenario": "crowdsecurity/ssh-bf", "decisions": [{"type": "ban"}]},
-        {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "level": "Error"},
-        {"title": "Generic finding", "severity": "Low"}
+        {
+            "class_uid": 3002,
+            "category_uid": 3,
+            "message": "SSH login",
+            "severity": "High",
+            "actor": {"user": {"name": "alice"}},
+            "src_endpoint": {"ip": "203.0.113.10"}
+        },
+        {
+            "metadata": {"event_type": "USER_LOGIN"},
+            "principal": {"user": {"userid": "bob"}, "ip": ["198.51.100.7"]},
+            "security_result": {"severity": "CRITICAL", "summary": "Suspicious UDM login"}
+        },
+        {"scenario": "crowdsecurity/ssh-bf", "source": {"ip": "192.0.2.44"}, "decisions": [{"type": "ban"}]},
+        {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "message": "NeuVector CVE", "level": "Error", "client_ip": "192.0.2.88"},
+        {"title": "Generic finding", "severity": "Low", "user": "carol", "ip": "192.0.2.99"}
     ])
     .to_string();
     assert_eq!(
@@ -979,7 +990,29 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         .0,
         StatusCode::OK
     );
-    assert_eq!(buffer.rows_for_table("SecurityEventItemV1").len(), 5);
+    let sec_rows = buffer.rows_for_table("SecurityEventItemV1");
+    assert_eq!(sec_rows.len(), 5);
+    assert_eq!(sec_rows[0]["message"], "SSH login");
+    assert_eq!(sec_rows[0]["severityName"], "High");
+    assert_eq!(sec_rows[0]["principalUser"], "alice");
+    assert_eq!(sec_rows[0]["principalIp"], "203.0.113.10");
+    assert!(
+        sec_rows[0]["retentionDate"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty() && !d.starts_with("1970-01-01")),
+        "expected non-epoch retentionDate, got {:?}",
+        sec_rows[0]["retentionDate"]
+    );
+    assert_eq!(sec_rows[1]["message"], "Suspicious UDM login");
+    assert_eq!(sec_rows[1]["severityName"], "Critical");
+    assert_eq!(sec_rows[1]["principalUser"], "bob");
+    assert_eq!(sec_rows[1]["principalIp"], "198.51.100.7");
+    assert_eq!(sec_rows[2]["principalIp"], "192.0.2.44");
+    assert_eq!(sec_rows[3]["message"], "NeuVector CVE");
+    assert_eq!(sec_rows[3]["principalIp"], "192.0.2.88");
+    assert_eq!(sec_rows[4]["message"], "Generic finding");
+    assert_eq!(sec_rows[4]["principalUser"], "carol");
+    assert_eq!(sec_rows[4]["principalIp"], "192.0.2.99");
 
     // 4. OpenLineage + dbt artifacts + Kubernetes Cost
     let (st, _, b) = send(
@@ -1204,8 +1237,47 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         Some("application/x-protobuf")
     );
     let mut pr = ProtoReader::new(&resp_proto);
-    assert_eq!(pr.read_tag()?, (1, 2));
-    assert_eq!(pr.read_bytes()?, b"host-uid-001");
+    let mut got_uid: Option<Vec<u8>> = None;
+    let mut got_remote_cfg: Option<Vec<u8>> = None;
+    let mut got_caps: Option<u64> = None;
+    while pr.has_remaining() {
+        let (field, wt) = pr.read_tag()?;
+        match (field, wt) {
+            (1, 2) => got_uid = Some(pr.read_bytes()?.to_vec()),
+            (3, 2) => got_remote_cfg = Some(pr.read_bytes()?.to_vec()),
+            (7, 0) => got_caps = Some(pr.read_varint()?),
+            _ => {
+                return Err(format!(
+                    "unexpected OpAMP ServerToAgent protobuf tag (field={field}, wt={wt})"
+                )
+                .into());
+            }
+        }
+    }
+    assert_eq!(got_uid.as_deref(), Some(b"host-uid-001".as_slice()));
+    assert_eq!(got_caps, Some(0x23));
+    let remote_cfg_bytes = got_remote_cfg.ok_or("expected field 3 remote_config")?;
+    let mut rc = ProtoReader::new(&remote_cfg_bytes);
+    let mut hash_len = 0usize;
+    let mut saw_config_map = false;
+    while rc.has_remaining() {
+        let (f, wt) = rc.read_tag()?;
+        match (f, wt) {
+            (1, 2) => {
+                let b = rc.read_bytes()?;
+                saw_config_map = !b.is_empty();
+            }
+            (2, 2) => {
+                hash_len = rc.read_bytes()?.len();
+            }
+            _ => rc.skip_field(wt)?,
+        }
+    }
+    assert!(saw_config_map);
+    assert_eq!(
+        hash_len, 32,
+        "OpAMP config_hash must be 32 raw SHA-256 bytes"
+    );
 
     // OpAMP errors: pinned key -> 422, non-protobuf -> 415, >1 MiB -> 413
     assert_eq!(
@@ -3525,7 +3597,9 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
     let profiles = buffer.rows_for_table("ProfileItemV3");
     assert_eq!(profiles.len(), profiles_before + 1);
     assert_eq!(
-        profiles.last().map(|p| p["serviceName"].clone()),
+        profiles
+            .last()
+            .map(|p| p["attributes"]["resource.service.name"].clone()),
         Some(json!("svc-json"))
     );
 
@@ -3559,7 +3633,7 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
         buffer
             .rows_for_table("ProfileItemV3")
             .last()
-            .map(|p| p["serviceName"].clone()),
+            .map(|p| p["attributes"]["resource.service.name"].clone()),
         Some(json!("unknown-service"))
     );
 
@@ -3581,5 +3655,58 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             json!({ "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment." })
         )
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn security_events_ingest_normalizes_cef_and_leef_lines_with_retention() -> TestResult {
+    let (state, key_store, buffer, _, _) = TelemetryState::in_memory();
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        "sec-cef-id",
+        "11111111-1111-1111-1111-111111111111",
+        "sec-cef-key",
+    ));
+    let app = secondary::router(state);
+
+    let cef_body = "CEF:0|Security|ThreatManager|1.0|100|Worm Successfully Stopped|8|src=203.0.113.55 suser=mallory msg=Blocked lateral move";
+    let (st_cef, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/security-events/v1/ingest")
+            .header("x-oneuptime-token", "sec-cef-key")
+            .body(Body::from(cef_body))?,
+    )
+    .await?;
+    assert_eq!(st_cef, StatusCode::OK);
+
+    let leef_body =
+        "LEEF:1.0|Microsoft|MSExchange|4.0|15345|src=198.51.100.22\tusrName=dave\tsev=5";
+    let (st_leef, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/security-events/v1/ingest")
+            .header("x-oneuptime-token", "sec-cef-key")
+            .body(Body::from(leef_body))?,
+    )
+    .await?;
+    assert_eq!(st_leef, StatusCode::OK);
+
+    let rows = buffer.rows_for_table("SecurityEventItemV1");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["severityName"], "High");
+    assert_eq!(rows[0]["principalIp"], "203.0.113.55");
+    assert_eq!(rows[0]["principalUser"], "mallory");
+    assert_eq!(rows[0]["message"], "Blocked lateral move");
+    assert!(rows[0]["retentionDate"]
+        .as_str()
+        .is_some_and(|d| !d.is_empty() && !d.starts_with("1970-01-01")));
+
+    assert_eq!(rows[1]["principalIp"], "198.51.100.22");
+    assert_eq!(rows[1]["principalUser"], "dave");
+    assert!(rows[1]["retentionDate"]
+        .as_str()
+        .is_some_and(|d| !d.is_empty() && !d.starts_with("1970-01-01")));
     Ok(())
 }

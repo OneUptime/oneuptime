@@ -399,7 +399,9 @@ pub async fn check_link(
     let Some(teams) = find_provider_teams(store, kind, project_id, provider_id).await? else {
         return Ok(Err(Outcome::ProviderUnavailable));
     };
-    let is_already_member = store.user_projects(&user.id).await?.contains(project_id);
+    let is_already_member = store
+        .has_any_project_membership(project_id, &user.id)
+        .await?;
     if !is_already_member && teams.is_empty() {
         return Ok(Err(Outcome::NoDefaultTeams));
     }
@@ -462,7 +464,7 @@ pub async fn confirm_new_account(
         return Ok(Outcome::AccountBlocked);
     }
     let is_already_member = match existing.as_ref() {
-        Some(u) => store.user_projects(&u.id).await?.contains(project_id),
+        Some(u) => store.has_any_project_membership(project_id, &u.id).await?,
         None => false,
     };
     if !is_already_member && teams.is_empty() {
@@ -481,6 +483,10 @@ async fn create_account(
     state: &IdentityAppState,
     claims: &ProjectSsoNewAccount,
 ) -> Result<UserRecord, AuthError> {
+    state
+        .seat_limit_checker
+        .assert_seat_available_for_new_user()
+        .await?;
     let salt = PasswordHash::generate_salt();
     let secret = &state.config.encryption_secret;
     let hash = PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, secret)?;
@@ -527,18 +533,22 @@ async fn join_and_record_consent(
     is_already_member: bool,
 ) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
     let store = state.store.as_ref();
-    if !is_already_member {
+    if !user.is_email_verified {
+        let mut verified = user.clone();
+        verified.is_email_verified = true;
+        store.upsert_user(verified).await?;
+        store.on_email_verified(&user.id).await?;
+    }
+    let accepted_invitations = store
+        .accept_pending_project_invitations(project_id, &user.id)
+        .await?;
+    if !is_already_member && accepted_invitations == 0 {
         let added = store
             .add_user_to_project_teams(project_id, &user.id, teams)
             .await?;
         if let Some(refusal) = refusal_of(added) {
             return Ok(refusal);
         }
-    }
-    if !user.is_email_verified {
-        let mut verified = user.clone();
-        verified.is_email_verified = true;
-        store.upsert_user(verified).await?;
     }
     store
         .grant_project_sso_consent(project_id, &user.id)

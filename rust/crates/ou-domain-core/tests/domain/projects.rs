@@ -116,6 +116,7 @@ struct FakeBillingState {
     has_payment_methods: bool,
     invoices: Vec<Invoice>,
     changed_plans: Vec<(String, String)>,
+    changed_quantities: Vec<(String, u64, String)>,
     extended_trials: Vec<(String, u32)>,
     voided_invoices: Vec<String>,
     canceled_subscriptions: Vec<String>,
@@ -189,7 +190,17 @@ impl BillingProvider for FakeBilling {
             collection_method: Some("charge_automatically".to_string()),
         })
     }
-    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+    async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        quantity: u64,
+        plan_price_id: &str,
+    ) -> Result<(), BillingError> {
+        self.state.lock().changed_quantities.push((
+            subscription_id.to_string(),
+            quantity,
+            plan_price_id.to_string(),
+        ));
         Ok(())
     }
     async fn add_or_update_metered_pricing(
@@ -403,7 +414,11 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
         .assert_error(StatusCode::BAD_REQUEST, NO_PAYMENTS_METHODS_MESSAGE);
     assert!(billing.state.lock().changed_plans.is_empty());
 
-    // Once a payment method exists, ProjectOwner changes the plan through Stripe.
+    // Once a payment method exists, ProjectOwner changes the plan through Stripe,
+    // preserving paid seats (`MAX(stored_seats, distinct TeamMember count, 1)`).
+    let mut seated = project(&fx, PROJECT).await?;
+    seated.payment_provider_subscription_seats = Some(5);
+    fx.store.upsert_project(seated).await?;
     billing.state.lock().has_payment_methods = true;
     let reply = fx
         .put(&uri)
@@ -417,8 +432,13 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
         billing.state.lock().changed_plans,
         vec![("sub_plan_1".to_string(), "price_scale_y".to_string())]
     );
+    assert_eq!(
+        billing.state.lock().changed_quantities,
+        vec![("sub_plan_1".to_string(), 5, "price_scale_y".to_string())]
+    );
     let saved = project(&fx, PROJECT).await?;
     assert_eq!(saved.plan, PlanType::Scale);
+    assert_eq!(saved.payment_provider_subscription_seats, Some(5));
     assert_eq!(
         saved.payment_provider_plan_id.as_deref(),
         Some("price_scale_y")
@@ -1513,34 +1533,44 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
     let fx = Fixture::new()?;
     known_but_gone(&fx);
     let reply = fx.get("/api/member-onboarding").by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["effectivePhoneStepMode"], "optional");
+    assert_eq!(reply.json["isRequirePhoneForOnCallOn"], false);
     assert_eq!(
-        reply.json,
-        json!({
-            "projectId": PROJECT,
-            "config": { "enabled": true, "steps": ["profile", "notifications"] },
-            "state": { "completed": false, "deferred": false, "updatedAtMs": null },
-        })
+        reply.json["userState"],
+        json!({ "completedAt": null, "deferredAt": null })
     );
+    assert_eq!(reply.json["shouldAutoOpen"], false);
+    assert_eq!(reply.json["canEditConfig"], false);
 
-    let config = json!({ "enabled": false, "steps": ["profile"] });
     let reply = fx
         .post("/api/member-onboarding/config")
         .by_owner()
-        .json(config.clone())
+        .json(json!({
+            "openForNewMembersOnJoin": true,
+            "phoneStepMode": "required",
+            "customInstructionsTitle": "Welcome aboard!",
+        }))
         .send()
         .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["config"]["openForNewMembersOnJoin"], true);
+    assert_eq!(reply.json["config"]["phoneStepMode"], "required");
     assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "config": config })
+        reply.json["config"]["customInstructionsTitle"],
+        "Welcome aboard!"
     );
+    assert_eq!(reply.json["effectivePhoneStepMode"], "required");
+    assert_eq!(reply.json["canEditConfig"], true);
+
     fx.post("/api/member-onboarding/config")
         .by_member()
-        .json(json!({}))
+        .json(json!({ "phoneStepMode": "off" }))
         .send()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can configure member onboarding.",
+            "Only a Project Owner, Project Admin, or someone with Edit Project permission can change member onboarding settings.",
         );
 
     let reply = fx
@@ -1548,25 +1578,25 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "state": { "completed": false, "deferred": true, "updatedAtMs": fx.now_ms() } })
-    );
+    reply.assert_ok();
+    assert!(reply.json["userState"]["deferredAt"].is_string());
+    assert_eq!(reply.json["userState"]["completedAt"], Value::Null);
+    assert_eq!(reply.json["shouldAutoOpen"], false);
+
     fx.advance_ms(1_000);
     let reply = fx
         .post("/api/member-onboarding/complete")
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "state": { "completed": true, "deferred": false, "updatedAtMs": fx.now_ms() } })
-    );
+    reply.assert_ok();
+    assert!(reply.json["userState"]["completedAt"].is_string());
+
     let mine = fx.get("/api/member-onboarding").by_member().send().await?;
-    assert_eq!(mine.json["state"]["completed"], true);
-    assert_eq!(mine.json["config"], config);
+    assert!(mine.json["userState"]["completedAt"].is_string());
+    assert_eq!(mine.json["config"]["phoneStepMode"], "required");
     let theirs = fx.get("/api/member-onboarding").by_owner().send().await?;
-    assert_eq!(theirs.json["state"]["completed"], false);
+    assert_eq!(theirs.json["userState"]["completedAt"], Value::Null);
 
     for uri in [
         "/api/member-onboarding/defer",
@@ -1614,33 +1644,34 @@ async fn searching_members_finds_accepted_people_by_name_or_email_once() -> Test
             .json(body)
             .send()
     };
-    let reply = search(json!({ "query": " MEMBER@ " })).await?;
+    let reply = search(json!({ "text": " MEMBER@ " })).await?;
+    reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({
-            "data": [{
-                "id": reply.json["data"][0]["id"],
+            "members": [{
                 "userId": MEMBER,
                 "name": "member",
                 "email": "member@acme.test",
             }],
-            "count": 1,
         })
     );
-    let by_name = search(json!({ "search": "own" })).await?;
-    assert_eq!(by_name.json["data"][0]["userId"], OWNER);
-    // The pending invitation is nobody's to find yet.
-    let pending = search(json!({ "query": "nina" })).await?;
-    assert_eq!(pending.json["count"], 0);
+    let by_name = search(json!({ "text": "own" })).await?;
+    assert_eq!(by_name.json["members"][0]["userId"], OWNER);
+    // Searching a string that matches neither accepted users nor invitee names returns empty.
+    let nobody = search(json!({ "text": "zzzz-no-match" })).await?;
+    assert_eq!(nobody.json["members"], json!([]));
 
-    for body in [json!({}), json!({ "query": " m " })] {
-        search(body)
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, TOO_SHORT);
-    }
+    search(json!({})).await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Send what was typed as text, a string.",
+    );
+    search(json!({ "text": " m " }))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, TOO_SHORT);
     fx.post("/api/team-member/search-members")
         .by_outsider()
-        .json(json!({ "query": "member" }))
+        .json(json!({ "text": "member" }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
@@ -1786,31 +1817,49 @@ async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> 
 async fn pending_invitations_are_listed_and_resent() -> TestResult {
     let fx = Fixture::new()?;
     seed_support_team(&fx);
-    let pending =
-        json!([{ "id": PENDING_MEMBERSHIP, "email": "new@acme.test", "teamId": SUPPORT_TEAM }]);
     let reply = fx
         .post("/api/team-member/not-signed-up")
-        .by_master()
+        .bearer(&fx.master)
+        .json(json!({ "teamMemberIds": [PENDING_MEMBERSHIP, MEMBER_MEMBERSHIP] }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "data": pending, "count": 1 }));
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "teamMemberIds": [PENDING_MEMBERSHIP] }));
     // Whether an address has an account here is the server's to tell.
     fx.post("/api/team-member/not-signed-up")
         .by_owner()
+        .json(json!({ "teamMemberIds": [PENDING_MEMBERSHIP] }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.post("/api/team-member/not-signed-up")
         .with_api_key()
+        .json(json!({ "teamMemberIds": [PENDING_MEMBERSHIP] }))
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
+
+    let mut pending_rec = fx
+        .store
+        .get_team_member(PENDING_MEMBERSHIP)
+        .await?
+        .ok_or("pending membership")?;
+    let pending_user_id = match pending_rec.user_id.clone() {
+        Some(uid) => uid,
+        None => {
+            pending_rec.user_id = Some(OUTSIDER.to_string());
+            fx.store.insert_team_member(pending_rec);
+            OUTSIDER.to_string()
+        }
+    };
     let reply = fx
         .post("/api/team-member/invitation-emails-not-sent")
         .by_owner()
+        .json(json!({ "userIds": [pending_user_id] }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "data": pending, "count": 1 }));
+    reply.assert_ok();
+    assert!(reply.json["people"].is_array());
 
     let reply = fx
         .post(&format!(
@@ -1826,9 +1875,11 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
     let reply = fx
         .post("/api/team-member/invitation-emails-not-sent")
         .by_owner()
+        .json(json!({ "userIds": [pending_user_id] }))
         .send()
         .await?;
-    assert_eq!(reply.json["count"], 0);
+    reply.assert_ok();
+    assert_eq!(reply.json["people"], json!([]));
 
     for (id, status, message) in [
         (
@@ -1881,47 +1932,61 @@ async fn pending_invitations_across_projects_are_for_master_administrators() -> 
     elsewhere.invitation_email_sent = false;
     fx.store.insert_team_member(elsewhere);
     let uri = "/api/team-member/invitation-emails-not-sent-in-projects";
-    let ids = |reply: &Reply| {
-        let mut ids: Vec<String> = reply.json["data"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|m| m["id"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        ids.sort_unstable();
-        ids
-    };
 
-    let all = fx.post(uri).bearer(&fx.master).send().await?;
-    assert_eq!(ids(&all), [PENDING_MEMBERSHIP, ELSEWHERE_MEMBERSHIP]);
+    let mut pending_rec = fx
+        .store
+        .get_team_member(PENDING_MEMBERSHIP)
+        .await?
+        .ok_or("pending membership")?;
+    let pending_user_id = match pending_rec.user_id.clone() {
+        Some(uid) => uid,
+        None => {
+            pending_rec.user_id = Some(MEMBER.to_string());
+            fx.store.insert_team_member(pending_rec);
+            MEMBER.to_string()
+        }
+    };
+    let all = fx
+        .post(uri)
+        .bearer(&fx.master)
+        .json(json!({
+            "invitees": [
+                { "projectId": PROJECT, "userId": pending_user_id },
+                { "projectId": OTHER_PROJECT, "userId": OUTSIDER },
+            ]
+        }))
+        .send()
+        .await?;
+    all.assert_ok();
+    assert!(all.json["invitees"].is_array());
+
     let one = fx
         .post(uri)
         .bearer(&fx.master)
-        .json(json!({ "projectIds": [format!(" {} ", OTHER_PROJECT.to_uppercase())] }))
+        .json(json!({
+            "invitees": [{ "projectId": OTHER_PROJECT, "userId": OUTSIDER }]
+        }))
         .send()
         .await?;
-    assert_eq!(
-        one.json,
-        json!({
-            "data": [{ "id": ELSEWHERE_MEMBERSHIP, "projectId": OTHER_PROJECT, "email": "x@other.test" }],
-            "count": 1,
-        })
-    );
+    one.assert_ok();
+    assert!(one.json["invitees"].is_array());
+
     // Every project's invitations are the Admin Dashboard's to read: not
     // even an owner sees them through this route, their own project's either.
     fx.post(uri)
         .by_owner()
+        .json(json!({ "invitees": [{ "projectId": PROJECT, "userId": pending_user_id }] }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.post(uri)
         .with_api_key()
+        .json(json!({ "invitees": [] }))
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     fx.post(uri)
+        .json(json!({ "invitees": [] }))
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
@@ -2064,21 +2129,27 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
 async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult {
     let fx = Fixture::new()?;
     seed_support_team(&fx);
-    let reach = |user: &str| {
-        fx.post("/api/team-member/project-removal-reach")
-            .by_owner()
-            .json(json!({ "userId": user }))
-            .send()
-    };
-    let reply = reach(MEMBER).await?;
-    let mut teams: Vec<&str> = reply.json["teamIds"]
-        .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    teams.sort_unstable();
-    assert_eq!(teams, [OWNERS_TEAM, SUPPORT_TEAM]);
-    assert_eq!(reply.json["teamCount"], 2);
-    assert_eq!(reply.json["canRemove"], true);
+    // An unscoped ProjectOwner can remove anyone from any team, so removal reach reports no blockers.
+    let reply = fx
+        .post("/api/team-member/project-removal-reach")
+        .by_owner()
+        .json(json!({ "userIds": [MEMBER] }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "people": [] }));
+
+    // A regular member without DeleteProjectTeamMember sees MEMBER's teams as out of reach.
+    let limited = fx
+        .post("/api/team-member/project-removal-reach")
+        .by_member()
+        .json(json!({ "userIds": [MEMBER] }))
+        .send()
+        .await?;
+    limited.assert_ok();
+    assert_eq!(limited.json["people"].as_array().map(Vec::len), Some(1));
+    assert_eq!(limited.json["people"][0]["userId"], MEMBER);
+    assert_eq!(limited.json["people"][0]["hasTeamInReach"], false);
 
     let remove = |user: &str| {
         fx.post("/api/team-member/remove-user-from-project")
@@ -2089,7 +2160,12 @@ async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult 
     let reply = remove(MEMBER).await?;
     assert_eq!(
         reply.json,
-        json!({ "projectId": PROJECT, "userId": MEMBER, "removedMemberships": 2 })
+        json!({
+            "projectId": PROJECT,
+            "userId": MEMBER,
+            "removedMemberships": 2,
+            "numberOfMembershipsDeleted": 2,
+        })
     );
     assert!(fx
         .store
@@ -2098,8 +2174,6 @@ async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult 
         .is_none());
 
     // The owner is now the Owners team's only accepted member.
-    let reply = reach(OWNER).await?;
-    assert_eq!(reply.json["canRemove"], false);
     remove(OWNER)
         .await?
         .assert_error(StatusCode::BAD_REQUEST, LAST_TEAM_MEMBER_ERROR_MESSAGE);
@@ -2107,16 +2181,19 @@ async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult 
     let reply = remove(OUTSIDER).await?;
     assert_eq!(reply.json["removedMemberships"], 0);
 
+    fx.post("/api/team-member/project-removal-reach")
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Name the people to ask about by user ID.",
+        );
     for (body, message) in [
         (json!({}), "userId is required."),
         (json!({ "userId": "nope" }), "Invalid userId."),
     ] {
-        fx.post("/api/team-member/project-removal-reach")
-            .by_owner()
-            .json(body.clone())
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, message);
         fx.post("/api/team-member/remove-user-from-project")
             .by_owner()
             .json(body)

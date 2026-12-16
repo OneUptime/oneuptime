@@ -8,9 +8,11 @@ use crate::cloud_parity::{
     add_cloud_added_metric, build_cloud_added_metric_from_context,
     extract_gcp_push_service_account, generate_cloud_stream_key,
     get_cloud_added_metrics_of_resource, keep_cloud_added_metric_for, normalize_cloud_provider,
-    remove_cloud_added_metric, AddCloudMetricInput, AZURE_ONLY_STREAMING_MESSAGE,
-    CLOUD_RESOURCE_NOT_FOUND_MESSAGE, HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
+    remove_cloud_added_metric, validate_outbound_http_url, AddCloudMetricInput,
+    AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
+    HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
+use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
 use crate::network_parity::{
     has_appliance_reported_in_7d, host_log_file_name, parse_delete_empty_site_ids,
     query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
@@ -22,8 +24,8 @@ use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgen
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, generate_random_secret_uuid, no_store_json,
-    parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
+    assert_tenant_scoped, authenticate, no_store_json, parse_json_object, parse_uuid, refused_as,
+    secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -31,15 +33,21 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::table_permission::{
     assert_may_change_every_record, check_model_permissions, check_table_level_permissions,
-    CLOUD_CONNECTION, CLOUD_RESOURCE, MONITOR, NETWORK_DEVICE, NETWORK_DEVICE_DISCOVERY_SCAN,
-    NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
+    ModelPermissions, CLOUD_CONNECTION, CLOUD_RESOURCE, MONITOR, NETWORK_DEVICE,
+    NETWORK_DEVICE_DISCOVERY_SCAN, NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use rand::RngCore;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Cloud-scoped OpenStack resource actions (`POST /openstack-resource/<action>/{cloudId}`).
 pub const OPENSTACK_CLOUD_ACTIONS: &[&str] = &[
@@ -349,7 +357,15 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/iot-device/inventory-summary/{fleetId}",
             post(iot_device_summary),
         )
-        // CloudResourceAPI & CloudConnectionAPI
+        // CloudResourceAPI, CloudConnectionAPI & DeviceManagementConnectionAPI
+        .route(
+            "/device-management-connection/test",
+            post(device_management_connection_test),
+        )
+        .route(
+            "/device-management-connection/{connectionId}/read-now",
+            post(device_management_connection_read_now),
+        )
         .route(
             "/cloud-resource/app-platforms-summary",
             post(cloud_app_platforms_summary),
@@ -1481,13 +1497,76 @@ async fn controller_connection_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
+    let (project_id, props, mut payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_controllers(&props, &project_id)?;
+    payload.insert("_projectId".to_string(), json!(project_id));
+    payload.insert(
+        "_encryptionSecret".to_string(),
+        json!(state.config.encryption_secret),
+    );
+    if let Some(ref prev) = state.config.previous_encryption_secret {
+        payload.insert("_previousEncryptionSecret".to_string(), json!(prev));
+    }
     let res = state
         .controller_prober
         .test_connection(&Value::Object(payload))
         .await?;
+    Ok(Json(res))
+}
+
+const OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE: &str =
+    "Project Owners and Project Admins can connect, test and read device management connections.";
+
+fn assert_can_operate_device_management(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    assert_permitted_in_project(
+        props,
+        project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        OPERATE_DEVICE_MANAGEMENT_REFUSED_MESSAGE,
+    )
+}
+
+async fn device_management_connection_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_operate_device_management(&props, &project_id)?;
+    let res = test_device_management_connection(
+        state.store.pg_pool(),
+        &project_id,
+        &Value::Object(payload),
+        Some(&state.config.encryption_secret),
+        state.config.previous_encryption_secret.as_deref(),
+        None,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn device_management_connection_read_now(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_operate_device_management(&props, &project_id)?;
+    let Some(pool) = state.store.pg_pool() else {
+        return Err(DomainError::NotFound(
+            "Device management connection not found.".to_string(),
+        ));
+    };
+    let res = enqueue_device_management_read_now(pool, &project_id, &cid).await?;
     Ok(Json(res))
 }
 
@@ -1897,9 +1976,9 @@ async fn inventory_overview(
             r#"SELECT "entityType",
                       COUNT(*)::bigint AS total,
                       COUNT(*) FILTER (WHERE "source" = 'discovered')::bigint AS discovered,
-                      COUNT(*) FILTER (WHERE "source" = 'mirrored')::bigint AS mirrored,
+                      COUNT(*) FILTER (WHERE "source" = 'inventory')::bigint AS mirrored,
                       COUNT(*) FILTER (WHERE "source" = 'manual')::bigint AS manual,
-                      COUNT(*) FILTER (WHERE "lastSeenAt" IS NOT NULL AND "lastSeenAt" < NOW() - INTERVAL '7 days')::bigint AS stale
+                      COUNT(*) FILTER (WHERE "source" = 'discovered' AND "lastSeenAt" IS NOT NULL AND "lastSeenAt" < NOW() - INTERVAL '7 days')::bigint AS stale
                FROM "InventoryItem"
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
@@ -2244,6 +2323,372 @@ async fn k8s_latest_pod_metrics_by_owner(
     })))
 }
 
+const AI_AGENT_ONLINE_WINDOW_MINUTES: i64 = 5;
+const CLOUD_AI_AGENT_MAX_PENDING_KEYS: usize = 5;
+
+fn build_ai_agent_gaps(
+    registered: bool,
+    online: bool,
+    refused_reason: Option<&str>,
+    posture: Option<&Value>,
+) -> Vec<Value> {
+    let mut gaps = Vec::new();
+    if !registered {
+        gaps.push(json!({
+            "code": "agent-not-registered",
+            "severity": "warning",
+            "message": "No AI agent has registered for this resource yet.",
+        }));
+    } else if !online {
+        gaps.push(json!({
+            "code": "agent-offline",
+            "severity": "warning",
+            "message": "AI agent is registered but has not sent a recent heartbeat.",
+        }));
+    }
+    if let Some(reason) = refused_reason.map(str::trim).filter(|s| !s.is_empty()) {
+        gaps.push(json!({
+            "code": "registration-refused",
+            "severity": "error",
+            "message": reason,
+        }));
+    }
+    if registered && posture.is_none_or(Value::is_null) {
+        gaps.push(json!({
+            "code": "posture-unavailable",
+            "severity": "info",
+            "message": "AI agent has not reported its capability posture yet.",
+        }));
+    }
+    gaps
+}
+
+fn mint_cloud_ai_agent_key(account_id: &str) -> (String, String) {
+    let mut random = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut random);
+    let secret = hex::encode(random);
+    let key = format!("ouca_{}_{}", account_id.trim().to_ascii_lowercase(), secret);
+    let hash = hex::encode(Sha256::digest(key.as_bytes()));
+    (key, hash)
+}
+
+fn append_pending_cloud_ai_agent_key(
+    existing: Option<&Value>,
+    key_hash: &str,
+    maker_user_id: Option<&str>,
+    now_iso: &str,
+) -> Value {
+    let current = existing
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("current"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut pending: Vec<Value> = Vec::with_capacity(CLOUD_AI_AGENT_MAX_PENDING_KEYS);
+    let mut new_entry = Map::new();
+    new_entry.insert("hash".to_string(), json!(key_hash));
+    new_entry.insert("madeAt".to_string(), json!(now_iso));
+    if let Some(uid) = maker_user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        new_entry.insert("madeByUserId".to_string(), json!(uid.to_ascii_lowercase()));
+    }
+    pending.push(Value::Object(new_entry));
+    if let Some(prev_pending) = existing
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("pending"))
+        .and_then(Value::as_array)
+    {
+        for item in prev_pending {
+            if pending.len() >= CLOUD_AI_AGENT_MAX_PENDING_KEYS {
+                break;
+            }
+            if item.get("hash").and_then(Value::as_str) != Some(key_hash) {
+                pending.push(item.clone());
+            }
+        }
+    }
+    let is_own_key_required = existing
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("isOwnKeyRequired"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || !current.is_null();
+    json!({
+        "current": current,
+        "pending": pending,
+        "isOwnKeyRequired": is_own_key_required,
+    })
+}
+
+async fn persist_cloud_account_agent_key(
+    pool: &PgPool,
+    project_id: Uuid,
+    account_id: Uuid,
+    key_hash: &str,
+    maker_user_id: Option<&str>,
+) -> Result<bool, DomainError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let existing: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "aiAgentKeys"
+           FROM "CloudAccount"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           FOR UPDATE"#,
+    )
+    .bind(account_id)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let Some(stored_keys) = existing else {
+        return Ok(false);
+    };
+    let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let updated_keys =
+        append_pending_cloud_ai_agent_key(stored_keys.as_ref(), key_hash, maker_user_id, &now_iso);
+    sqlx::query(
+        r#"UPDATE "CloudAccount"
+           SET "aiAgentKeys" = $3,
+               "aiAccessConfiguredAt" = COALESCE("aiAccessConfiguredAt", now()),
+               "version" = "version" + 1,
+               "updatedAt" = now()
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(account_id)
+    .bind(project_id)
+    .bind(updated_keys)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    Ok(true)
+}
+
+async fn query_ai_logs_for_target(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Option<Uuid>,
+    resource_type: Option<&str>,
+    resource_id: Option<Uuid>,
+) -> Result<(Vec<Value>, Vec<Value>), DomainError> {
+    let normalized_rtype = resource_type
+        .map(|s| s.trim().to_ascii_lowercase().replace(['-', '_'], ""))
+        .unwrap_or_default();
+    let job_rows = if let Some(cid) = cluster_id {
+        sqlx::query(
+            r#"SELECT j."_id", j."aiRunId", j."status", j."origin", j."stepType",
+                      j."script", j."output", j."errorMessage", j."exitCode",
+                      j."createdAt", j."startedAt", j."completedAt",
+                      r."title" AS "runTitle", r."runType", r."analysisTldr"
+               FROM "RunnerJob" j
+               LEFT JOIN "AIRun" r ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
+               WHERE j."projectId" = $1
+                 AND j."kubernetesClusterId" = $2
+                 AND j."deletedAt" IS NULL
+               ORDER BY j."createdAt" DESC
+               LIMIT 50"#,
+        )
+        .bind(project_id)
+        .bind(cid)
+        .fetch_all(pool)
+        .await
+    } else if let Some(rid) = resource_id {
+        sqlx::query(
+            r#"SELECT j."_id", j."aiRunId", j."status", j."origin", j."stepType",
+                      j."script", j."output", j."errorMessage", j."exitCode",
+                      j."createdAt", j."startedAt", j."completedAt",
+                      r."title" AS "runTitle", r."runType", r."analysisTldr"
+               FROM "RunnerJob" j
+               LEFT JOIN "AIRun" r ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
+               WHERE j."projectId" = $1
+                 AND j."resourceId" = $2
+                 AND ($3 = '' OR LOWER(REPLACE(REPLACE(COALESCE(j."resourceType", ''), '-', ''), '_', '')) = $3)
+                 AND j."deletedAt" IS NULL
+               ORDER BY j."createdAt" DESC
+               LIMIT 50"#,
+        )
+        .bind(project_id)
+        .bind(rid)
+        .bind(&normalized_rtype)
+        .fetch_all(pool)
+        .await
+    } else {
+        Ok(Vec::new())
+    }
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    let mut investigations = Vec::new();
+    let mut fixes = Vec::new();
+    for row in job_rows {
+        let id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let ai_run_id: Option<Uuid> = row.try_get("aiRunId").unwrap_or(None);
+        let status: String = row.try_get("status").unwrap_or_default();
+        let origin: Option<String> = row.try_get("origin").unwrap_or(None);
+        let step_type: Option<String> = row.try_get("stepType").unwrap_or(None);
+        let script: Option<String> = row.try_get("script").unwrap_or(None);
+        let output: Option<String> = row.try_get("output").unwrap_or(None);
+        let error_message: Option<String> = row.try_get("errorMessage").unwrap_or(None);
+        let exit_code: Option<i32> = row.try_get("exitCode").unwrap_or(None);
+        let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
+        let started_at: Option<DateTime<Utc>> = row.try_get("startedAt").unwrap_or(None);
+        let completed_at: Option<DateTime<Utc>> = row.try_get("completedAt").unwrap_or(None);
+        let run_title: Option<String> = row.try_get("runTitle").unwrap_or(None);
+        let run_type: Option<String> = row.try_get("runType").unwrap_or(None);
+        let analysis_tldr: Option<String> = row.try_get("analysisTldr").unwrap_or(None);
+
+        let entry = json!({
+            "_id": id.to_string(),
+            "aiRunId": ai_run_id.map(|u| u.to_string()),
+            "title": run_title,
+            "runType": run_type,
+            "analysisTldr": analysis_tldr,
+            "status": status,
+            "origin": origin,
+            "stepType": step_type,
+            "script": script,
+            "output": output,
+            "errorMessage": error_message,
+            "exitCode": exit_code,
+            "createdAt": created_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "startedAt": started_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "completedAt": completed_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        });
+        let is_fix = run_type.as_deref().is_some_and(|rt| {
+            rt.to_ascii_lowercase().contains("remediat") || rt.to_ascii_lowercase().contains("fix")
+        }) || origin.as_deref().is_some_and(|o| {
+            o.to_ascii_lowercase().contains("remediat") || o.to_ascii_lowercase().contains("fix")
+        });
+        if is_fix {
+            fixes.push(entry);
+        } else {
+            investigations.push(entry);
+        }
+    }
+    Ok((investigations, fixes))
+}
+
+async fn query_ai_insights_for_target(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Option<Uuid>,
+    resource_type: Option<&str>,
+    resource_id: Option<Uuid>,
+) -> Result<Vec<Value>, DomainError> {
+    let normalized_rtype = resource_type
+        .map(|s| s.trim().to_ascii_lowercase().replace(['-', '_'], ""))
+        .unwrap_or_default();
+    let suggestion_rows = if let Some(cid) = cluster_id {
+        sqlx::query(
+            r#"SELECT "_id", "aiRunId", "status", "suggestionType", "rationaleMarkdown",
+                      "ruleNameSnapshot", "verificationStatus", "createdAt"
+               FROM "AutoRemediationSuggestion"
+               WHERE "projectId" = $1
+                 AND "kubernetesClusterId" = $2
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 50"#,
+        )
+        .bind(project_id)
+        .bind(cid)
+        .fetch_all(pool)
+        .await
+    } else if let Some(rid) = resource_id {
+        sqlx::query(
+            r#"SELECT "_id", "aiRunId", "status", "suggestionType", "rationaleMarkdown",
+                      "ruleNameSnapshot", "verificationStatus", "createdAt"
+               FROM "AutoRemediationSuggestion"
+               WHERE "projectId" = $1
+                 AND "resourceId" = $2
+                 AND ($3 = '' OR LOWER(REPLACE(REPLACE(COALESCE("resourceType", ''), '-', ''), '_', '')) = $3)
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 50"#,
+        )
+        .bind(project_id)
+        .bind(rid)
+        .bind(&normalized_rtype)
+        .fetch_all(pool)
+        .await
+    } else {
+        Ok(Vec::new())
+    }
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    let mut insights = Vec::new();
+    for row in suggestion_rows {
+        let id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let ai_run_id: Option<Uuid> = row.try_get("aiRunId").unwrap_or(None);
+        let status: Option<String> = row.try_get("status").unwrap_or(None);
+        let suggestion_type: Option<String> = row.try_get("suggestionType").unwrap_or(None);
+        let rationale: Option<String> = row.try_get("rationaleMarkdown").unwrap_or(None);
+        let rule_name: Option<String> = row.try_get("ruleNameSnapshot").unwrap_or(None);
+        let verification_status: Option<String> = row.try_get("verificationStatus").unwrap_or(None);
+        let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").unwrap_or(None);
+        insights.push(json!({
+            "_id": id.to_string(),
+            "source": "AutoRemediationSuggestion",
+            "aiRunId": ai_run_id.map(|u| u.to_string()),
+            "status": status,
+            "insightType": suggestion_type,
+            "title": rule_name,
+            "summary": rationale,
+            "verificationStatus": verification_status,
+            "createdAt": created_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        }));
+    }
+
+    if insights.is_empty() {
+        if let Ok(rows) = sqlx::query(
+            r#"SELECT "_id", "title", "severity", "status", "insightType", "classification",
+                      "triageSummaryMarkdown", "occurrenceCount", "firstSeenAt", "lastSeenAt"
+               FROM "AIInsight"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "lastSeenAt" DESC NULLS LAST, "createdAt" DESC
+               LIMIT 25"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        {
+            for row in rows {
+                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+                    continue;
+                };
+                let title: Option<String> = row.try_get("title").unwrap_or(None);
+                let severity: Option<String> = row.try_get("severity").unwrap_or(None);
+                let status: Option<String> = row.try_get("status").unwrap_or(None);
+                let insight_type: Option<String> = row.try_get("insightType").unwrap_or(None);
+                let classification: Option<String> = row.try_get("classification").unwrap_or(None);
+                let summary: Option<String> = row.try_get("triageSummaryMarkdown").unwrap_or(None);
+                let occurrence_count: Option<i32> = row.try_get("occurrenceCount").unwrap_or(None);
+                let first_seen: Option<DateTime<Utc>> = row.try_get("firstSeenAt").unwrap_or(None);
+                let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt").unwrap_or(None);
+                insights.push(json!({
+                    "_id": id.to_string(),
+                    "source": "AIInsight",
+                    "title": title,
+                    "severity": severity,
+                    "status": status,
+                    "insightType": insight_type,
+                    "classification": classification,
+                    "summary": summary,
+                    "occurrenceCount": occurrence_count,
+                    "firstSeenAt": first_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                    "lastSeenAt": last_seen.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                }));
+            }
+        }
+    }
+
+    Ok(insights)
+}
+
 async fn k8s_ai_access_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2258,13 +2703,98 @@ async fn k8s_ai_access_status(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let cid = Uuid::parse_str(&cluster_id)
+            .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
+        let alive_cutoff = Utc::now() - chrono::Duration::minutes(AI_AGENT_ONLINE_WINDOW_MINUTES);
+        let row = sqlx::query(
+            r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt",
+                      "lastRegisteredAt", "lastRefusedRegistrationAt",
+                      "lastRefusedRegistrationReason", "posture"
+               FROM "KubernetesAiAgent"
+               WHERE "projectId" = $1 AND "kubernetesClusterId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "lastAliveAt" DESC NULLS LAST, "updatedAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(cid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let (
+            registered,
+            online,
+            agent_version,
+            posture,
+            last_alive,
+            last_registered,
+            refused_at,
+            refused_reason,
+        ) = if let Some(row) = row {
+            let conn: String = row.try_get("connectionStatus").unwrap_or_default();
+            let ver: Option<String> = row.try_get("agentVersion").unwrap_or(None);
+            let alive: Option<DateTime<Utc>> = row.try_get("lastAliveAt").unwrap_or(None);
+            let reg: Option<DateTime<Utc>> = row.try_get("lastRegisteredAt").unwrap_or(None);
+            let ref_at: Option<DateTime<Utc>> =
+                row.try_get("lastRefusedRegistrationAt").unwrap_or(None);
+            let ref_reason: Option<String> =
+                row.try_get("lastRefusedRegistrationReason").unwrap_or(None);
+            let pos: Option<Value> = row.try_get("posture").unwrap_or(None);
+            let is_online = conn == "connected" && alive.is_none_or(|t| t >= alive_cutoff);
+            (true, is_online, ver, pos, alive, reg, ref_at, ref_reason)
+        } else {
+            (false, false, None, None, None, None, None, None)
+        };
+        let status = if online {
+            "connected"
+        } else if registered {
+            "disconnected"
+        } else {
+            "not-configured"
+        };
+        let gaps = build_ai_agent_gaps(
+            registered,
+            online,
+            refused_reason.as_deref(),
+            posture.as_ref(),
+        );
+        return Ok(Json(json!({
+            "clusterId": cluster_id,
+            "connected": online,
+            "status": status,
+            "agentVersion": agent_version,
+            "posture": posture,
+            "gaps": gaps,
+            "lastAliveAt": last_alive.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "lastRegisteredAt": last_registered.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "lastRefusedRegistrationAt": refused_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "lastRefusedRegistrationReason": refused_reason,
+            "resetCount": 0,
+        })));
+    }
     let agent = state
         .store
         .get_resource_ai_agent(&project_id, "kubernetes-cluster", &cluster_id)
         .await?;
+    let connected = agent.as_ref().is_some_and(|a| a.connected);
+    let registered = agent.is_some();
+    let status = if connected {
+        "connected"
+    } else if registered {
+        "disconnected"
+    } else {
+        "not-configured"
+    };
     Ok(Json(json!({
         "clusterId": cluster_id,
-        "connected": agent.as_ref().is_some_and(|a| a.connected),
+        "connected": connected,
+        "status": status,
+        "agentVersion": Value::Null,
+        "posture": Value::Null,
+        "gaps": build_ai_agent_gaps(registered, connected, None, None),
         "resetCount": agent.as_ref().map_or(0, |a| a.reset_count),
     })))
 }
@@ -2325,6 +2855,19 @@ async fn k8s_ai_access_reset_agent(
     agent.agent_key_hint = None;
     agent.reset_count = agent.reset_count.saturating_add(1);
     state.store.upsert_resource_ai_agent(agent.clone()).await?;
+    if let Some(pool) = state.store.pg_pool() {
+        if let (Ok(pid), Ok(cid)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&cluster_id)) {
+            let _ = sqlx::query(
+                r#"UPDATE "KubernetesCluster"
+                   SET "aiAgentResetAt" = now(), "updatedAt" = now()
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(cid)
+            .bind(pid)
+            .execute(pool)
+            .await;
+        }
+    }
     Ok(Json(json!({
         "clusterId": cluster_id,
         "reset": true,
@@ -2338,7 +2881,7 @@ async fn k8s_ai_access_logs(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -2346,8 +2889,17 @@ async fn k8s_ai_access_logs(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    let (investigations, fixes) = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let cid = Uuid::parse_str(&cluster_id)
+            .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
+        query_ai_logs_for_target(pool, pid, Some(cid), None, None).await?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(Json(
-        json!({ "clusterId": cluster_id, "investigations": [], "fixes": [] }),
+        json!({ "clusterId": cluster_id, "investigations": investigations, "fixes": fixes }),
     ))
 }
 
@@ -2357,7 +2909,7 @@ async fn k8s_ai_access_insights(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -2365,12 +2917,279 @@ async fn k8s_ai_access_insights(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
-    Ok(Json(json!({ "clusterId": cluster_id, "insights": [] })))
+    let insights = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let cid = Uuid::parse_str(&cluster_id)
+            .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
+        query_ai_insights_for_target(pool, pid, Some(cid), None, None).await?
+    } else {
+        Vec::new()
+    };
+    Ok(Json(
+        json!({ "clusterId": cluster_id, "insights": insights }),
+    ))
 }
 
 // ============================================================================
-// OpenStackResourceAPI & OpenStackProjectNoticeAPI
+// OpenStackResourceAPI & OpenStackProjectNoticeAPI (`#14467` Finding 6)
 // ============================================================================
+
+const OPENSTACK_NOTICE_PREVIEW_REQUIRED_MESSAGE: &str =
+    "See who this tells first: open its preview again, and turn it on from there.";
+
+const OPENSTACK_VALID_KINDS: &[&str] = &[
+    "Region",
+    "AvailabilityZone",
+    "Hypervisor",
+    "Instance",
+    "Volume",
+    "Network",
+    "Router",
+    "FloatingIp",
+    "Project",
+    "Service",
+    "Api",
+    "Flavor",
+    "StoragePool",
+    "BareMetalNode",
+    "ContainerCluster",
+    "Stack",
+    "LoadBalancer",
+    "DatabaseInstance",
+    "Share",
+    "DnsZone",
+    "ObjectContainer",
+];
+
+fn check_dynamic_model_permission(
+    table_name: &str,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+) -> Result<(), DomainError> {
+    if let Some(table) = find_table(table_name) {
+        let perms = ModelPermissions::for_table(table);
+        check_model_permissions(&perms, props, op)?;
+    }
+    Ok(())
+}
+
+async fn verify_openstack_cloud_in_project(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+) -> Result<String, DomainError> {
+    let name: Option<String> = sqlx::query_scalar(
+        r#"SELECT "name" FROM "OpenStackCloud"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(cloud_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::ServiceUnavailable(format!("Could not read OpenStack cloud: {e}")))?;
+    name.ok_or_else(|| DomainError::NotFound("OpenStack Cloud not found.".to_string()))
+}
+
+fn openstack_resource_row_json(row: &sqlx::postgres::PgRow) -> Value {
+    json!({
+        "_id": row.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+        "kind": row.try_get::<String, _>("kind").unwrap_or_default(),
+        "externalId": row.try_get::<String, _>("externalId").unwrap_or_default(),
+        "name": row.try_get::<Option<String>, _>("name").unwrap_or(None),
+        "regionName": row.try_get::<Option<String>, _>("regionName").unwrap_or(None),
+        "availabilityZone": row.try_get::<Option<String>, _>("availabilityZone").unwrap_or(None),
+        "hypervisorName": row.try_get::<Option<String>, _>("hypervisorName").unwrap_or(None),
+        "openStackProjectId": row.try_get::<Option<String>, _>("openStackProjectId").unwrap_or(None),
+        "status": row.try_get::<Option<String>, _>("status").unwrap_or(None),
+        "adminState": row.try_get::<Option<String>, _>("adminState").unwrap_or(None),
+        "disabledReason": row.try_get::<Option<String>, _>("disabledReason").unwrap_or(None),
+        "vcpuCapacity": row.try_get::<Option<i32>, _>("vcpuCapacity").unwrap_or(None),
+        "vcpuAllocated": row.try_get::<Option<i32>, _>("vcpuAllocated").unwrap_or(None),
+        "memoryCapacityBytes": row.try_get::<Option<i64>, _>("memoryCapacityBytes").unwrap_or(None),
+        "memoryAllocatedBytes": row.try_get::<Option<i64>, _>("memoryAllocatedBytes").unwrap_or(None),
+        "diskCapacityBytes": row.try_get::<Option<i64>, _>("diskCapacityBytes").unwrap_or(None),
+        "diskAllocatedBytes": row.try_get::<Option<i64>, _>("diskAllocatedBytes").unwrap_or(None),
+        "instanceCount": row.try_get::<Option<i32>, _>("instanceCount").unwrap_or(None),
+        "facts": row.try_get::<Option<Value>, _>("facts").unwrap_or(None).unwrap_or_else(|| json!({})),
+        "lastSeenAt": row.try_get::<Option<DateTime<Utc>>, _>("lastSeenAt").unwrap_or(None).map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+    })
+}
+
+fn openstack_row_needs_attention(
+    status: Option<&str>,
+    admin_state: Option<&str>,
+    kind: &str,
+) -> bool {
+    let st = status.unwrap_or("").trim().to_ascii_lowercase();
+    let adm = admin_state.unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(
+        st.as_str(),
+        "error"
+            | "down"
+            | "failed"
+            | "degraded"
+            | "offline"
+            | "unhealthy"
+            | "fault"
+            | "build_failed"
+    ) {
+        return true;
+    }
+    if matches!(adm.as_str(), "disabled" | "maintenance")
+        && matches!(kind, "Hypervisor" | "Service" | "BareMetalNode")
+    {
+        return true;
+    }
+    false
+}
+
+fn body_opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    body.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+async fn compute_openstack_blast_radius(
+    pool: &PgPool,
+    cloud_id: Uuid,
+    kind: &str,
+    external_id: &str,
+) -> Result<Value, DomainError> {
+    let part_row = sqlx::query(
+        r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                  "hypervisorName", "openStackProjectId", "status", "adminState",
+                  "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                  "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                  "instanceCount", "facts", "lastSeenAt"
+           FROM "OpenStackResource"
+           WHERE "openStackCloudId" = $1 AND "kind" = $2 AND "externalId" = $3 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(cloud_id)
+    .bind(kind)
+    .bind(external_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::ServiceUnavailable(format!("Could not read OpenStack resource: {e}")))?;
+
+    let Some(part_row) = part_row else {
+        return Err(DomainError::NotFound(
+            "OpenStack resource not found.".to_string(),
+        ));
+    };
+    let part = openstack_resource_row_json(&part_row);
+    let part_name: Option<String> = part_row.try_get("name").unwrap_or(None);
+    let part_region: Option<String> = part_row.try_get("regionName").unwrap_or(None);
+    let part_az: Option<String> = part_row.try_get("availabilityZone").unwrap_or(None);
+    let part_hyp: Option<String> = part_row.try_get("hypervisorName").unwrap_or(None);
+    let part_proj: Option<String> = part_row.try_get("openStackProjectId").unwrap_or(None);
+
+    let affected = sqlx::query(
+        r#"SELECT "kind", "openStackProjectId"
+           FROM "OpenStackResource"
+           WHERE "openStackCloudId" = $1
+             AND "deletedAt" IS NULL
+             AND "kind" IN ('Instance', 'Volume', 'Router', 'FloatingIp')
+             AND (
+               ($2 = 'Hypervisor' AND ("hypervisorName" = $3 OR "hypervisorName" = $4))
+               OR ($2 = 'AvailabilityZone' AND "availabilityZone" = COALESCE($5, $3))
+               OR ($2 = 'Region' AND "regionName" = COALESCE($6, $3))
+               OR ($2 = 'Project' AND "openStackProjectId" = $3)
+               OR ($2 = 'Instance' AND "externalId" = $3)
+               OR ($2 = 'Network' AND ("facts"->>'networkId' = $3 OR "openStackProjectId" = $7))
+               OR ($2 = 'StoragePool' AND ("facts"->>'host' = $3 OR "facts"->>'pool' = $3))
+               OR ($2 = 'Service' AND ("hypervisorName" = $4 OR "regionName" = $6))
+             )"#,
+    )
+    .bind(cloud_id)
+    .bind(kind)
+    .bind(external_id)
+    .bind(&part_name)
+    .bind(&part_az)
+    .bind(&part_region)
+    .bind(&part_proj)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut inst_cnt = 0i64;
+    let mut vol_cnt = 0i64;
+    let mut router_cnt = 0i64;
+    let mut fip_cnt = 0i64;
+    let mut by_proj: BTreeMap<String, (i64, i64, i64, i64)> = BTreeMap::new();
+    for r in affected {
+        let k: String = r.try_get("kind").unwrap_or_default();
+        let pid: Option<String> = r.try_get("openStackProjectId").unwrap_or(None);
+        match k.as_str() {
+            "Instance" => inst_cnt += 1,
+            "Volume" => vol_cnt += 1,
+            "Router" => router_cnt += 1,
+            "FloatingIp" => fip_cnt += 1,
+            _ => {}
+        }
+        if let Some(p) = pid.filter(|s| !s.trim().is_empty()) {
+            let e = by_proj.entry(p).or_insert((0, 0, 0, 0));
+            match k.as_str() {
+                "Instance" => e.0 += 1,
+                "Volume" => e.1 += 1,
+                "Router" => e.2 += 1,
+                "FloatingIp" => e.3 += 1,
+                _ => {}
+            }
+        }
+    }
+    if let Some(p) = part_proj.filter(|s| !s.trim().is_empty()) {
+        by_proj.entry(p).or_insert((0, 0, 0, 0));
+    }
+
+    let proj_ids: Vec<String> = by_proj.keys().cloned().collect();
+    let proj_names: HashMap<String, String> = if proj_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            r#"SELECT "externalId", "name" FROM "OpenStackResource"
+               WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
+                 AND "externalId" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud_id)
+        .bind(&proj_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(id, name)| name.map(|n| (id, n)))
+        .collect()
+    };
+
+    let projects: Vec<Value> = by_proj
+        .into_iter()
+        .map(|(pid, (i, v, rt, f))| {
+            json!({
+                "projectId": pid,
+                "projectName": proj_names.get(&pid).cloned().unwrap_or_else(|| pid.clone()),
+                "instanceCount": i,
+                "volumeCount": v,
+                "routerCount": rt,
+                "floatingIpCount": f,
+            })
+        })
+        .collect();
+    let total_projects = projects.len();
+    let _ = part_hyp;
+
+    Ok(json!({
+        "part": part,
+        "instanceCount": inst_cnt,
+        "volumeCount": vol_cnt,
+        "routerCount": router_cnt,
+        "floatingIpCount": fip_cnt,
+        "projects": projects,
+        "totalProjects": total_projects,
+        "isReachKnown": true,
+    }))
+}
 
 async fn handle_openstack_cloud_action(
     state: Arc<CoreDomainState>,
@@ -2380,15 +3199,1287 @@ async fn handle_openstack_cloud_action(
     qp: HashMap<String, String>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&cloud_id, "Invalid cloudId.")?;
+    let cid_str = parse_uuid(&cloud_id, "Invalid cloudId.")?;
     let is_write = action == "storage-pool-ceph-confirm";
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, is_write).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "cloudId": cid,
-        "action": action,
-        "data": {},
-    })))
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, is_write).await?;
+    check_dynamic_model_permission(
+        "OpenStackCloud",
+        &props,
+        if is_write {
+            DatabaseRequestType::Update
+        } else {
+            DatabaseRequestType::Read
+        },
+    )?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        if is_write {
+            return Err(DomainError::BadData(
+                "OpenStack inventory updates require PostgreSQL storage.".to_string(),
+            ));
+        }
+        return Ok(Json(match action {
+            "inventory-summary" => json!({
+                "countsByKind": {},
+                "regions": [],
+                "availabilityZones": [],
+                "hypervisorSummary": { "total": 0, "up": 0, "down": 0 },
+                "vcpuCapacity": 0,
+                "vcpuAllocated": 0,
+                "memoryCapacityBytes": 0,
+                "memoryAllocatedBytes": 0,
+                "diskCapacityBytes": 0,
+                "diskAllocatedBytes": 0,
+            }),
+            "rows" => json!({ "rows": [], "nextExternalId": null }),
+            "counts" => json!({ "rows": [] }),
+            "project-summaries" => json!({ "summaries": [] }),
+            "host-impact" => json!({ "impact": null }),
+            "blast-radius" => json!({
+                "instanceCount": 0,
+                "volumeCount": 0,
+                "routerCount": 0,
+                "floatingIpCount": 0,
+                "projects": [],
+                "totalProjects": 0,
+                "isReachKnown": false,
+            }),
+            "needs-attention" => json!({ "items": [] }),
+            "usage" => json!({ "rows": [], "totalEstimatedCost": 0.0, "period": null }),
+            _ => json!({}),
+        }));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let cid = Uuid::parse_str(&cid_str)
+        .map_err(|_| DomainError::BadData("Invalid cloudId.".to_string()))?;
+    verify_openstack_cloud_in_project(pool, pid, cid).await?;
+
+    let region_filter = body_opt_str(&payload, "regionName").map(str::to_string);
+
+    match action {
+        "inventory-summary" => {
+            let rows = sqlx::query(
+                r#"SELECT "kind", "regionName", "availabilityZone", "status", "name",
+                          "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "deletedAt" IS NULL
+                     AND ($2::text IS NULL OR "regionName" = $2)"#,
+            )
+            .bind(cid)
+            .bind(&region_filter)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack summary query failed: {e}"))
+            })?;
+
+            let mut regions: BTreeSet<String> = BTreeSet::new();
+            let mut zones: BTreeSet<String> = BTreeSet::new();
+            let mut counts_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+            let mut services: BTreeSet<String> = BTreeSet::new();
+            let mut active_instances = 0i64;
+            let mut down_services = 0i64;
+            let mut vcpu_cap = 0i64;
+            let mut vcpu_alloc = 0i64;
+            let mut mem_cap = 0i64;
+            let mut mem_alloc = 0i64;
+            let mut storage_cap = 0i64;
+            let mut storage_used = 0i64;
+
+            for r in &rows {
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                *counts_by_kind.entry(kind.clone()).or_insert(0) += 1;
+                if let Some(reg) = r
+                    .try_get::<Option<String>, _>("regionName")
+                    .unwrap_or(None)
+                    .filter(|s| !s.is_empty())
+                {
+                    regions.insert(reg);
+                }
+                if let Some(az) = r
+                    .try_get::<Option<String>, _>("availabilityZone")
+                    .unwrap_or(None)
+                    .filter(|s| !s.is_empty())
+                {
+                    zones.insert(az);
+                }
+                let st: String = r
+                    .try_get::<Option<String>, _>("status")
+                    .unwrap_or(None)
+                    .unwrap_or_default();
+                match kind.as_str() {
+                    "Instance" => {
+                        if st.eq_ignore_ascii_case("active") {
+                            active_instances += 1;
+                        }
+                    }
+                    "Service" | "Api" => {
+                        if let Some(n) = r
+                            .try_get::<Option<String>, _>("name")
+                            .unwrap_or(None)
+                            .filter(|s| !s.is_empty())
+                        {
+                            services.insert(n);
+                        }
+                        if kind == "Service"
+                            && (st.eq_ignore_ascii_case("down") || st.eq_ignore_ascii_case("error"))
+                        {
+                            down_services += 1;
+                        }
+                    }
+                    "Hypervisor" => {
+                        vcpu_cap += i64::from(
+                            r.try_get::<Option<i32>, _>("vcpuCapacity")
+                                .unwrap_or(None)
+                                .unwrap_or(0),
+                        );
+                        vcpu_alloc += i64::from(
+                            r.try_get::<Option<i32>, _>("vcpuAllocated")
+                                .unwrap_or(None)
+                                .unwrap_or(0),
+                        );
+                        mem_cap += r
+                            .try_get::<Option<i64>, _>("memoryCapacityBytes")
+                            .unwrap_or(None)
+                            .unwrap_or(0);
+                        mem_alloc += r
+                            .try_get::<Option<i64>, _>("memoryAllocatedBytes")
+                            .unwrap_or(None)
+                            .unwrap_or(0);
+                    }
+                    "StoragePool" => {
+                        storage_cap += r
+                            .try_get::<Option<i64>, _>("diskCapacityBytes")
+                            .unwrap_or(None)
+                            .unwrap_or(0);
+                        storage_used += r
+                            .try_get::<Option<i64>, _>("diskAllocatedBytes")
+                            .unwrap_or(None)
+                            .unwrap_or(0);
+                    }
+                    _ => {}
+                }
+            }
+            let k = |name: &str| counts_by_kind.get(name).copied().unwrap_or(0);
+            let region_count = (regions.len() as i64).max(k("Region"));
+            let az_count = (zones.len() as i64).max(k("AvailabilityZone"));
+
+            Ok(Json(json!({
+                "regionCount": region_count,
+                "availabilityZoneCount": az_count,
+                "hypervisorCount": k("Hypervisor"),
+                "instanceCount": k("Instance"),
+                "activeInstanceCount": active_instances,
+                "volumeCount": k("Volume"),
+                "networkCount": k("Network"),
+                "routerCount": k("Router"),
+                "floatingIpCount": k("FloatingIp"),
+                "projectCount": k("Project"),
+                "serviceCount": k("Service"),
+                "downServiceCount": down_services,
+                "vcpuCapacity": vcpu_cap,
+                "vcpuAllocated": vcpu_alloc,
+                "memoryCapacityBytes": mem_cap,
+                "memoryAllocatedBytes": mem_alloc,
+                "storageCapacityBytes": storage_cap,
+                "storageUsedBytes": storage_used,
+                "bareMetalNodeCount": k("BareMetalNode"),
+                "containerClusterCount": k("ContainerCluster"),
+                "stackCount": k("Stack"),
+                "loadBalancerCount": k("LoadBalancer"),
+                "databaseInstanceCount": k("DatabaseInstance"),
+                "shareCount": k("Share"),
+                "dnsZoneCount": k("DnsZone"),
+                "objectContainerCount": k("ObjectContainer"),
+                "services": services.into_iter().collect::<Vec<_>>(),
+                "closedServices": [],
+                "countsByKind": counts_by_kind,
+            })))
+        }
+        "bare-metal-classes" => {
+            let rows = sqlx::query(
+                r#"SELECT COALESCE(NULLIF(TRIM("facts"->>'resourceClass'), ''), 'unclassified') AS "cls",
+                          "status", "adminState", "facts"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "kind" = 'BareMetalNode'
+                     AND "deletedAt" IS NULL
+                     AND ($2::text IS NULL OR "regionName" = $2)"#,
+            )
+            .bind(cid)
+            .bind(&region_filter)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("OpenStack bare metal query failed: {e}")))?;
+
+            let mut by_cls: BTreeMap<String, (i64, i64, i64, i64, i64)> = BTreeMap::new();
+            for r in rows {
+                let cls: String = r
+                    .try_get("cls")
+                    .unwrap_or_else(|_| "unclassified".to_string());
+                let st: String = r
+                    .try_get::<Option<String>, _>("status")
+                    .unwrap_or(None)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let adm: String = r
+                    .try_get::<Option<String>, _>("adminState")
+                    .unwrap_or(None)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let facts: Value = r
+                    .try_get::<Option<Value>, _>("facts")
+                    .unwrap_or(None)
+                    .unwrap_or(Value::Null);
+                let e = by_cls.entry(cls).or_insert((0, 0, 0, 0, 0));
+                e.0 += 1;
+                if st == "available" {
+                    e.1 += 1;
+                } else if st == "active" {
+                    e.2 += 1;
+                } else if st.contains("fail") || st == "error" {
+                    e.3 += 1;
+                }
+                if adm == "maintenance" || facts.get("maintenance") == Some(&Value::Bool(true)) {
+                    e.4 += 1;
+                }
+            }
+            let classes: Vec<Value> = by_cls
+                .into_iter()
+                .map(|(cls, (t, av, ac, fl, mn))| {
+                    json!({
+                        "resourceClass": cls,
+                        "totalCount": t,
+                        "availableCount": av,
+                        "activeCount": ac,
+                        "failedCount": fl,
+                        "maintenanceCount": mn,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "classes": classes })))
+        }
+        "bare-metal-failed-nodes" => {
+            let resource_class = match payload.get("resourceClass") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if s.len() <= 128 => Some(s.trim().to_string()),
+                _ => {
+                    return Err(DomainError::BadData(
+                        "resourceClass must be a string up to 128 characters or null.".to_string(),
+                    ));
+                }
+            };
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "kind" = 'BareMetalNode'
+                     AND "deletedAt" IS NULL
+                     AND (LOWER(COALESCE("status", '')) LIKE '%fail%' OR LOWER(COALESCE("status", '')) = 'error')
+                     AND ($2::text IS NULL OR "regionName" = $2)
+                     AND ($3::text IS NULL OR COALESCE("facts"->>'resourceClass', '') = $3)
+                   ORDER BY "externalId" ASC
+                   LIMIT 201"#,
+            )
+            .bind(cid)
+            .bind(&region_filter)
+            .bind(&resource_class)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("OpenStack failed nodes query failed: {e}")))?;
+
+            let is_truncated = rows.len() > 200;
+            let items: Vec<Value> = rows
+                .iter()
+                .take(200)
+                .map(openstack_resource_row_json)
+                .collect();
+            Ok(Json(json!({ "rows": items, "isTruncated": is_truncated })))
+        }
+        "needs-attention" => {
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "deletedAt" IS NULL
+                     AND ($2::text IS NULL OR "regionName" = $2)
+                   ORDER BY "kind" ASC, "externalId" ASC"#,
+            )
+            .bind(cid)
+            .bind(&region_filter)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack attention query failed: {e}"))
+            })?;
+
+            let mut totals_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+            let mut matched: Vec<Value> = Vec::new();
+            for r in &rows {
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                let st: Option<String> = r.try_get("status").unwrap_or(None);
+                let adm: Option<String> = r.try_get("adminState").unwrap_or(None);
+                if openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind) {
+                    *totals_by_kind.entry(kind).or_insert(0) += 1;
+                    if matched.len() < 200 {
+                        matched.push(openstack_resource_row_json(r));
+                    }
+                }
+            }
+            let left_out: Vec<Value> = if rows.len() > 200 && matched.len() == 200 {
+                vec![
+                    json!({ "kind": "all", "count": totals_by_kind.values().sum::<i64>().saturating_sub(200) }),
+                ]
+            } else {
+                Vec::new()
+            };
+            Ok(Json(json!({
+                "rows": matched,
+                "totalsByKind": totals_by_kind,
+                "leftOut": left_out,
+            })))
+        }
+        "region-summaries" => {
+            let rows = sqlx::query(
+                r#"SELECT COALESCE(NULLIF(TRIM("regionName"), ''), 'default') AS "reg",
+                          "kind", "status", "vcpuCapacity", "vcpuAllocated",
+                          "memoryCapacityBytes", "memoryAllocatedBytes"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(cid)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack region summaries failed: {e}"))
+            })?;
+
+            #[derive(Default)]
+            struct RegAcc {
+                hypervisors: i64,
+                instances: i64,
+                active_instances: i64,
+                down_services: i64,
+                vcpu_cap: i64,
+                vcpu_alloc: i64,
+                mem_cap: i64,
+                mem_alloc: i64,
+            }
+            let mut by_reg: BTreeMap<String, RegAcc> = BTreeMap::new();
+            for r in rows {
+                let reg: String = r.try_get("reg").unwrap_or_else(|_| "default".to_string());
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                let st: String = r
+                    .try_get::<Option<String>, _>("status")
+                    .unwrap_or(None)
+                    .unwrap_or_default();
+                let acc = by_reg.entry(reg).or_default();
+                match kind.as_str() {
+                    "Hypervisor" => {
+                        acc.hypervisors += 1;
+                        acc.vcpu_cap += i64::from(
+                            r.try_get::<Option<i32>, _>("vcpuCapacity")
+                                .unwrap_or(None)
+                                .unwrap_or(0),
+                        );
+                        acc.vcpu_alloc += i64::from(
+                            r.try_get::<Option<i32>, _>("vcpuAllocated")
+                                .unwrap_or(None)
+                                .unwrap_or(0),
+                        );
+                        acc.mem_cap += r
+                            .try_get::<Option<i64>, _>("memoryCapacityBytes")
+                            .unwrap_or(None)
+                            .unwrap_or(0);
+                        acc.mem_alloc += r
+                            .try_get::<Option<i64>, _>("memoryAllocatedBytes")
+                            .unwrap_or(None)
+                            .unwrap_or(0);
+                    }
+                    "Instance" => {
+                        acc.instances += 1;
+                        if st.eq_ignore_ascii_case("active") {
+                            acc.active_instances += 1;
+                        }
+                    }
+                    "Service"
+                        if st.eq_ignore_ascii_case("down") || st.eq_ignore_ascii_case("error") =>
+                    {
+                        acc.down_services += 1;
+                    }
+                    _ => {}
+                }
+            }
+            let regions: Vec<Value> = by_reg
+                .into_iter()
+                .map(|(reg, a)| {
+                    json!({
+                        "regionName": reg,
+                        "hypervisorCount": a.hypervisors,
+                        "instanceCount": a.instances,
+                        "activeInstanceCount": a.active_instances,
+                        "downServiceCount": a.down_services,
+                        "vcpuCapacity": a.vcpu_cap,
+                        "vcpuAllocated": a.vcpu_alloc,
+                        "memoryCapacityBytes": a.mem_cap,
+                        "memoryAllocatedBytes": a.mem_alloc,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "regions": regions })))
+        }
+        "top-consumers" => {
+            let rows = sqlx::query(
+                r#"SELECT "kind", "externalId", "name", "openStackProjectId",
+                          "diskAllocatedBytes", "diskCapacityBytes"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "kind" IN ('Project', 'Instance', 'Volume')
+                     AND ($2::text IS NULL OR "regionName" = $2)"#,
+            )
+            .bind(cid)
+            .bind(&region_filter)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack top consumers failed: {e}"))
+            })?;
+
+            let mut names: HashMap<String, String> = HashMap::new();
+            let mut inst_by_proj: HashMap<String, i64> = HashMap::new();
+            let mut vol_by_proj: HashMap<String, i64> = HashMap::new();
+            for r in rows {
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                let ext: String = r.try_get("externalId").unwrap_or_default();
+                let name: Option<String> = r.try_get("name").unwrap_or(None);
+                let os_proj: Option<String> = r.try_get("openStackProjectId").unwrap_or(None);
+                match kind.as_str() {
+                    "Project" => {
+                        if let Some(n) = name {
+                            names.insert(ext, n);
+                        }
+                    }
+                    "Instance" => {
+                        if let Some(p) = os_proj.filter(|s| !s.is_empty()) {
+                            *inst_by_proj.entry(p).or_insert(0) += 1;
+                        }
+                    }
+                    "Volume" => {
+                        if let Some(p) = os_proj.filter(|s| !s.is_empty()) {
+                            let b = r
+                                .try_get::<Option<i64>, _>("diskAllocatedBytes")
+                                .unwrap_or(None)
+                                .or_else(|| {
+                                    r.try_get::<Option<i64>, _>("diskCapacityBytes")
+                                        .unwrap_or(None)
+                                })
+                                .unwrap_or(0);
+                            *vol_by_proj.entry(p).or_insert(0) += b;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut inst_vec: Vec<(String, i64)> = inst_by_proj.into_iter().collect();
+            inst_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut vol_vec: Vec<(String, i64)> = vol_by_proj.into_iter().collect();
+            vol_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+            Ok(Json(json!({
+                "projectsByInstances": inst_vec.into_iter().take(20).map(|(pid, count)| json!({
+                    "projectId": pid,
+                    "projectName": names.get(&pid).cloned().unwrap_or_else(|| pid.clone()),
+                    "count": count,
+                })).collect::<Vec<_>>(),
+                "projectsByVolumeBytes": vol_vec.into_iter().take(20).map(|(pid, bytes)| json!({
+                    "projectId": pid,
+                    "projectName": names.get(&pid).cloned().unwrap_or_else(|| pid.clone()),
+                    "bytes": bytes,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        "blast-radius" => {
+            let kind = body_opt_str(&payload, "kind")
+                .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
+            if !OPENSTACK_VALID_KINDS.contains(&kind) {
+                return Err(DomainError::BadData(format!(
+                    "Unsupported OpenStack resource kind \"{kind}\"."
+                )));
+            }
+            let ext_id = body_opt_str(&payload, "externalId")
+                .ok_or_else(|| DomainError::BadData("externalId is required.".to_string()))?;
+            let blast = compute_openstack_blast_radius(pool, cid, kind, ext_id).await?;
+            Ok(Json(blast))
+        }
+        "services" => {
+            let search = body_opt_str(&payload, "search").unwrap_or("");
+            if search.len() > 255 {
+                return Err(DomainError::BadData(
+                    "search must be at most 255 characters.".to_string(),
+                ));
+            }
+            let pattern = if search.is_empty() {
+                None
+            } else {
+                Some(format!("%{}%", search.to_ascii_lowercase()))
+            };
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "kind" IN ('Service', 'Api')
+                     AND "deletedAt" IS NULL
+                     AND ($2::text IS NULL OR LOWER(COALESCE("name", '')) LIKE $2 OR LOWER(COALESCE("hypervisorName", '')) LIKE $2)
+                   ORDER BY "name" ASC, "externalId" ASC
+                   LIMIT 500"#,
+            )
+            .bind(cid)
+            .bind(&pattern)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("OpenStack services query failed: {e}")))?;
+
+            let workers: Vec<Value> = rows.iter().map(openstack_resource_row_json).collect();
+            Ok(Json(json!({ "workers": workers, "leftOut": [] })))
+        }
+        "rows" => {
+            let kind = body_opt_str(&payload, "kind")
+                .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
+            if !OPENSTACK_VALID_KINDS.contains(&kind) {
+                return Err(DomainError::BadData(format!(
+                    "Unsupported OpenStack resource kind \"{kind}\"."
+                )));
+            }
+            let after_ext = body_opt_str(&payload, "afterExternalId").map(str::to_string);
+            let status_filter = body_opt_str(&payload, "status").map(str::to_string);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(100)
+                .clamp(1, 1000);
+
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "kind" = $2
+                     AND "deletedAt" IS NULL
+                     AND ($3::text IS NULL OR "externalId" > $3)
+                     AND ($4::text IS NULL OR "regionName" = $4)
+                     AND ($5::text IS NULL OR LOWER(COALESCE("status", '')) = LOWER($5))
+                   ORDER BY "externalId" ASC
+                   LIMIT $6"#,
+            )
+            .bind(cid)
+            .bind(kind)
+            .bind(&after_ext)
+            .bind(&region_filter)
+            .bind(&status_filter)
+            .bind(limit + 1)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack rows query failed: {e}"))
+            })?;
+
+            let has_more = rows.len() as i64 > limit;
+            let page: Vec<Value> = rows
+                .iter()
+                .take(limit as usize)
+                .map(openstack_resource_row_json)
+                .collect();
+            let next_ext = if has_more {
+                page.last()
+                    .and_then(|v| v.get("externalId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            Ok(Json(json!({ "rows": page, "nextExternalId": next_ext })))
+        }
+        "counts" => {
+            let kind = body_opt_str(&payload, "kind")
+                .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
+            let by = body_opt_str(&payload, "by")
+                .ok_or_else(|| DomainError::BadData("by is required.".to_string()))?;
+            let col = match by {
+                "status" => "\"status\"",
+                "regionName" => "\"regionName\"",
+                "availabilityZone" => "\"availabilityZone\"",
+                "adminState" => "\"adminState\"",
+                "openStackProjectId" => "\"openStackProjectId\"",
+                "hypervisorName" => "\"hypervisorName\"",
+                _ => {
+                    return Err(DomainError::BadData(format!(
+                        "Unsupported counts grouping field \"{by}\"."
+                    )));
+                }
+            };
+            let sql = format!(
+                r#"SELECT COALESCE({col}, '') AS "val", COUNT(*)::bigint AS "cnt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = $2 AND "deletedAt" IS NULL
+                   GROUP BY {col}
+                   ORDER BY "cnt" DESC, "val" ASC"#
+            );
+            let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(cid)
+                .bind(kind)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| {
+                    DomainError::ServiceUnavailable(format!("OpenStack counts query failed: {e}"))
+                })?;
+            Ok(Json(json!({
+                "rows": rows.into_iter().map(|(v, c)| json!({ "value": v, "count": c })).collect::<Vec<_>>()
+            })))
+        }
+        "project-summaries" => {
+            let wanted_ids: Vec<String> = payload
+                .get("projectIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(cid)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack project summaries failed: {e}"))
+            })?;
+
+            let filter_set: HashSet<String> = wanted_ids.into_iter().collect();
+            #[derive(Default)]
+            struct ProjSum {
+                name: Option<String>,
+                instances: i64,
+                active_instances: i64,
+                volumes: i64,
+                networks: i64,
+                routers: i64,
+                floating_ips: i64,
+                attention: i64,
+            }
+            let mut sums: BTreeMap<String, ProjSum> = BTreeMap::new();
+            let mut att_rows: Vec<Value> = Vec::new();
+            let mut att_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+
+            for r in &rows {
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                let ext: String = r.try_get("externalId").unwrap_or_default();
+                let os_proj: Option<String> = r.try_get("openStackProjectId").unwrap_or(None);
+                let target_pid = if kind == "Project" {
+                    Some(ext.clone())
+                } else {
+                    os_proj.filter(|s| !s.is_empty())
+                };
+                let Some(tpid) = target_pid else { continue };
+                if !filter_set.is_empty() && !filter_set.contains(&tpid) {
+                    continue;
+                }
+                let entry = sums.entry(tpid).or_default();
+                let st: Option<String> = r.try_get("status").unwrap_or(None);
+                let adm: Option<String> = r.try_get("adminState").unwrap_or(None);
+                match kind.as_str() {
+                    "Project" => {
+                        entry.name = r.try_get("name").unwrap_or(None);
+                    }
+                    "Instance" => {
+                        entry.instances += 1;
+                        if st
+                            .as_deref()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("active"))
+                        {
+                            entry.active_instances += 1;
+                        }
+                    }
+                    "Volume" => entry.volumes += 1,
+                    "Network" => entry.networks += 1,
+                    "Router" => entry.routers += 1,
+                    "FloatingIp" => entry.floating_ips += 1,
+                    _ => {}
+                }
+                if openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind) {
+                    entry.attention += 1;
+                    *att_by_kind.entry(kind).or_insert(0) += 1;
+                    if att_rows.len() < 100 {
+                        att_rows.push(openstack_resource_row_json(r));
+                    }
+                }
+            }
+            let summaries: Vec<Value> = sums
+                .into_iter()
+                .map(|(pid, s)| {
+                    json!({
+                        "projectId": pid,
+                        "projectName": s.name.unwrap_or_else(|| pid.clone()),
+                        "instanceCount": s.instances,
+                        "activeInstanceCount": s.active_instances,
+                        "volumeCount": s.volumes,
+                        "networkCount": s.networks,
+                        "routerCount": s.routers,
+                        "floatingIpCount": s.floating_ips,
+                        "attentionCount": s.attention,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({
+                "summaries": summaries,
+                "attention": { "rows": att_rows, "totalsByKind": att_by_kind, "leftOut": [] },
+            })))
+        }
+        "project-overview" => {
+            let os_proj = body_opt_str(&payload, "projectId")
+                .ok_or_else(|| DomainError::BadData("projectId is required.".to_string()))?;
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "deletedAt" IS NULL
+                     AND ("openStackProjectId" = $2 OR ("kind" = 'Project' AND "externalId" = $2))"#,
+            )
+            .bind(cid)
+            .bind(os_proj)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("OpenStack project overview failed: {e}")))?;
+
+            let mut proj_name = os_proj.to_string();
+            let mut instances = 0i64;
+            let mut active = 0i64;
+            let mut volumes = 0i64;
+            let mut networks = 0i64;
+            let mut routers = 0i64;
+            let mut fips = 0i64;
+            let mut att_rows: Vec<Value> = Vec::new();
+            let mut att_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+            let mut hyps_used: HashMap<String, i64> = HashMap::new();
+
+            for r in &rows {
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                let st: Option<String> = r.try_get("status").unwrap_or(None);
+                let adm: Option<String> = r.try_get("adminState").unwrap_or(None);
+                match kind.as_str() {
+                    "Project" => {
+                        if let Some(n) = r
+                            .try_get::<Option<String>, _>("name")
+                            .unwrap_or(None)
+                            .filter(|s| !s.is_empty())
+                        {
+                            proj_name = n;
+                        }
+                    }
+                    "Instance" => {
+                        instances += 1;
+                        if st
+                            .as_deref()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("active"))
+                        {
+                            active += 1;
+                        }
+                        if let Some(h) = r
+                            .try_get::<Option<String>, _>("hypervisorName")
+                            .unwrap_or(None)
+                            .filter(|s| !s.is_empty())
+                        {
+                            *hyps_used.entry(h).or_insert(0) += 1;
+                        }
+                    }
+                    "Volume" => volumes += 1,
+                    "Network" => networks += 1,
+                    "Router" => routers += 1,
+                    "FloatingIp" => fips += 1,
+                    _ => {}
+                }
+                if openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind) {
+                    *att_by_kind.entry(kind).or_insert(0) += 1;
+                    att_rows.push(openstack_resource_row_json(r));
+                }
+            }
+            let hyp_names: Vec<String> = hyps_used.keys().cloned().collect();
+            let hosts_down: Vec<Value> = if hyp_names.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query(
+                    r#"SELECT "externalId", "name", "regionName"
+                       FROM "OpenStackResource"
+                       WHERE "openStackCloudId" = $1
+                         AND "kind" = 'Hypervisor'
+                         AND "deletedAt" IS NULL
+                         AND LOWER(COALESCE("status", '')) IN ('down', 'error')
+                         AND ("name" = ANY($2) OR "externalId" = ANY($2))"#,
+                )
+                .bind(cid)
+                .bind(&hyp_names)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| {
+                    let hname: String = h
+                        .try_get::<Option<String>, _>("name")
+                        .unwrap_or(None)
+                        .unwrap_or_default();
+                    let ext: String = h.try_get("externalId").unwrap_or_default();
+                    let reg: Option<String> = h.try_get("regionName").unwrap_or(None);
+                    let cnt = hyps_used
+                        .get(&hname)
+                        .or_else(|| hyps_used.get(&ext))
+                        .copied()
+                        .unwrap_or(0);
+                    json!({
+                        "hypervisorName": hname,
+                        "regionName": reg,
+                        "externalId": ext,
+                        "instanceCount": cnt,
+                    })
+                })
+                .collect()
+            };
+
+            Ok(Json(json!({
+                "summary": {
+                    "projectId": os_proj,
+                    "projectName": proj_name,
+                    "instanceCount": instances,
+                    "activeInstanceCount": active,
+                    "volumeCount": volumes,
+                    "networkCount": networks,
+                    "routerCount": routers,
+                    "floatingIpCount": fips,
+                },
+                "attention": { "rows": att_rows, "totalsByKind": att_by_kind, "leftOut": [] },
+                "hostsDown": hosts_down,
+                "labels": [],
+            })))
+        }
+        "domain-summaries" => {
+            let rows = sqlx::query(
+                r#"SELECT COALESCE(NULLIF(TRIM("facts"->>'domainId'), ''), 'default') AS "dom",
+                          "status", "adminState"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'Project' AND "deletedAt" IS NULL"#,
+            )
+            .bind(cid)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack domain summaries failed: {e}"))
+            })?;
+
+            let mut by_dom: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+            for r in rows {
+                let dom: String = r.try_get("dom").unwrap_or_else(|_| "default".to_string());
+                let adm: String = r
+                    .try_get::<Option<String>, _>("adminState")
+                    .unwrap_or(None)
+                    .unwrap_or_default();
+                let e = by_dom.entry(dom).or_insert((0, 0));
+                e.0 += 1;
+                if !adm.eq_ignore_ascii_case("disabled") {
+                    e.1 += 1;
+                }
+            }
+            let summaries: Vec<Value> = by_dom
+                .into_iter()
+                .map(|(dom, (tot, en))| {
+                    json!({
+                        "domainId": dom,
+                        "projectCount": tot,
+                        "enabledProjectCount": en,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "summaries": summaries })))
+        }
+        "domain-projects" => {
+            let domain_id = body_opt_str(&payload, "domainId")
+                .ok_or_else(|| DomainError::BadData("domainId is required.".to_string()))?;
+            let project_ids: Vec<String> = sqlx::query_scalar(
+                r#"SELECT "externalId" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "kind" = 'Project'
+                     AND "deletedAt" IS NULL
+                     AND COALESCE(NULLIF(TRIM("facts"->>'domainId'), ''), 'default') = $2
+                   ORDER BY "externalId" ASC"#,
+            )
+            .bind(cid)
+            .bind(domain_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("OpenStack domain projects failed: {e}"))
+            })?;
+            Ok(Json(json!({ "projectIds": project_ids })))
+        }
+        "topology" => {
+            let rows = sqlx::query(
+                r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                          "hypervisorName", "openStackProjectId", "status", "adminState",
+                          "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                          "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                          "instanceCount", "facts", "lastSeenAt"
+                   FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "kind" IN ('Region', 'AvailabilityZone', 'Hypervisor', 'Network', 'Router', 'StoragePool', 'Service', 'Instance')
+                     AND ($2::text IS NULL OR "regionName" = $2)
+                   ORDER BY "kind" ASC, "externalId" ASC
+                   LIMIT 2000"#,
+            )
+            .bind(cid)
+            .bind(&region_filter)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("OpenStack topology query failed: {e}")))?;
+
+            let mut regions = Vec::new();
+            let mut zones = Vec::new();
+            let mut hypervisors = Vec::new();
+            let mut networks = Vec::new();
+            let mut routers = Vec::new();
+            let mut storage_pools = Vec::new();
+            let mut services = Vec::new();
+            let mut instances = Vec::new();
+            for r in &rows {
+                let kind: String = r.try_get("kind").unwrap_or_default();
+                let item = openstack_resource_row_json(r);
+                match kind.as_str() {
+                    "Region" => regions.push(item),
+                    "AvailabilityZone" => zones.push(item),
+                    "Hypervisor" => hypervisors.push(item),
+                    "Network" => networks.push(item),
+                    "Router" => routers.push(item),
+                    "StoragePool" => storage_pools.push(item),
+                    "Service" => services.push(item),
+                    "Instance" => instances.push(item),
+                    _ => {}
+                }
+            }
+            Ok(Json(json!({
+                "regions": regions,
+                "zones": zones,
+                "hypervisors": hypervisors,
+                "networks": networks,
+                "routers": routers,
+                "storagePools": storage_pools,
+                "services": services,
+                "instances": instances,
+                "truncated": rows.len() >= 2000,
+            })))
+        }
+        "reach-of-instance" => {
+            let instance_id = body_opt_str(&payload, "instanceId")
+                .ok_or_else(|| DomainError::BadData("instanceId is required.".to_string()))?;
+            let inst_name: Option<String> = sqlx::query_scalar(
+                r#"SELECT "name" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'Instance'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cid)
+            .bind(instance_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+
+            let mut hosts: Vec<Value> = Vec::new();
+            if check_dynamic_model_permission("Host", &props, DatabaseRequestType::Read).is_ok() {
+                if let Some(ref name) = inst_name {
+                    let hrows: Vec<(Uuid, String, String)> = sqlx::query_as(
+                        r#"SELECT "_id", "name", "hostIdentifier" FROM "Host"
+                           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                             AND (LOWER("name") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($3))
+                           LIMIT 20"#,
+                    )
+                    .bind(pid)
+                    .bind(name)
+                    .bind(instance_id)
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default();
+                    for (hid, hname, hident) in hrows {
+                        hosts.push(json!({ "_id": hid.to_string(), "name": hname, "hostIdentifier": hident }));
+                    }
+                }
+            }
+            Ok(Json(json!({
+                "hostCount": hosts.len(),
+                "hosts": hosts,
+                "kubernetesNodeCount": 0,
+                "kubernetesNodes": [],
+                "kubernetesClusters": [],
+                "serviceCount": 0,
+                "services": [],
+            })))
+        }
+        "host-of-machine" => {
+            let machine = body_opt_str(&payload, "machineName")
+                .ok_or_else(|| DomainError::BadData("machineName is required.".to_string()))?;
+            let host = if check_dynamic_model_permission("Host", &props, DatabaseRequestType::Read)
+                .is_ok()
+            {
+                sqlx::query_as::<_, (Uuid, String, String)>(
+                    r#"SELECT "_id", "name", "hostIdentifier" FROM "Host"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND (LOWER("name") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($2))
+                       LIMIT 1"#,
+                )
+                .bind(pid)
+                .bind(machine)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .map(|(id, name, ident)| json!({ "_id": id.to_string(), "name": name, "hostIdentifier": ident }))
+            } else {
+                None
+            };
+            Ok(Json(json!({ "host": host })))
+        }
+        "kubernetes-cluster-of-magnum-cluster" => {
+            let ext_id = body_opt_str(&payload, "externalId")
+                .ok_or_else(|| DomainError::BadData("externalId is required.".to_string()))?;
+            let magnum_name: Option<String> = sqlx::query_scalar(
+                r#"SELECT "name" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'ContainerCluster'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cid)
+            .bind(ext_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+            let link = if check_dynamic_model_permission(
+                "KubernetesCluster",
+                &props,
+                DatabaseRequestType::Read,
+            )
+            .is_ok()
+            {
+                if let Some(ref mname) = magnum_name {
+                    sqlx::query_as::<_, (Uuid, String, String)>(
+                        r#"SELECT "_id", "name", "clusterIdentifier" FROM "KubernetesCluster"
+                           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                             AND (LOWER("name") = LOWER($2) OR LOWER("clusterIdentifier") = LOWER($2))
+                           LIMIT 1"#,
+                    )
+                    .bind(pid)
+                    .bind(mname)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(id, name, ident)| json!({
+                        "kubernetesClusterId": id.to_string(),
+                        "name": name,
+                        "clusterIdentifier": ident,
+                    }))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Ok(Json(json!({ "link": link })))
+        }
+        "storage-pool-ceph" => {
+            let ext_id = body_opt_str(&payload, "externalId")
+                .ok_or_else(|| DomainError::BadData("externalId is required.".to_string()))?;
+            let pool_row = sqlx::query(
+                r#"SELECT "facts" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'StoragePool'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cid)
+            .bind(ext_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("Could not read storage pool: {e}"))
+            })?
+            .ok_or_else(|| {
+                DomainError::NotFound("OpenStack storage pool not found.".to_string())
+            })?;
+
+            let facts: Value = pool_row
+                .try_get::<Option<Value>, _>("facts")
+                .unwrap_or(None)
+                .unwrap_or_else(|| json!({}));
+
+            let can_read_ceph =
+                check_dynamic_model_permission("CephCluster", &props, DatabaseRequestType::Read)
+                    .is_ok();
+            let ceph_clusters: Vec<(Uuid, String, Option<i32>, Option<f64>)> = if can_read_ceph {
+                sqlx::query_as(
+                    r#"SELECT "_id", "name", "healthStatus", "capacityUsedPercent"::double precision
+                       FROM "CephCluster"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                       ORDER BY "name" ASC"#,
+                )
+                .bind(pid)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
+            let linked_cluster_id = facts
+                .get("cephClusterId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok());
+            let is_not_ceph = facts.get("isNotCeph") == Some(&Value::Bool(true));
+            let ceph_pool_name = facts
+                .get("cephPoolName")
+                .or_else(|| facts.get("poolName"))
+                .and_then(Value::as_str);
+
+            let linked_row = linked_cluster_id
+                .and_then(|lid| ceph_clusters.iter().find(|(id, _, _, _)| *id == lid));
+            let state_str = if is_not_ceph {
+                "not-ceph"
+            } else if linked_row.is_some() {
+                "linked"
+            } else {
+                "unlinked"
+            };
+            Ok(Json(json!({
+                "link": {
+                    "state": state_str,
+                    "clusterId": linked_row.map(|(id, _, _, _)| id.to_string()),
+                    "clusterName": linked_row.map(|(_, n, _, _)| n.clone()),
+                    "cephPoolName": ceph_pool_name,
+                },
+                "clusters": ceph_clusters.iter().map(|(id, n, _, _)| json!({ "id": id.to_string(), "name": n })).collect::<Vec<_>>(),
+                "health": linked_row.and_then(|(_, _, h, _)| *h),
+                "capacityUsedPercent": linked_row.and_then(|(_, _, _, c)| *c),
+            })))
+        }
+        "storage-pool-ceph-confirm" => {
+            let ext_id = body_opt_str(&payload, "externalId")
+                .ok_or_else(|| DomainError::BadData("externalId is required.".to_string()))?;
+            let existing = sqlx::query(
+                r#"SELECT "_id", "facts" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'StoragePool'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cid)
+            .bind(ext_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("Could not read storage pool: {e}"))
+            })?
+            .ok_or_else(|| {
+                DomainError::NotFound("OpenStack storage pool not found.".to_string())
+            })?;
+
+            let row_id: Uuid = existing.try_get("_id").map_err(|_| {
+                DomainError::ServiceUnavailable("Storage pool missing _id.".to_string())
+            })?;
+            let mut facts: Map<String, Value> = existing
+                .try_get::<Option<Value>, _>("facts")
+                .unwrap_or(None)
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+
+            if payload.get("forget") == Some(&Value::Bool(true)) {
+                facts.remove("cephClusterId");
+                facts.remove("isNotCeph");
+            } else if payload.get("isNotCeph") == Some(&Value::Bool(true)) {
+                facts.remove("cephClusterId");
+                facts.insert("isNotCeph".to_string(), json!(true));
+            } else if let Some(ceph_raw) = body_opt_str(&payload, "cephClusterId") {
+                let ceph_id = Uuid::parse_str(ceph_raw)
+                    .map_err(|_| DomainError::BadData("Invalid cephClusterId.".to_string()))?;
+                let exists: Option<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "_id" FROM "CephCluster"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(ceph_id)
+                .bind(pid)
+                .fetch_optional(pool)
+                .await
+                .unwrap_or(None);
+                if exists.is_none() {
+                    return Err(DomainError::NotFound("Ceph cluster not found.".to_string()));
+                }
+                facts.remove("isNotCeph");
+                facts.insert("cephClusterId".to_string(), json!(ceph_id.to_string()));
+            } else {
+                return Err(DomainError::BadData(
+                    "Specify cephClusterId, isNotCeph, or forget.".to_string(),
+                ));
+            }
+
+            sqlx::query(
+                r#"UPDATE "OpenStackResource"
+                   SET "facts" = $2, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(row_id)
+            .bind(Value::Object(facts))
+            .execute(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("Could not update storage pool: {e}"))
+            })?;
+
+            Ok(Json(json!({})))
+        }
+        other => Err(DomainError::BadData(format!(
+            "Unsupported OpenStack cloud action \"{other}\"."
+        ))),
+    }
 }
 
 async fn handle_openstack_resource_action(
@@ -2399,14 +4490,201 @@ async fn handle_openstack_resource_action(
     qp: HashMap<String, String>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&resource_id, "Invalid resourceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "resourceId": rid,
-        "action": action,
-        "placement": null,
-    })))
+    let rid_str = parse_uuid(&resource_id, "Invalid resourceId.")?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        let model = match action {
+            "placement-of-host" => "Host",
+            "placement-of-kubernetes-cluster" => "KubernetesCluster",
+            "placement-of-docker-host" => "DockerHost",
+            "placement-of-database-server" => "DatabaseServer",
+            _ => "OpenStackCloud",
+        };
+        check_dynamic_model_permission(model, &props, DatabaseRequestType::Read)?;
+        return Ok(Json(json!({ "placement": null, "placements": [] })));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let rid = Uuid::parse_str(&rid_str)
+        .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+
+    match action {
+        "placement-of-host" => {
+            check_dynamic_model_permission("Host", &props, DatabaseRequestType::Read)?;
+            let host: Option<(String, String)> = sqlx::query_as(
+                r#"SELECT "name", "hostIdentifier" FROM "Host"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or(None);
+            let placement = if let Some((hname, hident)) = host {
+                sqlx::query(
+                    r#"SELECT r."openStackCloudId", c."name" AS "cloudName", r."kind",
+                              r."externalId", r."name", r."regionName", r."availabilityZone",
+                              r."hypervisorName", r."openStackProjectId"
+                       FROM "OpenStackResource" r
+                       INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                         AND r."kind" IN ('Instance', 'Hypervisor')
+                         AND (LOWER(COALESCE(r."name", '')) IN (LOWER($2), LOWER($3))
+                              OR LOWER(r."externalId") = LOWER($3))
+                       LIMIT 1"#,
+                )
+                .bind(pid)
+                .bind(&hname)
+                .bind(&hident)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .map(|r| {
+                    json!({
+                        "cloudId": r.try_get::<Uuid, _>("openStackCloudId").map(|u| u.to_string()).unwrap_or_default(),
+                        "cloudName": r.try_get::<String, _>("cloudName").unwrap_or_default(),
+                        "kind": r.try_get::<String, _>("kind").unwrap_or_default(),
+                        "externalId": r.try_get::<String, _>("externalId").unwrap_or_default(),
+                        "name": r.try_get::<Option<String>, _>("name").unwrap_or(None),
+                        "regionName": r.try_get::<Option<String>, _>("regionName").unwrap_or(None),
+                        "availabilityZone": r.try_get::<Option<String>, _>("availabilityZone").unwrap_or(None),
+                        "hypervisorName": r.try_get::<Option<String>, _>("hypervisorName").unwrap_or(None),
+                        "openStackProjectId": r.try_get::<Option<String>, _>("openStackProjectId").unwrap_or(None),
+                    })
+                })
+            } else {
+                None
+            };
+            Ok(Json(json!({ "placement": placement })))
+        }
+        "placement-of-service" => {
+            check_dynamic_model_permission("Service", &props, DatabaseRequestType::Read)?;
+            let svc_exists: Option<String> = sqlx::query_scalar(
+                r#"SELECT "name" FROM "Service"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or(None);
+            let placements: Vec<Value> = if let Some(sname) = svc_exists {
+                sqlx::query(
+                    r#"SELECT r."openStackCloudId", c."name" AS "cloudName", r."externalId",
+                              r."name", r."regionName", r."availabilityZone", r."hypervisorName"
+                       FROM "OpenStackResource" r
+                       INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                         AND r."kind" = 'Instance'
+                         AND LOWER(COALESCE(r."name", '')) LIKE LOWER($2)
+                       LIMIT 50"#,
+                )
+                .bind(pid)
+                .bind(format!("%{sname}%"))
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "cloudId": r.try_get::<Uuid, _>("openStackCloudId").map(|u| u.to_string()).unwrap_or_default(),
+                        "cloudName": r.try_get::<String, _>("cloudName").unwrap_or_default(),
+                        "externalId": r.try_get::<String, _>("externalId").unwrap_or_default(),
+                        "name": r.try_get::<Option<String>, _>("name").unwrap_or(None),
+                        "regionName": r.try_get::<Option<String>, _>("regionName").unwrap_or(None),
+                        "availabilityZone": r.try_get::<Option<String>, _>("availabilityZone").unwrap_or(None),
+                        "hypervisorName": r.try_get::<Option<String>, _>("hypervisorName").unwrap_or(None),
+                    })
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
+            Ok(Json(json!({ "placements": placements })))
+        }
+        "placement-of-kubernetes-node" => {
+            check_dynamic_model_permission("KubernetesCluster", &props, DatabaseRequestType::Read)?;
+            let node_name = body_opt_str(&payload, "nodeName")
+                .ok_or_else(|| DomainError::BadData("nodeName is required.".to_string()))?;
+            let placement = sqlx::query(
+                r#"SELECT r."openStackCloudId", c."name" AS "cloudName", r."externalId",
+                          r."name", r."regionName", r."availabilityZone", r."hypervisorName",
+                          r."openStackProjectId"
+                   FROM "OpenStackResource" r
+                   INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
+                   WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                     AND r."kind" = 'Instance'
+                     AND (LOWER(COALESCE(r."name", '')) = LOWER($2) OR LOWER(r."externalId") = LOWER($2))
+                   LIMIT 1"#,
+            )
+            .bind(pid)
+            .bind(node_name)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| {
+                json!({
+                    "cloudId": r.try_get::<Uuid, _>("openStackCloudId").map(|u| u.to_string()).unwrap_or_default(),
+                    "cloudName": r.try_get::<String, _>("cloudName").unwrap_or_default(),
+                    "externalId": r.try_get::<String, _>("externalId").unwrap_or_default(),
+                    "name": r.try_get::<Option<String>, _>("name").unwrap_or(None),
+                    "regionName": r.try_get::<Option<String>, _>("regionName").unwrap_or(None),
+                    "availabilityZone": r.try_get::<Option<String>, _>("availabilityZone").unwrap_or(None),
+                    "hypervisorName": r.try_get::<Option<String>, _>("hypervisorName").unwrap_or(None),
+                    "openStackProjectId": r.try_get::<Option<String>, _>("openStackProjectId").unwrap_or(None),
+                })
+            });
+            Ok(Json(json!({ "placement": placement })))
+        }
+        "magnum-cluster-of-kubernetes-cluster" => {
+            check_dynamic_model_permission("KubernetesCluster", &props, DatabaseRequestType::Read)?;
+            let k8s: Option<(String, String)> = sqlx::query_as(
+                r#"SELECT "name", "clusterIdentifier" FROM "KubernetesCluster"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or(None);
+            let link = if let Some((kname, kident)) = k8s {
+                sqlx::query(
+                    r#"SELECT r."openStackCloudId", c."name" AS "cloudName", r."externalId", r."name"
+                       FROM "OpenStackResource" r
+                       INNER JOIN "OpenStackCloud" c ON c."_id" = r."openStackCloudId"
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL AND c."deletedAt" IS NULL
+                         AND r."kind" = 'ContainerCluster'
+                         AND LOWER(COALESCE(r."name", '')) IN (LOWER($2), LOWER($3))
+                       LIMIT 1"#,
+                )
+                .bind(pid)
+                .bind(&kname)
+                .bind(&kident)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .map(|r| {
+                    json!({
+                        "cloudId": r.try_get::<Uuid, _>("openStackCloudId").map(|u| u.to_string()).unwrap_or_default(),
+                        "cloudName": r.try_get::<String, _>("cloudName").unwrap_or_default(),
+                        "externalId": r.try_get::<String, _>("externalId").unwrap_or_default(),
+                        "name": r.try_get::<Option<String>, _>("name").unwrap_or(None),
+                    })
+                })
+            } else {
+                None
+            };
+            Ok(Json(json!({ "link": link })))
+        }
+        other => Err(DomainError::BadData(format!(
+            "Unsupported OpenStack resource action \"{other}\"."
+        ))),
+    }
 }
 
 async fn openstack_notice_preview(
@@ -2417,61 +4695,431 @@ async fn openstack_notice_preview(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    check_dynamic_model_permission("OpenStackProjectNotice", &props, DatabaseRequestType::Read)?;
+
+    if let (Some(pool), Ok(pid), Ok(notice_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&nid),
+    ) {
+        let row = sqlx::query(
+            r#"SELECT "_id", "openStackCloudId", "openStackProjectId", "email", "webhookUrl",
+                      "statusPageId", "isEnabled"
+               FROM "OpenStackProjectNotice"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(notice_uuid)
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!("Could not read project notice: {e}"))
+        })?
+        .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
+
+        let cloud_id: Uuid = row.try_get("openStackCloudId").map_err(|_| {
+            DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
+        })?;
+        let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
+        let email: Option<String> = row.try_get("email").unwrap_or(None);
+        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
+        let status_page_id: Option<Uuid> = row.try_get("statusPageId").unwrap_or(None);
+
+        let (channel, address) =
+            if let Some(e) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                (Some("email"), e.to_string())
+            } else if let Some(w) = webhook_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                (Some("webhook"), w.to_string())
+            } else if let Some(sp) = status_page_id {
+                (Some("statusPage"), sp.to_string())
+            } else {
+                (None, String::new())
+            };
+
+        let preview_token = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"UPDATE "OpenStackProjectNotice"
+               SET "previewToken" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(notice_uuid)
+        .bind(&preview_token)
+        .execute(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!("Could not save preview token: {e}"))
+        })?;
+
+        let proj_name_opt: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "OpenStackResource"
+               WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
+                 AND "externalId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(cloud_id)
+        .bind(&os_proj)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        let is_project_in_cloud = proj_name_opt.is_some();
+        let project_name = proj_name_opt
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| os_proj.clone());
+
+        let instance_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
+               WHERE "openStackCloudId" = $1 AND "kind" = 'Instance'
+                 AND "openStackProjectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud_id)
+        .bind(&os_proj)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+
+        let subject = format!("OpenStack incident affecting {project_name}");
+        let markdown = format!(
+            "A fault in your OpenStack cloud affects **{project_name}** ({instance_count} instance(s)). You will receive another notice when service is restored."
+        );
+
+        return Ok(Json(json!({
+            "previewToken": preview_token,
+            "channel": channel,
+            "address": address,
+            "projectId": os_proj,
+            "projectName": project_name,
+            "isProjectInCloud": is_project_in_cloud,
+            "instanceCount": instance_count,
+            "example": {
+                "subject": subject,
+                "markdown": markdown,
+            },
+        })));
+    }
+
+    // In-memory store path (unit tests without PostgreSQL)
     let notice = state
         .store
         .get_openstack_notice(&project_id, &nid)
         .await?
         .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
+    let preview_token = Uuid::new_v4().to_string();
+    if let Some(ref cache) = state.cache {
+        let _ = cache
+            .set(
+                &format!("openstack-notice-preview:{project_id}:{nid}"),
+                preview_token.clone(),
+                std::time::Duration::from_secs(900),
+            )
+            .await;
+    }
     Ok(Json(json!({
-        "noticeId": notice.id,
-        "title": notice.title,
-        "enabled": notice.enabled,
-        "preview": format!("Preview for {}", notice.title),
+        "previewToken": preview_token,
+        "channel": "email",
+        "address": "",
+        "projectId": notice.id,
+        "projectName": notice.title,
+        "isProjectInCloud": true,
+        "instanceCount": 0,
+        "example": {
+            "subject": format!("OpenStack notice: {}", notice.title),
+            "markdown": format!("Preview notice for **{}**.", notice.title),
+        },
     })))
 }
 
-async fn openstack_notice_toggle(
-    state: Arc<CoreDomainState>,
-    notice_id: String,
+async fn openstack_notice_turn_on(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(notice_id): Path<String>,
     headers: HeaderMap,
-    qp: HashMap<String, String>,
+    Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-    enabled: bool,
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    check_dynamic_model_permission(
+        "OpenStackProjectNotice",
+        &props,
+        DatabaseRequestType::Update,
+    )?;
+
+    let incoming_token = body_opt_str(&payload, "previewToken").ok_or_else(|| {
+        DomainError::BadData(OPENSTACK_NOTICE_PREVIEW_REQUIRED_MESSAGE.to_string())
+    })?;
+
+    if let (Some(pool), Ok(pid), Ok(notice_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&nid),
+    ) {
+        let row = sqlx::query(
+            r#"SELECT "_id", "openStackCloudId", "openStackProjectId", "email", "webhookUrl",
+                      "statusPageId", "previewToken"
+               FROM "OpenStackProjectNotice"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(notice_uuid)
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!("Could not read project notice: {e}"))
+        })?
+        .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
+
+        let stored_token: Option<String> = row.try_get("previewToken").unwrap_or(None);
+        if stored_token.as_deref() != Some(incoming_token) {
+            return Err(DomainError::BadData(
+                OPENSTACK_NOTICE_PREVIEW_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+
+        let cloud_id: Uuid = row.try_get("openStackCloudId").map_err(|_| {
+            DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
+        })?;
+        let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
+        let email: Option<String> = row.try_get("email").unwrap_or(None);
+        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
+        let status_page_id: Option<Uuid> = row.try_get("statusPageId").unwrap_or(None);
+
+        let recipient = if let Some(e) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            e.to_string()
+        } else if let Some(w) = webhook_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            validate_outbound_http_url(w, "webhookUrl", true)
+                .map_err(|e| DomainError::BadData(e.to_string()))?;
+            w.to_string()
+        } else if let Some(sp) = status_page_id {
+            sp.to_string()
+        } else {
+            return Err(DomainError::BadData(
+                "Add an email address, webhook URL, or status page before turning this notice on."
+                    .to_string(),
+            ));
+        };
+
+        let proj_exists: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
+               WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
+                 AND "externalId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud_id)
+        .bind(&os_proj)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if proj_exists == 0 {
+            return Err(DomainError::BadData(
+                "The OpenStack project for this notice was not found in this cloud.".to_string(),
+            ));
+        }
+
+        let caller_user_id = props
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        sqlx::query(
+            r#"UPDATE "OpenStackProjectNotice"
+               SET "isEnabled" = TRUE,
+                   "previewSeenAt" = NOW(),
+                   "previewSeenByUserId" = $2,
+                   "previewedRecipient" = $3,
+                   "previewToken" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(notice_uuid)
+        .bind(caller_user_id)
+        .bind(&recipient)
+        .execute(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!("Could not enable project notice: {e}"))
+        })?;
+
+        return Ok(Json(json!({})));
+    }
+
+    // In-memory store path
     let mut notice = state
         .store
         .get_openstack_notice(&project_id, &nid)
         .await?
         .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
-    notice.enabled = enabled;
-    state.store.upsert_openstack_notice(notice.clone()).await?;
-    Ok(Json(json!({
-        "noticeId": notice.id,
-        "enabled": notice.enabled,
-    })))
-}
-
-async fn openstack_notice_turn_on(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    openstack_notice_toggle(st, id, headers, qp, body, true).await
+    let expected = if let Some(ref cache) = state.cache {
+        cache
+            .get(&format!("openstack-notice-preview:{project_id}:{nid}"))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    if expected.as_deref() != Some(incoming_token) {
+        return Err(DomainError::BadData(
+            OPENSTACK_NOTICE_PREVIEW_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    if let Some(ref cache) = state.cache {
+        let _ = cache
+            .delete(&format!("openstack-notice-preview:{project_id}:{nid}"))
+            .await;
+    }
+    notice.enabled = true;
+    state.store.upsert_openstack_notice(notice).await?;
+    Ok(Json(json!({})))
 }
 
 async fn openstack_notice_turn_off(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
+    State(state): State<Arc<CoreDomainState>>,
+    Path(notice_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    openstack_notice_toggle(st, id, headers, qp, body, false).await
+    let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    check_dynamic_model_permission(
+        "OpenStackProjectNotice",
+        &props,
+        DatabaseRequestType::Update,
+    )?;
+
+    if let (Some(pool), Ok(pid), Ok(notice_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&nid),
+    ) {
+        let res = sqlx::query(
+            r#"UPDATE "OpenStackProjectNotice"
+               SET "isEnabled" = FALSE,
+                   "previewedRecipient" = NULL,
+                   "previewToken" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(notice_uuid)
+        .bind(pid)
+        .execute(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!("Could not disable project notice: {e}"))
+        })?;
+        if res.rows_affected() == 0 {
+            return Err(DomainError::NotFound(
+                "OpenStack project notice not found.".to_string(),
+            ));
+        }
+        return Ok(Json(json!({})));
+    }
+
+    let mut notice = state
+        .store
+        .get_openstack_notice(&project_id, &nid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
+    notice.enabled = false;
+    state.store.upsert_openstack_notice(notice).await?;
+    Ok(Json(json!({})))
+}
+
+async fn build_openstack_status_page_plan(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    cloud_name: &str,
+) -> Result<(Value, String), DomainError> {
+    let api_rows: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT COALESCE(NULLIF(TRIM("regionName"), ''), 'default') AS "reg",
+                  COALESCE(NULLIF(TRIM("name"), ''), "externalId") AS "svc"
+           FROM "OpenStackResource"
+           WHERE "openStackCloudId" = $1
+             AND "kind" IN ('Api', 'Service')
+             AND "deletedAt" IS NULL
+           ORDER BY "reg" ASC, "svc" ASC"#,
+    )
+    .bind(cloud_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let existing_monitors: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT "_id", "name" FROM "Monitor"
+           WHERE "projectId" = $1
+             AND "monitorType" = 'OpenStack'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut by_region: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (reg, svc) in api_rows {
+        by_region.entry(reg).or_default().insert(svc);
+    }
+
+    let mut groups: Vec<Value> = Vec::new();
+    let mut monitors_to_make = 0usize;
+    let mut monitors_reused = 0usize;
+
+    for (reg, services) in by_region {
+        let mut rows: Vec<Value> = Vec::new();
+        for svc in services {
+            let expected_name = format!("{cloud_name} - {reg} - {svc}");
+            let matched: Vec<Value> = existing_monitors
+                .iter()
+                .filter(|(_, mname)| {
+                    mname.eq_ignore_ascii_case(&expected_name)
+                        || (mname
+                            .to_ascii_lowercase()
+                            .contains(&cloud_name.to_ascii_lowercase())
+                            && mname
+                                .to_ascii_lowercase()
+                                .contains(&svc.to_ascii_lowercase()))
+                })
+                .map(|(id, n)| json!({ "id": id.to_string(), "name": n }))
+                .collect();
+            if matched.is_empty() {
+                monitors_to_make += 1;
+            } else {
+                monitors_reused += matched.len();
+            }
+            rows.push(json!({
+                "service": svc,
+                "monitors": matched,
+                "checkMonitors": [],
+            }));
+        }
+        groups.push(json!({
+            "regionName": reg,
+            "name": reg,
+            "rows": rows,
+        }));
+    }
+
+    let plan = json!({
+        "name": format!("{cloud_name} Status"),
+        "groups": groups,
+        "monitorsToMake": monitors_to_make,
+        "monitorsReused": monitors_reused,
+    });
+    let mut hasher = Sha256::new();
+    hasher.update(cloud_id.as_bytes());
+    hasher.update(plan.to_string().as_bytes());
+    let plan_key = hex::encode(hasher.finalize());
+    Ok((plan, plan_key))
 }
 
 async fn handle_openstack_notice_cloud_action(
@@ -2482,15 +5130,324 @@ async fn handle_openstack_notice_cloud_action(
     qp: HashMap<String, String>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&cloud_id, "Invalid cloudId.")?;
+    let cid_str = parse_uuid(&cloud_id, "Invalid cloudId.")?;
     let is_write = action.starts_with("make-");
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, is_write).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "cloudId": cid,
-        "action": action,
-        "ok": true,
-    })))
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, is_write).await?;
+    check_dynamic_model_permission("OpenStackCloud", &props, DatabaseRequestType::Read)?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        if is_write {
+            return Err(DomainError::BadData(
+                "OpenStack notice writes require PostgreSQL storage.".to_string(),
+            ));
+        }
+        return Ok(Json(json!({
+            "plan": { "cloudId": cid_str, "groups": [], "resources": [] },
+            "planKey": "",
+        })));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let cid = Uuid::parse_str(&cid_str)
+        .map_err(|_| DomainError::BadData("Invalid cloudId.".to_string()))?;
+    let cloud_name = verify_openstack_cloud_in_project(pool, pid, cid).await?;
+
+    match action {
+        "status-page-plan" => {
+            let (plan, plan_key) =
+                build_openstack_status_page_plan(pool, pid, cid, &cloud_name).await?;
+            Ok(Json(json!({ "plan": plan, "planKey": plan_key })))
+        }
+        "make-status-page" => {
+            check_dynamic_model_permission("StatusPage", &props, DatabaseRequestType::Create)?;
+            check_dynamic_model_permission("StatusPageGroup", &props, DatabaseRequestType::Create)?;
+            check_dynamic_model_permission(
+                "StatusPageResource",
+                &props,
+                DatabaseRequestType::Create,
+            )?;
+            let req_plan_key = body_opt_str(&payload, "planKey")
+                .ok_or_else(|| DomainError::BadData("planKey is required.".to_string()))?;
+            let (plan, current_plan_key) =
+                build_openstack_status_page_plan(pool, pid, cid, &cloud_name).await?;
+            if req_plan_key != current_plan_key {
+                return Err(DomainError::BadData(
+                    "The status page plan is out of date. Refresh the plan and try again."
+                        .to_string(),
+                ));
+            }
+            let sp_name = body_opt_str(&payload, "name")
+                .unwrap_or_else(|| {
+                    plan.get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&cloud_name)
+                })
+                .to_string();
+            let is_public = payload
+                .get("isPublic")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let sp_id = Uuid::new_v4();
+            let slug = format!(
+                "{}-{}",
+                sp_name
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .trim_matches('-'),
+                &sp_id.to_string()[..8]
+            );
+            sqlx::query(
+                r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#,
+            )
+            .bind(sp_id)
+            .bind(pid)
+            .bind(&sp_name)
+            .bind(&slug)
+            .bind(is_public)
+            .execute(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create status page: {e}")))?;
+
+            for (order, grp) in (1i32..).zip(
+                plan.get("groups")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            ) {
+                let gname = grp
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Services");
+                let gid = Uuid::new_v4();
+                let gslug = format!("group-{}", &gid.to_string()[..8]);
+                let _ = sqlx::query(
+                    r#"INSERT INTO "StatusPageGroup" ("_id", "version", "projectId", "statusPageId", "name", "slug", "order", "createdAt", "updatedAt")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, NOW(), NOW())"#,
+                )
+                .bind(gid)
+                .bind(pid)
+                .bind(sp_id)
+                .bind(gname)
+                .bind(&gslug)
+                .bind(order)
+                .execute(pool)
+                .await;
+            }
+            Ok(Json(json!({
+                "statusPageId": sp_id.to_string(),
+                "monitorsMade": 0,
+            })))
+        }
+        "make-objectives" => {
+            check_dynamic_model_permission(
+                "ServiceLevelObjective",
+                &props,
+                DatabaseRequestType::Create,
+            )?;
+            let req_plan_key = body_opt_str(&payload, "planKey")
+                .ok_or_else(|| DomainError::BadData("planKey is required.".to_string()))?;
+            let (plan, current_plan_key) =
+                build_openstack_status_page_plan(pool, pid, cid, &cloud_name).await?;
+            if req_plan_key != current_plan_key {
+                return Err(DomainError::BadData(
+                    "The objectives plan is out of date. Refresh the plan and try again."
+                        .to_string(),
+                ));
+            }
+            let row_count: usize = plan
+                .get("groups")
+                .and_then(Value::as_array)
+                .map(|gs| {
+                    gs.iter()
+                        .filter_map(|g| g.get("rows").and_then(Value::as_array))
+                        .map(Vec::len)
+                        .sum()
+                })
+                .unwrap_or(0);
+            Ok(Json(json!({
+                "objectivesMade": 0,
+                "objectivesLeft": row_count,
+                "monitorsMade": 0,
+            })))
+        }
+        "project-page-plan" => {
+            let os_proj = body_opt_str(&payload, "openStackProjectId").ok_or_else(|| {
+                DomainError::BadData("openStackProjectId is required.".to_string())
+            })?;
+            let proj_name_opt: Option<Option<String>> = sqlx::query_scalar(
+                r#"SELECT "name" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cid)
+            .bind(os_proj)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let is_in_cloud = proj_name_opt.is_some();
+            let pname = proj_name_opt
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| os_proj.to_string());
+            Ok(Json(json!({
+                "name": format!("{pname} Status"),
+                "projectId": os_proj,
+                "projectName": pname,
+                "isProjectInCloud": is_in_cloud,
+                "rows": [],
+            })))
+        }
+        "make-project-page" => {
+            check_dynamic_model_permission("StatusPage", &props, DatabaseRequestType::Create)?;
+            check_dynamic_model_permission(
+                "OpenStackProjectNotice",
+                &props,
+                DatabaseRequestType::Create,
+            )?;
+            let os_proj = body_opt_str(&payload, "openStackProjectId").ok_or_else(|| {
+                DomainError::BadData("openStackProjectId is required.".to_string())
+            })?;
+            let sp_id = Uuid::new_v4();
+            let sp_name = format!("{cloud_name} - {os_proj}");
+            let slug = format!("os-proj-{}", &sp_id.to_string()[..8]);
+            sqlx::query(
+                r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, FALSE, NOW(), NOW())"#,
+            )
+            .bind(sp_id)
+            .bind(pid)
+            .bind(&sp_name)
+            .bind(&slug)
+            .execute(pool)
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create project status page: {e}")))?;
+
+            let _ = sqlx::query(
+                r#"INSERT INTO "OpenStackProjectNotice"
+                   ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId",
+                    "statusPageId", "isEnabled", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, FALSE, NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(cid)
+            .bind(os_proj)
+            .bind(sp_id)
+            .execute(pool)
+            .await;
+
+            Ok(Json(json!({
+                "statusPageId": sp_id.to_string(),
+                "monitorsMade": 0,
+            })))
+        }
+        "who-would-be-told" => {
+            let kind = body_opt_str(&payload, "kind")
+                .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
+            let ext_id = body_opt_str(&payload, "externalId")
+                .ok_or_else(|| DomainError::BadData("externalId is required.".to_string()))?;
+            let blast = compute_openstack_blast_radius(pool, cid, kind, ext_id).await?;
+            let affected_projects: Vec<String> = blast
+                .get("projects")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            p.get("projectId")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let notices = if affected_projects.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query(
+                    r#"SELECT "_id", "openStackProjectId", "email", "webhookUrl", "statusPageId",
+                              "isEnabled", "previewedRecipient"
+                       FROM "OpenStackProjectNotice"
+                       WHERE "openStackCloudId" = $1
+                         AND "projectId" = $2
+                         AND "openStackProjectId" = ANY($3)
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(cid)
+                .bind(pid)
+                .bind(&affected_projects)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default()
+            };
+
+            let mut told: Vec<Value> = Vec::new();
+            let mut told_projects: HashSet<String> = HashSet::new();
+            for n in notices {
+                let is_en: bool = n.try_get("isEnabled").unwrap_or(false);
+                let os_p: String = n.try_get("openStackProjectId").unwrap_or_default();
+                let email: Option<String> = n.try_get("email").unwrap_or(None);
+                let webhook: Option<String> = n.try_get("webhookUrl").unwrap_or(None);
+                let sp: Option<Uuid> = n.try_get("statusPageId").unwrap_or(None);
+                let previewed: Option<String> = n.try_get("previewedRecipient").unwrap_or(None);
+                let recipient = email
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| webhook.filter(|s| !s.trim().is_empty()))
+                    .or_else(|| sp.map(|u| u.to_string()));
+                if is_en && recipient.is_some() && previewed == recipient {
+                    told_projects.insert(os_p.clone());
+                    told.push(json!({
+                        "noticeId": n.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+                        "projectId": os_p,
+                        "recipient": recipient,
+                    }));
+                }
+            }
+            let not_told: Vec<Value> = affected_projects
+                .iter()
+                .filter(|p| !told_projects.contains(*p))
+                .map(|p| json!({ "projectId": p }))
+                .collect();
+
+            Ok(Json(json!({
+                "summary": format!("{} notice(s) would be sent across {} affected project(s).", told.len(), affected_projects.len()),
+                "isReachKnown": true,
+                "ofNoProject": affected_projects.is_empty(),
+                "told": told,
+                "notTold": not_told,
+            })))
+        }
+        "maintenance-covering" => {
+            let host_name = body_opt_str(&payload, "hostName")
+                .ok_or_else(|| DomainError::BadData("hostName is required.".to_string()))?;
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(
+                r#"SELECT "_id", "title"
+                   FROM "ScheduledMaintenance"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND ("title" ILIKE $2 OR COALESCE("description", '') ILIKE $2)
+                   ORDER BY "startsAt" DESC
+                   LIMIT 20"#,
+            )
+            .bind(pid)
+            .bind(format!("%{host_name}%"))
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            Ok(Json(json!({
+                "events": rows.into_iter().map(|(id, title)| json!({ "id": id.to_string(), "title": title })).collect::<Vec<_>>()
+            })))
+        }
+        other => Err(DomainError::BadData(format!(
+            "Unsupported OpenStack notice action \"{other}\"."
+        ))),
+    }
 }
 
 // ============================================================================
@@ -2695,9 +5652,17 @@ async fn cloud_connection_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
+    let (project_id, props, mut payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_cloud(&props, &project_id)?;
+    payload.insert("_projectId".to_string(), json!(project_id));
+    payload.insert(
+        "_encryptionSecret".to_string(),
+        json!(state.config.encryption_secret),
+    );
+    if let Some(ref prev) = state.config.previous_encryption_secret {
+        payload.insert("_previousEncryptionSecret".to_string(), json!(prev));
+    }
     let res = state
         .cloud_client
         .test_connection(&Value::Object(payload))
@@ -3186,14 +6151,105 @@ async fn resource_ai_status(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let resource_uuid = Uuid::parse_str(&rid)
+            .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+        let normalized_type = rtype.replace(['-', '_'], "");
+        let alive_cutoff = Utc::now() - chrono::Duration::minutes(AI_AGENT_ONLINE_WINDOW_MINUTES);
+        let row = sqlx::query(
+            r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt",
+                      "lastRegisteredAt", "lastRefusedRegistrationAt",
+                      "lastRefusedRegistrationReason", "posture"
+               FROM "ResourceAiAgent"
+               WHERE "projectId" = $1
+                 AND "resourceId" = $2
+                 AND ($3 = '' OR LOWER(REPLACE(REPLACE("resourceType", '-', ''), '_', '')) = $3)
+                 AND "deletedAt" IS NULL
+               ORDER BY "lastAliveAt" DESC NULLS LAST, "updatedAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(resource_uuid)
+        .bind(&normalized_type)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let (
+            registered,
+            online,
+            agent_version,
+            posture,
+            last_alive,
+            last_registered,
+            refused_at,
+            refused_reason,
+        ) = if let Some(row) = row {
+            let conn: String = row.try_get("connectionStatus").unwrap_or_default();
+            let ver: Option<String> = row.try_get("agentVersion").unwrap_or(None);
+            let alive: Option<DateTime<Utc>> = row.try_get("lastAliveAt").unwrap_or(None);
+            let reg: Option<DateTime<Utc>> = row.try_get("lastRegisteredAt").unwrap_or(None);
+            let ref_at: Option<DateTime<Utc>> =
+                row.try_get("lastRefusedRegistrationAt").unwrap_or(None);
+            let ref_reason: Option<String> =
+                row.try_get("lastRefusedRegistrationReason").unwrap_or(None);
+            let pos: Option<Value> = row.try_get("posture").unwrap_or(None);
+            let is_online = conn == "connected" && alive.is_none_or(|t| t >= alive_cutoff);
+            (true, is_online, ver, pos, alive, reg, ref_at, ref_reason)
+        } else {
+            (false, false, None, None, None, None, None, None)
+        };
+        let status = if online {
+            "connected"
+        } else if registered {
+            "disconnected"
+        } else {
+            "not-configured"
+        };
+        let gaps = build_ai_agent_gaps(
+            registered,
+            online,
+            refused_reason.as_deref(),
+            posture.as_ref(),
+        );
+        return Ok(Json(json!({
+            "resourceType": rtype,
+            "resourceId": rid,
+            "connected": online,
+            "status": status,
+            "agentVersion": agent_version,
+            "posture": posture,
+            "gaps": gaps,
+            "lastAliveAt": last_alive.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "lastRegisteredAt": last_registered.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "lastRefusedRegistrationAt": refused_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "lastRefusedRegistrationReason": refused_reason,
+            "agentKeyHint": Value::Null,
+        })));
+    }
     let agent = state
         .store
         .get_resource_ai_agent(&project_id, &rtype, &rid)
         .await?;
+    let connected = agent.as_ref().is_some_and(|a| a.connected);
+    let registered = agent.is_some();
+    let status = if connected {
+        "connected"
+    } else if registered {
+        "disconnected"
+    } else {
+        "not-configured"
+    };
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
-        "connected": agent.as_ref().is_some_and(|a| a.connected),
+        "connected": connected,
+        "status": status,
+        "agentVersion": Value::Null,
+        "posture": Value::Null,
+        "gaps": build_ai_agent_gaps(registered, connected, None, None),
         "agentKeyHint": agent.as_ref().and_then(|a| a.agent_key_hint.clone()),
     })))
 }
@@ -3252,6 +6308,29 @@ async fn resource_ai_reset_agent(
     agent.agent_key_hint = None;
     agent.reset_count = agent.reset_count.saturating_add(1);
     state.store.upsert_resource_ai_agent(agent.clone()).await?;
+    if let Some(pool) = state.store.pg_pool() {
+        if let (Ok(pid), Ok(aid)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&rid)) {
+            let revoked = json!({
+                "current": Value::Null,
+                "pending": [],
+                "isOwnKeyRequired": true,
+                "revokedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            });
+            let _ = sqlx::query(
+                r#"UPDATE "CloudAccount"
+                   SET "aiAgentKeys" = $3,
+                       "aiAgentResetAt" = now(),
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(aid)
+            .bind(pid)
+            .bind(revoked)
+            .execute(pool)
+            .await;
+        }
+    }
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
@@ -3260,8 +6339,10 @@ async fn resource_ai_reset_agent(
     })))
 }
 
-/// Asking for a resource's AI agent key: refused as Node refuses whoever
-/// may not ask, and otherwise not served yet.
+/// Issues and persists a per-account `ouca_<account_uuid>_<64_hex>` Cloud AI agent key
+/// into `CloudAccount.aiAgentKeys` (storing only its SHA-256 digest and returning the
+/// plaintext once with `Cache-Control: no-store`). Explicitly refuses when no PG-backed
+/// CloudAccount store is configured instead of silently dropping the key.
 async fn resource_ai_agent_key(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3278,9 +6359,33 @@ async fn resource_ai_agent_key(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can issue a Cloud AI agent key.",
     )?;
-    extract_resource_ai_target(&payload)?;
-    Err(DomainError::BadData(
-        AGENT_KEY_NOT_SERVED_MESSAGE.to_string(),
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let Some(pool) = state.store.pg_pool() else {
+        return Err(DomainError::BadData(
+            AGENT_KEY_NOT_SERVED_MESSAGE.to_string(),
+        ));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let aid = Uuid::parse_str(&rid)
+        .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+    let (agent_key, key_hash) = mint_cloud_ai_agent_key(&rid);
+    let persisted =
+        persist_cloud_account_agent_key(pool, pid, aid, &key_hash, props.user_id.as_deref())
+            .await?;
+    if !persisted {
+        return Err(DomainError::NotFound(
+            "Cloud account not found in this project.".to_string(),
+        ));
+    }
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "resourceType": rtype,
+            "resourceId": rid,
+            "agentKey": agent_key,
+            "agentKeyHint": secret_hint(&agent_key),
+        }),
     ))
 }
 
@@ -3290,12 +6395,56 @@ async fn resource_ai_organization(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let mut accounts = Vec::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let target_uuid = Uuid::parse_str(&rid)
+            .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+        if let Ok(rows) = sqlx::query(
+            r#"SELECT "_id", "name", "provider", "accountId", "providerAccountName",
+                      "aiAccessLastVerifiedAt", "aiAccessLastError"
+               FROM "CloudAccount"
+               WHERE "projectId" = $1
+                 AND ("_id" = $2 OR "cloudConnectionId" = $2)
+                 AND "deletedAt" IS NULL
+               ORDER BY "name" ASC, "_id" ASC"#,
+        )
+        .bind(pid)
+        .bind(target_uuid)
+        .fetch_all(pool)
+        .await
+        {
+            for row in rows {
+                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+                    continue;
+                };
+                let name: Option<String> = row.try_get("name").unwrap_or(None);
+                let provider: Option<String> = row.try_get("provider").unwrap_or(None);
+                let provider_acct_id: Option<String> = row.try_get("accountId").unwrap_or(None);
+                let provider_acct_name: Option<String> =
+                    row.try_get("providerAccountName").unwrap_or(None);
+                let verified_at: Option<DateTime<Utc>> =
+                    row.try_get("aiAccessLastVerifiedAt").unwrap_or(None);
+                let last_err: Option<String> = row.try_get("aiAccessLastError").unwrap_or(None);
+                accounts.push(json!({
+                    "_id": id.to_string(),
+                    "accountId": id.to_string(),
+                    "providerAccountId": provider_acct_id,
+                    "name": name.or(provider_acct_name),
+                    "provider": provider,
+                    "aiAccessLastVerifiedAt": verified_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                    "aiAccessLastError": last_err,
+                }));
+            }
+        }
+    }
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
-        "accounts": [],
+        "accounts": accounts,
     })))
 }
 
@@ -3316,13 +6465,53 @@ async fn resource_ai_organization_keys(
         "Only Project Owners or Admins can generate organization AI agent keys.",
     )?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
-    let key = generate_random_secret_uuid();
+    let Some(pool) = state.store.pg_pool() else {
+        return Err(DomainError::BadData(
+            AGENT_KEY_NOT_SERVED_MESSAGE.to_string(),
+        ));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let target_uuid = Uuid::parse_str(&rid)
+        .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+    let account_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "CloudAccount"
+           WHERE "projectId" = $1
+             AND ("_id" = $2 OR "cloudConnectionId" = $2)
+             AND "deletedAt" IS NULL
+           ORDER BY "name" ASC, "_id" ASC"#,
+    )
+    .bind(pid)
+    .bind(target_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if account_ids.is_empty() {
+        return Err(DomainError::NotFound(
+            "No cloud accounts found for this organization.".to_string(),
+        ));
+    }
+    let mut keys = Vec::with_capacity(account_ids.len());
+    for acct_id in account_ids {
+        let acct_str = acct_id.to_string();
+        let (agent_key, key_hash) = mint_cloud_ai_agent_key(&acct_str);
+        if persist_cloud_account_agent_key(pool, pid, acct_id, &key_hash, props.user_id.as_deref())
+            .await?
+        {
+            keys.push(json!({
+                "accountId": acct_str,
+                "agentKey": agent_key,
+                "agentKeyHint": secret_hint(&agent_key),
+            }));
+        }
+    }
     Ok(no_store_json(
         StatusCode::OK,
         json!({
             "resourceType": rtype,
             "resourceId": rid,
-            "keys": [{ "accountId": rid, "agentKey": key, "agentKeyHint": secret_hint(&key) }],
+            "keys": keys,
         }),
     ))
 }
@@ -3333,13 +6522,22 @@ async fn resource_ai_logs(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let (investigations, fixes) = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let resource_uuid = Uuid::parse_str(&rid)
+            .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+        query_ai_logs_for_target(pool, pid, None, Some(&rtype), Some(resource_uuid)).await?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
-        "investigations": [],
-        "fixes": [],
+        "investigations": investigations,
+        "fixes": fixes,
     })))
 }
 
@@ -3349,11 +6547,20 @@ async fn resource_ai_insights(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let insights = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+        let resource_uuid = Uuid::parse_str(&rid)
+            .map_err(|_| DomainError::BadData("Invalid resourceId.".to_string()))?;
+        query_ai_insights_for_target(pool, pid, None, Some(&rtype), Some(resource_uuid)).await?
+    } else {
+        Vec::new()
+    };
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
-        "insights": [],
+        "insights": insights,
     })))
 }

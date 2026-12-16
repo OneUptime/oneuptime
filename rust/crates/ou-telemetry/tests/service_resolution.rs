@@ -513,28 +513,22 @@ async fn a_name_of_white_space_alone_is_slugged_from_a_random_name() -> TestResu
 #[tokio::test]
 async fn a_service_that_can_be_neither_created_nor_found_refuses_the_batch() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
-    // Longer than a service's name may be: Node refuses to create it, and finds none.
+    // Longer than 100 chars: cleanly truncated to 100 chars so one exporter with a long
+    // service name does not loop forever on 503 (#14439 Finding 6).
     let too_long = "s".repeat(101);
-    let (status, retry_after, body) = post_logs(
+    let (status, _, _) = post_logs(
         &h.app,
         SERVER_TOKEN,
         &[],
         logs(&[vec![text("service.name", &too_long)]]),
     )
     .await?;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(retry_after.as_deref(), Some("5"));
-    assert_eq!(
-        body,
-        json!({
-            "error": "service-unresolved",
-            "message": "Telemetry ingest temporarily unavailable. Please retry."
-        })
-    );
-    assert!(filed(&h.wal).await?.is_empty());
-    assert!(services(&h.pool, &h.project_id).await?.is_empty());
+    assert_eq!(status, StatusCode::OK);
+    let created_services = services(&h.pool, &h.project_id).await?;
+    assert_eq!(created_services.len(), 1);
+    assert_eq!(created_services[0].1.len(), 100);
 
-    // At the limit, it is created.
+    // At the 100-char limit, it resolves to the same truncated service.
     let at_limit = "s".repeat(100);
     let (status, _, _) = post_logs(
         &h.app,

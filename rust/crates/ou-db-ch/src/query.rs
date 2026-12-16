@@ -3568,7 +3568,7 @@ impl<'a> StatementGenerator<'a> {
         ))
     }
 
-    fn append_attribute_group_map_select(
+    pub(crate) fn append_attribute_group_map_select(
         &self,
         stmt: &mut Statement,
         keys: &[String],

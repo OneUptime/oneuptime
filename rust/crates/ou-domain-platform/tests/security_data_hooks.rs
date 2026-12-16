@@ -1076,19 +1076,44 @@ async fn the_registered_hooks_refuse_a_block_whose_protection_cannot_be_read() -
     )?;
     let service = service(&pool, hooks);
     let table = table_of("SecurityBlock")?;
-    let refused = service
+
+    // Unprotected IP is permitted once live PgBlockTargets reads SecurityProtectedEntity (#14476).
+    let created = service
         .create(
             table,
             object(json!({"value": "203.0.113.7"})),
             &member(),
             Vec::new(),
         )
-        .await;
+        .await?;
     assert_eq!(
-        refusal(refused),
-        "OneUptime could not check whether 203.0.113.7 is one of your own addresses, so it did not block it. Try again in a minute."
+        created.record.get("value").and_then(Value::as_str),
+        Some("203.0.113.7")
     );
-    // Every kind of place a blocklist is enforced at is one that could not be listed.
+
+    // Protected IP in SecurityProtectedEntity is refused.
+    sqlx::query(
+        r#"INSERT INTO "SecurityProtectedEntity" (
+               "_id", "projectId", "entityType", "value", "description",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'IpRange', '203.0.113.0/24', 'Office egress', 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::parse_str(PROJECT)?)
+    .execute(&pool)
+    .await?;
+
+    let refused_protected = service
+        .create(
+            table,
+            object(json!({"value": "203.0.113.42"})),
+            &member(),
+            Vec::new(),
+        )
+        .await;
+    assert!(refused_protected.is_err());
+
+    // UnreadBlockTargets itself still fails closed when protection cannot be read.
     let ctx = HookContext {
         service: &service,
         table,

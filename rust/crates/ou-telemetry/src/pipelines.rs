@@ -14,11 +14,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::{CacheBackend, PubSubBackend};
+use parking_lot::Mutex;
 use regex_automata::meta::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
@@ -1199,6 +1200,335 @@ fn js_global_matches<'a>(
     })
 }
 
+fn is_public_or_doc_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    // Unspecified (0.0.0.0/8), Loopback (127.0.0.0/8), Private (10/8, 172.16/12, 192.168/16),
+    // Link-local (169.254/16), CGNAT (100.64/10), Multicast/Reserved (>= 224.0.0.0)
+    !(o[0] == 0
+        || o[0] == 10
+        || o[0] == 127
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || o[0] >= 224)
+}
+
+fn is_public_or_doc_ipv6(v6: Ipv6Addr) -> bool {
+    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+        return false;
+    }
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_public_or_doc_ipv4(mapped);
+    }
+    let segs = v6.segments();
+    // Link-local fe80::/10 or Unique Local fc00::/7
+    !((segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xfe00) == 0xfc00)
+}
+
+fn merge_byte_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    if ranges.is_empty() {
+        return ranges;
+    }
+    ranges.sort_unstable_by_key(|&(s, e)| (s, e));
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (s, e) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                if e > last.1 {
+                    last.1 = e;
+                }
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
+/// Finds public/documentation IPv4 and IPv6 byte ranges without matching times
+/// (`10:20:30`), MAC addresses (`00:1b:44:11:3a:b7`), version strings (`1.2.3.4.5`),
+/// or private/loopback/link-local addresses (`10.*`, `127.*`, `169.254.*`, `192.168.*`, `::1`).
+fn find_ip_scrub_ranges(input: &str) -> Vec<(usize, usize)> {
+    let bytes = input.as_bytes();
+    let mut ranges = Vec::new();
+
+    // 1. Scan for IPv4 quads and IPv6 tokens (including `key:2001:db8::1` and `::ffff:203.0.113.7`)
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_hexdigit() || b == b':' {
+            let start = i;
+            let mut end = i;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_hexdigit() || bytes[end] == b':' || bytes[end] == b'.')
+            {
+                end += 1;
+            }
+            let token = &input[start..end];
+            // Strip leading/trailing dots/colons carefully while preserving `::`
+            let mut sub_start = start;
+            let mut sub_end = end;
+            while sub_end > sub_start && bytes[sub_end - 1] == b'.' {
+                sub_end -= 1;
+            }
+            while sub_start < sub_end && bytes[sub_start] == b'.' {
+                sub_start += 1;
+            }
+            let cand = &input[sub_start..sub_end];
+
+            // Try whole token as IPv6 first (covers `::ffff:203.0.113.7` and `2001:db8::1`).
+            // Note: `10:20:30` and `00:1b:44:11:3a:b7` both fail `Ipv6Addr::from_str`!
+            let mut matched_v6 = false;
+            if cand.contains(':') {
+                // Also handle `key:2001:db8::1` or `ip:2001:db8::1` by trying after single leading `:`
+                let candidates: Vec<(usize, usize)> = {
+                    let mut v = vec![(sub_start, sub_end)];
+                    // If token ends with `:port` (e.g. `203.0.113.5:8080`), don't treat as v6;
+                    // if token starts with `hex:` followed by `::` or valid v6 after first colon, try both.
+                    if let Some(rel_colon) = cand.find(':') {
+                        let after = sub_start + rel_colon + 1;
+                        if after < sub_end && !cand[rel_colon..].starts_with("::") {
+                            v.push((after, sub_end));
+                        }
+                    }
+                    // Also handle trailing `:port` on bracketless? No, IPv6 without brackets cannot have port.
+                    v
+                };
+                for (cs, ce) in candidates {
+                    let slice = &input[cs..ce];
+                    if slice.contains(':') {
+                        if let Ok(v6) = slice.parse::<Ipv6Addr>() {
+                            if is_public_or_doc_ipv6(v6) {
+                                // Ensure not adjacent to alphanumeric/hex before/after
+                                let prev_ok = cs == 0
+                                    || !(bytes[cs - 1].is_ascii_alphanumeric()
+                                        || bytes[cs - 1] == b'_');
+                                let next_ok = ce == bytes.len()
+                                    || !(bytes[ce].is_ascii_alphanumeric() || bytes[ce] == b'_');
+                                // Allow `key:2001:db8::1` where bytes[cs-1] == b':'
+                                let prev_ok = prev_ok || (cs > 0 && bytes[cs - 1] == b':');
+                                if prev_ok && next_ok {
+                                    ranges.push((cs, ce));
+                                    matched_v6 = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !matched_v6 && token.contains('.') {
+                // Scan sub-segments split on `:` (handles `ip:203.0.113.5:8080`)
+                let mut seg_off = start;
+                for part in token.split(':') {
+                    let ps = seg_off;
+                    let pe = seg_off + part.len();
+                    seg_off = pe + 1;
+                    if part.bytes().filter(|&c| c == b'.').count() == 3 {
+                        if let Ok(v4) = part.parse::<Ipv4Addr>() {
+                            if is_public_or_doc_ipv4(v4) {
+                                let prev_ok = ps == 0
+                                    || !(bytes[ps - 1].is_ascii_alphanumeric()
+                                        || bytes[ps - 1] == b'.'
+                                        || bytes[ps - 1] == b'_');
+                                let next_ok = pe == bytes.len()
+                                    || !(bytes[pe].is_ascii_alphanumeric()
+                                        || bytes[pe] == b'.'
+                                        || bytes[pe] == b'_');
+                                if prev_ok && next_ok {
+                                    ranges.push((ps, pe));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+
+    // 2. Percent-encoded IPv6 in URLs (`2001%3Adb8%3A%3A1`)
+    if input.contains("%3A") || input.contains("%3a") {
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            if bytes[idx].is_ascii_hexdigit()
+                || input[idx..].starts_with("%3A")
+                || input[idx..].starts_with("%3a")
+            {
+                let start = idx;
+                let mut decoded = String::new();
+                while idx < bytes.len() {
+                    if input[idx..].starts_with("%3A") || input[idx..].starts_with("%3a") {
+                        decoded.push(':');
+                        idx += 3;
+                    } else if bytes[idx].is_ascii_hexdigit() || bytes[idx] == b'.' {
+                        decoded.push(bytes[idx] as char);
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if decoded.contains(':') {
+                    if let Ok(v6) = decoded.parse::<Ipv6Addr>() {
+                        if is_public_or_doc_ipv6(v6) {
+                            ranges.push((start, idx));
+                        }
+                    }
+                }
+            } else {
+                idx += 1;
+            }
+        }
+    }
+
+    merge_byte_ranges(ranges)
+}
+
+fn is_valid_luhn(digits: &[u8]) -> bool {
+    let mut sum = 0u32;
+    let mut double = false;
+    for &d in digits.iter().rev() {
+        let mut n = u32::from(d - b'0');
+        if double {
+            n *= 2;
+            if n > 9 {
+                n -= 9;
+            }
+        }
+        sum += n;
+        double = !double;
+    }
+    sum.is_multiple_of(10)
+}
+
+fn find_credit_card_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize)> {
+    let Some(re) = re else {
+        return Vec::new();
+    };
+    let bytes = input.as_bytes();
+    let mut ranges = Vec::new();
+    for m in js_global_matches(re, input) {
+        let s = m.start();
+        let e = m.end();
+        let prev_ok = s == 0 || !bytes[s - 1].is_ascii_alphanumeric();
+        let next_ok = e == bytes.len() || !bytes[e].is_ascii_alphanumeric();
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let slice = &input[s..e];
+        let digits: Vec<u8> = slice.bytes().filter(u8::is_ascii_digit).collect();
+        if !(13..=19).contains(&digits.len()) {
+            continue;
+        }
+        let has_sep = slice.contains('-') || slice.contains(' ');
+        // Formatted 4-4-4-4 / 4-6-5 matches Node's built-in card pattern directly;
+        // unformatted bare 13-19 digit runs MUST pass Luhn + known card prefix so
+        // order/trace IDs are never redacted as cards.
+        if has_sep || (is_valid_luhn(&digits) && matches!(digits[0], b'3' | b'4' | b'5' | b'6')) {
+            ranges.push((s, e));
+        }
+    }
+    merge_byte_ranges(ranges)
+}
+
+fn find_ssn_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize)> {
+    let Some(re) = re else {
+        return Vec::new();
+    };
+    let bytes = input.as_bytes();
+    let mut ranges = Vec::new();
+    for m in js_global_matches(re, input) {
+        let s = m.start();
+        let e = m.end();
+        let prev_ok = s == 0 || !(bytes[s - 1].is_ascii_alphanumeric() || bytes[s - 1] == b'-');
+        let next_ok = e == bytes.len() || !(bytes[e].is_ascii_alphanumeric() || bytes[e] == b'-');
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let digits: String = input[s..e].chars().filter(char::is_ascii_digit).collect();
+        if digits.len() != 9 {
+            continue;
+        }
+        let area: u32 = digits[0..3].parse().unwrap_or(0);
+        let group: u32 = digits[3..5].parse().unwrap_or(0);
+        let serial: u32 = digits[5..9].parse().unwrap_or(0);
+        if area == 0 || area == 666 || area >= 900 || group == 0 || serial == 0 {
+            continue;
+        }
+        ranges.push((s, e));
+    }
+    merge_byte_ranges(ranges)
+}
+
+fn find_phone_scrub_ranges(input: &str) -> Vec<(usize, usize)> {
+    static PHONE_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = PHONE_RE.get_or_init(|| {
+        // Formatted North American OR formatted international (`+CC ...`) phone numbers.
+        // Never matches bare unformatted 10-13 digit timestamps/order IDs like `ts=1734220800000`!
+        Regex::new(
+            r"(?:\+\d{1,3}[-.\s](?:\(?\d{1,4}\)?[-.\s]?){2,4}\d{2,4})|(?:\+?1[-.\s])?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]\d{4}",
+        )
+        .ok()
+    });
+    let Some(re) = re.as_ref() else {
+        return Vec::new();
+    };
+    let bytes = input.as_bytes();
+    let mut ranges = Vec::new();
+    for m in js_global_matches(re, input) {
+        let s = m.start();
+        let e = m.end();
+        let prev_ok = s == 0
+            || !(bytes[s - 1].is_ascii_alphanumeric() || matches!(bytes[s - 1], b'.' | b'_'));
+        let next_ok = e == bytes.len()
+            || !(bytes[e].is_ascii_alphanumeric() || matches!(bytes[e], b'.' | b'_'));
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let slice = &input[s..e];
+        // Reject dot-separated IP-like or version-like strings (e.g. `192.168.0199` / `2026-12-15`)
+        if slice.bytes().filter(|&b| b == b'.').count() >= 3 {
+            continue;
+        }
+        let digit_count = slice.bytes().filter(u8::is_ascii_digit).count();
+        if !(7..=15).contains(&digit_count) {
+            continue;
+        }
+        // Reject ISO dates `YYYY-MM-DD`
+        if slice.len() == 10 && slice.as_bytes()[4] == b'-' && slice.as_bytes()[7] == b'-' {
+            continue;
+        }
+        ranges.push((s, e));
+    }
+    merge_byte_ranges(ranges)
+}
+
+fn find_email_scrub_ranges(input: &str, re: Option<&Regex>) -> Vec<(usize, usize)> {
+    static PCT_EMAIL_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let mut ranges = Vec::new();
+    if let Some(re) = re {
+        for m in js_global_matches(re, input) {
+            ranges.push((m.start(), m.end()));
+        }
+    }
+    if input.contains("%40") {
+        let pct = PCT_EMAIL_RE.get_or_init(|| {
+            Regex::new(r"[a-zA-Z0-9._+-]{1,64}%40[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}").ok()
+        });
+        if let Some(pct_re) = pct.as_ref() {
+            for m in js_global_matches(pct_re, input) {
+                ranges.push((m.start(), m.end()));
+            }
+        }
+    }
+    merge_byte_ranges(ranges)
+}
+
 fn scrub_string_with_rule(
     input: &str,
     compiled: &CompiledScrubRule,
@@ -1207,17 +1537,36 @@ fn scrub_string_with_rule(
     now_str: &str,
     sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
+    let matched_ranges: Vec<(usize, usize)> = match compiled.rule.pattern_type {
+        ScrubPatternType::IpAddress => find_ip_scrub_ranges(input),
+        ScrubPatternType::PhoneNumber => find_phone_scrub_ranges(input),
+        ScrubPatternType::CreditCard => {
+            find_credit_card_scrub_ranges(input, compiled.regex.as_ref())
+        }
+        ScrubPatternType::Ssn => find_ssn_scrub_ranges(input, compiled.regex.as_ref()),
+        ScrubPatternType::Email => find_email_scrub_ranges(input, compiled.regex.as_ref()),
+        _ => compiled
+            .regex
+            .iter()
+            .flat_map(|re| js_global_matches(re, input))
+            .map(|m| (m.start(), m.end()))
+            .collect(),
+    };
+
+    if matched_ranges.is_empty() {
+        return (input.to_string(), 0);
+    }
+
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut count = 0u64;
-    for m in compiled
-        .regex
-        .iter()
-        .flat_map(|re| js_global_matches(re, input))
-    {
-        out.push_str(&input[last..m.start()]);
+    for (start, end) in matched_ranges {
+        if start < last {
+            continue;
+        }
+        out.push_str(&input[last..start]);
         let rep = apply_scrub_action(
-            &input[m.start()..m.end()],
+            &input[start..end],
             &compiled.rule,
             project_id,
             secret,
@@ -1225,7 +1574,7 @@ fn scrub_string_with_rule(
             sidecars,
         );
         out.push_str(&rep);
-        last = m.end();
+        last = end;
         count += 1;
     }
     if count == 0 {
@@ -1779,37 +2128,159 @@ pub struct LogPipeline {
     pub processors: Vec<LogPipelineProcessor>,
 }
 
-/// Pre-compiled Grok pattern using linear-time `regex-automata`.
+/// Optional type coercion declared on a Grok capture (`%{PATTERN:field:type}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrokFieldType {
+    /// Keep captured text as-is.
+    String,
+    /// Normalize integer text (parsed as `i64`).
+    Int,
+    /// Normalize float text (parsed as `f64`).
+    Float,
+    /// Normalize boolean text (`true`/`false`).
+    Boolean,
+}
+
+#[derive(Debug, Clone)]
+struct GrokCaptureSpec {
+    synthetic_group: String,
+    field_name: String,
+    field_type: GrokFieldType,
+}
+
+/// Pre-compiled Grok pattern using linear-time `regex-automata`, supporting all
+/// 64 Node `GrokPatterns`, recursive macro expansion, typed captures (`:int`, `:float`,
+/// `:boolean`, `:string`), duplicate field names, and special field characters (`-`, `.`, `@`).
 #[derive(Debug)]
 pub struct CompiledGrok {
     regex: Regex,
+    captures: Vec<GrokCaptureSpec>,
     group_names: Vec<String>,
 }
 
-/// Expands standard Grok macros (`%{TYPE:name}`) into a linear-time `regex-automata` pattern.
-pub fn compile_grok_pattern(pattern: &str) -> Option<CompiledGrok> {
-    let mut expanded = String::with_capacity(pattern.len() * 2);
-    let mut group_names = Vec::new();
+impl CompiledGrok {
+    /// Extracted field names declared by this pattern.
+    pub fn group_names(&self) -> &[String] {
+        &self.group_names
+    }
+
+    /// Executes this compiled Grok pattern against `input` and returns extracted
+    /// `(field_name, value)` pairs.
+    pub fn extract(&self, input: &str) -> Option<Vec<(String, String)>> {
+        let mut caps = self.regex.create_captures();
+        self.regex.captures(input, &mut caps);
+        if !caps.is_match() {
+            return None;
+        }
+        let mut out: Vec<(String, String)> = Vec::new();
+        for spec in &self.captures {
+            let Some(span) = caps.get_group_by_name(&spec.synthetic_group) else {
+                continue;
+            };
+            let raw = &input[span.start..span.end];
+            let coerced = match spec.field_type {
+                GrokFieldType::String => raw.to_string(),
+                GrokFieldType::Int => raw
+                    .trim()
+                    .parse::<i64>()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|_| raw.to_string()),
+                GrokFieldType::Float => raw
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| raw.to_string()),
+                GrokFieldType::Boolean => match raw.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => "true".to_string(),
+                    "false" | "0" | "no" => "false".to_string(),
+                    _ => raw.to_string(),
+                },
+            };
+            if let Some(existing) = out.iter_mut().find(|(k, _)| k == &spec.field_name) {
+                existing.1 = coerced;
+            } else {
+                out.push((spec.field_name.clone(), coerced));
+            }
+        }
+        Some(out)
+    }
+}
+
+const MAX_GROK_EXPANSION_DEPTH: usize = 16;
+const MAX_CACHED_GROK_PATTERNS: usize = 2048;
+const MAX_CACHED_FILTER_EXPRESSIONS: usize = 2048;
+
+fn expand_grok_recursive(
+    pattern: &str,
+    depth: usize,
+    captures: &mut Vec<GrokCaptureSpec>,
+    group_names: &mut Vec<String>,
+) -> Result<String, String> {
+    if depth > MAX_GROK_EXPANSION_DEPTH {
+        return Err("Grok pattern exceeds maximum macro nesting depth.".to_string());
+    }
+    let mut expanded = String::with_capacity(pattern.len().saturating_mul(2));
     let bytes = pattern.as_bytes();
     let mut i = 0usize;
 
     while i < bytes.len() {
         if bytes[i] == b'%' && bytes.get(i + 1) == Some(&b'{') {
-            if let Some(rel_end) = pattern[i + 2..].find('}') {
-                let token = &pattern[i + 2..i + 2 + rel_end];
-                let mut parts = token.split(':');
-                let macro_name = parts.next().unwrap_or("").trim();
-                let field_name = parts.next().map(str::trim).filter(|s| !s.is_empty());
-                let sub_pat = grok_macro_pattern(macro_name)?;
-                if let Some(name) = field_name {
-                    expanded.push_str(&format!("(?P<{name}>{sub_pat})"));
-                    group_names.push(name.to_string());
-                } else {
-                    expanded.push_str(&format!("(?:{sub_pat})"));
-                }
-                i = i + 2 + rel_end + 1;
-                continue;
+            let Some(rel_end) = pattern[i + 2..].find('}') else {
+                return Err("Unterminated Grok macro `%{...` (missing `}`).".to_string());
+            };
+            let token = &pattern[i + 2..i + 2 + rel_end];
+            let mut parts = token.split(':');
+            let macro_name = parts.next().unwrap_or("").trim();
+            let field_name = parts.next().map(str::trim).filter(|s| !s.is_empty());
+            let type_name = parts.next().map(str::trim).filter(|s| !s.is_empty());
+            if parts.next().is_some() {
+                return Err(format!(
+                    "Invalid Grok token `%{{{token}}}`: too many `:` segments."
+                ));
             }
+
+            if let Some(fname) = field_name {
+                if fname.chars().any(char::is_whitespace) {
+                    return Err(format!(
+                        "Invalid Grok capture name `{fname}`: field names cannot contain whitespace."
+                    ));
+                }
+            }
+
+            let field_type = match type_name {
+                None | Some("string") => GrokFieldType::String,
+                Some("int") => GrokFieldType::Int,
+                Some("float") => GrokFieldType::Float,
+                Some("boolean") | Some("bool") => GrokFieldType::Boolean,
+                Some(other) => {
+                    return Err(format!(
+                        "Unsupported Grok type coercion `{other}` in `%{{{token}}}` (expected string, int, float, or boolean)."
+                    ));
+                }
+            };
+
+            let raw_sub = grok_macro_pattern(macro_name)
+                .ok_or_else(|| format!("Unknown Grok pattern `%{macro_name}`."))?;
+            let expanded_sub = expand_grok_recursive(raw_sub, depth + 1, captures, group_names)?;
+
+            if let Some(name) = field_name {
+                let synthetic = format!("__g{}", captures.len());
+                expanded.push_str(&format!("(?P<{synthetic}>{expanded_sub})"));
+                captures.push(GrokCaptureSpec {
+                    synthetic_group: synthetic,
+                    field_name: name.to_string(),
+                    field_type,
+                });
+                if !group_names.iter().any(|g| g == name) {
+                    group_names.push(name.to_string());
+                }
+            } else {
+                expanded.push_str(&format!("(?:{expanded_sub})"));
+            }
+            i = i + 2 + rel_end + 1;
+            continue;
         }
         let ch_start = i;
         i += 1;
@@ -1818,29 +2289,237 @@ pub fn compile_grok_pattern(pattern: &str) -> Option<CompiledGrok> {
         }
         expanded.push_str(&pattern[ch_start..i]);
     }
-
-    let regex = Regex::new(&expanded).ok()?;
-    Some(CompiledGrok { regex, group_names })
+    Ok(expanded)
 }
 
+/// Expands and compiles a Grok pattern into a linear-time `regex-automata` pattern,
+/// returning a descriptive error when any macro is unknown or the resulting regex is invalid.
+pub fn compile_grok_pattern_checked(pattern: &str) -> Result<CompiledGrok, String> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Err("Grok pattern cannot be empty.".to_string());
+    }
+    let mut captures = Vec::new();
+    let mut group_names = Vec::new();
+    let expanded = expand_grok_recursive(trimmed, 0, &mut captures, &mut group_names)?;
+    let regex =
+        Regex::new(&expanded).map_err(|e| format!("Invalid Grok regular expression: {e}"))?;
+    Ok(CompiledGrok {
+        regex,
+        captures,
+        group_names,
+    })
+}
+
+/// Expands standard Grok macros (`%{TYPE:name}` / `%{TYPE:name:type}`) into a
+/// linear-time `regex-automata` pattern.
+pub fn compile_grok_pattern(pattern: &str) -> Option<CompiledGrok> {
+    compile_grok_pattern_checked(pattern).ok()
+}
+
+fn compiled_grok_cached(pattern: &str) -> Option<Arc<CompiledGrok>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<CompiledGrok>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().get(pattern) {
+        return hit.clone();
+    }
+    let compiled = compile_grok_pattern(pattern).map(Arc::new);
+    let mut guard = cache.lock();
+    if guard.len() >= MAX_CACHED_GROK_PATTERNS {
+        guard.clear();
+    }
+    guard.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
+type CompiledFilterCache = Mutex<HashMap<(bool, String), Arc<CompiledFilter>>>;
+
+fn compiled_filter_cached(query: &str, empty_query_matches: bool) -> Arc<CompiledFilter> {
+    static CACHE: OnceLock<CompiledFilterCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (empty_query_matches, query.to_string());
+    if let Some(hit) = cache.lock().get(&key) {
+        return Arc::clone(hit);
+    }
+    let compiled = Arc::new(compile_filter(query, empty_query_matches));
+    let mut guard = cache.lock();
+    if guard.len() >= MAX_CACHED_FILTER_EXPRESSIONS {
+        guard.clear();
+    }
+    guard.insert(key, Arc::clone(&compiled));
+    compiled
+}
+
+/// Returns all supported built-in Grok pattern names, sorted alphabetically.
+pub fn grok_pattern_names() -> Vec<&'static str> {
+    let mut names = vec![
+        "BASE10NUM",
+        "BASE16NUM",
+        "CISCOMAC",
+        "COMBINEDAPACHELOG",
+        "COMMONAPACHELOG",
+        "COMMONMAC",
+        "DATA",
+        "DATE",
+        "DATESTAMP",
+        "DATE_EU",
+        "DATE_US",
+        "DAY",
+        "EMAILADDRESS",
+        "EMAILLOCALPART",
+        "GREEDYDATA",
+        "HOSTNAME",
+        "HOSTPORT",
+        "HOUR",
+        "HTTPDATE",
+        "HTTPMETHOD",
+        "INT",
+        "IP",
+        "IPORHOST",
+        "IPV4",
+        "IPV6",
+        "ISO8601_TIMEZONE",
+        "JAVACLASS",
+        "LOGLEVEL",
+        "MAC",
+        "MINUTE",
+        "MONTH",
+        "MONTHDAY",
+        "MONTHNUM",
+        "MONTHNUM2",
+        "NONNEGINT",
+        "NOTSPACE",
+        "NUMBER",
+        "PATH",
+        "POSINT",
+        "PROG",
+        "QS",
+        "QUOTEDSTRING",
+        "SECOND",
+        "SPACE",
+        "SYSLOGBASE",
+        "SYSLOGFACILITY",
+        "SYSLOGPROG",
+        "SYSLOGTIMESTAMP",
+        "TIME",
+        "TIMESTAMP_ISO8601",
+        "TZ",
+        "UNIXPATH",
+        "URI",
+        "URIHOST",
+        "URIPARAM",
+        "URIPATH",
+        "URIPATHPARAM",
+        "URIPROTO",
+        "USER",
+        "USERNAME",
+        "UUID",
+        "WINDOWSMAC",
+        "WINPATH",
+        "WORD",
+        "YEAR",
+    ];
+    names.sort_unstable();
+    names
+}
+
+/// Full 64-pattern Node `GrokPatterns.ts` catalog plus `HTTPMETHOD`.
 fn grok_macro_pattern(name: &str) -> Option<&'static str> {
     match name {
-        "IP" | "IPV4" => Some(r"(?:\d{1,3}\.){3}\d{1,3}"),
-        "INT" => Some(r"[+-]?\d+"),
-        "NUMBER" => Some(r"[+-]?\d+(?:\.\d+)?"),
-        "WORD" => Some(r"[A-Za-z0-9_]+"),
+        // Primitives
+        "USERNAME" => Some(r"[a-zA-Z0-9._-]+"),
+        "USER" => Some(r"%{USERNAME}"),
+        "INT" => Some(r"(?:[+-]?(?:[0-9]+))"),
+        "BASE10NUM" => Some(r"(?:[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))"),
+        "NUMBER" => Some(r"(?:%{BASE10NUM})"),
+        "BASE16NUM" => Some(r"(?:0[xX])?(?:[0-9A-Fa-f]+)"),
+        "POSINT" => Some(r"\b(?:[1-9][0-9]*)\b"),
+        "NONNEGINT" => Some(r"\b(?:[0-9]+)\b"),
+        "WORD" => Some(r"(?-u:\b\w+\b)"),
         "NOTSPACE" => Some(r"\S+"),
+        "SPACE" => Some(r"\s*"),
         "DATA" => Some(r".*?"),
         "GREEDYDATA" => Some(r".*"),
-        "LOGLEVEL" => Some(r"(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|ERR|FATAL|CRITICAL)"),
-        "UUID" => {
-            Some(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        "QUOTEDSTRING" => Some(r#"(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*')"#),
+        "QS" => Some(r"%{QUOTEDSTRING}"),
+        "UUID" => Some(r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}"),
+
+        // Network
+        "IPV4" => Some(
+            r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b",
+        ),
+        "IPV6" => Some(
+            r"(?:::(?:[Ff]{4}(?::0{1,4})?:)?%{IPV4}|(?:[0-9A-Fa-f]{1,4}:){1,4}:%{IPV4}|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))",
+        ),
+        "IP" => Some(r"(?:%{IPV6}|%{IPV4})"),
+        "HOSTNAME" => {
+            Some(r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})(?:\.(?:[0-9A-Za-z][0-9A-Za-z-]{0,62}))*\.?")
         }
-        "TIMESTAMP_ISO8601" => {
-            Some(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
-        }
-        "URIPATHPARAM" | "URIPATH" => Some(r"/[^\s]*"),
-        "HTTPMETHOD" => Some(r"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"),
+        "IPORHOST" => Some(r"(?:%{IP}|%{HOSTNAME})"),
+        "HOSTPORT" => Some(r"%{IPORHOST}:%{POSINT}"),
+        "COMMONMAC" => Some(r"(?:(?:[A-Fa-f0-9]{2}:){5}[A-Fa-f0-9]{2})"),
+        "CISCOMAC" => Some(r"(?:(?:[A-Fa-f0-9]{4}\.){2}[A-Fa-f0-9]{4})"),
+        "WINDOWSMAC" => Some(r"(?:(?:[A-Fa-f0-9]{2}-){5}[A-Fa-f0-9]{2})"),
+        "MAC" => Some(r"(?:%{CISCOMAC}|%{WINDOWSMAC}|%{COMMONMAC})"),
+        "EMAILLOCALPART" => Some(
+            r"[a-zA-Z0-9!#$%&'*+\-/=?^_{|}~]{1,64}(?:\.[a-zA-Z0-9!#$%&'*+\-/=?^_{|}~]{1,62}){0,63}",
+        ),
+        "EMAILADDRESS" => Some(r"%{EMAILLOCALPART}@%{HOSTNAME}"),
+
+        // Paths and URIs
+        "UNIXPATH" => Some(r"(?:/[\w_%!$@:.,+~-]*)+"),
+        "WINPATH" => Some(r"(?:[A-Za-z]+:|\\)(?:\\[^\\?*]*)+"),
+        "PATH" => Some(r"(?:%{UNIXPATH}|%{WINPATH})"),
+        "URIPROTO" => Some(r"[A-Za-z][A-Za-z0-9+.-]+"),
+        "URIHOST" => Some(r"%{IPORHOST}(?::%{POSINT})?"),
+        "URIPATH" => Some(r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%&_-]*)+"),
+        "URIPARAM" => Some(r"\?[A-Za-z0-9$.+!*'|(){},~@#%&/=:;_?<>\[\]-]*"),
+        "URIPATHPARAM" => Some(r"%{URIPATH}(?:%{URIPARAM})?"),
+        "URI" => Some(r"%{URIPROTO}://(?:%{USER}(?::[^@]*)?@)?(?:%{URIHOST})?(?:%{URIPATHPARAM})?"),
+
+        // Dates and times
+        "MONTH" => Some(
+            r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b",
+        ),
+        "MONTHNUM" => Some(r"(?:0?[1-9]|1[0-2])"),
+        "MONTHNUM2" => Some(r"(?:0[1-9]|1[0-2])"),
+        "MONTHDAY" => Some(r"(?:0[1-9]|[12][0-9]|3[01]|[1-9])"),
+        "DAY" => Some(
+            r"(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)",
+        ),
+        "YEAR" => Some(r"(?:\d\d){1,2}"),
+        "HOUR" => Some(r"(?:2[0123]|[01]?[0-9])"),
+        "MINUTE" => Some(r"(?:[0-5][0-9])"),
+        "SECOND" => Some(r"(?:(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)"),
+        "TIME" => Some(r"(?:%{HOUR}:%{MINUTE}(?::%{SECOND})?)"),
+        "DATE_US" => Some(r"%{MONTHNUM}[/-]%{MONTHDAY}[/-]%{YEAR}"),
+        "DATE_EU" => Some(r"%{MONTHDAY}[./-]%{MONTHNUM}[./-]%{YEAR}"),
+        "DATE" => Some(r"(?:%{DATE_US}|%{DATE_EU})"),
+        "ISO8601_TIMEZONE" => Some(r"(?:Z|[+-]%{HOUR}(?::?%{MINUTE})?)"),
+        "TIMESTAMP_ISO8601" => Some(
+            r"%{YEAR}-%{MONTHNUM2}-%{MONTHDAY}[T ]%{HOUR}:?%{MINUTE}(?::?%{SECOND})?(?:%{ISO8601_TIMEZONE})?",
+        ),
+        "DATESTAMP" => Some(r"%{DATE}[- ]%{TIME}"),
+        "TZ" => Some(r"(?:[APMCE][SD]T|UTC|GMT)"),
+        "HTTPDATE" => Some(r"%{MONTHDAY}/%{MONTH}/%{YEAR}:%{TIME} %{INT}"),
+        "SYSLOGTIMESTAMP" => Some(r"%{MONTH} +%{MONTHDAY} %{TIME}"),
+
+        // Log shapes
+        "LOGLEVEL" => Some(
+            r"(?:[Aa]lert|ALERT|[Tt]race|TRACE|[Dd]ebug|DEBUG|[Nn]otice|NOTICE|[Ii]nfo(?:rmation)?|INFO(?:RMATION)?|[Ww]arn(?:ing)?|WARN(?:ING)?|[Ee]rr(?:or)?|ERR(?:OR)?|[Cc]rit(?:ical)?|CRIT(?:ICAL)?|[Ff]atal|FATAL|[Ss]evere|SEVERE|[Ee]merg(?:ency)?|EMERG(?:ENCY)?)",
+        ),
+        "PROG" => Some(r"[\x21-\x5a\x5c\x5e-\x7e]+"),
+        "SYSLOGPROG" => Some(r"%{PROG:program}(?:\[%{POSINT:pid}\])?"),
+        "SYSLOGFACILITY" => Some(r"<%{NONNEGINT:facility}\.%{NONNEGINT:priority}>"),
+        "SYSLOGBASE" => Some(
+            r"%{SYSLOGTIMESTAMP:timestamp} (?:%{SYSLOGFACILITY} )?%{IPORHOST:logsource} %{SYSLOGPROG}:",
+        ),
+        "JAVACLASS" => Some(r"(?:[a-zA-Z$_][a-zA-Z$_0-9]*\.)*[a-zA-Z$_][a-zA-Z$_0-9]*"),
+        "COMMONAPACHELOG" => Some(
+            r#"%{IPORHOST:clientip} %{USER:ident} %{USER:auth} \[%{HTTPDATE:timestamp}\] "(?:%{WORD:verb} %{NOTSPACE:request}(?: HTTP/%{NUMBER:httpversion})?|%{DATA:rawrequest})" %{NUMBER:response} (?:%{NUMBER:bytes}|-)"#,
+        ),
+        "COMBINEDAPACHELOG" => Some(r"%{COMMONAPACHELOG} %{QS:referrer} %{QS:agent}"),
+        "HTTPMETHOD" => Some(r"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)"),
         _ => None,
     }
 }
@@ -2144,7 +2823,7 @@ impl LogPipelineService {
         ordered.sort_by_key(|p| p.sort_order);
 
         for pipeline in ordered {
-            let filter = compile_filter(&pipeline.filter_query, true);
+            let filter = compiled_filter_cached(&pipeline.filter_query, true);
             if !evaluate_filter(log, &filter) {
                 continue;
             }
@@ -2195,7 +2874,7 @@ impl LogPipelineService {
                 categories,
             } => {
                 for cat in categories {
-                    let f = compile_filter(&cat.filter_query, true);
+                    let f = compiled_filter_cached(&cat.filter_query, true);
                     if evaluate_filter(log, &f) {
                         log.attributes.insert(target_key.clone(), cat.name.clone());
                         break;
@@ -2212,22 +2891,15 @@ impl LogPipelineService {
                 if pattern.is_empty() || src_val.is_empty() {
                     return;
                 }
-                let Some(compiled) = compile_grok_pattern(pattern) else {
+                let Some(compiled) = compiled_grok_cached(pattern) else {
                     return;
                 };
-                let mut caps = compiled.regex.create_captures();
-                compiled.regex.captures(&src_val, &mut caps);
-                if !caps.is_match() {
+                let Some(extracted) = compiled.extract(&src_val) else {
                     return;
-                }
+                };
                 let prefix = normalize_target_prefix(target_prefix.as_deref());
-                for name in &compiled.group_names {
-                    if let Some(span) = caps.get_group_by_name(name) {
-                        log.attributes.insert(
-                            format!("{prefix}{name}"),
-                            src_val[span.start..span.end].to_string(),
-                        );
-                    }
+                for (name, value) in extracted {
+                    log.attributes.insert(format!("{prefix}{name}"), value);
                 }
             }
             LogPipelineProcessor::KeyValueParser {
@@ -2519,7 +3191,7 @@ impl TracePipelineService {
         ordered.sort_by_key(|p| p.sort_order);
 
         for pipeline in ordered {
-            let filter = compile_filter(&pipeline.filter_query, true);
+            let filter = compiled_filter_cached(&pipeline.filter_query, true);
             if !evaluate_filter(span, &filter) {
                 continue;
             }
@@ -2604,7 +3276,7 @@ impl TracePipelineService {
                 categories,
             } => {
                 for cat in categories {
-                    let f = compile_filter(&cat.filter_query, true);
+                    let f = compiled_filter_cached(&cat.filter_query, false);
                     if evaluate_filter(span, &f) {
                         span.attributes.insert(target_key.clone(), cat.name.clone());
                         break;

@@ -990,6 +990,10 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError>;
     /// Finds a single OIDC provider by ID.
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError>;
+    /// Optional configured `nameClaimName` on an OIDC provider (`#14488` Finding 16).
+    async fn find_oidc_name_claim(&self, _id: &str) -> Result<Option<String>, AuthError> {
+        Ok(None)
+    }
 
     /// Project SSO Entra objectId binding lookup & atomic bind.
     async fn get_project_sso_binding(
@@ -1029,8 +1033,56 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn on_email_verified(&self, _user_id: &str) -> Result<(), AuthError> {
         Ok(())
     }
-    /// Projects `user_id` currently belongs to.
+    /// Projects `user_id` currently belongs to (accepted invitations).
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
+
+    /// Whether `user_id` has ANY non-deleted `TeamMember` row (accepted or pending invitation)
+    /// in `project_id` (`#14488` Finding 3).
+    async fn has_any_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        Ok(self.user_projects(user_id).await?.contains(project_id))
+    }
+
+    /// Accepts all pending `TeamMember` invitations for `user_id` in `project_id` and seeds
+    /// default notification settings if any were accepted (`#14488` Finding 3). Returns the
+    /// number of accepted rows.
+    async fn accept_pending_project_invitations(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+    ) -> Result<usize, AuthError> {
+        Ok(0)
+    }
+
+    /// Whether `user_id`'s sign-in is managed by SSO — either server-wide `requireSsoForLogin`
+    /// or because every accepted project they belong to has both `requireSsoForLogin` and
+    /// `manageSignInWithSso` enabled (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5).
+    /// Master admins are never managed by SSO.
+    async fn is_user_managed_by_sso(
+        &self,
+        user_id: &str,
+        is_master_admin: bool,
+    ) -> Result<bool, AuthError> {
+        if is_master_admin {
+            return Ok(false);
+        }
+        if self.get_global_settings().await?.is_sso_required {
+            return Ok(true);
+        }
+        let projects = self.user_projects(user_id).await?;
+        if projects.is_empty() {
+            return Ok(false);
+        }
+        for project_id in projects {
+            if !self.manages_sign_in_with_sso(&project_id).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 
     /// Reseller lookup.
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError>;
@@ -1205,6 +1257,7 @@ struct MemState {
     email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
     oidc_providers: HashMap<String, OidcProviderConfig>,
+    oidc_name_claims: HashMap<String, String>,
     /// Global providers that reach only the projects they are attached to.
     kept_to_attached_projects: HashSet<String>,
     /// The provider each project's people sign in through, by lowercase ID.
@@ -1374,6 +1427,14 @@ impl InMemoryIdentityStore {
             .write()
             .required_providers
             .insert(project_id.to_ascii_lowercase(), provider_id.to_string());
+    }
+
+    /// Sets the configured `nameClaimName` for an OIDC provider in tests (`#14488` Finding 16).
+    pub fn set_oidc_name_claim(&self, provider_id: impl Into<String>, claim: impl Into<String>) {
+        self.inner
+            .write()
+            .oidc_name_claims
+            .insert(provider_id.into(), claim.into());
     }
 
     /// Seeds an OIDC provider.
@@ -2430,6 +2491,10 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(self.inner.read().oidc_providers.get(id).cloned())
     }
 
+    async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
+        Ok(self.inner.read().oidc_name_claims.get(id).cloned())
+    }
+
     async fn get_project_sso_binding(
         &self,
         provider_id: &str,
@@ -2516,7 +2581,7 @@ impl IdentityStore for InMemoryIdentityStore {
             .entry(project_id.to_string())
             .or_default();
         if !members.contains(user_id) {
-            if let Some(max_seats) = limit {
+            if let Some(max_seats) = limit.filter(|&l| l > 0) {
                 if members.len() >= max_seats {
                     return Ok(SsoTeamMembershipOutcome::NoRoom);
                 }
@@ -2524,6 +2589,62 @@ impl IdentityStore for InMemoryIdentityStore {
             members.insert(user_id.to_string());
         }
         Ok(SsoTeamMembershipOutcome::Added)
+    }
+
+    async fn has_any_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard
+            .project_members
+            .get(project_id)
+            .is_some_and(|m| m.contains(user_id))
+        {
+            return Ok(true);
+        }
+        let user_email = guard
+            .users
+            .get(user_id)
+            .map(|u| u.email.to_ascii_lowercase());
+        let has_inv = guard.invitations.values().any(|inv| {
+            inv.project_id == project_id
+                && user_email
+                    .as_deref()
+                    .is_some_and(|e| inv.email.eq_ignore_ascii_case(e))
+        });
+        Ok(has_inv)
+    }
+
+    async fn accept_pending_project_invitations(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let mut guard = self.inner.write();
+        let user_email = guard
+            .users
+            .get(user_id)
+            .map(|u| u.email.to_ascii_lowercase());
+        let mut accepted = 0usize;
+        for inv in guard.invitations.values_mut() {
+            let matches_user = user_email
+                .as_deref()
+                .is_some_and(|e| inv.email.eq_ignore_ascii_case(e));
+            if inv.project_id == project_id && !inv.accepted && matches_user {
+                inv.accepted = true;
+                accepted += 1;
+            }
+        }
+        if accepted > 0 {
+            guard
+                .project_members
+                .entry(project_id.to_string())
+                .or_default()
+                .insert(user_id.to_string());
+        }
+        Ok(accepted)
     }
 
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError> {

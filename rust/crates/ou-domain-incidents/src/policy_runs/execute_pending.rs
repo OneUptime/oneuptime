@@ -69,6 +69,14 @@ fn run_step_backoff_minutes(failed_tries: u32) -> i64 {
     }
 }
 
+/// Status message when a run stops because its policy was deleted.
+pub const POLICY_DELETED_STOPPED_MESSAGE: &str =
+    "Execution stopped because the on-call duty policy was deleted.";
+
+/// Status message when a waiting run never started because its policy was deleted.
+pub const POLICY_DELETED_NOT_STARTED_MESSAGE: &str =
+    "On-call policy was deleted. Execution did not start.";
+
 /// Status message when a run stops because its policy was archived.
 pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str = "On-call policy is archived. Execution stopped.";
 
@@ -129,6 +137,7 @@ struct PendingRunRow {
     paging_starts_at: Option<DateTime<Utc>>,
     on_call_duty_policy_id: Option<Uuid>,
     policy_is_archived: bool,
+    policy_is_deleted: bool,
     last_executed_rule_id: Option<Uuid>,
     last_rule_executed_at: Option<DateTime<Utc>>,
     execute_next_in_minutes: i64,
@@ -299,6 +308,7 @@ async fn fetch_pending_page(
         r#"SELECT e."_id", e."projectId", e."status", e."createdAt", e."pagingStartsAt",
                   e."onCallDutyPolicyId",
                   COALESCE(p."isArchived", false) AS policy_is_archived,
+                  (e."onCallDutyPolicyId" IS NOT NULL AND p."_id" IS NULL) AS policy_is_deleted,
                   e."lastExecutedEscalationRuleId",
                   e."lastEscalationRuleExecutedAt",
                   COALESCE(e."executeNextEscalationRuleInMinutes", 0) AS execute_next_mins,
@@ -354,6 +364,7 @@ async fn fetch_pending_page(
             paging_starts_at: row.try_get("pagingStartsAt").map_err(pg_failed)?,
             on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").map_err(pg_failed)?,
             policy_is_archived: row.try_get("policy_is_archived").map_err(pg_failed)?,
+            policy_is_deleted: row.try_get("policy_is_deleted").map_err(pg_failed)?,
             last_executed_rule_id: row
                 .try_get("lastExecutedEscalationRuleId")
                 .map_err(pg_failed)?,
@@ -385,12 +396,16 @@ async fn process_pending_run(
 
     let is_ai_held = run.ai_hold_outcome.as_deref() == Some(AI_HOLD_HOLDING);
 
-    // 1. Archived policy stops paging immediately.
-    if run.policy_is_archived {
+    // 1. Deleted or archived policy stops paging immediately (`#14406` Finding 1).
+    if run.policy_is_deleted || run.policy_is_archived {
         let (target_status, msg, ai_hold_update) = if run.status == "Waiting" {
             (
                 "Error",
-                POLICY_ARCHIVED_NOT_STARTED_MESSAGE,
+                if run.policy_is_deleted {
+                    POLICY_DELETED_NOT_STARTED_MESSAGE
+                } else {
+                    POLICY_ARCHIVED_NOT_STARTED_MESSAGE
+                },
                 if is_ai_held {
                     AiHoldOutcomeUpdate::Clear
                 } else {
@@ -400,7 +415,11 @@ async fn process_pending_run(
         } else {
             (
                 "Execution Completed",
-                POLICY_ARCHIVED_STOPPED_MESSAGE,
+                if run.policy_is_deleted {
+                    POLICY_DELETED_STOPPED_MESSAGE
+                } else {
+                    POLICY_ARCHIVED_STOPPED_MESSAGE
+                },
                 AiHoldOutcomeUpdate::Keep,
             )
         };
@@ -415,6 +434,27 @@ async fn process_pending_run(
         .await
         {
             Ok(true) => {
+                if run.policy_is_deleted {
+                    if let Err(err) = sqlx::query(
+                        r#"UPDATE "UserOnCallLog"
+                           SET "status" = 'Completed',
+                               "statusMessage" = 'Stopped because the on-call duty policy was deleted.',
+                               "updatedAt" = NOW()
+                           WHERE "onCallDutyPolicyExecutionLogId" = $1
+                             AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
+                             AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(run.id)
+                    .execute(deps.pool)
+                    .await
+                    {
+                        tracing::error!(
+                            run_id = %run.id,
+                            error = %err,
+                            "Failed to cancel UserOnCallLog rows for deleted-policy run"
+                        );
+                    }
+                }
                 forget_level_in_flight(deps.cache, &run_id_str).await;
                 let _ = refresh_on_call_policy_run_message_now(
                     deps.pool,
@@ -426,7 +466,7 @@ async fn process_pending_run(
             }
             Ok(false) => summary.skipped += 1,
             Err(err) => {
-                tracing::error!(run_id = %run.id, error = %err, "Failed to stop archived policy run");
+                tracing::error!(run_id = %run.id, error = %err, "Failed to stop archived/deleted policy run");
                 summary.failed += 1;
             }
         }

@@ -3893,39 +3893,78 @@ pub fn temporality_to_str(t: i32) -> Option<String> {
     }
 }
 
-/// Normalizes log severity text from text or OTel `severity_number`.
-pub fn normalize_severity_text(severity_text: &str, severity_number: i32) -> (String, i32) {
-    let trimmed = severity_text.trim();
-    if !trimmed.is_empty() {
-        let num = if severity_number > 0 {
-            severity_number
-        } else {
-            match trimmed.to_ascii_uppercase().as_str() {
-                "TRACE" => 1,
-                "DEBUG" => 5,
-                "INFO" | "INFORMATION" => 9,
-                "WARN" | "WARNING" => 13,
-                "ERROR" | "ERR" => 17,
-                "FATAL" | "CRITICAL" => 21,
-                _ => 0,
-            }
-        };
-        return (trimmed.to_string(), num);
-    }
-    let text = match severity_number {
-        1..=4 => "TRACE",
-        5..=8 => "DEBUG",
-        9..=12 => "INFO",
-        13..=16 => "WARN",
-        17..=20 => "ERROR",
-        21..=24 => "FATAL",
+/// Maps an OTel `severity_number` (`0..=24`) to OneUptime's 7 canonical severity words.
+pub fn canonical_severity_text_for_number(severity_number: i32) -> &'static str {
+    match severity_number {
+        1..=4 => "Trace",
+        5..=8 => "Debug",
+        9..=12 => "Information",
+        13..=16 => "Warning",
+        17..=20 => "Error",
+        21..=24 => "Fatal",
         _ => "Unspecified",
+    }
+}
+
+/// Resolves a log severity text string (any case/whitespace) to an OTel severity number (`0..=24`).
+pub fn log_severity_number_from_text(severity_text: &str) -> i32 {
+    let trimmed = severity_text.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    crate::pipelines::log_severity_number_from_text(&trimmed.to_ascii_uppercase())
+}
+
+/// Normalizes log severity to OneUptime's 7 canonical words (`Fatal`, `Error`,
+/// `Warning`, `Information`, `Debug`, `Trace`, `Unspecified`) and its OTel `severity_number`
+/// (matching `packages/Common/Types/Log/LogSeverity.ts` & `OtelLogsIngestService.ts`).
+///
+/// An explicit positive `severity_number` always wins over `severity_text`; when
+/// `severity_number <= 0`, `severity_text` is resolved through the full 35+ spelling +
+/// numbered-step + Go `slog` table (`log_severity_number_from_text`).
+pub fn normalize_severity_text(severity_text: &str, severity_number: i32) -> (String, i32) {
+    let resolved_num = if severity_number > 0 {
+        severity_number
+    } else {
+        log_severity_number_from_text(severity_text)
     };
-    (text.to_string(), severity_number)
+    let canonical = canonical_severity_text_for_number(resolved_num);
+    (canonical.to_string(), resolved_num)
+}
+
+fn insert_flattened_any_value(
+    map: &mut BTreeMap<String, String>,
+    key: String,
+    value: &AnyValue,
+    depth: usize,
+) {
+    const MAX_FLATTEN_DEPTH: usize = 8;
+    if let AnyValue::KvList(entries) = value {
+        // Keep GenAI structured message lists as JSON text so scrub rules & conversation readers reach them.
+        let bare_key = key
+            .strip_prefix("resource.")
+            .or_else(|| key.strip_prefix("scope."))
+            .unwrap_or(&key);
+        if depth < MAX_FLATTEN_DEPTH
+            && !entries.is_empty()
+            && !crate::special_logs::is_genai_json_text_attribute(bare_key)
+        {
+            for child in entries {
+                if child.key.is_empty() {
+                    continue;
+                }
+                let child_key = format!("{key}.{}", child.key);
+                insert_flattened_any_value(map, child_key, &child.value, depth + 1);
+            }
+            return;
+        }
+    }
+    map.insert(key, value.to_attr_string());
 }
 
 /// Flattens resource, scope, and record attributes into a single `BTreeMap<String, String>`
-/// with `resource.` and `scope.` prefixes matching OneUptime's ClickHouse storage convention.
+/// with `resource.` and `scope.` prefixes and recursive dotted flattening of nested
+/// `KvList` maps matching OneUptime's ClickHouse storage convention (`Telemetry.ts:600-790`).
 pub fn flatten_attributes(
     resource: Option<&OtlpResource>,
     scope: Option<&InstrumentationScope>,
@@ -3934,7 +3973,7 @@ pub fn flatten_attributes(
     let mut map = BTreeMap::new();
     if let Some(res) = resource {
         for kv in &res.attributes {
-            map.insert(format!("resource.{}", kv.key), kv.value.to_attr_string());
+            insert_flattened_any_value(&mut map, format!("resource.{}", kv.key), &kv.value, 0);
         }
     }
     if let Some(sc) = scope {
@@ -3945,13 +3984,24 @@ pub fn flatten_attributes(
             map.insert("scope.version".to_string(), sc.version.clone());
         }
         for kv in &sc.attributes {
-            map.insert(format!("scope.{}", kv.key), kv.value.to_attr_string());
+            insert_flattened_any_value(&mut map, format!("scope.{}", kv.key), &kv.value, 0);
         }
     }
     for kv in record_attrs {
-        map.insert(kv.key.clone(), kv.value.to_attr_string());
+        insert_flattened_any_value(&mut map, kv.key.clone(), &kv.value, 0);
     }
     map
+}
+
+fn merge_resource_stamps(
+    attributes: &mut BTreeMap<String, String>,
+    stamps: &BTreeMap<String, String>,
+) {
+    for (k, v) in stamps {
+        if !k.is_empty() && !v.is_empty() {
+            attributes.insert(k.clone(), v.clone());
+        }
+    }
 }
 
 /// Extracts session replay correlation ID from flattened attributes.
@@ -4001,6 +4051,11 @@ pub struct RowMaterializeContext {
     pub entity_keys: Vec<String>,
     /// Resource-level scalar entity keys.
     pub scalar_entity_keys: ScalarEntityKeys,
+    /// Cross-cutting OneUptime resource ID/name attributes (`oneuptime.service.*`,
+    /// `oneuptime.host.*`, `oneuptime.docker.host.*`, `oneuptime.podman.host.*`,
+    /// `oneuptime.kubernetes.cluster.*`, `oneuptime.database.server.*`) stamped
+    /// onto every row (`Telemetry.ts:525-596`).
+    pub resource_stamps: BTreeMap<String, String>,
     /// Retention days for TTL calculation.
     pub retention_days: i64,
     /// Ingestion timestamp.
@@ -4015,6 +4070,7 @@ pub fn log_record_to_row(
     ctx: &RowMaterializeContext,
 ) -> LogItemV3 {
     let mut attributes = flatten_attributes(resource, scope, &rec.attributes);
+    merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     if !rec.event_name.is_empty() {
         attributes
             .entry("event.name".to_string())
@@ -4057,7 +4113,10 @@ pub fn log_record_to_row(
             Some(rec.span_id.clone())
         },
         session_id,
-        body: rec.body.as_ref().map(AnyValue::to_attr_string),
+        body: rec
+            .body
+            .as_ref()
+            .map(crate::special_logs::log_body_to_stored_string),
         observed_time_unix_nano: if rec.observed_time_unix_nano > 0 {
             Some(rec.observed_time_unix_nano)
         } else {
@@ -4076,10 +4135,34 @@ pub fn span_to_row(
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
 ) -> SpanItemV3 {
-    let attributes = flatten_attributes(resource, scope, &sp.attributes);
+    let mut attributes = flatten_attributes(resource, scope, &sp.attributes);
+    merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
-    let session_id = extract_session_id(&attributes);
-    let is_root_span = sp.parent_span_id.is_empty();
+
+    // Parse & strip OneUptime's W3C `tracestate` member (`oneuptime=sid:...;p:...`):
+    // links backend spans to the browser replay session, blanks synthetic browser parent
+    // span IDs so entry spans become root spans, and removes `oneuptime=...` from traceState
+    // so the session ID lives ONLY in `sessionId` for GDPR erasure.
+    let parsed_ts = crate::span_repair::parse_session_trace_state(&sp.trace_state);
+    let mut session_id = extract_session_id(&attributes);
+    if session_id.is_empty() {
+        if let Some(ref st) = parsed_ts.session_trace_state {
+            session_id = st.session_id.clone();
+        }
+    }
+    let parent_is_synthetic = parsed_ts
+        .session_trace_state
+        .as_ref()
+        .and_then(|st| st.synthetic_parent_span_id.as_deref())
+        .is_some_and(|syn| {
+            !sp.parent_span_id.is_empty() && sp.parent_span_id.eq_ignore_ascii_case(syn)
+        });
+    let effective_parent_span_id = if sp.parent_span_id.is_empty() || parent_is_synthetic {
+        None
+    } else {
+        Some(sp.parent_span_id.clone())
+    };
+    let is_root_span = effective_parent_span_id.is_none();
     let kind_str = span_kind_to_str(sp.kind);
     let is_entry_span = compute_is_entry_span(is_root_span, Some(kind_str));
     let has_exception = sp.events.iter().any(|ev| ev.name == "exception");
@@ -4136,15 +4219,11 @@ pub fn span_to_row(
         trace_id: sp.trace_id.clone(),
         span_id: sp.span_id.clone(),
         session_id,
-        parent_span_id: if sp.parent_span_id.is_empty() {
+        parent_span_id: effective_parent_span_id,
+        trace_state: if parsed_ts.remaining_trace_state.is_empty() {
             None
         } else {
-            Some(sp.parent_span_id.clone())
-        },
-        trace_state: if sp.trace_state.is_empty() {
-            None
-        } else {
-            Some(sp.trace_state.clone())
+            Some(parsed_ts.remaining_trace_state)
         },
         attributes,
         attribute_keys,
@@ -4198,7 +4277,8 @@ pub fn metric_to_rows(
         OtlpMetricData::Gauge(pts) => {
             for dp in pts {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let attrs = flatten_attributes(resource, scope, &dp.attributes);
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
                 let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
                 rows.push(MetricItemV3 {
@@ -4254,7 +4334,8 @@ pub fn metric_to_rows(
         } => {
             for dp in data_points {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let attrs = flatten_attributes(resource, scope, &dp.attributes);
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
                 let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
                 rows.push(MetricItemV3 {
@@ -4309,7 +4390,8 @@ pub fn metric_to_rows(
         } => {
             for dp in data_points {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let attrs = flatten_attributes(resource, scope, &dp.attributes);
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
                 let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
                 rows.push(MetricItemV3 {
@@ -4364,7 +4446,8 @@ pub fn metric_to_rows(
         } => {
             for dp in data_points {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let attrs = flatten_attributes(resource, scope, &dp.attributes);
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
                 let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
                 rows.push(MetricItemV3 {
@@ -4420,7 +4503,8 @@ pub fn metric_to_rows(
         OtlpMetricData::Summary(pts) => {
             for dp in pts {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let attrs = flatten_attributes(resource, scope, &dp.attributes);
+                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
                 let quantiles: Vec<f64> = dp.quantile_values.iter().map(|q| q.quantile).collect();
                 let values: Vec<f64> = if stale {
@@ -4493,6 +4577,7 @@ pub fn profile_to_rows(
     };
 
     let mut attributes = flatten_attributes(resource, scope, &[]);
+    merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     for &idx in &prof.attribute_indices {
         if let Some(kv) = usize::try_from(idx)
             .ok()

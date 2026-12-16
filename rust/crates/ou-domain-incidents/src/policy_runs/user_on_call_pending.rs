@@ -1074,13 +1074,20 @@ async fn process_single_user_on_call_log(
         .unwrap_or(false);
 
         if disable_fallback {
-            let _ = update_user_on_call_log_status(
+            if let Err(err) = update_user_on_call_log_status(
                 deps,
                 log_id,
                 UserOnCallPageStatus::Error,
                 "No notification rules found for this user.",
             )
-            .await;
+            .await
+            {
+                tracing::error!(
+                    log_id = %log_id,
+                    error = %err,
+                    "Failed to mark UserOnCallLog Error when fallback is disabled"
+                );
+            }
             report.failed = report.failed.saturating_add(1);
             let _ = deps.cache.delete(&fk).await;
             return;
@@ -1117,22 +1124,41 @@ async fn process_single_user_on_call_log(
                         executed_keys.insert(FALLBACK_CLAIM_KEY.to_string());
                         if sent {
                             report.rules_dispatched = report.rules_dispatched.saturating_add(1);
-                            let _ = update_user_on_call_log_status(
+                            match update_user_on_call_log_status(
                                 deps,
                                 log_id,
                                 UserOnCallPageStatus::Completed,
                                 "Fallback notification sent.",
                             )
-                            .await;
-                            report.completed = report.completed.saturating_add(1);
+                            .await
+                            {
+                                Ok(()) => {
+                                    report.completed = report.completed.saturating_add(1);
+                                }
+                                Err(err) => {
+                                    tracing::error!(
+                                        log_id = %log_id,
+                                        error = %err,
+                                        "Failed to mark UserOnCallLog Completed after fallback delivery"
+                                    );
+                                    report.failed = report.failed.saturating_add(1);
+                                }
+                            }
                         } else {
-                            let _ = update_user_on_call_log_status(
+                            if let Err(err) = update_user_on_call_log_status(
                                 deps,
                                 log_id,
                                 UserOnCallPageStatus::Error,
                                 "No verified notification methods available for fallback.",
                             )
-                            .await;
+                            .await
+                            {
+                                tracing::error!(
+                                    log_id = %log_id,
+                                    error = %err,
+                                    "Failed to mark UserOnCallLog Error after empty fallback"
+                                );
+                            }
                             report.failed = report.failed.saturating_add(1);
                         }
                         let _ = deps.cache.delete(&fk).await;
@@ -1359,18 +1385,31 @@ async fn record_transient_failure(
         .as_ref()
         .map_or(1, |p| p.failed_tries.saturating_add(1));
     if tries >= MAX_RETRY_TRIES {
-        let _ = update_user_on_call_log_status(
+        if let Err(err) = update_user_on_call_log_status(
             deps,
             log_id,
             UserOnCallPageStatus::Error,
             &format!("Notification rule execution failed after {tries} attempts: {err_msg}"),
         )
-        .await;
+        .await
+        {
+            tracing::error!(
+                log_id = %log_id,
+                error = %err,
+                "Failed to settle UserOnCallLog to Error after max retry tries"
+            );
+        }
         let _ = deps.cache.delete(&fk).await;
         // If every page on the run's current escalation level has now ended in Error,
         // accelerate escalation (`executeNextEscalationRuleInMinutes = 0`) so the run
         // moves immediately to the next level (`OnCallUndeliveredLevel`, `#14414` F4d).
-        let _ = accelerate_if_level_undelivered(deps.pool, log_id).await;
+        if let Err(err) = accelerate_if_level_undelivered(deps.pool, log_id).await {
+            tracing::error!(
+                log_id = %log_id,
+                error = %err,
+                "Failed to accelerate undelivered escalation level"
+            );
+        }
     } else {
         let retry_at = now.timestamp_millis() + backoff_minutes(tries) * 60_000;
         let rec = LogFailureBackoff {
@@ -1418,7 +1457,7 @@ async fn accelerate_if_level_undelivered(
     .fetch_one(pool)
     .await?;
     if !still_reachable {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                SET "executeNextEscalationRuleInMinutes" = 0,
                    "updatedAt" = NOW()
@@ -1430,7 +1469,7 @@ async fn accelerate_if_level_undelivered(
         .bind(exec_id)
         .bind(rule_id)
         .execute(pool)
-        .await;
+        .await?;
     }
     Ok(())
 }

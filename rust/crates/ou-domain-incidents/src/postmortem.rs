@@ -1261,12 +1261,8 @@ fn decision_position<'a>(
 // ============================================================================
 
 /// Creates batched state change feed items (`createStateChangeFeedItems`), one per record,
-/// credited to the user given with it.
-///
-/// Not Node's: Node words each item as the incident's own state change words it
-/// (`IncidentStateTimelineService.getStateChangeFeedText`, from `IncidentStatesChange`) and
-/// credits nobody, for OneUptime moved the incidents. Nothing here calls this yet; it is to be
-/// ported with that batched state change (a follow-up).
+/// credited to the user given with it. Wired from `StateTimelineEngine::transition_state`
+/// (`#14421` Finding 3).
 pub async fn create_state_change_feed_items(
     store: &dyn IncidentsStore,
     project_id: &str,

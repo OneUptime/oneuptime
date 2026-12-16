@@ -15,6 +15,7 @@ use crate::client::ProbeApiClient;
 use crate::config::ProbeConfig;
 use crate::monitors::dns_domain::{query_dns_wire, system_dns_servers, DnsWireError};
 use crate::monitors::snmp::{
+    parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol, parse_snmp_v3_security_level,
     poll_snmp_monitor, SnmpPollConfig, SnmpV3AuthProtocol, SnmpV3PollAuth, SnmpV3PrivProtocol,
     SnmpVersion,
 };
@@ -748,47 +749,35 @@ fn build_discovery_v3_auth(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let security_level = match sec_raw.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("noauthnopriv") => SnmpSecurityLevel::NoAuthNoPriv,
-        Some("authnopriv") => SnmpSecurityLevel::AuthNoPriv,
-        Some("authpriv") => SnmpSecurityLevel::AuthPriv,
-        Some(other) => {
-            return Err(format!(
-                "Unrecognized SNMPv3 security level \"{other}\" in {where_label}."
-            ));
-        }
+    let security_level = match sec_raw {
+        None => SnmpSecurityLevel::NoAuthNoPriv,
+        Some(raw) => parse_snmp_v3_security_level(raw).map_err(|_| {
+            format!("Unrecognized SNMPv3 security level \"{raw}\" in {where_label}.")
+        })?,
     };
     let auth_proto_raw = obj
         .get("snmpV3AuthProtocol")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let auth_protocol = match auth_proto_raw.map(str::to_ascii_lowercase).as_deref() {
+    let auth_protocol = match auth_proto_raw {
+        None if security_level != SnmpSecurityLevel::NoAuthNoPriv => Some(SnmpV3AuthProtocol::Md5),
         None => None,
-        Some("md5") => Some(SnmpV3AuthProtocol::Md5),
-        Some("sha" | "sha1" | "sha-1") => Some(SnmpV3AuthProtocol::Sha1),
-        Some("sha256" | "sha-256") => Some(SnmpV3AuthProtocol::Sha256),
-        Some(other) => {
-            return Err(format!(
-                "Unrecognized SNMPv3 auth protocol \"{other}\" in {where_label}."
-            ));
-        }
+        Some(raw) => Some(parse_snmp_v3_auth_protocol(raw).map_err(|_| {
+            format!("Unrecognized SNMPv3 auth protocol \"{raw}\" in {where_label}.")
+        })?),
     };
     let priv_proto_raw = obj
         .get("snmpV3PrivProtocol")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let priv_protocol = match priv_proto_raw.map(str::to_ascii_lowercase).as_deref() {
+    let priv_protocol = match priv_proto_raw {
+        None if security_level == SnmpSecurityLevel::AuthPriv => Some(SnmpV3PrivProtocol::Des),
         None => None,
-        Some("aes" | "aes128" | "aes-128") => Some(SnmpV3PrivProtocol::Aes128),
-        Some("aes192" | "aes-192") => Some(SnmpV3PrivProtocol::Aes192),
-        Some("aes256" | "aes-256") => Some(SnmpV3PrivProtocol::Aes256),
-        Some(other) => {
-            return Err(format!(
-                "Unrecognized SNMPv3 privacy protocol \"{other}\" in {where_label}."
-            ));
-        }
+        Some(raw) => Some(parse_snmp_v3_priv_protocol(raw).map_err(|_| {
+            format!("Unrecognized SNMPv3 privacy protocol \"{raw}\" in {where_label}.")
+        })?),
     };
     let auth_key = obj
         .get("snmpV3AuthKey")
@@ -2195,6 +2184,7 @@ async fn probe_host_with_snmp_config(
         version: cfg.version,
         community: cfg.community.clone(),
         v3_auth: cfg.v3_auth.clone(),
+        config_error: None,
         oids: Vec::new(),
         tables: Vec::new(),
         monitor_interfaces: false,

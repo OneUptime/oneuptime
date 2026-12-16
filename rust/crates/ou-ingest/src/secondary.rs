@@ -14,7 +14,20 @@ use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dsym::{
     self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
 };
-use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
+use crate::otlp_bridge::{
+    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
+    ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
+    materialize_otlp_metrics_to_json,
+};
+use crate::secondary_decoders::{
+    build_kubernetes_cost_rows_and_metrics, build_product_analytics_rows,
+    cloudwatch_json_metric_to_otlp, cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp,
+    mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
+    try_decode_firehose_otlp10_metrics, wrap_scope_logs, DEFAULT_SECONDARY_RETENTION_DAYS,
+};
+use crate::secondary_stores::{
+    default_host_collector_config, AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace,
+};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
@@ -32,16 +45,46 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
+use ou_config::EnvSource;
+use ou_db_ch::change_events::{
+    build_change_event_db_row, extract_change_event_entries, parse_change_event_entry,
+    resolve_change_event_service_name, ChangeEventEntityRef,
+};
 use ou_db_ch::IngestBuffer;
-use ou_telemetry::auth::RpmDecision;
+use ou_monitor::probe_flow_syslog::{
+    syslog_message_to_log_item_v3_row, DEFAULT_SYSLOG_RETENTION_DAYS,
+};
+use ou_security::event_normalizer::{
+    extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
+    DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
+};
+use ou_telemetry::auth::{BudgetSignal, RpmDecision};
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
+use ou_telemetry::otlp_codec::{
+    canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
+    InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
+    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpResource, ResourceLogs, ResourceMetrics,
+    ScopeLogs, ScopeMetrics,
+};
+use ou_telemetry::otlp_http::OtlpIngestService;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket};
+use uuid::Uuid;
+
+/// OpAMP server capabilities advertised in `ServerToAgent.capabilities` (field 7):
+/// `AcceptsStatus (0x01) | OffersRemoteConfig (0x02) | OffersConnectionSettings (0x20)`.
+pub const ONEUPTIME_OPAMP_SERVER_CAPABILITIES: u64 = 0x23;
+
+/// Settings file added alongside every OpAMP remote config (`OpAmpExchange.ts`).
+pub const HOST_COLLECTOR_OPAMP_SETTINGS_FILE: &str = "oneuptime-opamp.yaml";
+const HOST_COLLECTOR_OPAMP_SETTINGS_YAML: &str = "# Added by OneUptime to every config it sends: the collector does not\n# report the config it runs back to OneUptime, with its values filled in.\nextensions:\n  opamp:\n    capabilities:\n      reports_effective_config: false\n";
 
 /// Standard large ingest body limit (50 MiB).
 pub const LARGE_BODY_LIMIT: usize = 50 * 1024 * 1024;
@@ -74,12 +117,15 @@ pub const DEFAULT_MQTT_MAX_CONNECTIONS: usize = 10_000;
 /// telemetry's never answers there, and the worker runtime's metrics router
 /// (`ou_workers::build_metrics_router`) serves that path beside this one.
 pub fn router(state: TelemetryState) -> Router {
-    let mqtt_broker = Arc::new(MqttBroker::new(
+    let mut broker = MqttBroker::new(
         state.key_store.clone(),
         state.ingest_buffer.clone(),
         DEFAULT_MQTT_MAX_CONNECTIONS,
-    ));
-    router_with_mqtt(state, mqtt_broker)
+    );
+    if let Some(ref svc) = state.otlp_service {
+        broker = broker.with_otlp_service(Arc::clone(svc));
+    }
+    router_with_mqtt(state, Arc::new(broker))
 }
 
 async fn authorize_cluster_key_middleware(
@@ -207,15 +253,48 @@ async fn fluent_ingest(
     let records = parse_fluent_records(&content_type, text)
         .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
-    let now = Utc::now().to_rfc3339();
-    let rows: Vec<Value> = records
+    let now = Utc::now();
+    let now_ns = datetime_to_unix_nano(now);
+    let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
+    let mut total_records = 0usize;
+    for rec in records {
+        let (svc, host, otlp_rec) = fluent_record_to_otlp_log(rec, now_ns);
+        grouped.entry((svc, host)).or_default().push(otlp_rec);
+        total_records += 1;
+    }
+    let resource_logs: Vec<ResourceLogs> = grouped
         .into_iter()
-        .map(|rec| fluent_record_to_log_row(&policy.project_id, rec, &now))
+        .map(|((svc, host), log_records)| {
+            let mut res_attrs = Vec::new();
+            if !svc.is_empty() {
+                res_attrs.push(kv_str("service.name", svc));
+            }
+            if !host.is_empty() {
+                res_attrs.push(kv_str("host.name", host));
+            }
+            ResourceLogs {
+                resource: (!res_attrs.is_empty()).then_some(OtlpResource {
+                    attributes: res_attrs,
+                    dropped_attributes_count: 0,
+                }),
+                scope_logs: vec![ScopeLogs {
+                    scope: Some(InstrumentationScope {
+                        name: "oneuptime-fluent-ingest".to_string(),
+                        ..InstrumentationScope::default()
+                    }),
+                    log_records,
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            }
+        })
         .collect();
+    if !resource_logs.is_empty() {
+        let req = OtlpLogsRequest { resource_logs };
+        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+    }
 
-    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
-
-    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "ingested": total_records }))).into_response())
 }
 
 fn parse_fluent_records(content_type: &str, text: &str) -> Result<Vec<Value>, String> {
@@ -269,7 +348,48 @@ fn parse_fluent_records(content_type: &str, text: &str) -> Result<Vec<Value>, St
     Ok(records)
 }
 
-fn fluent_record_to_log_row(project_id: &str, record: Value, now_iso: &str) -> Value {
+fn parse_flexible_timestamp_ns(val: Option<&Value>, now_ns: u64) -> u64 {
+    match val {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if let Ok(dt) = DateTime::parse_from_rfc3339(t) {
+                return datetime_to_unix_nano(dt.with_timezone(&Utc));
+            }
+            if let Ok(num) = t.parse::<f64>() {
+                if num.is_finite() && num > 0.0 {
+                    return if num >= 1e17 {
+                        num as u64
+                    } else if num >= 1e14 {
+                        (num * 1_000.0) as u64
+                    } else if num >= 1e11 {
+                        (num * 1_000_000.0) as u64
+                    } else {
+                        (num * 1_000_000_000.0) as u64
+                    };
+                }
+            }
+            now_ns
+        }
+        Some(Value::Number(n)) => {
+            if let Some(num) = n.as_f64().filter(|f| f.is_finite() && *f > 0.0) {
+                if num >= 1e17 {
+                    num as u64
+                } else if num >= 1e14 {
+                    (num * 1_000.0) as u64
+                } else if num >= 1e11 {
+                    (num * 1_000_000.0) as u64
+                } else {
+                    (num * 1_000_000_000.0) as u64
+                }
+            } else {
+                now_ns
+            }
+        }
+        _ => now_ns,
+    }
+}
+
+fn fluent_record_to_otlp_log(record: Value, now_ns: u64) -> (String, String, OtlpLogRecord) {
     match record {
         Value::Object(mut obj) => {
             let body = obj
@@ -278,39 +398,95 @@ fn fluent_record_to_log_row(project_id: &str, record: Value, now_iso: &str) -> V
                 .or_else(|| obj.remove("msg"))
                 .map(|v| json_value_to_string(&v))
                 .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
-            let severity_text = obj
+            let raw_sev = obj
                 .get("level")
                 .or_else(|| obj.get("severity"))
+                .or_else(|| obj.get("log_level"))
+                .or_else(|| obj.get("lvl"))
+                .or_else(|| obj.get("priority"))
+                .or_else(|| obj.get("status"))
                 .and_then(Value::as_str)
-                .unwrap_or("INFO")
-                .to_ascii_uppercase();
-            let time = obj
-                .get("time")
-                .or_else(|| obj.get("timestamp"))
-                .or_else(|| obj.get("@timestamp"))
-                .map(json_value_to_string)
-                .unwrap_or_else(|| now_iso.to_string());
-            json!({
-                "projectId": project_id,
-                "time": time,
-                "observedTime": now_iso,
-                "severityText": severity_text,
-                "severityNumber": severity_number_from_text(&severity_text),
-                "body": body,
-                "attributes": flatten_string_map(&obj),
-                "source": "fluent",
-            })
+                .unwrap_or("");
+            let sev_num = {
+                let n = if !raw_sev.is_empty() {
+                    log_severity_number_from_text(raw_sev)
+                } else {
+                    let first = body
+                        .trim_start()
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .find(|w| !w.is_empty())
+                        .unwrap_or("");
+                    log_severity_number_from_text(first)
+                };
+                if n > 0 {
+                    n
+                } else {
+                    9
+                }
+            };
+            let time_ns = parse_flexible_timestamp_ns(
+                obj.get("time")
+                    .or_else(|| obj.get("timestamp"))
+                    .or_else(|| obj.get("@timestamp"))
+                    .or_else(|| obj.get("date"))
+                    .or_else(|| obj.get("ts")),
+                now_ns,
+            );
+            let service = obj
+                .get("service")
+                .or_else(|| obj.get("service_name"))
+                .or_else(|| obj.get("serviceName"))
+                .or_else(|| obj.get("app"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let host = obj
+                .get("host")
+                .or_else(|| obj.get("hostname"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let attrs: Vec<KeyValue> = flatten_string_map(&obj)
+                .into_iter()
+                .map(|(k, v)| kv_str(k, json_value_to_string(&v)))
+                .collect();
+            (
+                service,
+                host,
+                OtlpLogRecord {
+                    time_unix_nano: time_ns,
+                    observed_time_unix_nano: now_ns,
+                    severity_number: sev_num,
+                    severity_text: canonical_severity_text_for_number(sev_num).to_string(),
+                    body: Some(AnyValue::String(body)),
+                    attributes: attrs,
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: String::new(),
+                    span_id: String::new(),
+                    event_name: String::new(),
+                },
+            )
         }
-        other => json!({
-            "projectId": project_id,
-            "time": now_iso,
-            "observedTime": now_iso,
-            "severityText": "INFO",
-            "severityNumber": 9,
-            "body": json_value_to_string(&other),
-            "attributes": {},
-            "source": "fluent",
-        }),
+        other => (
+            String::new(),
+            String::new(),
+            OtlpLogRecord {
+                time_unix_nano: now_ns,
+                observed_time_unix_nano: now_ns,
+                severity_number: 9,
+                severity_text: "Information".to_string(),
+                body: Some(AnyValue::String(json_value_to_string(&other))),
+                attributes: Vec::new(),
+                dropped_attributes_count: 0,
+                flags: 0,
+                trace_id: String::new(),
+                span_id: String::new(),
+                event_name: String::new(),
+            },
+        ),
     }
 }
 
@@ -715,59 +891,188 @@ fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
     (tag.trim().to_string(), None)
 }
 
-/// Converts a `ParsedSyslogMessage` to a ClickHouse `LogItemV3` JSON row.
-pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
-    let now_iso = Utc::now().to_rfc3339();
-    let time = msg
-        .timestamp
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_else(|| now_iso.clone());
+fn syslog_to_otlp_record(
+    msg: &ParsedSyslogMessage,
+    now_ns: u64,
+) -> (String, String, OtlpLogRecord) {
+    let time_ns = msg.timestamp.map(datetime_to_unix_nano).unwrap_or(now_ns);
     let (sev_text, sev_num) = syslog_severity_to_otel(msg.severity);
-    let mut attrs = Map::new();
+    let mut attrs: Vec<KeyValue> = Vec::new();
     if let Some(f) = msg.facility {
-        attrs.insert("syslog.facility".to_string(), json!(f.to_string()));
+        attrs.push(kv_str("syslog.facility", f.to_string()));
     }
     if let Some(s) = msg.severity {
-        attrs.insert("syslog.severity".to_string(), json!(s.to_string()));
+        attrs.push(kv_str("syslog.severity", s.to_string()));
     }
     if let Some(ref h) = msg.hostname {
-        attrs.insert("host.name".to_string(), json!(h));
+        attrs.push(kv_str("host.name", h));
     }
     if let Some(ref a) = msg.app_name {
-        attrs.insert("syslog.app_name".to_string(), json!(a));
+        attrs.push(kv_str("syslog.app_name", a));
     }
     if let Some(ref p) = msg.proc_id {
-        attrs.insert("syslog.proc_id".to_string(), json!(p));
+        attrs.push(kv_str("syslog.proc_id", p));
     }
     if let Some(ref m) = msg.msg_id {
-        attrs.insert("syslog.msg_id".to_string(), json!(m));
+        attrs.push(kv_str("syslog.msg_id", m));
     }
     for (sd_id, params) in &msg.structured_data {
         for (k, v) in params {
-            attrs.insert(format!("syslog.sd.{sd_id}.{k}"), json!(v));
+            attrs.push(kv_str(format!("syslog.sd.{sd_id}.{k}"), v));
         }
     }
 
-    json!({
-        "projectId": project_id,
-        "time": time,
-        "observedTime": now_iso,
-        "severityText": sev_text,
-        "severityNumber": sev_num,
-        "body": msg.message,
-        "attributes": attrs,
-        "source": "syslog",
-    })
+    // Parse CEF (`CEF:0|vendor|product|version|sigId|name|severity|ext`) & LEEF (`LEEF:1.0|...`)
+    let mut final_sev_num = i32::from(sev_num);
+    let mut final_sev_text = sev_text;
+    if let Some(cef_pos) = msg.message.find("CEF:") {
+        let cef = &msg.message[cef_pos + 4..];
+        let parts: Vec<&str> = cef.splitn(8, '|').collect();
+        if parts.len() >= 7 {
+            attrs.push(kv_str("cef.version", parts[0]));
+            attrs.push(kv_str("cef.device_vendor", parts[1]));
+            attrs.push(kv_str("cef.device_product", parts[2]));
+            attrs.push(kv_str("cef.device_version", parts[3]));
+            attrs.push(kv_str("cef.signature_id", parts[4]));
+            attrs.push(kv_str("cef.name", parts[5]));
+            attrs.push(kv_str("cef.severity", parts[6]));
+            if let Ok(cef_sev) = parts[6].trim().parse::<u8>() {
+                final_sev_num = match cef_sev {
+                    9..=10 => 21,
+                    7..=8 => 17,
+                    4..=6 => 13,
+                    _ => 9,
+                };
+                final_sev_text = canonical_severity_text_for_number(final_sev_num);
+            }
+            if let Some(ext) = parts.get(7) {
+                for tok in ext.split_whitespace() {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        if !k.is_empty() {
+                            attrs.push(kv_str(format!("cef.ext.{k}"), v));
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(leef_pos) = msg.message.find("LEEF:") {
+        let leef = &msg.message[leef_pos + 5..];
+        let parts: Vec<&str> = leef.splitn(6, '|').collect();
+        if parts.len() >= 5 {
+            attrs.push(kv_str("leef.version", parts[0]));
+            attrs.push(kv_str("leef.vendor", parts[1]));
+            attrs.push(kv_str("leef.product", parts[2]));
+            attrs.push(kv_str("leef.product_version", parts[3]));
+            attrs.push(kv_str("leef.event_id", parts[4]));
+            if let Some(ext) = parts.get(5) {
+                for tok in ext.split(['\t', ' ']).filter(|t| !t.is_empty()) {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        if !k.is_empty() {
+                            attrs.push(kv_str(format!("leef.ext.{k}"), v));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let svc = msg.app_name.clone().unwrap_or_default();
+    let host = msg.hostname.clone().unwrap_or_default();
+    (
+        svc,
+        host,
+        OtlpLogRecord {
+            time_unix_nano: time_ns,
+            observed_time_unix_nano: now_ns,
+            severity_number: final_sev_num,
+            severity_text: final_sev_text.to_string(),
+            body: Some(AnyValue::String(msg.message.clone())),
+            attributes: attrs,
+            dropped_attributes_count: 0,
+            flags: 0,
+            trace_id: String::new(),
+            span_id: String::new(),
+            event_name: String::new(),
+        },
+    )
+}
+
+/// Converts a `ParsedSyslogMessage` to a canonical 26-column ClickHouse `LogItemV3` JSON row
+/// via `ou_monitor::probe_flow_syslog::syslog_message_to_log_item_v3_row` (`#14428`).
+pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
+    let time = msg.timestamp.unwrap_or_else(Utc::now);
+    let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
+    let severity = u8::try_from(msg.severity.unwrap_or(6)).unwrap_or(6);
+    let mut attrs = Map::new();
+    if let Some(p) = msg.priority {
+        attrs.insert("syslog.priority".to_string(), Value::String(p.to_string()));
+    }
+    if let Some(v) = msg.version {
+        attrs.insert("syslog.version".to_string(), Value::String(v.to_string()));
+    }
+    if let Some(ref h) = msg.hostname {
+        if !h.is_empty() {
+            attrs.insert("syslog.hostname".to_string(), Value::String(h.clone()));
+            attrs.insert("host.name".to_string(), Value::String(h.clone()));
+        }
+    }
+    if let Some(ref app) = msg.app_name {
+        if !app.is_empty() {
+            attrs.insert("syslog.app_name".to_string(), Value::String(app.clone()));
+            attrs.insert("service.name".to_string(), Value::String(app.clone()));
+        }
+    }
+    if let Some(ref proc_id) = msg.proc_id {
+        if !proc_id.is_empty() {
+            attrs.insert("syslog.proc_id".to_string(), Value::String(proc_id.clone()));
+        }
+    }
+    if let Some(ref msg_id) = msg.msg_id {
+        if !msg_id.is_empty() {
+            attrs.insert("syslog.msg_id".to_string(), Value::String(msg_id.clone()));
+        }
+    }
+    for (sd_id, params) in &msg.structured_data {
+        for (k, v) in params {
+            attrs.insert(format!("syslog.sd.{sd_id}.{k}"), Value::String(v.clone()));
+        }
+    }
+    if !msg.raw.is_empty() {
+        attrs.insert("syslog.raw".to_string(), Value::String(msg.raw.clone()));
+    }
+
+    let parsed_uuid = Uuid::parse_str(project_id.trim()).ok();
+    let mut row = syslog_message_to_log_item_v3_row(
+        parsed_uuid.unwrap_or_else(Uuid::nil),
+        project_id,
+        "Service",
+        &msg.message,
+        facility,
+        severity,
+        attrs,
+        time,
+        DEFAULT_SYSLOG_RETENTION_DAYS,
+    );
+    // Preserve non-UUID synthetic project IDs used in unit tests verbatim.
+    if parsed_uuid.is_none() {
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert(
+                "projectId".to_string(),
+                Value::String(project_id.to_string()),
+            );
+        }
+    }
+    row
 }
 
 fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
     match sev {
-        Some(0 | 1) => ("FATAL", 21),
-        Some(2 | 3) => ("ERROR", 17),
-        Some(4) => ("WARN", 13),
-        Some(5 | 6) => ("INFO", 9),
-        Some(7) => ("DEBUG", 5),
-        _ => ("INFO", 9),
+        Some(0 | 1) => ("Fatal", 21),
+        Some(2 | 3) => ("Error", 17),
+        Some(4) => ("Warning", 13),
+        Some(5 | 6) => ("Information", 9),
+        Some(7) => ("Debug", 5),
+        _ => ("Information", 9),
     }
 }
 
@@ -791,7 +1096,10 @@ async fn syslog_http_ingest(
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let text = String::from_utf8_lossy(&decoded);
-    let mut rows = Vec::new();
+    let now_ns = datetime_to_unix_nano(Utc::now());
+    let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
+    let mut total = 0usize;
+
     // Accept either JSON array/object carrying syslog lines or raw newline-delimited syslog lines
     if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(text.trim()) {
         for item in arr {
@@ -806,19 +1114,54 @@ async fn syslog_http_ingest(
                 })
                 .unwrap_or_else(|| item.to_string());
             if let Some(parsed) = parse_syslog_message(&line) {
-                rows.push(syslog_to_log_row(&policy.project_id, &parsed));
+                let (svc, host, rec) = syslog_to_otlp_record(&parsed, now_ns);
+                grouped.entry((svc, host)).or_default().push(rec);
+                total += 1;
             }
         }
     } else {
         for line in text.lines() {
             if let Some(parsed) = parse_syslog_message(line) {
-                rows.push(syslog_to_log_row(&policy.project_id, &parsed));
+                let (svc, host, rec) = syslog_to_otlp_record(&parsed, now_ns);
+                grouped.entry((svc, host)).or_default().push(rec);
+                total += 1;
             }
         }
     }
 
-    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
-    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+    let resource_logs: Vec<ResourceLogs> = grouped
+        .into_iter()
+        .map(|((svc, host), log_records)| {
+            let mut res_attrs = Vec::new();
+            if !svc.is_empty() {
+                res_attrs.push(kv_str("service.name", svc));
+            }
+            if !host.is_empty() {
+                res_attrs.push(kv_str("host.name", host));
+            }
+            ResourceLogs {
+                resource: (!res_attrs.is_empty()).then_some(OtlpResource {
+                    attributes: res_attrs,
+                    dropped_attributes_count: 0,
+                }),
+                scope_logs: vec![ScopeLogs {
+                    scope: Some(InstrumentationScope {
+                        name: "oneuptime-syslog".to_string(),
+                        ..InstrumentationScope::default()
+                    }),
+                    log_records,
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            }
+        })
+        .collect();
+
+    if !resource_logs.is_empty() {
+        let req = OtlpLogsRequest { resource_logs };
+        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+    }
+    Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
 
 /// UDP and TCP Syslog listener supporting RFC 3164 & RFC 5424 (including RFC 6587 octet counting).
@@ -964,6 +1307,94 @@ pub const MQTT_CONNACK_BAD_CREDENTIALS: u8 = 4;
 /// MQTT v3.1.1 SUBACK failure code: subscription denied.
 pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
 
+/// Default TCP port for the MQTT v3.1.1 broker (`MQTT_INGEST_PORT`).
+pub const DEFAULT_MQTT_INGEST_PORT: u16 = 1883;
+
+/// Configuration for the standalone MQTT TCP server (`1883`), read from registered
+/// environment settings (`MQTT_INGEST_ENABLED`, `MQTT_INGEST_PORT`, `MQTT_MAX_CONNECTIONS`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MqttTcpConfig {
+    /// Whether the MQTT TCP broker should bind and accept connections (`MQTT_INGEST_ENABLED`, default `true`).
+    pub enabled: bool,
+    /// Bind host (default `"0.0.0.0"`).
+    pub bind_host: String,
+    /// TCP port (`MQTT_INGEST_PORT`, default `1883`).
+    pub port: u16,
+    /// Maximum concurrent MQTT connections (`MQTT_MAX_CONNECTIONS`, default `10_000`).
+    pub max_connections: usize,
+}
+
+impl Default for MqttTcpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind_host: "0.0.0.0".to_string(),
+            port: DEFAULT_MQTT_INGEST_PORT,
+            max_connections: DEFAULT_MQTT_MAX_CONNECTIONS,
+        }
+    }
+}
+
+impl MqttTcpConfig {
+    /// Reads MQTT TCP server configuration from registered environment variables.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let mut warnings = Vec::new();
+        let enabled = env.parse_bool("MQTT_INGEST_ENABLED", true, false, &mut warnings);
+        let port_i64 = env.parse_int(
+            "MQTT_INGEST_PORT",
+            i64::from(DEFAULT_MQTT_INGEST_PORT),
+            Some(1),
+            Some(65_535),
+            &mut warnings,
+        );
+        let port = u16::try_from(port_i64).unwrap_or(DEFAULT_MQTT_INGEST_PORT);
+        let max_conn_i64 = env.parse_int(
+            "MQTT_MAX_CONNECTIONS",
+            i64::try_from(DEFAULT_MQTT_MAX_CONNECTIONS).unwrap_or(10_000),
+            Some(1),
+            None,
+            &mut warnings,
+        );
+        let max_connections = usize::try_from(max_conn_i64)
+            .unwrap_or(DEFAULT_MQTT_MAX_CONNECTIONS)
+            .max(1);
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        Self {
+            enabled,
+            bind_host: "0.0.0.0".to_string(),
+            port,
+            max_connections,
+        }
+    }
+}
+
+/// Handle to a running MQTT TCP server spawned via [`MqttBroker::spawn_tcp_server`].
+#[derive(Debug)]
+pub struct MqttTcpServerHandle {
+    local_addr: SocketAddr,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    join: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl MqttTcpServerHandle {
+    /// Returns the socket address the MQTT TCP listener bound to.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Gracefully stops the MQTT TCP listener and awaits task exit.
+    pub async fn shutdown(mut self) -> std::io::Result<()> {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        self.join
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+    }
+}
+
 /// Decoded MQTT v3.1.1 control packet.
 #[derive(Clone, PartialEq, Eq)]
 pub enum MqttPacket {
@@ -987,11 +1418,11 @@ pub enum MqttPacket {
         /// Return code (`0`, `3`, `4`).
         return_code: u8,
     },
-    /// PUBLISH packet (QoS 0 or QoS 1).
+    /// PUBLISH packet (QoS 0, QoS 1, or QoS 2).
     Publish {
         /// Topic string.
         topic: String,
-        /// QoS level (0 or 1).
+        /// QoS level (0, 1, or 2).
         qos: u8,
         /// Packet ID (present when `qos >= 1`).
         packet_id: Option<u16>,
@@ -1001,6 +1432,21 @@ pub enum MqttPacket {
     /// PUBACK packet for QoS 1.
     PubAck {
         /// Acknowledged packet ID.
+        packet_id: u16,
+    },
+    /// PUBREC packet for QoS 2 (step 1 broker ack).
+    PubRec {
+        /// Received packet ID.
+        packet_id: u16,
+    },
+    /// PUBREL packet for QoS 2 (step 2 client release).
+    PubRel {
+        /// Released packet ID.
+        packet_id: u16,
+    },
+    /// PUBCOMP packet for QoS 2 (step 3 broker completion).
+    PubComp {
+        /// Completed packet ID.
         packet_id: u16,
     },
     /// SUBSCRIBE packet.
@@ -1066,6 +1512,18 @@ impl std::fmt::Debug for MqttPacket {
                 .debug_struct("PubAck")
                 .field("packet_id", packet_id)
                 .finish(),
+            Self::PubRec { packet_id } => f
+                .debug_struct("PubRec")
+                .field("packet_id", packet_id)
+                .finish(),
+            Self::PubRel { packet_id } => f
+                .debug_struct("PubRel")
+                .field("packet_id", packet_id)
+                .finish(),
+            Self::PubComp { packet_id } => f
+                .debug_struct("PubComp")
+                .field("packet_id", packet_id)
+                .finish(),
             Self::Subscribe { packet_id, topics } => f
                 .debug_struct("Subscribe")
                 .field("packet_id", packet_id)
@@ -1097,6 +1555,18 @@ impl MqttPacket {
             Self::PubAck { packet_id } => {
                 let [hi, lo] = packet_id.to_be_bytes();
                 vec![0x40, 0x02, hi, lo]
+            }
+            Self::PubRec { packet_id } => {
+                let [hi, lo] = packet_id.to_be_bytes();
+                vec![0x50, 0x02, hi, lo]
+            }
+            Self::PubRel { packet_id } => {
+                let [hi, lo] = packet_id.to_be_bytes();
+                vec![0x62, 0x02, hi, lo]
+            }
+            Self::PubComp { packet_id } => {
+                let [hi, lo] = packet_id.to_be_bytes();
+                vec![0x70, 0x02, hi, lo]
             }
             Self::SubAck {
                 packet_id,
@@ -1289,6 +1759,30 @@ impl MqttPacket {
                     packet_id: u16::from_be_bytes([body[0], body[1]]),
                 }
             }
+            5 => {
+                if body.len() < 2 {
+                    return Err("truncated PUBREC".to_string());
+                }
+                Self::PubRec {
+                    packet_id: u16::from_be_bytes([body[0], body[1]]),
+                }
+            }
+            6 => {
+                if body.len() < 2 {
+                    return Err("truncated PUBREL".to_string());
+                }
+                Self::PubRel {
+                    packet_id: u16::from_be_bytes([body[0], body[1]]),
+                }
+            }
+            7 => {
+                if body.len() < 2 {
+                    return Err("truncated PUBCOMP".to_string());
+                }
+                Self::PubComp {
+                    packet_id: u16::from_be_bytes([body[0], body[1]]),
+                }
+            }
             8 => {
                 if body.len() < 2 {
                     return Err("truncated SUBSCRIBE".to_string());
@@ -1417,6 +1911,7 @@ impl std::fmt::Debug for MqttSessionAuth {
 pub struct MqttBroker {
     key_store: Arc<dyn TelemetryKeyStore>,
     ingest_buffer: Arc<dyn IngestBuffer>,
+    otlp_service: Option<Arc<OtlpIngestService>>,
     max_connections: usize,
     active_connections: AtomicUsize,
 }
@@ -1451,9 +1946,39 @@ impl MqttBroker {
         Self {
             key_store,
             ingest_buffer,
+            otlp_service: None,
             max_connections: max_connections.max(1),
             active_connections: AtomicUsize::new(0),
         }
+    }
+
+    /// Attaches the production [`OtlpIngestService`] so MQTT publishes execute the full
+    /// OTLP metric pipeline (fleet/service resolution, retention, metric rules, WAL).
+    pub fn with_otlp_service(mut self, service: Arc<OtlpIngestService>) -> Self {
+        self.otlp_service = Some(service);
+        self
+    }
+
+    /// Binds and spawns the standalone MQTT v3.1.1 TCP server (`1883` by default)
+    /// when `config.enabled` is `true`. Returns `Ok(None)` when disabled.
+    pub async fn spawn_tcp_server(
+        self: Arc<Self>,
+        config: &MqttTcpConfig,
+    ) -> std::io::Result<Option<MqttTcpServerHandle>> {
+        if !config.enabled {
+            return Ok(None);
+        }
+        let bind_addr = format!("{}:{}", config.bind_host, config.port);
+        let listener = TcpListener::bind(&bind_addr).await?;
+        let local_addr = listener.local_addr()?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let broker = Arc::clone(&self);
+        let join = tokio::spawn(async move { broker.serve_tcp(listener, rx).await });
+        Ok(Some(MqttTcpServerHandle {
+            local_addr,
+            shutdown_tx: Some(tx),
+            join,
+        }))
     }
 
     /// Returns current active MQTT client connections.
@@ -1576,21 +2101,25 @@ impl MqttBroker {
             return false;
         }
 
-        let (project_id, allowed_scope) = match auth {
-            MqttSessionAuth::ServerKey { project_id, .. } => (project_id.as_str(), None),
+        let (project_id, source_id, allowed_scope) = match auth {
+            MqttSessionAuth::ServerKey {
+                project_id, key_id, ..
+            } => (project_id.as_str(), key_id.as_str(), None),
             MqttSessionAuth::Device {
                 project_id,
+                credential_id,
                 fleet_name,
                 external_id,
                 ..
             } => (
                 project_id.as_str(),
+                credential_id.as_str(),
                 Some((fleet_name.as_str(), external_id.as_str())),
             ),
         };
 
         let parts: Vec<&str> = topic.split('/').collect();
-        if let Some((fleet, device)) = allowed_scope {
+        let stored_fleet = if let Some((fleet, device)) = allowed_scope {
             // Must publish under `oneuptime/<fleet>/<device>/...`
             if parts.len() < 4
                 || parts[0] != "oneuptime"
@@ -1600,15 +2129,26 @@ impl MqttBroker {
                 // Drop out-of-scope publish without disconnecting (no MQTT NACK)
                 return true;
             }
-        }
+            Some(fleet)
+        } else {
+            None
+        };
 
-        let rows = mqtt_payload_to_metric_rows(project_id, topic, payload);
-        if rows.is_empty() {
+        let otlp_req = mqtt_payload_to_otlp_metrics(topic, payload, stored_fleet, Utc::now());
+        if otlp_req.resource_metrics.is_empty() {
             return true;
         }
-        let taken = write_ch_rows(self.ingest_buffer.as_ref(), "MetricItemV3", &rows)
-            .await
-            .is_ok();
+        let taken = ingest_otlp_metrics_raw(
+            self.ingest_buffer.as_ref(),
+            self.otlp_service.as_deref(),
+            project_id,
+            source_id,
+            None,
+            &otlp_req,
+            false,
+        )
+        .await
+        .is_ok();
         // A publish taken with a key is a use of the key, as Node stamps it
         // (`TelemetryIngestionKeyLastUsed.stamp`), without holding the publish.
         if let (true, MqttSessionAuth::ServerKey { key_id, .. }) = (taken, auth) {
@@ -1631,6 +2171,7 @@ impl MqttBroker {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn process_session_packet(
         &self,
         pkt: MqttPacket,
@@ -1638,12 +2179,15 @@ impl MqttBroker {
         auth: &mut Option<MqttSessionAuth>,
         will: &mut Option<(String, Vec<u8>)>,
         suppress_will: &mut bool,
+        keep_alive_secs: &mut u16,
+        qos2_inflight: &mut HashSet<u16>,
     ) -> (Option<MqttPacket>, bool) {
         match pkt {
             MqttPacket::Connect {
                 username,
                 password,
                 will: w,
+                keep_alive,
                 ..
             } => {
                 if auth.is_some() {
@@ -1665,6 +2209,7 @@ impl MqttBroker {
                     Ok(Some(ctx)) => {
                         *auth = Some(ctx);
                         *will = w;
+                        *keep_alive_secs = keep_alive;
                         (
                             Some(MqttPacket::ConnAck {
                                 session_present: false,
@@ -1702,6 +2247,20 @@ impl MqttBroker {
                 let Some(ctx) = auth.as_ref() else {
                     return (None, true);
                 };
+                if qos == 2 {
+                    let Some(pid) = packet_id else {
+                        return (None, true);
+                    };
+                    // Exactly-once delivery: ingest only on first receipt of packet_id
+                    if qos2_inflight.insert(pid)
+                        && !self.ingest_publish(ctx, &topic, &payload).await
+                    {
+                        qos2_inflight.remove(&pid);
+                        *suppress_will = true;
+                        return (None, true);
+                    }
+                    return (Some(MqttPacket::PubRec { packet_id: pid }), false);
+                }
                 if !self.ingest_publish(ctx, &topic, &payload).await {
                     *suppress_will = true;
                     return (None, true);
@@ -1712,6 +2271,13 @@ impl MqttBroker {
                     None
                 };
                 (ack, false)
+            }
+            MqttPacket::PubRel { packet_id } => {
+                if auth.is_none() {
+                    return (None, true);
+                }
+                qos2_inflight.remove(&packet_id);
+                (Some(MqttPacket::PubComp { packet_id }), false)
             }
             MqttPacket::Subscribe { packet_id, topics } => {
                 if auth.is_none() {
@@ -1749,9 +2315,20 @@ impl MqttBroker {
         let mut auth: Option<MqttSessionAuth> = None;
         let mut will: Option<(String, Vec<u8>)> = None;
         let mut suppress_will = false;
+        let mut keep_alive_secs: u16 = 0;
+        let mut qos2_inflight: HashSet<u16> = HashSet::new();
 
         'session: loop {
-            let n = stream.read(&mut chunk).await?;
+            // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
+            let n = if keep_alive_secs > 0 {
+                let idle_limit = Duration::from_millis(u64::from(keep_alive_secs) * 1500);
+                match tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await {
+                    Ok(res) => res?,
+                    Err(_) => break 'session,
+                }
+            } else {
+                stream.read(&mut chunk).await?
+            };
             if n == 0 {
                 break;
             }
@@ -1770,6 +2347,8 @@ impl MqttBroker {
                                 &mut auth,
                                 &mut will,
                                 &mut suppress_will,
+                                &mut keep_alive_secs,
+                                &mut qos2_inflight,
                             )
                             .await;
                         if let Some(out) = reply {
@@ -1820,9 +2399,23 @@ impl MqttBroker {
         let mut auth: Option<MqttSessionAuth> = None;
         let mut will: Option<(String, Vec<u8>)> = None;
         let mut suppress_will = false;
+        let mut keep_alive_secs: u16 = 0;
+        let mut qos2_inflight: HashSet<u16> = HashSet::new();
         let mut buf = Vec::new();
 
-        'ws: while let Some(Ok(msg)) = ws.recv().await {
+        'ws: loop {
+            let next_msg = if keep_alive_secs > 0 {
+                let idle_limit = Duration::from_millis(u64::from(keep_alive_secs) * 1500);
+                match tokio::time::timeout(idle_limit, ws.recv()).await {
+                    Ok(opt) => opt,
+                    Err(_) => break 'ws,
+                }
+            } else {
+                ws.recv().await
+            };
+            let Some(Ok(msg)) = next_msg else {
+                break 'ws;
+            };
             match msg {
                 WsMessage::Binary(data) => {
                     buf.extend_from_slice(&data);
@@ -1838,6 +2431,8 @@ impl MqttBroker {
                                 &mut auth,
                                 &mut will,
                                 &mut suppress_will,
+                                &mut keep_alive_secs,
+                                &mut qos2_inflight,
                             )
                             .await;
                         if let Some(out) = reply {
@@ -1865,76 +2460,6 @@ impl MqttBroker {
 async fn mqtt_ws_upgrade(State(broker): State<Arc<MqttBroker>>, ws: WebSocketUpgrade) -> Response {
     ws.protocols(["mqtt"])
         .on_upgrade(move |socket| async move { broker.handle_websocket(socket).await })
-}
-
-fn mqtt_payload_to_metric_rows(project_id: &str, topic: &str, payload: &[u8]) -> Vec<Value> {
-    let now_iso = Utc::now().to_rfc3339();
-    let text = match std::str::from_utf8(payload) {
-        Ok(s) => s.trim(),
-        Err(_) => return Vec::new(),
-    };
-    if text.is_empty() {
-        return Vec::new();
-    }
-
-    let mut attrs = Map::new();
-    attrs.insert("mqtt.topic".to_string(), json!(topic));
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() >= 3 && parts[0] == "oneuptime" {
-        attrs.insert("iot.fleet".to_string(), json!(parts[1]));
-        attrs.insert("device.id".to_string(), json!(parts[2]));
-    }
-
-    if topic.ends_with("/status") {
-        let up = match text.to_ascii_lowercase().as_str() {
-            "online" | "1" | "true" => Some(1.0),
-            "offline" | "0" | "false" => Some(0.0),
-            _ => None,
-        };
-        if let Some(v) = up {
-            return vec![json!({
-                "projectId": project_id,
-                "time": now_iso,
-                "name": "iot_device_up",
-                "value": v,
-                "attributes": attrs,
-                "source": "mqtt",
-            })];
-        }
-    }
-
-    if let Ok(num) = text.parse::<f64>() {
-        if num.is_finite() {
-            let metric_name = parts.last().copied().unwrap_or("mqtt_value");
-            return vec![json!({
-                "projectId": project_id,
-                "time": now_iso,
-                "name": metric_name,
-                "value": num,
-                "attributes": attrs,
-                "source": "mqtt",
-            })];
-        }
-    }
-
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
-        let mut rows = Vec::new();
-        for (k, v) in map {
-            if let Some(num) = v.as_f64().filter(|n| n.is_finite()) {
-                rows.push(json!({
-                    "projectId": project_id,
-                    "time": now_iso,
-                    "name": k,
-                    "value": num,
-                    "attributes": attrs,
-                    "source": "mqtt",
-                }));
-            }
-        }
-        return rows;
-    }
-
-    Vec::new()
 }
 
 // ============================================================================
@@ -2346,9 +2871,11 @@ async fn handle_firehose(
     let mut seen_log_groups: Vec<String> = Vec::new();
 
     let mut total_decoded: usize = 0;
-    let mut metric_rows = Vec::new();
-    let mut log_rows = Vec::new();
-    let now_iso = Utc::now().to_rfc3339();
+    let mut otlp_metrics_batches: Vec<ResourceMetrics> = Vec::new();
+    let mut json_metrics: Vec<OtlpMetric> = Vec::new();
+    let mut log_records: Vec<OtlpLogRecord> = Vec::new();
+    let now = Utc::now();
+    let now_ns = datetime_to_unix_nano(now);
 
     for rec in &envelope.records {
         let Ok(raw_rec) = BASE64_STD.decode(rec.data.trim()) else {
@@ -2430,6 +2957,23 @@ async fn handle_firehose(
             );
         }
 
+        // CloudWatch Metric Streams `opentelemetry1.0` length-delimited binary protobuf
+        if is_metrics {
+            if let Some((otlp_req, ns_list, acct)) = try_decode_firehose_otlp10_metrics(&rec_bytes)
+            {
+                if seen_account_id.is_empty() && !acct.is_empty() {
+                    seen_account_id = acct;
+                }
+                for ns in ns_list {
+                    if !seen_namespaces.iter().any(|n| n == &ns) {
+                        seen_namespaces.push(ns);
+                    }
+                }
+                otlp_metrics_batches.extend(otlp_req.resource_metrics);
+                continue;
+            }
+        }
+
         let text = String::from_utf8_lossy(&rec_bytes);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Ok(val) = serde_json::from_str::<Value>(line) {
@@ -2444,22 +2988,19 @@ async fn handle_firehose(
                 }
                 if let Some(events) = val.get("logEvents").and_then(Value::as_array) {
                     let log_group = val.get("logGroup").and_then(Value::as_str).unwrap_or("");
+                    let log_stream = val.get("logStream").and_then(Value::as_str).unwrap_or("");
                     if !log_group.is_empty() && !seen_log_groups.iter().any(|g| g == log_group) {
                         seen_log_groups.push(log_group.to_string());
                     }
                     for ev in events {
-                        let msg = ev.get("message").and_then(Value::as_str).unwrap_or("");
-                        log_rows.push(json!({
-                            "projectId": conn.project_id,
-                            "serviceName": service_name,
-                            "time": now_iso,
-                            "observedTime": now_iso,
-                            "severityText": "INFO",
-                            "severityNumber": 9,
-                            "body": msg,
-                            "attributes": { "aws.log_group": log_group },
-                            "source": "aws-firehose",
-                        }));
+                        log_records.push(cloudwatch_log_event_to_otlp(
+                            ev,
+                            log_group,
+                            log_stream,
+                            &seen_account_id,
+                            &seen_region,
+                            now_ns,
+                        ));
                     }
                 } else if is_metrics {
                     if let Some(ns) = val.get("namespace").and_then(Value::as_str) {
@@ -2467,48 +3008,75 @@ async fn handle_firehose(
                             seen_namespaces.push(ns.to_string());
                         }
                     }
-                    let name = val
-                        .get("metric_name")
-                        .or_else(|| val.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("aws_metric");
-                    let value = val
-                        .get("value")
-                        .and_then(|v| v.as_f64().or_else(|| v.get("sum").and_then(Value::as_f64)))
-                        .unwrap_or(0.0);
-                    metric_rows.push(json!({
-                        "projectId": conn.project_id,
-                        "serviceName": service_name,
-                        "time": now_iso,
-                        "name": name,
-                        "value": value,
-                        "attributes": { "cloud.provider": "aws" },
-                        "source": "aws-firehose",
-                    }));
+                    if let Some(metric) =
+                        cloudwatch_json_metric_to_otlp(&val, &seen_account_id, &seen_region, now_ns)
+                    {
+                        json_metrics.push(metric);
+                    }
                 } else {
-                    let mut row = fluent_record_to_log_row(&conn.project_id, val, &now_iso);
-                    row["serviceName"] = json!(service_name);
-                    log_rows.push(row);
+                    let (_, _, rec) = fluent_record_to_otlp_log(val, now_ns);
+                    log_records.push(rec);
                 }
             } else if !is_metrics {
-                log_rows.push(json!({
-                    "projectId": conn.project_id,
-                    "serviceName": service_name,
-                    "time": now_iso,
-                    "observedTime": now_iso,
-                    "severityText": "INFO",
-                    "severityNumber": 9,
-                    "body": line,
-                    "attributes": { "cloud.provider": "aws" },
-                    "source": "aws-firehose",
-                }));
+                log_records.push(OtlpLogRecord {
+                    time_unix_nano: now_ns,
+                    observed_time_unix_nano: now_ns,
+                    severity_number: 9,
+                    severity_text: "Information".to_string(),
+                    body: Some(AnyValue::String(line.to_string())),
+                    attributes: vec![kv_str("cloud.provider", "aws")],
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: String::new(),
+                    span_id: String::new(),
+                    event_name: String::new(),
+                });
             }
         }
     }
 
-    if !metric_rows.is_empty() {
-        if let Err(err) =
-            write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &metric_rows).await
+    if !json_metrics.is_empty() {
+        let mut res_attrs = vec![kv_str("cloud.provider", "aws")];
+        if !service_name.is_empty() {
+            res_attrs.push(kv_str("service.name", &service_name));
+        }
+        if !seen_account_id.is_empty() {
+            res_attrs.push(kv_str("cloud.account.id", &seen_account_id));
+        }
+        if !seen_region.is_empty() {
+            res_attrs.push(kv_str("cloud.region", &seen_region));
+        }
+        otlp_metrics_batches.push(ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: res_attrs,
+                dropped_attributes_count: 0,
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                scope: Some(InstrumentationScope {
+                    name: "oneuptime-aws-firehose".to_string(),
+                    ..InstrumentationScope::default()
+                }),
+                metrics: json_metrics,
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        });
+    }
+
+    if !otlp_metrics_batches.is_empty() {
+        let req = OtlpMetricsRequest {
+            resource_metrics: otlp_metrics_batches,
+        };
+        if let Err(err) = ingest_otlp_metrics_raw(
+            state.ingest_buffer.as_ref(),
+            state.otlp_service.as_deref(),
+            &conn.project_id,
+            &conn.connection_id,
+            (!service_name.is_empty()).then_some(service_name.as_str()),
+            &req,
+            false,
+        )
+        .await
         {
             state
                 .release_dedup(DedupNamespace::Firehose, &dedup_key)
@@ -2520,8 +3088,20 @@ async fn handle_firehose(
             );
         }
     }
-    if !log_rows.is_empty() {
-        if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &log_rows).await
+    if !log_records.is_empty() {
+        let req = wrap_scope_logs(
+            "oneuptime-aws-firehose",
+            (!service_name.is_empty()).then_some(service_name.as_str()),
+            log_records,
+        );
+        if let Err(err) = ingest_otlp_logs_raw(
+            &state,
+            &conn.project_id,
+            &conn.connection_id,
+            (!service_name.is_empty()).then_some(service_name.as_str()),
+            &req,
+        )
+        .await
         {
             state
                 .release_dedup(DedupNamespace::Firehose, &dedup_key)
@@ -2806,39 +3386,64 @@ async fn gcp_pubsub_ingest(
         return pubsub_no_content();
     }
 
-    let now_iso = Utc::now().to_rfc3339();
-    let mut attrs = envelope.message.attributes.clone();
-    attrs.insert("cloud.provider".to_string(), "gcp".to_string());
+    let now_ns = datetime_to_unix_nano(Utc::now());
+    let mut attrs: Vec<KeyValue> = envelope
+        .message
+        .attributes
+        .into_iter()
+        .map(|(k, v)| kv_str(k, v))
+        .collect();
+    attrs.push(kv_str("cloud.provider", "gcp"));
     let sub_project = read_gcp_subscription_project(envelope.subscription.as_deref());
     if let Some(sub) = envelope.subscription {
-        attrs.insert("gcp.pubsub.subscription".to_string(), sub);
+        attrs.push(kv_str("gcp.pubsub.subscription", sub));
     }
 
     let mut gcp_project = sub_project;
     let mut gcp_region = String::new();
     let mut gcp_log_id = String::new();
 
-    let row = match serde_json::from_slice::<Value>(&decoded_data) {
+    let otlp_rec = match serde_json::from_slice::<Value>(&decoded_data) {
         Ok(Value::Object(obj)) => {
-            let sev = obj
+            let raw_sev = obj
                 .get("severity")
                 .and_then(Value::as_str)
-                .unwrap_or("INFO")
-                .to_ascii_uppercase();
+                .unwrap_or("INFO");
+            let sev_num = {
+                let n = log_severity_number_from_text(raw_sev);
+                if n > 0 {
+                    n
+                } else {
+                    9
+                }
+            };
             if let Some(log_name) = obj.get("logName").and_then(Value::as_str) {
-                attrs.insert("gcp.log_name".to_string(), log_name.to_string());
+                attrs.push(kv_str("gcp.log_name", log_name));
                 if let Some((_, id)) = log_name.rsplit_once("/logs/") {
                     gcp_log_id = id.to_string();
                 }
             }
             if let Some(insert_id) = obj.get("insertId").and_then(Value::as_str) {
-                attrs.insert("gcp.insert_id".to_string(), insert_id.to_string());
+                attrs.push(kv_str("gcp.insert_id", insert_id));
+            }
+            if let Some(labels) = obj.get("labels").and_then(Value::as_object) {
+                for (k, v) in labels {
+                    attrs.push(kv_str(format!("gcp.label.{k}"), json_value_to_string(v)));
+                }
+            }
+            if let Some(http_req) = obj.get("httpRequest").and_then(Value::as_object) {
+                for (k, v) in http_req {
+                    attrs.push(kv_str(format!("http.{k}"), json_value_to_string(v)));
+                }
             }
             if let Some(resource) = obj.get("resource").and_then(Value::as_object) {
                 if let Some(rtype) = resource.get("type").and_then(Value::as_str) {
-                    attrs.insert("gcp.resource.type".to_string(), rtype.to_string());
+                    attrs.push(kv_str("gcp.resource.type", rtype));
                 }
                 if let Some(labels) = resource.get("labels").and_then(Value::as_object) {
+                    for (k, v) in labels {
+                        attrs.push(kv_str(format!("gcp.resource.{k}"), json_value_to_string(v)));
+                    }
                     if let Some(pid) = labels.get("project_id").and_then(Value::as_str) {
                         if !pid.trim().is_empty() {
                             gcp_project = pid.trim().to_string();
@@ -2854,6 +3459,17 @@ async fn gcp_pubsub_ingest(
                     }
                 }
             }
+            let trace_id = obj
+                .get("trace")
+                .and_then(Value::as_str)
+                .and_then(|t| t.rsplit_once("/traces/").map(|(_, id)| id).or(Some(t)))
+                .and_then(|s| crate::compatible_decoders::normalize_hex_id(s, 32))
+                .unwrap_or_default();
+            let span_id = obj
+                .get("spanId")
+                .and_then(Value::as_str)
+                .and_then(|s| crate::compatible_decoders::normalize_hex_id(s, 16))
+                .unwrap_or_default();
             let text_payload = obj
                 .get("textPayload")
                 .and_then(Value::as_str)
@@ -2861,40 +3477,55 @@ async fn gcp_pubsub_ingest(
                 .or_else(|| obj.get("jsonPayload").map(ToString::to_string))
                 .or_else(|| obj.get("protoPayload").map(ToString::to_string))
                 .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
-            let time = obj
-                .get("timestamp")
-                .or_else(|| obj.get("receiveTimestamp"))
-                .and_then(Value::as_str)
-                .unwrap_or(&now_iso)
-                .to_string();
-            json!({
-                "projectId": conn.project_id,
-                "serviceName": service_name,
-                "time": time,
-                "observedTime": now_iso,
-                "severityText": sev,
-                "severityNumber": severity_number_from_text(&sev),
-                "body": text_payload,
-                "attributes": attrs,
-                "source": "gcp-pubsub",
-            })
+            let time_ns = parse_flexible_timestamp_ns(
+                obj.get("timestamp").or_else(|| obj.get("receiveTimestamp")),
+                now_ns,
+            );
+            OtlpLogRecord {
+                time_unix_nano: time_ns,
+                observed_time_unix_nano: now_ns,
+                severity_number: sev_num,
+                severity_text: canonical_severity_text_for_number(sev_num).to_string(),
+                body: Some(AnyValue::String(text_payload)),
+                attributes: attrs,
+                dropped_attributes_count: 0,
+                flags: 0,
+                trace_id,
+                span_id,
+                event_name: String::new(),
+            }
         }
-        _ => json!({
-            "projectId": conn.project_id,
-            "serviceName": service_name,
-            "time": now_iso,
-            "observedTime": now_iso,
-            "severityText": "INFO",
-            "severityNumber": 9,
-            "body": String::from_utf8_lossy(&decoded_data).into_owned(),
-            "attributes": attrs,
-            "source": "gcp-pubsub",
-        }),
+        _ => OtlpLogRecord {
+            time_unix_nano: now_ns,
+            observed_time_unix_nano: now_ns,
+            severity_number: 9,
+            severity_text: "Information".to_string(),
+            body: Some(AnyValue::String(
+                String::from_utf8_lossy(&decoded_data).into_owned(),
+            )),
+            attributes: attrs,
+            dropped_attributes_count: 0,
+            flags: 0,
+            trace_id: String::new(),
+            span_id: String::new(),
+            event_name: String::new(),
+        },
     };
 
-    if write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &[row])
-        .await
-        .is_err()
+    let req = wrap_scope_logs(
+        "oneuptime-gcp-pubsub",
+        (!service_name.is_empty()).then_some(service_name.as_str()),
+        vec![otlp_rec],
+    );
+    if ingest_otlp_logs_raw(
+        &state,
+        &conn.project_id,
+        &conn.connection_id,
+        (!service_name.is_empty()).then_some(service_name.as_str()),
+        &req,
+    )
+    .await
+    .is_err()
     {
         state
             .release_dedup(DedupNamespace::PubSub, &dedup_key)
@@ -2993,8 +3624,9 @@ impl AzureEventHubsProcessor {
         project_id: &str,
         raw_events: &[&[u8]],
     ) -> Result<AzureEventHubsBatchSummary, WireCodecError> {
-        let now_iso = Utc::now().to_rfc3339();
-        let mut logs = Vec::new();
+        let now = Utc::now();
+        let now_ns = datetime_to_unix_nano(now);
+        let mut log_records = Vec::new();
         let mut metrics = Vec::new();
 
         for raw in raw_events {
@@ -3014,11 +3646,7 @@ impl AzureEventHubsProcessor {
                 let Some(obj) = item.as_object() else {
                     continue;
                 };
-                let time = obj
-                    .get("time")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&now_iso)
-                    .to_string();
+                let time_ns = parse_flexible_timestamp_ns(obj.get("time"), now_ns);
                 let resource_id = obj
                     .get("resourceId")
                     .and_then(Value::as_str)
@@ -3034,23 +3662,32 @@ impl AzureEventHubsProcessor {
                         .or_else(|| obj.get("count"))
                         .and_then(Value::as_f64)
                         .unwrap_or(0.0);
-                    metrics.push(json!({
-                        "projectId": project_id,
-                        "time": time,
-                        "name": metric_name,
-                        "value": val,
-                        "attributes": {
-                            "cloud.provider": "azure",
-                            "cloud.resource_id": resource_id,
-                        },
-                        "source": "azure-event-hubs",
-                    }));
+                    metrics.push(OtlpMetric {
+                        name: metric_name.to_string(),
+                        description: String::new(),
+                        unit: String::new(),
+                        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                            attributes: vec![
+                                kv_str("cloud.provider", "azure"),
+                                kv_str("cloud.resource_id", resource_id),
+                            ],
+                            start_time_unix_nano: 0,
+                            time_unix_nano: time_ns,
+                            value: Some(NumberValue::Double(val)),
+                            exemplars: Vec::new(),
+                            flags: 0,
+                        }]),
+                    });
                 } else {
-                    let sev = obj
-                        .get("level")
-                        .and_then(Value::as_str)
-                        .unwrap_or("INFO")
-                        .to_ascii_uppercase();
+                    let raw_sev = obj.get("level").and_then(Value::as_str).unwrap_or("INFO");
+                    let sev_num = {
+                        let n = log_severity_number_from_text(raw_sev);
+                        if n > 0 {
+                            n
+                        } else {
+                            9
+                        }
+                    };
                     let body = obj
                         .get("resultDescription")
                         .or_else(|| obj.get("operationName"))
@@ -3058,34 +3695,64 @@ impl AzureEventHubsProcessor {
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
                         .unwrap_or_else(|| item.to_string());
-                    let mut attrs = Map::new();
-                    attrs.insert("cloud.provider".to_string(), json!("azure"));
-                    attrs.insert("cloud.resource_id".to_string(), json!(resource_id));
+                    let mut attrs = vec![
+                        kv_str("cloud.provider", "azure"),
+                        kv_str("cloud.resource_id", resource_id),
+                    ];
                     if let Some(cat) = obj.get("category").and_then(Value::as_str) {
-                        attrs.insert("azure.category".to_string(), json!(cat));
+                        attrs.push(kv_str("azure.category", cat));
                     }
                     if let Some(op) = obj.get("operationName").and_then(Value::as_str) {
-                        attrs.insert("azure.operation_name".to_string(), json!(op));
+                        attrs.push(kv_str("azure.operation_name", op));
                     }
-                    logs.push(json!({
-                        "projectId": project_id,
-                        "time": time,
-                        "observedTime": now_iso,
-                        "severityText": sev,
-                        "severityNumber": severity_number_from_text(&sev),
-                        "body": body,
-                        "attributes": attrs,
-                        "source": "azure-event-hubs",
-                    }));
+                    log_records.push(OtlpLogRecord {
+                        time_unix_nano: time_ns,
+                        observed_time_unix_nano: now_ns,
+                        severity_number: sev_num,
+                        severity_text: canonical_severity_text_for_number(sev_num).to_string(),
+                        body: Some(AnyValue::String(body)),
+                        attributes: attrs,
+                        dropped_attributes_count: 0,
+                        flags: 0,
+                        trace_id: String::new(),
+                        span_id: String::new(),
+                        event_name: String::new(),
+                    });
                 }
             }
         }
 
-        write_ch_rows(self.buffer.as_ref(), "LogItemV3", &logs).await?;
-        write_ch_rows(self.buffer.as_ref(), "MetricItemV3", &metrics).await?;
+        let logs_req = wrap_scope_logs("oneuptime-azure-event-hubs", None, log_records);
+        let log_rows = materialize_otlp_logs_to_json(project_id, &logs_req, None, None, now);
+        let metrics_req = if metrics.is_empty() {
+            OtlpMetricsRequest::default()
+        } else {
+            OtlpMetricsRequest {
+                resource_metrics: vec![ResourceMetrics {
+                    resource: Some(OtlpResource {
+                        attributes: vec![kv_str("cloud.provider", "azure")],
+                        dropped_attributes_count: 0,
+                    }),
+                    scope_metrics: vec![ScopeMetrics {
+                        scope: Some(InstrumentationScope {
+                            name: "oneuptime-azure-event-hubs".to_string(),
+                            ..InstrumentationScope::default()
+                        }),
+                        metrics,
+                        schema_url: String::new(),
+                    }],
+                    schema_url: String::new(),
+                }],
+            }
+        };
+        let metric_rows =
+            materialize_otlp_metrics_to_json(project_id, &metrics_req, None, None, now, false);
+
+        write_ch_rows(self.buffer.as_ref(), "LogItemV3", &log_rows).await?;
+        write_ch_rows(self.buffer.as_ref(), "MetricItemV3", &metric_rows).await?;
         Ok(AzureEventHubsBatchSummary {
-            logs_written: logs.len(),
-            metrics_written: metrics.len(),
+            logs_written: log_rows.len(),
+            metrics_written: metric_rows.len(),
         })
     }
 }
@@ -3178,20 +3845,50 @@ async fn vercel_log_drain_ingest(
         out
     };
 
-    let now_iso = Utc::now().to_rfc3339();
-    let rows: Vec<Value> = entries
+    let now_ns = datetime_to_unix_nano(Utc::now());
+    let mut grouped: BTreeMap<String, Vec<OtlpLogRecord>> = BTreeMap::new();
+    let total = entries.len();
+    for entry in entries {
+        let project_name = entry
+            .get("projectName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let (svc_from_rec, _, mut rec) = fluent_record_to_otlp_log(entry, now_ns);
+        rec.attributes.push(kv_str("vercel.log_drain", "true"));
+        let svc = if !project_name.is_empty() {
+            project_name
+        } else {
+            svc_from_rec
+        };
+        grouped.entry(svc).or_default().push(rec);
+    }
+
+    let resource_logs: Vec<ResourceLogs> = grouped
         .into_iter()
-        .map(|entry| {
-            // The row is a JSON object, so this sets its source.
-            let mut row = fluent_record_to_log_row(&policy.project_id, entry, &now_iso);
-            row["source"] = json!("vercel");
-            row
+        .map(|(svc, log_records)| ResourceLogs {
+            resource: (!svc.is_empty()).then_some(OtlpResource {
+                attributes: vec![kv_str("service.name", svc)],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: Some(InstrumentationScope {
+                    name: "oneuptime-vercel-log-drain".to_string(),
+                    ..InstrumentationScope::default()
+                }),
+                log_records,
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
         })
         .collect();
+    if !resource_logs.is_empty() {
+        let req = OtlpLogsRequest { resource_logs };
+        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+    }
 
-    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
-
-    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
 
 // ============================================================================
@@ -3299,28 +3996,27 @@ async fn pyroscope_ingest(
     let format = query.format.as_deref().unwrap_or("");
     let spy = query.spy_name.as_deref().unwrap_or("pyroscope");
 
-    let (profile_row, sample_rows) =
-        parse_pyroscope_profile_bytes(&policy.project_id, &app_name, spy, format, &raw_profile)
-            .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
+    let (otlp_profiles, sample_count) = decode_pyroscope_payload_to_otlp(
+        &app_name,
+        spy,
+        format,
+        &[],
+        &raw_profile,
+        LARGE_BODY_LIMIT,
+        Utc::now(),
+    )
+    .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
-    write_rows_http(
-        state.ingest_buffer.as_ref(),
-        "ProfileItemV3",
-        &[profile_row],
+    ingest_otlp_profiles(
+        &state,
+        &policy,
+        &headers,
+        &otlp_profiles,
+        raw_profile.len() as u64,
     )
     .await?;
-    write_rows_http(
-        state.ingest_buffer.as_ref(),
-        "ProfileSampleItemV3",
-        &sample_rows,
-    )
-    .await?;
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "samples": sample_rows.len() })),
-    )
-        .into_response())
+    Ok((StatusCode::OK, Json(json!({ "samples": sample_count }))).into_response())
 }
 
 async fn pyroscope_push_ingest(
@@ -3357,28 +4053,27 @@ async fn pyroscope_push_ingest(
     }
     .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
-    let mut profile_rows = Vec::new();
-    let mut sample_rows = Vec::new();
-    for (svc_name, raw_profile) in series_profiles {
-        if let Ok((p_row, mut s_rows)) = parse_pyroscope_profile_bytes(
-            &policy.project_id,
+    let now = Utc::now();
+    for (svc_name, extra_labels, raw_profile) in series_profiles {
+        if let Ok((otlp_req, _)) = decode_pyroscope_payload_to_otlp(
             &svc_name,
             "pyroscope-push",
             "",
+            &extra_labels,
             &raw_profile,
+            LARGE_BODY_LIMIT,
+            now,
         ) {
-            profile_rows.push(p_row);
-            sample_rows.append(&mut s_rows);
+            ingest_otlp_profiles(
+                &state,
+                &policy,
+                &headers,
+                &otlp_req,
+                raw_profile.len() as u64,
+            )
+            .await?;
         }
     }
-
-    write_rows_http(state.ingest_buffer.as_ref(), "ProfileItemV3", &profile_rows).await?;
-    write_rows_http(
-        state.ingest_buffer.as_ref(),
-        "ProfileSampleItemV3",
-        &sample_rows,
-    )
-    .await?;
 
     Ok(pyroscope_push_ok(is_json))
 }
@@ -3396,19 +4091,28 @@ fn pyroscope_push_ok(is_json: bool) -> Response {
     }
 }
 
-fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+type PyroscopePushItem = (String, Vec<(String, String)>, Vec<u8>);
+
+fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, String> {
     let val: Value =
         serde_json::from_slice(bytes).map_err(|_| "invalid Connect JSON push".to_string())?;
     let mut out = Vec::new();
     if let Some(series) = val.get("series").and_then(Value::as_array) {
         for s in series {
             let mut svc = "unknown-service".to_string();
+            let mut extra = Vec::new();
             if let Some(labels) = s.get("labels").and_then(Value::as_array) {
                 for l in labels {
-                    if l.get("name").and_then(Value::as_str) == Some("service_name") {
-                        if let Some(v) = l.get("value").and_then(Value::as_str) {
-                            svc = v.to_string();
-                        }
+                    let Some(k) = l.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(v) = l.get("value").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if k == "service_name" || k == "app_name" {
+                        svc = v.to_string();
+                    } else {
+                        extra.push((k.to_string(), v.to_string()));
                     }
                 }
             }
@@ -3416,7 +4120,7 @@ fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Str
                 for samp in samples {
                     if let Some(b64) = samp.get("rawProfile").and_then(Value::as_str) {
                         if let Ok(raw) = BASE64_STD.decode(b64) {
-                            out.push((svc.clone(), raw));
+                            out.push((svc.clone(), extra.clone(), raw));
                         }
                     }
                 }
@@ -3429,11 +4133,11 @@ fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Str
 /// Decodes Connect/Protobuf `push.v1.PushRequest` (`series` = field 1;
 /// `RawProfileSeries`: `labels` = 1, `samples` = 2; `LabelPair`: `name` = 1, `value` = 2;
 /// `RawSample`: `raw_profile` = 1).
-fn parse_pyroscope_push_proto(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn parse_pyroscope_push_proto(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, String> {
     parse_pyroscope_push_proto_wire(bytes).map_err(|e| e.to_string())
 }
 
-fn parse_pyroscope_push_proto_wire(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, WireCodecError> {
+fn parse_pyroscope_push_proto_wire(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, WireCodecError> {
     let mut reader = ProtoReader::new(bytes);
     let mut out = Vec::new();
     while reader.has_remaining() {
@@ -3441,6 +4145,7 @@ fn parse_pyroscope_push_proto_wire(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)
         if field == 1 && wt == 2 {
             let mut series = reader.read_submessage()?;
             let mut svc = "unknown-service".to_string();
+            let mut extra = Vec::new();
             let mut raws = Vec::new();
             while series.has_remaining() {
                 let (sf, swt) = series.read_tag()?;
@@ -3459,6 +4164,8 @@ fn parse_pyroscope_push_proto_wire(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)
                         }
                         if k == "service_name" || k == "app_name" {
                             svc = v;
+                        } else if !k.is_empty() {
+                            extra.push((k, v));
                         }
                     }
                     (2, 2) => {
@@ -3476,140 +4183,13 @@ fn parse_pyroscope_push_proto_wire(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)
                 }
             }
             for raw in raws {
-                out.push((svc.clone(), raw));
+                out.push((svc.clone(), extra.clone(), raw));
             }
         } else {
             reader.skip_field(wt)?;
         }
     }
     Ok(out)
-}
-
-fn parse_pyroscope_profile_bytes(
-    project_id: &str,
-    service_name: &str,
-    spy: &str,
-    format_hint: &str,
-    raw: &[u8],
-) -> Result<(Value, Vec<Value>), String> {
-    if raw.is_empty() {
-        return Err("Empty Pyroscope profile payload.".to_string());
-    }
-    let inflated = if is_gzip_magic(raw) {
-        gunzip_bounded(raw, LARGE_BODY_LIMIT).map_err(|e| e.to_string())?
-    } else {
-        raw.to_vec()
-    };
-
-    let now_iso = Utc::now().to_rfc3339();
-    let profile_id = uuid::Uuid::new_v4().to_string();
-
-    // Folded stack format: `frameA;frameB 123`
-    if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded_stacks(&inflated) {
-        let text = std::str::from_utf8(&inflated).map_err(|_| "invalid utf8 folded stack")?;
-        let mut samples = Vec::new();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if let Some((stack, count_str)) = line.rsplit_once(' ') {
-                if let Ok(val) = count_str.trim().parse::<i64>() {
-                    let frames: Vec<&str> = stack.split(';').collect();
-                    samples.push(json!({
-                        "projectId": project_id,
-                        "profileId": profile_id,
-                        "time": now_iso,
-                        "stacktrace": frames,
-                        "value": val,
-                    }));
-                }
-            }
-        }
-        if samples.is_empty() {
-            return Err("Folded profile contained no valid stack samples.".to_string());
-        }
-        let profile_row = json!({
-            "projectId": project_id,
-            "profileId": profile_id,
-            "time": now_iso,
-            "serviceName": service_name,
-            "profileType": spy,
-            "sampleCount": samples.len(),
-        });
-        return Ok((profile_row, samples));
-    }
-
-    // Raw pprof protobuf: Profile { repeated Sample sample = 2; repeated string string_table = 6; }
-    let (string_table, sample_values) = parse_pprof_wire(&inflated)
-        .map_err(|_| "Payload is neither folded text nor valid pprof protobuf.".to_string())?;
-
-    let samples: Vec<Value> = sample_values
-        .into_iter()
-        .map(|val| {
-            json!({
-                "projectId": project_id,
-                "profileId": profile_id,
-                "time": now_iso,
-                "stacktrace": string_table.iter().filter(|s| !s.is_empty()).take(8).collect::<Vec<_>>(),
-                "value": val,
-            })
-        })
-        .collect();
-    let profile_row = json!({
-        "projectId": project_id,
-        "profileId": profile_id,
-        "time": now_iso,
-        "serviceName": service_name,
-        "profileType": spy,
-        "sampleCount": samples.len(),
-    });
-    Ok((profile_row, samples))
-}
-
-fn parse_pprof_wire(inflated: &[u8]) -> Result<(Vec<String>, Vec<i64>), WireCodecError> {
-    let mut reader = ProtoReader::new(inflated);
-    let mut string_table = Vec::new();
-    let mut sample_values: Vec<i64> = Vec::new();
-    while reader.has_remaining() {
-        let (field, wt) = reader.read_tag()?;
-        match (field, wt) {
-            (2, 2) => {
-                // pprof Sample { repeated uint64 location_id = 1; repeated int64 value = 2; }
-                let mut samp = reader.read_submessage()?;
-                let mut total_val = 0i64;
-                while samp.has_remaining() {
-                    let (sf, swt) = samp.read_tag()?;
-                    if sf == 2 && swt == 0 {
-                        total_val = total_val.saturating_add(samp.read_varint()? as i64);
-                    } else if sf == 2 && swt == 2 {
-                        let mut packed = samp.read_submessage()?;
-                        while packed.has_remaining() {
-                            total_val = total_val.saturating_add(packed.read_varint()? as i64);
-                        }
-                    } else {
-                        samp.skip_field(swt)?;
-                    }
-                }
-                sample_values.push(total_val);
-            }
-            (6, 2) => {
-                string_table.push(reader.read_string()?);
-            }
-            _ => reader.skip_field(wt)?,
-        }
-    }
-    Ok((string_table, sample_values))
-}
-
-fn looks_like_folded_stacks(bytes: &[u8]) -> bool {
-    let Ok(s) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    s.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .is_some_and(|first| {
-            first
-                .rsplit_once(' ')
-                .is_some_and(|(stack, cnt)| !stack.is_empty() && cnt.trim().parse::<i64>().is_ok())
-        })
 }
 
 // ============================================================================
@@ -3637,14 +4217,8 @@ async fn change_events_ingest(
     let val: Value = serde_json::from_slice(&decoded)
         .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Change events body must be JSON."))?;
 
-    let candidates: Vec<Value> = match val {
-        Value::Array(arr) => arr,
-        Value::Object(ref obj) if obj.get("events").is_some_and(Value::is_array) => obj
-            .get("events")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        Value::Object(_) => vec![val],
+    let candidates = match val {
+        Value::Array(_) | Value::Object(_) => extract_change_event_entries(&val),
         _ => {
             return Err(json_refusal(
                 StatusCode::BAD_REQUEST,
@@ -3653,33 +4227,39 @@ async fn change_events_ingest(
         }
     };
 
-    let now_iso = Utc::now().to_rfc3339();
+    let header_service = header_str(&headers, "x-oneuptime-service-name");
+    let now = Utc::now();
     let mut rows = Vec::new();
     let mut skipped = 0usize;
+    let entity_ref = ChangeEventEntityRef {
+        primary_entity_id: policy.project_id.clone(),
+        primary_entity_type: "Service".to_string(),
+    };
 
     for ev in candidates {
-        let Some(obj) = ev.as_object() else {
+        let Some(parsed) = parse_change_event_entry(ev) else {
             skipped += 1;
             continue;
         };
-        let title = obj
-            .get("title")
-            .or_else(|| obj.get("summary"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if title.is_empty() {
-            skipped += 1;
-            continue;
+        let service_name = resolve_change_event_service_name(
+            ev,
+            header_service,
+            policy.pinned_service_name.as_deref(),
+        );
+        let mut sys_attrs = BTreeMap::new();
+        sys_attrs.insert("oneuptime.change.source".to_string(), "api".to_string());
+        if !service_name.is_empty() {
+            sys_attrs.insert("service.name".to_string(), service_name);
         }
-        rows.push(json!({
-            "projectId": policy.project_id,
-            "time": obj.get("time").or_else(|| obj.get("timestamp")).and_then(Value::as_str).unwrap_or(&now_iso),
-            "title": title,
-            "kind": obj.get("kind").or_else(|| obj.get("type")).and_then(Value::as_str).unwrap_or("deploy"),
-            "serviceName": obj.get("serviceName").or_else(|| obj.get("service")).and_then(Value::as_str).unwrap_or(""),
-            "attributes": flatten_string_map(obj),
-        }));
+        let db_row = build_change_event_db_row(
+            &parsed,
+            &policy.project_id,
+            Some(&entity_ref),
+            DEFAULT_SECONDARY_RETENTION_DAYS,
+            Some(&sys_attrs),
+            now,
+        );
+        rows.push(db_row);
     }
 
     write_rows_http(state.ingest_buffer.as_ref(), "ChangeEventV1", &rows).await?;
@@ -3720,148 +4300,63 @@ async fn security_events_ingest(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
-        json_refusal(
-            StatusCode::BAD_REQUEST,
-            "Security events body must be valid JSON.",
-        )
-    })?;
-
-    let explicit_format = query
+    check_ingestion_budget(
+        &state,
+        &policy.project_id,
+        &policy.id,
+        BudgetSignal::Logs,
+        decoded.len() as u64,
+    )
+    .await?;
+    let explicit_format_raw = query
         .format
         .as_deref()
-        .or_else(|| header_str(&headers, "x-oneuptime-security-event-format"))
-        .map(|s| s.trim().to_ascii_lowercase());
+        .or_else(|| header_str(&headers, "x-oneuptime-security-event-format"));
+    let explicit_format = explicit_format_raw.and_then(SecurityEventFormat::parse);
 
-    let items: Vec<Value> = match val {
-        Value::Array(arr) => arr,
-        Value::Object(ref obj) if obj.get("events").is_some_and(Value::is_array) => obj
-            .get("events")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        Value::Object(_) => vec![val],
-        _ => {
-            return Err(json_refusal(
-                StatusCode::BAD_REQUEST,
-                "Expected JSON object or array of security events.",
-            ))
+    let val: Value = match serde_json::from_slice(&decoded) {
+        Ok(v) => v,
+        Err(_) => {
+            let text = String::from_utf8_lossy(&decoded);
+            let trimmed = text.trim();
+            let is_line_dialect = matches!(
+                explicit_format,
+                Some(SecurityEventFormat::Cef | SecurityEventFormat::Leef)
+            ) || trimmed.starts_with("CEF:")
+                || trimmed.starts_with("LEEF:");
+            if is_line_dialect && !trimmed.is_empty() {
+                Value::String(trimmed.to_string())
+            } else {
+                return Err(json_refusal(
+                    StatusCode::BAD_REQUEST,
+                    "Security events body must be valid JSON.",
+                ));
+            }
         }
     };
 
-    let now_iso = Utc::now().to_rfc3339();
+    let items = extract_security_events_from_body(&val)
+        .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
+
+    let now_ms = Utc::now().timestamp_millis();
     let rows: Vec<Value> = items
         .into_iter()
-        .filter_map(|ev| {
+        .map(|ev| {
             normalize_security_event(
                 &policy.project_id,
+                &policy.project_id,
                 &ev,
-                explicit_format.as_deref(),
-                &now_iso,
+                explicit_format,
+                DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
+                Some(now_ms),
             )
+            .to_clickhouse_json()
         })
         .collect();
 
     write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
 
     Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
-}
-
-fn normalize_security_event(
-    project_id: &str,
-    ev: &Value,
-    explicit_format: Option<&str>,
-    now_iso: &str,
-) -> Option<Value> {
-    let obj = ev.as_object()?;
-    let dialect = explicit_format.unwrap_or_else(|| {
-        if obj.contains_key("class_uid") && obj.contains_key("category_uid") {
-            "ocsf"
-        } else if obj.contains_key("metadata")
-            && obj
-                .get("metadata")
-                .and_then(Value::as_object)
-                .is_some_and(|m| m.contains_key("event_type"))
-        {
-            "udm"
-        } else if obj.contains_key("scenario") && obj.contains_key("decisions") {
-            "crowdsec"
-        } else if obj.contains_key("cluster_name") && obj.contains_key("workload_name") {
-            "neuvector"
-        } else {
-            "generic"
-        }
-    });
-
-    let (title, severity, class_uid) = match dialect {
-        "ocsf" => (
-            obj.get("message")
-                .or_else(|| obj.get("activity_name"))
-                .and_then(Value::as_str)
-                .unwrap_or("OCSF event")
-                .to_string(),
-            obj.get("severity")
-                .and_then(Value::as_str)
-                .unwrap_or("Medium")
-                .to_string(),
-            obj.get("class_uid").and_then(Value::as_u64).unwrap_or(1001),
-        ),
-        "udm" => (
-            obj.get("metadata")
-                .and_then(|m| m.get("event_type"))
-                .and_then(Value::as_str)
-                .unwrap_or("UDM event")
-                .to_string(),
-            obj.get("security_result")
-                .and_then(|r| r.get("severity"))
-                .and_then(Value::as_str)
-                .unwrap_or("MEDIUM")
-                .to_string(),
-            2004,
-        ),
-        "crowdsec" => (
-            obj.get("scenario")
-                .and_then(Value::as_str)
-                .unwrap_or("crowdsec alert")
-                .to_string(),
-            "HIGH".to_string(),
-            2001,
-        ),
-        "neuvector" => (
-            obj.get("name")
-                .or_else(|| obj.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("neuvector alert")
-                .to_string(),
-            obj.get("level")
-                .and_then(Value::as_str)
-                .unwrap_or("Warning")
-                .to_string(),
-            2001,
-        ),
-        _ => (
-            obj.get("title")
-                .or_else(|| obj.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("security event")
-                .to_string(),
-            obj.get("severity")
-                .and_then(Value::as_str)
-                .unwrap_or("INFO")
-                .to_string(),
-            0,
-        ),
-    };
-
-    Some(json!({
-        "projectId": project_id,
-        "time": obj.get("time").or_else(|| obj.get("timestamp")).and_then(Value::as_str).unwrap_or(now_iso),
-        "dialect": dialect,
-        "classUid": class_uid,
-        "title": title,
-        "severity": severity,
-        "attributes": flatten_string_map(obj),
-    }))
 }
 
 async fn openlineage_ingest(
@@ -4088,39 +4583,19 @@ async fn kubernetes_cost_ingest(
         return Ok((StatusCode::OK, Json(json!({}))).into_response());
     }
 
-    let now_iso = Utc::now().to_rfc3339();
-    let mut cost_rows = Vec::with_capacity(allocations.len());
-    let mut metric_rows = Vec::with_capacity(allocations.len());
-
-    for alloc in allocations {
-        let total_cost = alloc
-            .get("totalCost")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let namespace = alloc
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("default");
-        cost_rows.push(json!({
-            "projectId": policy.project_id,
-            "time": now_iso,
-            "clusterName": cluster_name,
-            "namespace": namespace,
-            "totalCost": total_cost,
-            "raw": alloc,
-        }));
-        metric_rows.push(json!({
-            "projectId": policy.project_id,
-            "time": now_iso,
-            "name": "k8s.cost.total",
-            "value": total_cost,
-            "attributes": {
-                "k8s.cluster.name": cluster_name,
-                "k8s.namespace.name": namespace,
-            },
-            "source": "kubernetes-cost",
-        }));
-    }
+    let now = Utc::now();
+    let cluster_id =
+        resolve_kubernetes_cluster_id(state.pg_pool.as_ref(), &policy.project_id, cluster_name)
+            .await;
+    let (cost_rows, metrics_req) = build_kubernetes_cost_rows_and_metrics(
+        &policy.project_id,
+        &cluster_id,
+        cluster_name,
+        obj,
+        allocations,
+        now,
+        DEFAULT_SECONDARY_RETENTION_DAYS,
+    );
 
     write_rows_http(
         state.ingest_buffer.as_ref(),
@@ -4128,7 +4603,19 @@ async fn kubernetes_cost_ingest(
         &cost_rows,
     )
     .await?;
-    write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &metric_rows).await?;
+    if !metrics_req.resource_metrics.is_empty() {
+        ingest_otlp_metrics_raw(
+            state.ingest_buffer.as_ref(),
+            None, // Reserved `oneuptime.kubernetes.cost.*` series are generated internally
+            &policy.project_id,
+            &policy.id,
+            None,
+            &metrics_req,
+            true,
+        )
+        .await
+        .map_err(map_wire_codec_error)?;
+    }
 
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
@@ -4280,24 +4767,9 @@ async fn product_analytics_events_ingest(
         None
     };
 
-    let now_iso = Utc::now().to_rfc3339();
-    let events = obj
-        .get("events")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let rows: Vec<Value> = events
-        .into_iter()
-        .map(|ev| {
-            json!({
-                "projectId": policy.project_id,
-                "appIdentifier": app_id,
-                "recorderKind": recorder_kind,
-                "time": now_iso,
-                "event": ev,
-            })
-        })
-        .collect();
+    let _ = recorder_kind;
+    let now = Utc::now();
+    let (rows, metrics_req) = build_product_analytics_rows(&policy.project_id, app_id, obj, now);
 
     if let Err(resp) = write_rows_http(
         state.ingest_buffer.as_ref(),
@@ -4312,6 +4784,18 @@ async fn product_analytics_events_ingest(
                 .await;
         }
         return Err(resp);
+    }
+    if !metrics_req.resource_metrics.is_empty() {
+        let _ = ingest_otlp_metrics_raw(
+            state.ingest_buffer.as_ref(),
+            state.otlp_service.as_deref(),
+            &policy.project_id,
+            &policy.id,
+            None,
+            &metrics_req,
+            false,
+        )
+        .await;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "reason": "accepted" }))).into_response())
@@ -4506,7 +4990,7 @@ async fn opamp_ingest(
         ));
     }
 
-    let mut capabilities: u64 = 0x03;
+    let mut capabilities: u64 = ONEUPTIME_OPAMP_SERVER_CAPABILITIES;
     let mut remote_config: Option<(String, Option<String>)> = None;
     if let Some(ref feed_store) = state.feed_store {
         let resp_data = feed_store
@@ -4536,29 +5020,51 @@ async fn opamp_ingest(
                 "sequenceNum": sequence_num,
             }),
         );
+        // Deliver default collector config even when no DB feed store is attached (#14469 #3).
+        let (def_yaml, def_hash) = default_host_collector_config("any", false, false);
+        remote_config = Some((def_yaml, Some(def_hash)));
     }
 
-    // Encode OpAMP ServerToAgent (field 1: bytes instance_uid, field 3: uint64 capabilities, optional field 4: remote_config)
+    // Encode OpAMP `ServerToAgent` per `opamp.proto` (`#14469` #3):
+    //   field 1 (bytes, wt=2):  instance_uid
+    //   field 3 (msg,   wt=2):  remote_config (AgentRemoteConfig { config=1, config_hash=2 (32 raw SHA-256 bytes) })
+    //   field 7 (u64,   wt=0):  capabilities
     let mut writer = ProtoWriter::new();
     writer.write_bytes_field(1, &instance_uid);
-    writer.write_varint_field(3, capabilities);
     if let Some((yaml, config_hash)) = remote_config {
-        let mut config_file = ProtoWriter::new();
-        config_file.write_bytes_field(1, yaml.as_bytes());
-        config_file.write_bytes_field(2, b"text/yaml");
-        let mut map_entry = ProtoWriter::new();
-        map_entry.write_bytes_field(1, b"");
-        map_entry.write_bytes_field(2, &config_file.into_bytes());
         let mut config_map = ProtoWriter::new();
-        config_map.write_bytes_field(1, &map_entry.into_bytes());
+        // Entry 1: primary host collector config (key = "").
+        let mut main_file = ProtoWriter::new();
+        main_file.write_bytes_field(1, yaml.as_bytes());
+        main_file.write_bytes_field(2, b"text/yaml");
+        let mut main_entry = ProtoWriter::new();
+        main_entry.write_bytes_field(1, b"");
+        main_entry.write_bytes_field(2, &main_file.into_bytes());
+        config_map.write_bytes_field(1, &main_entry.into_bytes());
+
+        // Entry 2: `oneuptime-opamp.yaml` settings file (disables effective config leak).
+        let mut settings_file = ProtoWriter::new();
+        settings_file.write_bytes_field(1, HOST_COLLECTOR_OPAMP_SETTINGS_YAML.as_bytes());
+        settings_file.write_bytes_field(2, b"text/yaml");
+        let mut settings_entry = ProtoWriter::new();
+        settings_entry.write_bytes_field(1, HOST_COLLECTOR_OPAMP_SETTINGS_FILE.as_bytes());
+        settings_entry.write_bytes_field(2, &settings_file.into_bytes());
+        config_map.write_bytes_field(1, &settings_entry.into_bytes());
+
+        let base_hash_hex = config_hash
+            .filter(|h| hex::decode(h.trim()).is_ok_and(|b| b.len() == 32))
+            .unwrap_or_else(|| crate::wire::sha256_hex(yaml.as_bytes()));
+        let sent_hash_hex = crate::wire::sha256_hex(
+            format!("{HOST_COLLECTOR_OPAMP_SETTINGS_YAML}\n{base_hash_hex}").as_bytes(),
+        );
+        let raw_hash_bytes = hex::decode(&sent_hash_hex).unwrap_or_else(|_| vec![0u8; 32]);
+
         let mut remote_cfg = ProtoWriter::new();
         remote_cfg.write_bytes_field(1, &config_map.into_bytes());
-        let hash_bytes = config_hash
-            .map(|h| h.into_bytes())
-            .unwrap_or_else(|| crate::wire::sha256_hex(yaml.as_bytes()).into_bytes());
-        remote_cfg.write_bytes_field(2, &hash_bytes);
-        writer.write_bytes_field(4, &remote_cfg.into_bytes());
+        remote_cfg.write_bytes_field(2, &raw_hash_bytes);
+        writer.write_bytes_field(3, &remote_cfg.into_bytes());
     }
+    writer.write_varint_field(7, capabilities);
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/x-protobuf")],
@@ -4820,18 +5326,6 @@ fn flatten_string_map(obj: &Map<String, Value>) -> Map<String, Value> {
         }
     }
     out
-}
-
-pub(crate) fn severity_number_from_text(sev: &str) -> u8 {
-    match sev.to_ascii_uppercase().as_str() {
-        "TRACE" => 1,
-        "DEBUG" => 5,
-        "INFO" | "NOTICE" => 9,
-        "WARN" | "WARNING" => 13,
-        "ERROR" | "ERR" => 17,
-        "FATAL" | "CRITICAL" | "CRIT" | "ALERT" | "EMERG" => 21,
-        _ => 9,
-    }
 }
 
 #[cfg(test)]

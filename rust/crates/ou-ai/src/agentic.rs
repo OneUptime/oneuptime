@@ -65,113 +65,17 @@ pub const DEFAULT_SCHEMA_REPAIR_ATTEMPTS: u32 = 1;
 /// Hard ceiling on structured output schema repair passes (`2`).
 pub const MAX_SCHEMA_REPAIR_ATTEMPTS: u32 = 2;
 
-/// Returns JSON-Schema `LLMToolDefinition` metadata for all 22 read-only observability tools.
+/// Returns JSON-Schema `LLMToolDefinition` metadata for the 22 default read-only
+/// observability tools, with each tool's real schema from the unified 113-tool registry.
 pub fn build_observability_toolbox_definitions() -> Vec<LLMToolDefinition> {
-    let specs: &[(&str, &str)] = &[
-        (
-            "lookup_context",
-            "Look up project services, monitors, SLOs, and active incident/alert context.",
-        ),
-        (
-            "search_logs",
-            "Search structured telemetry logs by service, severity, text, and time range.",
-        ),
-        (
-            "log_histogram",
-            "Bucket log counts over time by severity to identify spikes.",
-        ),
-        (
-            "query_metrics",
-            "Query time-series metrics aggregated by service, resource, or attribute.",
-        ),
-        (
-            "baseline_anomaly",
-            "Compare recent metric windows against historical baseline to detect anomalies.",
-        ),
-        (
-            "query_traces",
-            "Search distributed trace spans by service, operation, status, and duration.",
-        ),
-        (
-            "get_trace",
-            "Fetch full span waterfall for a specific traceId.",
-        ),
-        (
-            "top_exceptions",
-            "List top recurring telemetry exceptions ordered by occurrence count.",
-        ),
-        (
-            "query_incidents",
-            "List recent incidents filtered by state, severity, monitor, or time window.",
-        ),
-        (
-            "search_incidents",
-            "Search historical incidents by keyword or affected resource.",
-        ),
-        (
-            "get_incident_timeline",
-            "Read state transitions, notes, and events on an incident timeline.",
-        ),
-        (
-            "query_alerts",
-            "List recent alerts filtered by state, severity, or monitor.",
-        ),
-        ("search_alerts", "Search alerts by text query or label."),
-        (
-            "get_alert_timeline",
-            "Read state changes and internal notes on an alert timeline.",
-        ),
-        (
-            "query_monitors",
-            "Inspect monitors, current status, and recent probe check results.",
-        ),
-        (
-            "query_slos",
-            "Read Service Level Objectives, current attainment, and error budget burn.",
-        ),
-        (
-            "recent_changes",
-            "List recent deployment and configuration change events across services.",
-        ),
-        (
-            "get_change_details",
-            "Retrieve commit, diff metadata, and affected services for a change event.",
-        ),
-        (
-            "query_telemetry_resources",
-            "List discovered hosts, clusters, containers, and telemetry entities.",
-        ),
-        (
-            "query_resource_telemetry",
-            "Inspect logs, metrics, and events linked to a specific infrastructure resource.",
-        ),
-        (
-            "query_ai_insights",
-            "List recent AI insights and anomaly detections for the project.",
-        ),
-        (
-            "get_ai_investigation",
-            "Read a prior AI investigation summary, verdict, and evidence items.",
-        ),
-    ];
-
-    specs
+    let by_name: HashMap<String, LLMToolDefinition> =
+        crate::toolbox::build_full_toolbox_definitions(false, false)
+            .into_iter()
+            .map(|d| (d.name.clone(), d))
+            .collect();
+    AGENTIC_OBSERVABILITY_TOOL_NAMES
         .iter()
-        .map(|&(name, desc)| LLMToolDefinition {
-            name: name.to_string(),
-            description: desc.to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Optional search or filter query" },
-                    "id": { "type": "string", "description": "Optional specific entity/trace/incident/alert ID" },
-                    "service": { "type": "string", "description": "Optional service name filter" },
-                    "timeRangeMinutes": { "type": "integer", "minimum": 1, "maximum": 10080 },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
-                },
-                "additionalProperties": true
-            }),
-        })
+        .filter_map(|&name| by_name.get(name).cloned())
         .collect()
 }
 
@@ -2011,20 +1915,25 @@ impl AgenticStepRunner {
     /// name; Rust's toolbox is the 22 read-only tools.)
     pub fn resolve_tools(request: &AgenticStepRunRequest) -> ResolvedTools {
         let toolbox = if request.enable_observability_toolbox {
-            let allowed: Vec<&str> = match &request.allowed_toolbox_tool_names {
-                Some(names) => names.iter().map(String::as_str).collect(),
-                None => AGENTIC_OBSERVABILITY_TOOL_NAMES.to_vec(),
-            };
             let excluded = request
                 .exclude_toolbox_tool_names
                 .as_deref()
                 .unwrap_or_default();
-            build_observability_toolbox_definitions()
-                .into_iter()
-                .filter(|tool| {
-                    allowed.contains(&tool.name.as_str()) && !excluded.contains(&tool.name)
-                })
-                .collect()
+            match &request.allowed_toolbox_tool_names {
+                Some(names) => {
+                    let allowed: Vec<&str> = names.iter().map(String::as_str).collect();
+                    crate::toolbox::build_full_toolbox_definitions(false, true)
+                        .into_iter()
+                        .filter(|tool| {
+                            allowed.contains(&tool.name.as_str()) && !excluded.contains(&tool.name)
+                        })
+                        .collect()
+                }
+                None => build_observability_toolbox_definitions()
+                    .into_iter()
+                    .filter(|tool| !excluded.contains(&tool.name))
+                    .collect(),
+            }
         } else {
             Vec::new()
         };

@@ -2825,7 +2825,7 @@ fn guard_form_same_origin(
     };
     if foreign {
         return Err(PlatformError::Forbidden(
-            "This form can only be accessed from its own page.".to_string(),
+            "This form can only be used from its own page.".to_string(),
         ));
     }
     Ok(())
@@ -2835,7 +2835,7 @@ fn require_form_page_header(headers: &HeaderMap) -> Result<(), PlatformError> {
     if !SameOriginRequest::has_page_script_header(headers, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE)
     {
         return Err(PlatformError::Forbidden(
-            "This form can only be read from the OneUptime form page.".to_string(),
+            "This form can only be used from its own page.".to_string(),
         ));
     }
     Ok(())

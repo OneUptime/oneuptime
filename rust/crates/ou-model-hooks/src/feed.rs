@@ -62,6 +62,20 @@ pub struct FeedTable {
     pub event_type_column: &'static str,
 }
 
+/// A scheduled maintenance event's feed (`ScheduledMaintenanceFeed`).
+pub const SCHEDULED_MAINTENANCE_FEED: FeedTable = FeedTable {
+    table: "ScheduledMaintenanceFeed",
+    record_column: "scheduledMaintenanceId",
+    event_type_column: "scheduledMaintenanceFeedEventType",
+};
+
+/// An on-call duty policy's feed (`OnCallDutyPolicyFeed`).
+pub const ON_CALL_DUTY_POLICY_FEED: FeedTable = FeedTable {
+    table: "OnCallDutyPolicyFeed",
+    record_column: "onCallDutyPolicyId",
+    event_type_column: "onCallDutyPolicyFeedEventType",
+};
+
 /// One feed item, as its writer hands it to `create<Record>FeedItem`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FeedItem {

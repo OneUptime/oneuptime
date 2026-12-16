@@ -14,7 +14,7 @@
 
 use crate::criteria::{
     check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
-    MetCriteria, NotJudged, StepVerdict,
+    MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
 };
 use crate::criteria_types::{
     is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
@@ -23,6 +23,7 @@ use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary
 use crate::evidence_redaction::{redact_json, strip_agent_credentials, to_stored_check};
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
+    WHOLE_MONITOR_FINGERPRINT,
 };
 use crate::heartbeat_state::{
     HeartbeatWrite, MonitorHeartbeatState, SERVER_REPORT_WRITE_EVERY_SECONDS,
@@ -42,6 +43,7 @@ use crate::monitor_log::{
     persist_server_monitor_response_with_options, read_monitor_log_retention_days,
     ClickHouseMonitorLogWriter, MonitorLogRecord, MonitorLogWriter,
 };
+use crate::monitor_metrics::extract_monitor_metric_points;
 use crate::probe_agreement::{
     check_probe_agreement, read_assigned_probes, CacheProbeVerdictStore, InMemoryProbeVerdictStore,
     ProbeAgreementResult, ProbeVerdictStore, ValkeyProbeVerdictStore,
@@ -58,6 +60,7 @@ use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{RealtimeEvent, RealtimeEventEmitter};
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
@@ -66,7 +69,7 @@ use ou_domain_core::monitors_probes::{
 use ou_domain_core::{CoreDomainState, DomainError};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -480,6 +483,10 @@ struct Judged<'a> {
     /// True when multi-probe agreement agreed on primary criteria but did NOT
     /// reach agreement on status criteria (so current status is preserved).
     hold_status: bool,
+    /// True when this check is an asynchronous discrete event (such as an SNMP trap)
+    /// that can open records or set status when matched, but must NEVER auto-resolve
+    /// existing open records or revert the monitor to default status (`#14428` Finding 5).
+    is_event: bool,
     /// Configured destination on the evaluated step (preserves secret placeholders in logs).
     configured_destination: Option<String>,
 }
@@ -935,6 +942,23 @@ impl PgMonitorEvaluator {
         )
         .await?;
 
+        // Persist `oneuptime.monitor.*` / `custom.monitor.*` metrics to ClickHouse BEFORE
+        // judging criteria so over-time windows include the current check (`#14430` Finding 1).
+        let reporting_probe_name = probes
+            .iter()
+            .find(|p| p.probe_id == reporting_probe_id)
+            .map(|p| p.probe_name.as_str());
+        self.persist_monitor_metrics(
+            &monitor,
+            monitor_id,
+            Some(reporting_probe_id),
+            reporting_probe_name,
+            Some(&effective_step_id),
+            response,
+            now,
+        )
+        .await;
+
         let started = Instant::now();
         let configured_dest = configured_destination_of_step(step);
         let criteria_in_effect = self
@@ -1173,6 +1197,18 @@ impl PgMonitorEvaluator {
                 )
                 .await?;
             }
+            let first_step_id =
+                find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")));
+            self.persist_monitor_metrics(
+                &monitor,
+                monitor_id,
+                None,
+                None,
+                first_step_id.as_deref(),
+                &clean_response,
+                now,
+            )
+            .await;
         }
         self.judge_check(
             &monitor,
@@ -1264,18 +1300,37 @@ impl PgMonitorEvaluator {
             return Ok(evaluation);
         }
         self.stamp_first_measured(&monitor, monitor_id, now).await;
+        let is_event = response
+            .get("snmpTrapResponse")
+            .is_some_and(|v| !v.is_null());
         let reported_step_id = stored_id(response.get("monitorStepId"));
-        if let Some(probe_id) = id_in(response, "probeId") {
-            let step_key = reported_step_id
-                .clone()
-                .unwrap_or_else(|| "default".to_string());
-            let _ = persist_probe_last_monitoring_log(
-                &self.pool,
+        if !is_event {
+            let probe_id = id_in(response, "probeId");
+            if let Some(probe_id) = probe_id {
+                let step_key = reported_step_id
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let _ = persist_probe_last_monitoring_log(
+                    &self.pool,
+                    monitor_id,
+                    probe_id,
+                    &step_key,
+                    response,
+                    monitor.keep_response_content,
+                    now,
+                )
+                .await;
+            }
+            let effective_step_id = reported_step_id.clone().or_else(|| {
+                find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")))
+            });
+            self.persist_monitor_metrics(
+                &monitor,
                 monitor_id,
                 probe_id,
-                &step_key,
+                None,
+                effective_step_id.as_deref(),
                 response,
-                monitor.keep_response_content,
                 now,
             )
             .await;
@@ -1317,6 +1372,21 @@ impl PgMonitorEvaluator {
             return Ok(evaluation);
         }
         self.stamp_first_measured(&monitor, monitor_id, now).await;
+        if monitor.identity.monitor_type == monitor_type::PROBE_STATUS {
+            let effective_step_id = step_id.map(ToString::to_string).or_else(|| {
+                find_step_to_judge(&monitor.steps, step_id).and_then(|s| stored_id(s.get("id")))
+            });
+            self.persist_monitor_metrics(
+                &monitor,
+                monitor_id,
+                None,
+                None,
+                effective_step_id.as_deref(),
+                response,
+                now,
+            )
+            .await;
+        }
         self.judge_check(
             &monitor, monitor_id, response, step_id, now, evaluation, guard,
         )
@@ -1349,6 +1419,50 @@ impl PgMonitorEvaluator {
             &monitor, monitor_id, response, step_id, now, evaluation, guard,
         )
         .await
+    }
+
+    /// Best-effort persistence of `oneuptime.monitor.*` / `custom.monitor.*` metrics
+    /// to ClickHouse `MetricItemV3` BEFORE evaluating criteria (`#14430` Finding 1).
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_monitor_metrics(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        probe_id: Option<Uuid>,
+        probe_name: Option<&str>,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+    ) {
+        let Some(reader) = &self.series_reader else {
+            return;
+        };
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
+        let points = extract_monitor_metric_points(
+            &monitor.identity.monitor_type,
+            monitor.project_id,
+            monitor_id,
+            monitor.identity.name.as_deref(),
+            probe_id,
+            probe_name,
+            step_id,
+            response,
+            now,
+            retention_days,
+        );
+        if points.is_empty() {
+            return;
+        }
+        if let Err(err) = reader.write_monitor_metrics(&points).await {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                point_count = points.len(),
+                error = %err,
+                "failed to persist monitor metrics to ClickHouse"
+            );
+        }
     }
 
     /// Writes down a request as the monitor's latest
@@ -1539,6 +1653,10 @@ impl PgMonitorEvaluator {
             .copied()
             .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))
             .collect();
+        let is_event = monitor.identity.monitor_type == monitor_type::NETWORK_DEVICE
+            && response
+                .get("snmpTrapResponse")
+                .is_some_and(|v| !v.is_null());
         let judged = Judged {
             monitor,
             monitor_id,
@@ -1550,86 +1668,108 @@ impl PgMonitorEvaluator {
             current,
             default_status: stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId")),
             hold_status,
+            is_event,
             configured_destination: configured_destination.clone(),
         };
-        let first_met = verdict
-            .first_met
-            .as_ref()
-            .filter(|met| !met.criteria_id.is_empty());
+        let mut record_fingerprints: HashMap<Uuid, String> = HashMap::new();
 
-        // For grouped Incoming Request monitors, resolve any explicitly recovered
-        // grouping keys first before opening new records or changing status.
-        let is_grouped_incoming =
-            monitor.identity.monitor_type == INCOMING_REQUEST && groups_incidents(&monitor.steps);
-        if is_grouped_incoming {
-            let recoveries = collect_recoveries(
-                response,
-                &judged.criteria_list,
-                first_met.map(|m| m.criteria_id.as_str()),
-            );
-            if !recoveries.fingerprints.is_empty()
-                || !recoveries.whole_monitor_criteria_ids.is_empty()
-            {
-                ensure_lock_held(guard)?;
-                let recovery_cause = first_met
-                    .map(|m| m.root_cause.as_str())
-                    .unwrap_or("Incoming request reported recovery.");
-                let inc_rec = self
-                    .records
-                    .resolve_grouped_recoveries(
-                        RecordKind::Incident,
-                        Resolving {
-                            monitor_id: judged.monitor_id,
-                            project_id: judged.monitor.project_id,
-                            templates: &judged.templates,
-                            criteria_id: first_met.map(|m| m.criteria_id.as_str()),
-                            root_cause: recovery_cause,
-                            series_resolved_explicitly: true,
-                        },
-                        &recoveries,
-                    )
-                    .await?;
-                let alert_rec = self
-                    .records
-                    .resolve_grouped_recoveries(
-                        RecordKind::Alert,
-                        Resolving {
-                            monitor_id: judged.monitor_id,
-                            project_id: judged.monitor.project_id,
-                            templates: &judged.templates,
-                            criteria_id: first_met.map(|m| m.criteria_id.as_str()),
-                            root_cause: recovery_cause,
-                            series_resolved_explicitly: true,
-                        },
-                        &recoveries,
-                    )
-                    .await?;
-                evaluation.incidents_resolved.extend(inc_rec.resolved);
-                evaluation.alerts_resolved.extend(alert_rec.resolved);
+        if verdict.per_series_mode {
+            self.apply_per_series_verdict(
+                &judged,
+                &verdict,
+                &mut evaluation,
+                &mut record_fingerprints,
+                guard,
+            )
+            .await?;
+        } else {
+            let first_met = verdict
+                .first_met
+                .as_ref()
+                .filter(|met| !met.criteria_id.is_empty());
+
+            // For grouped Incoming Request monitors, resolve any explicitly recovered
+            // grouping keys first before opening new records or changing status.
+            let is_grouped_incoming = monitor.identity.monitor_type == INCOMING_REQUEST
+                && groups_incidents(&monitor.steps);
+            if is_grouped_incoming {
+                let recoveries = collect_recoveries(
+                    response,
+                    &judged.criteria_list,
+                    first_met.map(|m| m.criteria_id.as_str()),
+                );
+                if !recoveries.fingerprints.is_empty()
+                    || !recoveries.whole_monitor_criteria_ids.is_empty()
+                {
+                    ensure_lock_held(guard)?;
+                    let recovery_cause = first_met
+                        .map(|m| m.root_cause.as_str())
+                        .unwrap_or("Incoming request reported recovery.");
+                    let inc_rec = self
+                        .records
+                        .resolve_grouped_recoveries(
+                            RecordKind::Incident,
+                            Resolving {
+                                monitor_id: judged.monitor_id,
+                                project_id: judged.monitor.project_id,
+                                templates: &judged.templates,
+                                criteria_id: first_met.map(|m| m.criteria_id.as_str()),
+                                root_cause: recovery_cause,
+                                series_resolved_explicitly: true,
+                            },
+                            &recoveries,
+                        )
+                        .await?;
+                    let alert_rec = self
+                        .records
+                        .resolve_grouped_recoveries(
+                            RecordKind::Alert,
+                            Resolving {
+                                monitor_id: judged.monitor_id,
+                                project_id: judged.monitor.project_id,
+                                templates: &judged.templates,
+                                criteria_id: first_met.map(|m| m.criteria_id.as_str()),
+                                root_cause: recovery_cause,
+                                series_resolved_explicitly: true,
+                            },
+                            &recoveries,
+                        )
+                        .await?;
+                    evaluation.incidents_resolved.extend(inc_rec.resolved);
+                    evaluation.alerts_resolved.extend(alert_rec.resolved);
+                }
+            }
+
+            // Node acts on a met criteria with its root cause
+            // (`criteriaMetId && rootCause`); the root cause of one is never
+            // empty (`render_root_cause`).
+            match first_met {
+                Some(met) => {
+                    evaluation.criteria_met_id = Some(met.criteria_id.clone());
+                    evaluation.root_cause = Some(met.root_cause.clone());
+                    let status_met = verdict
+                        .status_met
+                        .as_ref()
+                        .filter(|status| !status.criteria_id.is_empty());
+                    self.criteria_met(&judged, met, status_met, &mut evaluation, guard)
+                        .await?;
+                }
+                None => {
+                    self.no_criteria_met(&judged, &mut evaluation, guard)
+                        .await?
+                }
             }
         }
 
-        // Node acts on a met criteria with its root cause
-        // (`criteriaMetId && rootCause`); the root cause of one is never
-        // empty (`render_root_cause`).
-        match first_met {
-            Some(met) => {
-                evaluation.criteria_met_id = Some(met.criteria_id.clone());
-                evaluation.root_cause = Some(met.root_cause.clone());
-                let status_met = verdict
-                    .status_met
-                    .as_ref()
-                    .filter(|status| !status.criteria_id.is_empty());
-                self.criteria_met(&judged, met, status_met, &mut evaluation, guard)
-                    .await?;
-            }
-            None => {
-                self.no_criteria_met(&judged, &mut evaluation, guard)
-                    .await?
-            }
-        }
-
-        populate_summary_events(&mut summary, &evaluation, agreement, false, now, started);
+        populate_summary_events_with_series(
+            &mut summary,
+            &evaluation,
+            agreement,
+            false,
+            &record_fingerprints,
+            now,
+            started,
+        );
         if monitor.identity.monitor_type == INCOMING_REQUEST {
             self.attach_incoming_evaluation_summary(monitor_id, &summary)
                 .await;
@@ -1649,6 +1789,253 @@ impl PgMonitorEvaluator {
         .await;
 
         Ok(evaluation)
+    }
+
+    /// Per-series evaluation application (`#14430` Server `*` wildcard disks,
+    /// `#14431` Metric/Infra `seriesBreakdown` and Logs/Traces `groupBreakdown`/`resolvedGroups`):
+    /// priority-claims each `seriesFingerprint` across criteria so higher-priority
+    /// criteria suppress lower-priority ones for the same series, resolves only
+    /// recovered/explicitly-resolved series while keeping breaching peer series open,
+    /// opens independent incidents/alerts with `seriesFingerprint` + `seriesLabels`,
+    /// and preserves monitor status while any per-series record remains open.
+    async fn apply_per_series_verdict(
+        &self,
+        judged: &Judged<'_>,
+        verdict: &StepVerdict,
+        evaluation: &mut Evaluation,
+        record_fingerprints: &mut HashMap<Uuid, String>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<(), EvaluationError> {
+        let mut claimed_fingerprints: HashSet<String> = HashSet::new();
+        let mut winning_matches: Vec<&PerSeriesMatch> = Vec::new();
+        let mut breaching_by_criteria_id: HashMap<String, HashSet<String>> = HashMap::new();
+
+        for m in &verdict.series_matches {
+            if claimed_fingerprints.insert(m.fingerprint.clone()) {
+                winning_matches.push(m);
+                if !m.criteria_id.is_empty() {
+                    breaching_by_criteria_id
+                        .entry(m.criteria_id.clone())
+                        .or_default()
+                        .insert(m.fingerprint.clone());
+                }
+            }
+        }
+
+        if let Some(first_met) = verdict
+            .first_met
+            .as_ref()
+            .filter(|m| !m.criteria_id.is_empty())
+        {
+            evaluation.criteria_met_id = Some(first_met.criteria_id.clone());
+            evaluation.root_cause = Some(first_met.root_cause.clone());
+        }
+
+        let preserve_on_silence = judged.is_event
+            || is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
+            || is_unmeasured_network_device_check(
+                &judged.monitor.identity.monitor_type,
+                judged.check,
+            );
+
+        if winning_matches.is_empty()
+            && verdict.explicit_resolved_fingerprints.is_none()
+            && preserve_on_silence
+        {
+            return Ok(());
+        }
+
+        let evaluated_set: HashSet<String> = verdict
+            .evaluated_criteria_ids
+            .iter()
+            .filter(|id| !id.is_empty())
+            .cloned()
+            .collect();
+        let explicit_resolved_set: Option<HashSet<String>> = verdict
+            .explicit_resolved_fingerprints
+            .as_ref()
+            .map(|fps| fps.iter().cloned().collect());
+
+        let resolve_root_cause = if explicit_resolved_set.is_some() {
+            "Matching resolution event received for this series."
+        } else if winning_matches.is_empty() {
+            no_criteria_root_causes::BACK_TO_DEFAULT
+        } else {
+            "Series condition is no longer met."
+        };
+
+        ensure_lock_held(guard)?;
+        let (incidents, alerts) = if judged.is_event {
+            let inc = self
+                .records
+                .load_open_without_resolving(
+                    RecordKind::Incident,
+                    judged.monitor.project_id,
+                    judged.monitor_id,
+                )
+                .await?;
+            let al = self
+                .records
+                .load_open_without_resolving(
+                    RecordKind::Alert,
+                    judged.monitor.project_id,
+                    judged.monitor_id,
+                )
+                .await?;
+            (inc, al)
+        } else {
+            let inc = self
+                .records
+                .resolve_open_per_series(
+                    RecordKind::Incident,
+                    Resolving {
+                        monitor_id: judged.monitor_id,
+                        project_id: judged.monitor.project_id,
+                        templates: &judged.templates,
+                        criteria_id: None,
+                        root_cause: resolve_root_cause,
+                        series_resolved_explicitly: explicit_resolved_set.is_some(),
+                    },
+                    &evaluated_set,
+                    &breaching_by_criteria_id,
+                    explicit_resolved_set.as_ref(),
+                )
+                .await?;
+            let al = self
+                .records
+                .resolve_open_per_series(
+                    RecordKind::Alert,
+                    Resolving {
+                        monitor_id: judged.monitor_id,
+                        project_id: judged.monitor.project_id,
+                        templates: &judged.templates,
+                        criteria_id: None,
+                        root_cause: resolve_root_cause,
+                        series_resolved_explicitly: explicit_resolved_set.is_some(),
+                    },
+                    &evaluated_set,
+                    &breaching_by_criteria_id,
+                    explicit_resolved_set.as_ref(),
+                )
+                .await?;
+            (inc, al)
+        };
+        evaluation.incidents_resolved.extend(incidents.resolved);
+        evaluation.alerts_resolved.extend(alerts.resolved);
+
+        let any_opens = winning_matches.iter().any(|m| {
+            let criteria = judged
+                .criteria
+                .get(m.criteria_id.as_str())
+                .copied()
+                .unwrap_or(&m.criteria);
+            truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"))
+        });
+        let suppression = if any_opens {
+            self.records
+                .dependency_suppression(judged.monitor_id)
+                .await?
+        } else {
+            DependencySuppression::default()
+        };
+
+        ensure_lock_held(guard)?;
+        for m in &winning_matches {
+            let criteria = judged
+                .criteria
+                .get(m.criteria_id.as_str())
+                .copied()
+                .unwrap_or(&m.criteria);
+            let opening = Opening {
+                monitor: &judged.monitor.identity,
+                monitor_id: judged.monitor_id,
+                project_id: judged.monitor.project_id,
+                criteria,
+                root_cause: &m.root_cause,
+                check: judged.check,
+            };
+            let fp_opt =
+                (m.fingerprint != WHOLE_MONITOR_FINGERPRINT).then_some(m.fingerprint.as_str());
+            let labels_opt = (!m.labels.is_empty()).then_some(&m.labels);
+            let opened_inc = self
+                .records
+                .open_for_criteria_with_series(
+                    RecordKind::Incident,
+                    opening,
+                    &incidents.open,
+                    &suppression,
+                    fp_opt,
+                    labels_opt,
+                    m.context.as_ref(),
+                )
+                .await;
+            let opened_alerts = self
+                .records
+                .open_for_criteria_with_series(
+                    RecordKind::Alert,
+                    opening,
+                    &alerts.open,
+                    &suppression,
+                    fp_opt,
+                    labels_opt,
+                    m.context.as_ref(),
+                )
+                .await;
+            if let Some(fp) = fp_opt {
+                for id in &opened_inc {
+                    record_fingerprints.insert(*id, fp.to_string());
+                }
+                for id in &opened_alerts {
+                    record_fingerprints.insert(*id, fp.to_string());
+                }
+            }
+            evaluation.incidents_opened.extend(opened_inc);
+            evaluation.alerts_opened.extend(opened_alerts);
+        }
+
+        if !judged.hold_status {
+            ensure_lock_held(guard)?;
+            let status_met = verdict
+                .status_met
+                .as_ref()
+                .filter(|s| !s.criteria_id.is_empty());
+            let status_criteria = status_met.and_then(|status| {
+                judged
+                    .criteria
+                    .get(status.criteria_id.as_str())
+                    .map(|criteria| (status, *criteria))
+            });
+            if let Some((status, status_criteria)) = status_criteria {
+                let root_cause = Some(status.root_cause.as_str())
+                    .filter(|cause| !cause.is_empty())
+                    .or(evaluation.root_cause.as_deref())
+                    .unwrap_or("Per-series criteria met.");
+                evaluation.status_changed_to = self
+                    .apply_status(judged, status_criteria, root_cause)
+                    .await?;
+            } else if !preserve_on_silence
+                && incidents.open.is_empty()
+                && alerts.open.is_empty()
+                && evaluation.incidents_opened.is_empty()
+                && evaluation.alerts_opened.is_empty()
+            {
+                if let Some(default) = judged
+                    .default_status
+                    .as_deref()
+                    .filter(|default| !same_id(judged.current.as_deref(), default))
+                {
+                    let cause = if winning_matches.is_empty() {
+                        default_status_root_causes::NO_CRITERIA_MET
+                    } else {
+                        default_status_root_causes::NO_STATUS_CRITERIA_MET
+                    };
+                    evaluation.status_changed_to =
+                        self.move_to_default(judged, default, cause).await?;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// Node's path for a check that met a criteria: the status it sets (or
@@ -1692,22 +2079,43 @@ impl PgMonitorEvaluator {
         };
 
         ensure_lock_held(guard)?;
-        let incidents = self
-            .resolve(
-                judged,
-                RecordKind::Incident,
-                Some(&met.criteria_id),
-                &met.root_cause,
-            )
-            .await?;
-        let alerts = self
-            .resolve(
-                judged,
-                RecordKind::Alert,
-                Some(&met.criteria_id),
-                &met.root_cause,
-            )
-            .await?;
+        let (incidents, alerts) = if judged.is_event {
+            let inc = self
+                .records
+                .load_open_without_resolving(
+                    RecordKind::Incident,
+                    judged.monitor.project_id,
+                    judged.monitor_id,
+                )
+                .await?;
+            let al = self
+                .records
+                .load_open_without_resolving(
+                    RecordKind::Alert,
+                    judged.monitor.project_id,
+                    judged.monitor_id,
+                )
+                .await?;
+            (inc, al)
+        } else {
+            let inc = self
+                .resolve(
+                    judged,
+                    RecordKind::Incident,
+                    Some(&met.criteria_id),
+                    &met.root_cause,
+                )
+                .await?;
+            let al = self
+                .resolve(
+                    judged,
+                    RecordKind::Alert,
+                    Some(&met.criteria_id),
+                    &met.root_cause,
+                )
+                .await?;
+            (inc, al)
+        };
         evaluation.incidents_resolved.extend(incidents.resolved);
         evaluation.alerts_resolved.extend(alerts.resolved);
 
@@ -1735,12 +2143,12 @@ impl PgMonitorEvaluator {
         }
 
         // setStatusOfCheck.
-        let preserve_status_on_alert_only =
-            is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
-                || is_unmeasured_network_device_check(
-                    &judged.monitor.identity.monitor_type,
-                    judged.check,
-                );
+        let preserve_status_on_alert_only = judged.is_event
+            || is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
+            || is_unmeasured_network_device_check(
+                &judged.monitor.identity.monitor_type,
+                judged.check,
+            );
         if !judged.hold_status {
             ensure_lock_held(guard)?;
             let status_criteria = status_met.and_then(|status| {
@@ -1867,10 +2275,11 @@ impl PgMonitorEvaluator {
         evaluation: &mut Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
-        // Silence on an infrastructure monitor or an unmeasured/stale Network Device sweep is
-        // NOT recovery (`MonitorResource.ts:370`, `#14425` Findings 5 & 6): keep open incidents
-        // and alerts open and keep the monitor's current status.
-        if is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
+        // Discrete events (SNMP traps), silence on an infrastructure monitor, or an
+        // unmeasured/stale Network Device sweep are NOT recovery (`#14425` Findings 5 & 6,
+        // `#14428` Finding 5): keep open incidents and alerts open and preserve status.
+        if judged.is_event
+            || is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
             || is_unmeasured_network_device_check(
                 &judged.monitor.identity.monitor_type,
                 judged.check,
@@ -2389,6 +2798,7 @@ fn build_agreed_verdict(
         first_met,
         status_met,
         met,
+        ..StepVerdict::default()
     }
 }
 
@@ -2427,6 +2837,27 @@ fn populate_summary_events(
     evaluation: &Evaluation,
     agreement: Option<&ProbeAgreementResult>,
     agreement_pending: bool,
+    now: DateTime<Utc>,
+    started: Instant,
+) {
+    let empty_fps = HashMap::new();
+    populate_summary_events_with_series(
+        summary,
+        evaluation,
+        agreement,
+        agreement_pending,
+        &empty_fps,
+        now,
+        started,
+    );
+}
+
+fn populate_summary_events_with_series(
+    summary: &mut MonitorEvaluationSummary,
+    evaluation: &Evaluation,
+    agreement: Option<&ProbeAgreementResult>,
+    agreement_pending: bool,
+    record_fingerprints: &HashMap<Uuid, String>,
     now: DateTime<Utc>,
     started: Instant,
 ) {
@@ -2477,7 +2908,7 @@ fn populate_summary_events(
             related_status_id: None,
             related_incident_id: Some(inc_id.to_string()),
             related_alert_id: None,
-            series_fingerprint: None,
+            series_fingerprint: record_fingerprints.get(inc_id).cloned(),
             not_evaluated_reason: None,
         });
     }
@@ -2491,7 +2922,7 @@ fn populate_summary_events(
             related_status_id: None,
             related_incident_id: None,
             related_alert_id: Some(alert_id.to_string()),
-            series_fingerprint: None,
+            series_fingerprint: record_fingerprints.get(alert_id).cloned(),
             not_evaluated_reason: None,
         });
     }
@@ -2505,7 +2936,7 @@ fn populate_summary_events(
             related_status_id: None,
             related_incident_id: Some(inc_id.to_string()),
             related_alert_id: None,
-            series_fingerprint: None,
+            series_fingerprint: record_fingerprints.get(inc_id).cloned(),
             not_evaluated_reason: None,
         });
     }
@@ -2519,7 +2950,7 @@ fn populate_summary_events(
             related_status_id: None,
             related_incident_id: None,
             related_alert_id: Some(alert_id.to_string()),
-            series_fingerprint: None,
+            series_fingerprint: record_fingerprints.get(alert_id).cloned(),
             not_evaluated_reason: None,
         });
     }

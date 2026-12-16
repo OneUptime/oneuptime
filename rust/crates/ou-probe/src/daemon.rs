@@ -34,7 +34,7 @@ use crate::network_device::{
 };
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::receivers::netflow::NetFlowReceiver;
-use crate::receivers::snmp_trap::SnmpTrapReceiver;
+use crate::receivers::snmp_trap::{parse_v3_users_from_receiver_response, SnmpTrapReceiver};
 use crate::receivers::syslog::SyslogReceiver;
 use crate::recent_problems::{
     ProbeRecentLogLevel, ProbeRecentProblemsTracker, CHECK_IN_LOG_LINES_FIELD,
@@ -97,6 +97,8 @@ impl DaemonWakeups {
 
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
 const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
+/// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
+const DEFAULT_SNMP_TRAP_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Default per-device poll deadline (`DEVICE_POLL_DEADLINE_MS` in `FetchList.ts`: 10 minutes).
 pub const NETWORK_DEVICE_POLL_DEADLINE: Duration = Duration::from_secs(10 * 60);
@@ -119,8 +121,10 @@ pub struct ProbeDaemon {
     server_busy: ServerBusyTracker,
     recent_problems: ProbeRecentProblemsTracker,
     agentless: AgentlessCoordinator,
+    snmp_trap_receiver: Arc<SnmpTrapReceiver>,
     poll_interval: Duration,
     alive_interval: Duration,
+    snmp_trap_sync_interval: Duration,
     auxiliary_fast_interval: Duration,
     auxiliary_minute_interval: Duration,
     auxiliary_slow_interval: Duration,
@@ -163,6 +167,10 @@ impl ProbeDaemon {
             pending_work.clone(),
             server_busy.clone(),
         );
+        let snmp_trap_receiver = Arc::new(SnmpTrapReceiver::new(
+            client.clone(),
+            config.snmp_trap_rate_limit_per_minute,
+        ));
 
         Ok(Self {
             config,
@@ -178,8 +186,10 @@ impl ProbeDaemon {
             server_busy,
             recent_problems,
             agentless,
+            snmp_trap_receiver,
             poll_interval: Duration::from_secs(5),
             alive_interval: Duration::from_secs(60),
+            snmp_trap_sync_interval: DEFAULT_SNMP_TRAP_SYNC_INTERVAL,
             auxiliary_fast_interval: Duration::from_secs(10),
             auxiliary_minute_interval: Duration::from_secs(60),
             auxiliary_slow_interval: Duration::from_secs(5 * 60),
@@ -745,6 +755,10 @@ impl ProbeDaemon {
                                         "Network device poll exceeded {}s deadline.",
                                         deadline.as_secs()
                                     )),
+                                    resolved_host: None,
+                                    resolved_address: None,
+                                    packets_sent: None,
+                                    packets_received: None,
                                 },
                                 snmp_response: None,
                                 monitored_at: Utc::now()
@@ -940,12 +954,28 @@ impl ProbeDaemon {
         let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
     }
 
+    /// Syncs `/probe/snmp-trap/receiver` once and loads the returned SNMPv3 users into the
+    /// shared [`SnmpTrapReceiver`]. Keeps existing users unchanged if the server cannot be reached.
+    pub async fn sync_snmp_trap_receiver_users_once(&self) -> Result<usize, ProbeClientError> {
+        let body = self
+            .agentless
+            .sync_snmp_trap_receiver_with_report(
+                Some(self.snmp_trap_receiver.v3_user_count()),
+                Some(&self.instance_id),
+            )
+            .await?;
+        if self.config.snmp_trap_receiver_enabled {
+            let users = parse_v3_users_from_receiver_response(&body);
+            let count = users.len();
+            self.snmp_trap_receiver.set_v3_users(users);
+            return Ok(count);
+        }
+        Ok(0)
+    }
+
     async fn run_slow_auxiliary_tick(&self) {
         let now_ms = now_epoch_ms();
         let _ = self.executor.sync_browser_runner_concurrency().await;
-        if self.config.snmp_trap_receiver_enabled {
-            let _ = self.agentless.sync_snmp_trap_receiver_once().await;
-        }
         let _ = self.agentless.report_packet_capture_capability_once().await;
         let _ = self
             .agentless
@@ -1146,6 +1176,33 @@ impl ProbeDaemon {
         // Optional passive receivers (non-fatal bind warnings matching Config.ts)
         if self.start_passive_receivers {
             self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
+        }
+
+        // Dedicated SNMPv3 trap receiver user sync task: runs immediately on startup and
+        // every 30s (`SyncSnmpTrapReceiver.ts`), pushing users into `self.snmp_trap_receiver`.
+        if self.config.snmp_trap_receiver_enabled {
+            let daemon = self.clone();
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut tick = tokio::time::interval(daemon.snmp_trap_sync_interval);
+                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = tick.tick() => {}
+                        }
+                        if let Err(err) = daemon.sync_snmp_trap_receiver_users_once().await {
+                            tracing::debug!(
+                                error = %err,
+                                "SNMP trap receiver sync failed; keeping existing SNMPv3 users"
+                            );
+                        }
+                    }
+                }
+                .with_current_subscriber(),
+            );
         }
 
         // Whether Ping and IP monitors are pinged or checked over TCP port 80: decided while
@@ -1408,10 +1465,7 @@ impl ProbeDaemon {
             );
             match UdpSocket::bind(&bind_addr).await {
                 Ok(sock) => {
-                    let recv = SnmpTrapReceiver::new(
-                        self.client.clone(),
-                        self.config.snmp_trap_rate_limit_per_minute,
-                    );
+                    let recv = (*self.snmp_trap_receiver).clone();
                     let sig = shutdown.clone();
                     tasks.spawn(async move {
                         recv.run_on_socket(sock, Duration::from_secs(5), sig).await;
@@ -1632,6 +1686,11 @@ mod tests {
     use crate::monitors::icmp_capability::IcmpCapability;
     use crate::monitors::online_check::OnlineCheck;
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
+    use crate::monitors::snmp::{
+        encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key, localize_snmp_v3_priv_key,
+        SnmpV3AuthProtocol, SnmpV3PrivProtocol, SnmpValue, SnmpVarbind, PDU_TRAP_V2,
+    };
+    use crate::receivers::snmp_trap::SNMP_TRAP_OID_VARBIND;
     use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
     use axum::extract::Path;
     use axum::http::{HeaderValue, StatusCode};
@@ -3332,6 +3391,111 @@ mod tests {
             synth_slots.iter().all(|&n| n == 0),
             "expected syntheticLimit=0 when browser runner is not ready, got {synth_slots:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_syncs_snmp_trap_v3_users_and_accepts_encrypted_traps_on_shared_receiver(
+    ) -> TestResult {
+        let received_traps: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let recv_c = Arc::clone(&received_traps);
+        let sync_hits = Arc::new(AtomicUsize::new(0));
+        let sync_c = Arc::clone(&sync_hits);
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/snmp-trap/receiver",
+                post(move |Json(body): Json<Value>| {
+                    let sync_c = Arc::clone(&sync_c);
+                    async move {
+                        assert_eq!(body["snmpTrapReceiver"]["isEnabled"], json!(true));
+                        sync_c.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "probeId": "probe-sync-v3",
+                            "isReportKept": true,
+                            "users": [{
+                                "username": "synced-v3-user",
+                                "projectId": "proj-synced",
+                                "securityLevel": "authPriv",
+                                "authProtocol": "SHA-512",
+                                "authKey": "synced-auth-key",
+                                "privProtocol": "DES",
+                                "privKey": "synced-priv-key"
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/snmp-trap/batch",
+                post(move |Json(body): Json<Value>| {
+                    let recv_c = Arc::clone(&recv_c);
+                    async move {
+                        if let Some(arr) = body.get("snmpTraps").and_then(Value::as_array) {
+                            recv_c.lock().extend(arr.iter().cloned());
+                        }
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            );
+        let addr = serve(app).await?;
+        let base_url = format!("http://{addr}");
+
+        let cfg = daemon_config(
+            &base_url,
+            &[
+                ("PROBE_ID", "probe-sync-v3"),
+                ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true"),
+                ("PROBE_SNMP_TRAP_RECEIVER_PORT", "0"),
+            ],
+        )?;
+        let daemon = ProbeDaemon::new(cfg)?;
+        assert_eq!(daemon.snmp_trap_receiver.v3_user_count(), 0);
+
+        let synced_count = daemon.sync_snmp_trap_receiver_users_once().await?;
+        assert_eq!(synced_count, 1);
+        assert_eq!(sync_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(daemon.snmp_trap_receiver.v3_user_count(), 1);
+
+        // Now send a DES+SHA512 encrypted SNMPv3 trap directly into the daemon's shared receiver!
+        let eng = [0x80, 0x00, 0x1f, 0x88, 0x42];
+        let auth_key = localize_snmp_v3_key("synced-auth-key", &eng, SnmpV3AuthProtocol::Sha512);
+        let priv_key = localize_snmp_v3_priv_key(
+            "synced-priv-key",
+            &eng,
+            SnmpV3AuthProtocol::Sha512,
+            SnmpV3PrivProtocol::Des,
+        );
+        let pkt = encode_snmp_v3_priv_pdu_message(
+            123,
+            &eng,
+            2,
+            500,
+            "synced-v3-user",
+            "",
+            Some((SnmpV3AuthProtocol::Sha512, &auth_key)),
+            Some((SnmpV3PrivProtocol::Des, &priv_key, [0, 0, 0, 2, 9, 8, 7, 6])),
+            PDU_TRAP_V2,
+            123,
+            0,
+            0,
+            &[SnmpVarbind {
+                oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+            }],
+        )?;
+        let _ = daemon
+            .snmp_trap_receiver
+            .ingest_datagram(&pkt, "10.9.8.7:162".parse()?);
+        assert_eq!(daemon.snmp_trap_receiver.buffered_count(), 1);
+        let flushed = daemon.snmp_trap_receiver.flush().await?;
+        assert_eq!(flushed, 1);
+
+        let got = received_traps.lock().clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["securityName"], json!("synced-v3-user"));
+        assert_eq!(got[0]["securityLevel"], json!("authPriv"));
+        assert_eq!(got[0]["signedBy"], json!({ "projectIds": ["proj-synced"] }));
         Ok(())
     }
 }

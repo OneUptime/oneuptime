@@ -31,22 +31,25 @@ use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
-    CodecError, OtlpMetricData, OtlpResource, RowMaterializeContext, TABLE_EXCEPTION_V3,
-    TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1,
-    TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1,
-    TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
+    CodecError, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest, OtlpProfilesRequest,
+    OtlpResource, OtlpTracesRequest, RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
+    TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
+    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
+    TABLE_SPAN_V3,
 };
 use crate::pipelines::{
-    DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline, LogPipelineService,
-    LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService, ScrubRuleStore,
-    ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
-    TracePipelineService, TraceScrubRuleService,
+    is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
+    LogPipelineService, LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService,
+    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService,
+    TracePipeline, TracePipelineService, TraceScrubRuleService,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
     span_status_retention_bucket, RequestFiling, ResolvedPrimaryEntity, ServiceResolutionError,
     TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
 };
+use crate::span_repair::apply_span_repairs;
+use crate::special_logs::{apply_special_log_parsers, K8sSnapshotDedupCache};
 use crate::wal_writer::{WalBatchWriter, WalWriterError};
 use axum::body::Body;
 use axum::extract::State;
@@ -59,8 +62,27 @@ use http_body_util::BodyExt as _;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
+
+static LOG_EXCEPTION_EXTRACTION_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Configures whether OTLP log ingestion extracts structured exceptions from error logs
+/// (`TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`, default `true`).
+pub fn set_log_exception_extraction_enabled(enabled: bool) {
+    LOG_EXCEPTION_EXTRACTION_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Returns whether OTLP log exception extraction is currently enabled.
+pub fn is_log_exception_extraction_enabled() -> bool {
+    LOG_EXCEPTION_EXTRACTION_ENABLED.load(Ordering::Relaxed)
+}
+
+fn k8s_snapshot_dedup_cache() -> &'static K8sSnapshotDedupCache {
+    static CACHE: OnceLock<K8sSnapshotDedupCache> = OnceLock::new();
+    CACHE.get_or_init(K8sSnapshotDedupCache::new)
+}
 
 /// Retry-After seconds returned on `503 Service Unavailable` (fail-closed scrub or WAL full).
 pub const SERVICE_UNAVAILABLE_RETRY_AFTER_SECS: u64 = 5;
@@ -263,6 +285,10 @@ impl OtlpIngestService {
             .service_resolver
             .resolve_primary_entity(project_id, attributes, filing, Some(pillar))
             .await?;
+        let resource_stamps = self
+            .service_resolver
+            .resolve_resource_stamps(project_id, attributes, &resolved)
+            .await;
         let retention_days = resolve_telemetry_retention_days(
             pillar,
             None,
@@ -279,6 +305,7 @@ impl OtlpIngestService {
                 primary_entity_type: resolved.entity.entity_type.to_string(),
                 entity_keys,
                 scalar_entity_keys,
+                resource_stamps,
                 retention_days,
                 now,
             },
@@ -286,380 +313,450 @@ impl OtlpIngestService {
         ))
     }
 
-    /// Decodes, processes (drop -> fail-closed scrub -> pipelines -> correlation -> exceptions),
-    /// and stages rows + sidecars into `WalBatchWriter` for one OTLP signal payload.
-    /// `service_name_header` is the request's `x-oneuptime-service-name` header, as
-    /// `service_resolution::service_name_header` reads it: it names the service of resources
-    /// that name none.
-    pub async fn ingest_decoded_signal(
+    /// Processes and durably commits a typed [`OtlpLogsRequest`] through the full
+    /// special-log parser -> drop filter -> fail-closed scrub -> pipeline -> exception
+    /// -> WAL stack (shared by `/otlp/v1/logs`, gRPC, and secondary log protocols).
+    pub async fn ingest_typed_logs(
         &self,
         authorized: &AuthorizedIngest,
-        signal: BudgetSignal,
-        is_protobuf: bool,
-        decompressed: &[u8],
+        req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self
             .pipeline_config
-            .get_project_config(project_id, signal)
+            .get_project_config(project_id, BudgetSignal::Logs)
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let mut sidecars = ScrubSidecars::default();
         let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
-        let mut catalog_metrics: Vec<MetricTypeEntry> = Vec::new();
 
-        match signal {
-            BudgetSignal::Logs => {
-                // Fail-closed: load scrub rules BEFORE accepting any log rows.
-                let scrub_rules =
-                    LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id)
-                        .await?;
-                let drop_filters = LogDropFilterService::compile(
-                    cfg.log_drop_filters.clone(),
-                    cfg.security_events_reads_logs,
-                );
-                let req = if is_protobuf {
-                    decode_logs_protobuf(decompressed)?
-                } else {
-                    decode_logs_json(decompressed)?
-                };
+        // Fail-closed: load scrub rules BEFORE accepting any log rows.
+        let scrub_rules =
+            LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id).await?;
+        let drop_filters = LogDropFilterService::compile(
+            cfg.log_drop_filters.clone(),
+            cfg.security_events_reads_logs,
+        );
+        let extract_exceptions = is_log_exception_extraction_enabled();
+        let snapshot_dedup = k8s_snapshot_dedup_cache();
 
-                let mut log_rows = Vec::new();
-                let mut exc_rows = Vec::new();
+        let mut log_rows = Vec::new();
+        let mut exc_rows = Vec::new();
 
-                for rl in &req.resource_logs {
-                    let (ctx, resolved) = self
-                        .row_context(
-                            project_id,
-                            rl.resource.as_ref(),
-                            &filing,
-                            TelemetryPillar::Logs,
-                            &cfg,
-                            now,
-                        )
-                        .await?;
+        for rl in &req.resource_logs {
+            let (ctx, resolved) = self
+                .row_context(
+                    project_id,
+                    rl.resource.as_ref(),
+                    &filing,
+                    TelemetryPillar::Logs,
+                    &cfg,
+                    now,
+                )
+                .await?;
 
-                    for sl in &rl.scope_logs {
-                        for rec in &sl.log_records {
-                            let mut row = log_record_to_row(
-                                rec,
-                                rl.resource.as_ref(),
-                                sl.scope.as_ref(),
-                                &ctx,
-                            );
-                            if LogDropFilterService::should_drop_log(
-                                &row,
-                                &drop_filters,
-                                rand::random,
-                            ) {
-                                stats.dropped_rows += 1;
-                                continue;
-                            }
-                            let pre_scrub = row.clone();
-                            LogScrubRuleService::scrub_log(
-                                &mut row,
-                                &scrub_rules,
-                                &self.encryption_secret,
-                                now,
-                                &mut sidecars,
-                            );
-                            LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
-                            let severity_bucket = log_severity_retention_bucket(
-                                &row.severity_text,
-                                row.severity_number,
-                            );
-                            let row_retention = resolve_telemetry_retention_days(
-                                TelemetryPillar::Logs,
-                                Some(severity_bucket),
-                                resolved.telemetry_retention_config.as_ref(),
-                                resolved.retain_telemetry_data_for_days,
-                                cfg.project_retention_config.as_ref(),
-                                (cfg.retention_days > 0).then_some(cfg.retention_days),
-                                cfg.max_retention_days,
-                            );
-                            if row_retention != ctx.retention_days {
-                                row.retention_date = format_retention_date(now, row_retention);
-                            }
-                            if let Some((exc, _fps)) = extract_exception_from_log(
-                                &pre_scrub,
-                                &row,
-                                &self.encryption_secret,
-                                now,
-                                row_retention,
-                            ) {
-                                exc_rows.push(exc);
-                            }
-                            log_rows.push(row);
+            for sl in &rl.scope_logs {
+                for rec in &sl.log_records {
+                    let mut row =
+                        log_record_to_row(rec, rl.resource.as_ref(), sl.scope.as_ref(), &ctx);
+
+                    // Special log parsers (K8s Events, OpenShift status, Proxmox notifications,
+                    // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
+                    // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
+                    apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+
+                    if let Some(body) = row.body.as_deref() {
+                        if snapshot_dedup.should_skip_unchanged(project_id, &row.attributes, body) {
+                            stats.dropped_rows += 1;
+                            continue;
                         }
                     }
-                }
 
-                stats.accepted_rows = log_rows.len();
-                stats.exception_rows = exc_rows.len();
-                push_ndjson_batch(&mut pending_batches, TABLE_LOG_V3, &log_rows)?;
-                push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
-            }
-            BudgetSignal::Traces => {
-                // Fail-closed: load trace scrub rules BEFORE accepting any spans.
-                let scrub_rules =
-                    TraceScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id)
-                        .await?;
-                let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters.clone());
-                let req = if is_protobuf {
-                    decode_traces_protobuf(decompressed)?
-                } else {
-                    decode_traces_json(decompressed)?
-                };
-
-                let mut db_keys = DatabaseCallEntityKeys::new(project_id);
-                let mut msg_keys = MessagingEntityKeys::new(project_id);
-                let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
-                let mut span_rows = Vec::new();
-                let mut exc_rows = Vec::new();
-
-                for rs in &req.resource_spans {
-                    let (ctx, resolved) = self
-                        .row_context(
-                            project_id,
-                            rs.resource.as_ref(),
-                            &filing,
-                            TelemetryPillar::Traces,
-                            &cfg,
+                    if LogDropFilterService::should_drop_log(&row, &drop_filters, rand::random) {
+                        stats.dropped_rows += 1;
+                        continue;
+                    }
+                    let pre_scrub = row.clone();
+                    LogScrubRuleService::scrub_log(
+                        &mut row,
+                        &scrub_rules,
+                        &self.encryption_secret,
+                        now,
+                        &mut sidecars,
+                    );
+                    LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
+                    let severity_bucket =
+                        log_severity_retention_bucket(&row.severity_text, row.severity_number);
+                    let row_retention = resolve_telemetry_retention_days(
+                        TelemetryPillar::Logs,
+                        Some(severity_bucket),
+                        resolved.telemetry_retention_config.as_ref(),
+                        resolved.retain_telemetry_data_for_days,
+                        cfg.project_retention_config.as_ref(),
+                        (cfg.retention_days > 0).then_some(cfg.retention_days),
+                        cfg.max_retention_days,
+                    );
+                    if row_retention != ctx.retention_days {
+                        row.retention_date = format_retention_date(now, row_retention);
+                    }
+                    if extract_exceptions {
+                        if let Some((exc, _fps)) = extract_exception_from_log(
+                            &pre_scrub,
+                            &row,
+                            &self.encryption_secret,
                             now,
-                        )
-                        .await?;
-
-                    for ss in &rs.scope_spans {
-                        for sp in &ss.spans {
-                            let mut row =
-                                span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
-                            if TraceDropFilterService::should_drop_span(
-                                &row,
-                                &drop_filters,
-                                rand::random,
-                            ) {
-                                stats.dropped_rows += 1;
-                                continue;
-                            }
-                            let pre_scrub_events = row.events.clone();
-                            TraceScrubRuleService::scrub_span(
-                                &mut row,
-                                &scrub_rules,
-                                &self.encryption_secret,
-                                now,
-                                &mut sidecars,
-                            );
-                            TracePipelineService::process_span(
-                                &mut row,
-                                &cfg.trace_pipelines,
-                                &cfg.llm_price_overrides,
-                            );
-                            // Row-level correlation keys run AFTER scrub + pipeline
-                            db_keys.append_to_span(&mut row);
-                            msg_keys.append_to_span(&mut row);
-                            os_keys.append_to_span(&mut row);
-
-                            let status_bucket =
-                                span_status_retention_bucket(row.status_code.unwrap_or(0));
-                            let row_retention = resolve_telemetry_retention_days(
-                                TelemetryPillar::Traces,
-                                Some(status_bucket),
-                                resolved.telemetry_retention_config.as_ref(),
-                                resolved.retain_telemetry_data_for_days,
-                                cfg.project_retention_config.as_ref(),
-                                (cfg.retention_days > 0).then_some(cfg.retention_days),
-                                cfg.max_retention_days,
-                            );
-                            if row_retention != ctx.retention_days {
-                                row.retention_date = format_retention_date(now, row_retention);
-                            }
-
-                            let extracted = extract_exceptions_from_span(
-                                &row,
-                                Some(&pre_scrub_events),
-                                &self.encryption_secret,
-                                now,
-                                row_retention,
-                            );
-                            exc_rows.extend(extracted);
-                            span_rows.push(row);
+                            row_retention,
+                        ) {
+                            exc_rows.push(exc);
                         }
                     }
+                    log_rows.push(row);
                 }
-
-                stats.accepted_rows = span_rows.len();
-                stats.exception_rows = exc_rows.len();
-                push_ndjson_batch(&mut pending_batches, TABLE_SPAN_V3, &span_rows)?;
-                push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
             }
-            BudgetSignal::Metrics => {
-                let req = if is_protobuf {
-                    decode_metrics_protobuf(decompressed)?
-                } else {
-                    decode_metrics_json(decompressed)?
-                };
-                let mut db_keys = DatabaseCallEntityKeys::new(project_id);
-                let mut msg_keys = MessagingEntityKeys::new(project_id);
-                let mut cloud_collector = CloudMonitoredResources::new();
-                let mut metric_rows = Vec::new();
-                let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
-
-                for rm in &req.resource_metrics {
-                    let (ctx, _) = self
-                        .row_context(
-                            project_id,
-                            rm.resource.as_ref(),
-                            &filing,
-                            TelemetryPillar::Metrics,
-                            &cfg,
-                            now,
-                        )
-                        .await?;
-
-                    // MetricType.services references real Service rows only (`ServiceType.OpenTelemetry`),
-                    // never Host/CephCluster/ProxmoxCluster/etc.
-                    let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
-                        && !ctx.primary_entity_id.is_empty())
-                    .then(|| ctx.primary_entity_id.clone());
-
-                    for sm in &rm.scope_metrics {
-                        for m in &sm.metrics {
-                            let (is_monotonic, temporality_code) = match &m.data {
-                                OtlpMetricData::Sum {
-                                    is_monotonic,
-                                    aggregation_temporality,
-                                    ..
-                                } => (Some(*is_monotonic), Some(*aggregation_temporality)),
-                                OtlpMetricData::Histogram {
-                                    aggregation_temporality,
-                                    ..
-                                }
-                                | OtlpMetricData::ExponentialHistogram {
-                                    aggregation_temporality,
-                                    ..
-                                } => (None, Some(*aggregation_temporality)),
-                                OtlpMetricData::Gauge(_)
-                                | OtlpMetricData::Summary(_)
-                                | OtlpMetricData::Empty => (None, None),
-                            };
-                            let aggregation_temporality = match temporality_code {
-                                Some(1) => Some("Delta".to_string()),
-                                Some(2) => Some("Cumulative".to_string()),
-                                _ => None,
-                            };
-
-                            for raw_row in
-                                metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx)
-                            {
-                                let Some(mut row) = MetricPipelineRuleService::apply_rules(
-                                    raw_row,
-                                    &cfg.metric_rules,
-                                    rand::random,
-                                ) else {
-                                    stats.dropped_rows += 1;
-                                    continue;
-                                };
-                                db_keys.append_to_metric(&mut row);
-                                msg_keys.append_to_metric(&mut row);
-                                cloud_collector.observe_metric(&row);
-
-                                if !row.name.is_empty() {
-                                    let unit_opt = (!m.unit.is_empty()).then(|| m.unit.clone());
-                                    let desc_opt =
-                                        (!m.description.is_empty()).then(|| m.description.clone());
-                                    let entry =
-                                        catalog_map.entry(row.name.clone()).or_insert_with(|| {
-                                            MetricTypeEntry {
-                                                name: row.name.clone(),
-                                                description: desc_opt.clone(),
-                                                unit: unit_opt.clone(),
-                                                is_monotonic,
-                                                aggregation_temporality: aggregation_temporality
-                                                    .clone(),
-                                                service_ids: Vec::new(),
-                                            }
-                                        });
-                                    if entry.description.is_none() {
-                                        entry.description = desc_opt;
-                                    }
-                                    if entry.unit.is_none() {
-                                        entry.unit = unit_opt;
-                                    }
-                                    if entry.is_monotonic.is_none() {
-                                        entry.is_monotonic = is_monotonic;
-                                    }
-                                    if entry.aggregation_temporality.is_none() {
-                                        entry.aggregation_temporality =
-                                            aggregation_temporality.clone();
-                                    }
-                                    if let Some(ref sid) = catalog_service_id {
-                                        if !entry.service_ids.iter().any(|s| s == sid) {
-                                            entry.service_ids.push(sid.clone());
-                                        }
-                                    }
-                                }
-
-                                metric_rows.push(row);
-                            }
-                        }
-                    }
-                }
-
-                catalog_metrics = catalog_map.into_values().collect();
-                stats.accepted_rows = metric_rows.len();
-                push_ndjson_batch(&mut pending_batches, TABLE_METRIC_V3, &metric_rows)?;
-            }
-            BudgetSignal::Profiles => {
-                let req = if is_protobuf {
-                    decode_profiles_protobuf(decompressed)?
-                } else {
-                    decode_profiles_json(decompressed)?
-                };
-                let mut profile_rows = Vec::new();
-                let mut sample_rows = Vec::new();
-                let mut stack_rows = Vec::new();
-
-                for rp in &req.resource_profiles {
-                    let (ctx, _) = self
-                        .row_context(
-                            project_id,
-                            rp.resource.as_ref(),
-                            &filing,
-                            TelemetryPillar::Profiles,
-                            &cfg,
-                            now,
-                        )
-                        .await?;
-
-                    for sp in &rp.scope_profiles {
-                        for prof in &sp.profiles {
-                            let (p_row, s_rows, st_rows) = profile_to_rows(
-                                prof,
-                                &req.dictionary,
-                                rp.resource.as_ref(),
-                                sp.scope.as_ref(),
-                                &ctx,
-                            );
-                            profile_rows.push(p_row);
-                            sample_rows.extend(s_rows);
-                            stack_rows.extend(st_rows);
-                        }
-                    }
-                }
-
-                stats.accepted_rows = profile_rows.len();
-                push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_V3, &profile_rows)?;
-                push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_SAMPLE_V3, &sample_rows)?;
-                push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_STACK_V1, &stack_rows)?;
-            }
-            BudgetSignal::SecurityEvents => {}
         }
 
-        // Persist primary rows and sidecars (address vault, user vault, scrub rule value counts)
-        // atomically to the fsynced local-disk WAL before returning 200 OK.
+        stats.accepted_rows = log_rows.len();
+        stats.exception_rows = exc_rows.len();
+        push_ndjson_batch(&mut pending_batches, TABLE_LOG_V3, &log_rows)?;
+        push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
+        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
+            .await?;
+        Ok(stats)
+    }
+
+    /// Processes and durably commits a typed [`OtlpTracesRequest`] through the full
+    /// span repair -> drop filter -> fail-closed scrub -> pipeline -> correlation -> exception
+    /// -> WAL stack (shared by `/otlp/v1/traces`, gRPC, and secondary trace protocols).
+    pub async fn ingest_typed_traces(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpTracesRequest,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let project_id = &authorized.policy.project_id;
+        let filing = RequestFiling::new(&authorized.policy, service_name_header);
+        let cfg = self
+            .pipeline_config
+            .get_project_config(project_id, BudgetSignal::Traces)
+            .await;
+        let now = Utc::now();
+        let mut stats = IngestResultStats::default();
+        let mut sidecars = ScrubSidecars::default();
+        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+
+        // Fail-closed: load trace scrub rules BEFORE accepting any spans.
+        let scrub_rules =
+            TraceScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id).await?;
+        let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters.clone());
+
+        let mut db_keys = DatabaseCallEntityKeys::new(project_id);
+        let mut msg_keys = MessagingEntityKeys::new(project_id);
+        let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
+        let mut span_rows = Vec::new();
+        let mut exc_rows = Vec::new();
+
+        for rs in &req.resource_spans {
+            let (ctx, resolved) = self
+                .row_context(
+                    project_id,
+                    rs.resource.as_ref(),
+                    &filing,
+                    TelemetryPillar::Traces,
+                    &cfg,
+                    now,
+                )
+                .await?;
+
+            for ss in &rs.scope_spans {
+                for sp in &ss.spans {
+                    let mut row = span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
+
+                    // OpenStack OSProfiler/oslo.messaging & eBPF OBI/Beyla span repair
+                    // runs BEFORE drop filters, scrub rules, and pipelines.
+                    if !apply_span_repairs(&mut row) {
+                        stats.dropped_rows += 1;
+                        continue;
+                    }
+
+                    if TraceDropFilterService::should_drop_span(&row, &drop_filters, rand::random) {
+                        stats.dropped_rows += 1;
+                        continue;
+                    }
+                    let pre_scrub_events = row.events.clone();
+                    TraceScrubRuleService::scrub_span(
+                        &mut row,
+                        &scrub_rules,
+                        &self.encryption_secret,
+                        now,
+                        &mut sidecars,
+                    );
+                    TracePipelineService::process_span(
+                        &mut row,
+                        &cfg.trace_pipelines,
+                        &cfg.llm_price_overrides,
+                    );
+                    db_keys.append_to_span(&mut row);
+                    msg_keys.append_to_span(&mut row);
+                    os_keys.append_to_span(&mut row);
+
+                    let status_bucket = span_status_retention_bucket(row.status_code.unwrap_or(0));
+                    let row_retention = resolve_telemetry_retention_days(
+                        TelemetryPillar::Traces,
+                        Some(status_bucket),
+                        resolved.telemetry_retention_config.as_ref(),
+                        resolved.retain_telemetry_data_for_days,
+                        cfg.project_retention_config.as_ref(),
+                        (cfg.retention_days > 0).then_some(cfg.retention_days),
+                        cfg.max_retention_days,
+                    );
+                    if row_retention != ctx.retention_days {
+                        row.retention_date = format_retention_date(now, row_retention);
+                    }
+
+                    let extracted = extract_exceptions_from_span(
+                        &row,
+                        Some(&pre_scrub_events),
+                        &self.encryption_secret,
+                        now,
+                        row_retention,
+                    );
+                    exc_rows.extend(extracted);
+                    span_rows.push(row);
+                }
+            }
+        }
+
+        stats.accepted_rows = span_rows.len();
+        stats.exception_rows = exc_rows.len();
+        push_ndjson_batch(&mut pending_batches, TABLE_SPAN_V3, &span_rows)?;
+        push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
+        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
+            .await?;
+        Ok(stats)
+    }
+
+    /// Processes and durably commits a typed [`OtlpMetricsRequest`] through reserved-name
+    /// filtering, metric pipeline rules, entity correlation, catalog indexing, and WAL
+    /// (shared by `/otlp/v1/metrics`, gRPC, and secondary metric protocols).
+    pub async fn ingest_typed_metrics(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpMetricsRequest,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let project_id = &authorized.policy.project_id;
+        let filing = RequestFiling::new(&authorized.policy, service_name_header);
+        let cfg = self
+            .pipeline_config
+            .get_project_config(project_id, BudgetSignal::Metrics)
+            .await;
+        let now = Utc::now();
+        let mut stats = IngestResultStats::default();
+        let sidecars = ScrubSidecars::default();
+        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+
+        let mut db_keys = DatabaseCallEntityKeys::new(project_id);
+        let mut msg_keys = MessagingEntityKeys::new(project_id);
+        let mut cloud_collector = CloudMonitoredResources::new();
+        let mut metric_rows = Vec::new();
+        let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
+
+        for rm in &req.resource_metrics {
+            let (ctx, _) = self
+                .row_context(
+                    project_id,
+                    rm.resource.as_ref(),
+                    &filing,
+                    TelemetryPillar::Metrics,
+                    &cfg,
+                    now,
+                )
+                .await?;
+
+            let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
+                && !ctx.primary_entity_id.is_empty())
+            .then(|| ctx.primary_entity_id.clone());
+
+            for sm in &rm.scope_metrics {
+                for m in &sm.metrics {
+                    // Reject sender-forged metrics using reserved OneUptime prefixes
+                    // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
+                    if is_reserved_metric_name(&m.name) {
+                        let dropped = match &m.data {
+                            OtlpMetricData::Gauge(pts) => pts.len(),
+                            OtlpMetricData::Sum { data_points, .. } => data_points.len(),
+                            OtlpMetricData::Histogram { data_points, .. } => data_points.len(),
+                            OtlpMetricData::ExponentialHistogram { data_points, .. } => {
+                                data_points.len()
+                            }
+                            OtlpMetricData::Summary(pts) => pts.len(),
+                            OtlpMetricData::Empty => 0,
+                        };
+                        stats.dropped_rows = stats.dropped_rows.saturating_add(dropped.max(1));
+                        continue;
+                    }
+
+                    let (is_monotonic, temporality_code) = match &m.data {
+                        OtlpMetricData::Sum {
+                            is_monotonic,
+                            aggregation_temporality,
+                            ..
+                        } => (Some(*is_monotonic), Some(*aggregation_temporality)),
+                        OtlpMetricData::Histogram {
+                            aggregation_temporality,
+                            ..
+                        }
+                        | OtlpMetricData::ExponentialHistogram {
+                            aggregation_temporality,
+                            ..
+                        } => (None, Some(*aggregation_temporality)),
+                        OtlpMetricData::Gauge(_)
+                        | OtlpMetricData::Summary(_)
+                        | OtlpMetricData::Empty => (None, None),
+                    };
+                    let aggregation_temporality = match temporality_code {
+                        Some(1) => Some("Delta".to_string()),
+                        Some(2) => Some("Cumulative".to_string()),
+                        _ => None,
+                    };
+
+                    for raw_row in metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx)
+                    {
+                        let Some(mut row) = MetricPipelineRuleService::apply_rules(
+                            raw_row,
+                            &cfg.metric_rules,
+                            rand::random,
+                        ) else {
+                            stats.dropped_rows += 1;
+                            continue;
+                        };
+                        db_keys.append_to_metric(&mut row);
+                        msg_keys.append_to_metric(&mut row);
+                        cloud_collector.observe_metric(&row);
+
+                        if !row.name.is_empty() {
+                            let unit_opt = (!m.unit.is_empty()).then(|| m.unit.clone());
+                            let desc_opt =
+                                (!m.description.is_empty()).then(|| m.description.clone());
+                            let entry = catalog_map.entry(row.name.clone()).or_insert_with(|| {
+                                MetricTypeEntry {
+                                    name: row.name.clone(),
+                                    description: desc_opt.clone(),
+                                    unit: unit_opt.clone(),
+                                    is_monotonic,
+                                    aggregation_temporality: aggregation_temporality.clone(),
+                                    service_ids: Vec::new(),
+                                }
+                            });
+                            if entry.description.is_none() {
+                                entry.description = desc_opt;
+                            }
+                            if entry.unit.is_none() {
+                                entry.unit = unit_opt;
+                            }
+                            if entry.is_monotonic.is_none() {
+                                entry.is_monotonic = is_monotonic;
+                            }
+                            if entry.aggregation_temporality.is_none() {
+                                entry.aggregation_temporality = aggregation_temporality.clone();
+                            }
+                            if let Some(ref sid) = catalog_service_id {
+                                if !entry.service_ids.iter().any(|s| s == sid) {
+                                    entry.service_ids.push(sid.clone());
+                                }
+                            }
+                        }
+
+                        metric_rows.push(row);
+                    }
+                }
+            }
+        }
+
+        let catalog_metrics: Vec<MetricTypeEntry> = catalog_map.into_values().collect();
+        stats.accepted_rows = metric_rows.len();
+        push_ndjson_batch(&mut pending_batches, TABLE_METRIC_V3, &metric_rows)?;
+        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
+            .await?;
+
+        if !catalog_metrics.is_empty() {
+            self.service_resolver
+                .index_metrics(project_id, &catalog_metrics)
+                .await;
+        }
+        Ok(stats)
+    }
+
+    /// Processes and durably commits a typed [`OtlpProfilesRequest`] through service
+    /// resolution, retention resolution, and WAL (shared by `/otlp/v1/profiles`, gRPC,
+    /// and Pyroscope profile ingestion).
+    pub async fn ingest_typed_profiles(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpProfilesRequest,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let project_id = &authorized.policy.project_id;
+        let filing = RequestFiling::new(&authorized.policy, service_name_header);
+        let cfg = self
+            .pipeline_config
+            .get_project_config(project_id, BudgetSignal::Profiles)
+            .await;
+        let now = Utc::now();
+        let mut stats = IngestResultStats::default();
+        let sidecars = ScrubSidecars::default();
+        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+
+        let mut profile_rows = Vec::new();
+        let mut sample_rows = Vec::new();
+        let mut stack_rows = Vec::new();
+
+        for rp in &req.resource_profiles {
+            let (ctx, _) = self
+                .row_context(
+                    project_id,
+                    rp.resource.as_ref(),
+                    &filing,
+                    TelemetryPillar::Profiles,
+                    &cfg,
+                    now,
+                )
+                .await?;
+
+            for sp in &rp.scope_profiles {
+                for prof in &sp.profiles {
+                    let (p_row, s_rows, st_rows) = profile_to_rows(
+                        prof,
+                        &req.dictionary,
+                        rp.resource.as_ref(),
+                        sp.scope.as_ref(),
+                        &ctx,
+                    );
+                    profile_rows.push(p_row);
+                    sample_rows.extend(s_rows);
+                    stack_rows.extend(st_rows);
+                }
+            }
+        }
+
+        stats.accepted_rows = profile_rows.len();
+        push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_V3, &profile_rows)?;
+        push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_SAMPLE_V3, &sample_rows)?;
+        push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_STACK_V1, &stack_rows)?;
+        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
+            .await?;
+        Ok(stats)
+    }
+
+    async fn commit_batches_with_sidecars(
+        &self,
+        project_id: &str,
+        mut pending_batches: Vec<(String, Vec<u8>, usize)>,
+        sidecars: &ScrubSidecars,
+    ) -> Result<(), IngestProcessError> {
         push_ndjson_batch(
             &mut pending_batches,
             TABLE_SECURITY_ADDRESS_VAULT_V1,
@@ -679,14 +776,59 @@ impl OtlpIngestService {
         self.wal_writer
             .commit_request_batches_for_project(project_id, pending_batches)
             .await?;
+        Ok(())
+    }
 
-        if !catalog_metrics.is_empty() {
-            self.service_resolver
-                .index_metrics(project_id, &catalog_metrics)
-                .await;
+    /// Decodes, processes (special parsers/repairs -> drop -> fail-closed scrub -> pipelines
+    /// and LLM pricing -> correlation -> exceptions), and stages rows and sidecars into
+    /// `WalBatchWriter` for one OTLP signal payload.
+    pub async fn ingest_decoded_signal(
+        &self,
+        authorized: &AuthorizedIngest,
+        signal: BudgetSignal,
+        is_protobuf: bool,
+        decompressed: &[u8],
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        match signal {
+            BudgetSignal::Logs => {
+                let req = if is_protobuf {
+                    decode_logs_protobuf(decompressed)?
+                } else {
+                    decode_logs_json(decompressed)?
+                };
+                self.ingest_typed_logs(authorized, &req, service_name_header)
+                    .await
+            }
+            BudgetSignal::Traces => {
+                let req = if is_protobuf {
+                    decode_traces_protobuf(decompressed)?
+                } else {
+                    decode_traces_json(decompressed)?
+                };
+                self.ingest_typed_traces(authorized, &req, service_name_header)
+                    .await
+            }
+            BudgetSignal::Metrics => {
+                let req = if is_protobuf {
+                    decode_metrics_protobuf(decompressed)?
+                } else {
+                    decode_metrics_json(decompressed)?
+                };
+                self.ingest_typed_metrics(authorized, &req, service_name_header)
+                    .await
+            }
+            BudgetSignal::Profiles => {
+                let req = if is_protobuf {
+                    decode_profiles_protobuf(decompressed)?
+                } else {
+                    decode_profiles_json(decompressed)?
+                };
+                self.ingest_typed_profiles(authorized, &req, service_name_header)
+                    .await
+            }
+            BudgetSignal::SecurityEvents => Ok(IngestResultStats::default()),
         }
-
-        Ok(stats)
     }
 }
 

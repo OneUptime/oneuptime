@@ -285,7 +285,7 @@ impl PgIdentityStore {
     ) -> Result<(), AuthError> {
         let project = uuid(project_id)?;
         self.ensure_project(project).await?;
-        sqlx::query(r#"UPDATE "Project" SET "manageSignInWithSso" = true WHERE "_id" = $1"#)
+        sqlx::query(r#"UPDATE "Project" SET "manageSignInWithSso" = true, "requireSsoForLogin" = true WHERE "_id" = $1"#)
             .bind(project)
             .execute(&self.pool)
             .await

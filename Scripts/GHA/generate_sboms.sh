@@ -113,6 +113,7 @@ IMAGES=(
 	nginx
 	podman-agent
 	probe
+	resource-ai-agent
 	sip-voice-gateway
 	test
 	test-server

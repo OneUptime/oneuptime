@@ -381,11 +381,13 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             }
             "MeteredPlan:ReportTelemetryMeteredPlan" => {
                 let count = billing_store
-                    .report_telemetry_metered_plan_with_provider(
+                    .report_telemetry_metered_plan_with_alerts(
                         &billing_service,
                         &payg,
                         self.ctx.cache.as_deref(),
                         &self.ctx.semaphore,
+                        self.ctx.billing_mailer.as_deref(),
+                        &self.ctx.dashboard_url,
                         now,
                         false,
                     )
@@ -424,11 +426,18 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "PaymentProvider:PopulatePlanNameInProject" => {
-                let count = billing_store
-                    .populate_missing_plan_names_with_plans(&plans)
-                    .await
-                    .map_err(job_err)?;
-                (count, format!("populated plan name for {count} project(s)"))
+                if !billing_service.is_billing_enabled() {
+                    (
+                        0,
+                        "billing disabled; skipped plan name backfill".to_string(),
+                    )
+                } else {
+                    let count = billing_store
+                        .populate_missing_plan_names_with_plans(&plans)
+                        .await
+                        .map_err(job_err)?;
+                    (count, format!("populated plan name for {count} project(s)"))
+                }
             }
             "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue" => {
                 let count = billing_store
@@ -466,15 +475,19 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 };
                 let mut synced = 0u64;
                 for pid in project_ids {
-                    let _ = billing_store
+                    match billing_store
                         .sync_project_seats_locked(
                             pid,
                             self.ctx.billing_provider.as_deref(),
                             &self.ctx.semaphore,
                         )
                         .await
-                        .map_err(job_err)?;
-                    synced += 1;
+                    {
+                        Ok(_) => synced += 1,
+                        Err(err) => {
+                            tracing::error!(project_id = %pid, %err, "TeamMember:SyncSubscriptionSeats failed for project; continuing");
+                        }
+                    }
                 }
                 (
                     synced,

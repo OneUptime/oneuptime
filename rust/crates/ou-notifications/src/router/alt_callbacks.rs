@@ -13,6 +13,7 @@ use crate::router::{
     constant_time_str_eq, header_str, is_stale_sms_status, json_error, parse_form_params,
     twilio_webhook_urls, NotificationRouterState,
 };
+use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
     build_plivo_voice_xml, sign_sinch_voice_request, verify_plivo_v3_signature,
     verify_sip_voice_gateway_signature, AlternativeProviderConfig, TelephonyProviderKind,
@@ -30,6 +31,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 /// Fallback Plivo XML matching Node `PlivoDeliveryCallback.ts` (`FALLBACK_PLIVO_XML`).
@@ -386,12 +388,23 @@ fn build_alt_config_from_maps(
 
     let from = read_json_str(
         cfg,
-        &["fromNumber", "from_number", "from", "smsFrom", "sms_from"],
+        &[
+            "fromNumber",
+            "from_number",
+            "from",
+            "smsFrom",
+            "sms_from",
+            "callerId",
+            "caller_id",
+        ],
     )
     .unwrap_or_default();
     let voice = read_json_str(cfg, &["callVoice", "call_voice", "voice"])
         .or_else(|| default_voice.map(str::to_owned));
-    let locale = read_json_str(cfg, &["locale", "language"]);
+    let locale = read_json_str(
+        cfg,
+        &["locale", "language", "voiceLanguage", "voice_language"],
+    );
     let body_template = read_json_str(cfg, &["bodyTemplate", "body_template"]);
     let status_callback_url = read_json_str(cfg, &["statusCallbackUrl", "status_callback_url"]);
     let answer_url = read_json_str(cfg, &["answerUrl", "answer_url"]);
@@ -400,6 +413,53 @@ fn build_alt_config_from_maps(
         .or_else(|| cfg.get("use_tls"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let timeout_ms = cfg
+        .get("timeoutMs")
+        .or_else(|| cfg.get("timeout_ms"))
+        .and_then(Value::as_u64);
+    let custom_ca_pem = read_json_str(cfg, &["customCaPem", "custom_ca_pem"]);
+    let reject_unauthorized = cfg
+        .get("rejectUnauthorized")
+        .or_else(|| cfg.get("reject_unauthorized"))
+        .and_then(Value::as_bool);
+    let sip_override = if kind == TelephonyProviderKind::SipVoiceGateway {
+        let mut sip = serde_json::Map::new();
+        if let Some(host) = read_json_str(cfg, &["sipPbxHost", "sip_pbx_host"]) {
+            sip.insert("pbxHost".to_owned(), Value::String(host));
+        }
+        if let Some(port) = cfg
+            .get("sipPbxPort")
+            .or_else(|| cfg.get("sip_pbx_port"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+        {
+            sip.insert("pbxPort".to_owned(), Value::from(port));
+        }
+        if let Some(transport) = read_json_str(cfg, &["sipTransport", "sip_transport"]) {
+            sip.insert("transport".to_owned(), Value::String(transport));
+        }
+        if let Some(domain) = read_json_str(cfg, &["sipDomain", "sip_domain"]) {
+            sip.insert("domain".to_owned(), Value::String(domain));
+        }
+        if let Some(username) = read_json_str(cfg, &["sipUsername", "sip_username"]) {
+            sip.insert("username".to_owned(), Value::String(username));
+        }
+        if let Some(password) = read_json_str(sec, &["sipPassword", "sip_password"]) {
+            sip.insert("password".to_owned(), Value::String(password));
+        }
+        if !from.is_empty() {
+            sip.insert("fromNumber".to_owned(), Value::String(from.clone()));
+        }
+        if sip.is_empty() {
+            None
+        } else {
+            Some(Value::Object(sip))
+        }
+    } else {
+        None
+    };
 
     Some(AlternativeProviderConfig {
         kind,
@@ -414,6 +474,12 @@ fn build_alt_config_from_maps(
         voice,
         locale,
         use_tls,
+        call_id: None,
+        actions: None,
+        sip_override,
+        timeout_ms,
+        custom_ca_pem,
+        reject_unauthorized,
     })
 }
 
@@ -826,9 +892,88 @@ pub fn map_sip_voice_gateway_outcome(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// Returns true when a `CallLog.status` is still pre-outcome and safe to transition
+/// (`Queued`, `Calling`, `Ringing`, `In Progress`, `Sent`, or empty).
+/// Once a final status (`Success`, `Busy`, `Missed Call`, `Voicemail`, `Error`, `Failed`,
+/// `Canceled`) is recorded, late callbacks must not overwrite it (`#14454` Finding 2).
+pub fn is_call_status_before_outcome(existing: Option<&str>) -> bool {
+    matches!(
+        existing.map(str::trim),
+        None | Some("")
+            | Some("Queued")
+            | Some("Calling")
+            | Some("Ringing")
+            | Some("In Progress")
+            | Some("Sent")
+    )
+}
+
+/// Maps an SMS delivery outcome to a `UserOnCallLogTimeline` `(status, message)` when failed/undelivered.
+pub fn timeline_outcome_for_sms_status(status: &str) -> Option<(&'static str, &'static str)> {
+    match status.trim() {
+        "Undelivered" => Some(("Error", "SMS was undelivered by carrier.")),
+        "Failed" | "Error" => Some(("Error", "SMS delivery failed.")),
+        _ => None,
+    }
+}
+
+/// Maps a call delivery outcome to a `UserOnCallLogTimeline` `(status, message)` when unanswered/failed.
+pub fn timeline_outcome_for_call_status(status: &str) -> Option<(&'static str, &'static str)> {
+    match status.trim() {
+        "Busy" => Some(("Not Answered", "Call was busy.")),
+        "Missed Call" => Some(("Not Answered", "Call was not answered.")),
+        "Voicemail" => Some(("Not Answered", "Call was answered by voicemail.")),
+        "Error" | "Failed" => Some(("Error", "Call failed.")),
+        _ => None,
+    }
+}
+
+/// Maps an Azure ACS DTMF tone string (`"one"`, `"two"`, `"three"`, or digit) to a keypad digit.
+pub fn map_azure_dtmf_tone(tone: &str) -> Option<&'static str> {
+    match tone.trim().to_ascii_lowercase().as_str() {
+        "one" | "1" => Some("1"),
+        "two" | "2" => Some("2"),
+        "three" | "3" => Some("3"),
+        _ => None,
+    }
+}
+
+/// Confirms an AWS SNS `SubscriptionConfirmation` by issuing a non-redirecting HTTPS GET
+/// to the validated `SubscribeURL` (`#14455` Finding 5).
+pub async fn confirm_aws_sns_subscription(subscribe_url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return false;
+    };
+    match client.get(subscribe_url).send().await {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
+}
+
 // ============================================================================
-// Candidate Secret Loaders (Server State + ProjectCallSMSConfig Store)
+// Candidate Secret Loaders (Server State + GlobalConfig + ProjectCallSMSConfig)
 // ============================================================================
+
+async fn collect_global_alt_secrets(
+    state: &NotificationRouterState,
+    provider_type: &str,
+    _keys: &[&str],
+) -> Vec<String> {
+    let Some(store) = &state.data_store else {
+        return Vec::new();
+    };
+    let Some(kind) = parse_telephony_provider_kind(provider_type) else {
+        return Vec::new();
+    };
+    let Ok(server_cfg) = store.load_server_telephony_config().await else {
+        return Vec::new();
+    };
+    server_cfg.collect_alt_provider_secrets(kind)
+}
 
 async fn collect_project_secrets(
     state: &NotificationRouterState,
@@ -836,7 +981,7 @@ async fn collect_project_secrets(
     provider_type: &str,
     keys: &[&str],
 ) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = collect_global_alt_secrets(state, provider_type, keys).await;
     let Some(store) = &state.data_store else {
         return out;
     };
@@ -862,6 +1007,94 @@ async fn collect_project_secrets(
         }
     }
     out
+}
+
+async fn apply_sms_callback_update(
+    store: &dyn crate::router::stores::NotificationDataStore,
+    log: &crate::router::stores::SmsLogCallbackRecord,
+    next_status: &str,
+    status_message: Option<&str>,
+    error_code: Option<&str>,
+) {
+    if is_stale_sms_status(log.status.as_deref(), next_status) {
+        return;
+    }
+    let _ = store
+        .update_sms_log_status(&log.id, next_status, status_message, error_code)
+        .await;
+    if let (Some(tid), Some((tl_status, tl_default_msg))) = (
+        log.user_on_call_log_timeline_id.as_deref(),
+        timeline_outcome_for_sms_status(next_status),
+    ) {
+        let msg = status_message
+            .filter(|s| !s.is_empty())
+            .unwrap_or(tl_default_msg);
+        let _ = store
+            .record_on_call_timeline_provider_report(tid, tl_status, msg)
+            .await;
+    }
+    if next_status == "Delivered" {
+        let _ = store
+            .record_server_sending_health(&ServerSendingOutcome::success(ServerSendingChannel::Sms))
+            .await;
+    } else if matches!(next_status, "Failed" | "Undelivered") {
+        let msg = status_message
+            .filter(|s| !s.is_empty())
+            .unwrap_or("SMS delivery failed");
+        let _ = store
+            .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                ServerSendingChannel::Sms,
+                "",
+                msg,
+                error_code.map(str::to_owned),
+            ))
+            .await;
+    }
+}
+
+async fn apply_call_callback_update(
+    store: &dyn crate::router::stores::NotificationDataStore,
+    log: &crate::router::stores::CallLogCallbackRecord,
+    next_status: &str,
+    status_message: Option<&str>,
+    error_code: Option<&str>,
+) {
+    if !is_call_status_before_outcome(log.status.as_deref()) {
+        return;
+    }
+    let _ = store
+        .update_call_log_status(&log.id, next_status, status_message, error_code)
+        .await;
+    if let (Some(tid), Some((tl_status, tl_default_msg))) = (
+        log.user_on_call_log_timeline_id.as_deref(),
+        timeline_outcome_for_call_status(next_status),
+    ) {
+        let msg = status_message
+            .filter(|s| !s.is_empty())
+            .unwrap_or(tl_default_msg);
+        let _ = store
+            .record_on_call_timeline_provider_report(tid, tl_status, msg)
+            .await;
+    }
+    if next_status == "Success" {
+        let _ = store
+            .record_server_sending_health(&ServerSendingOutcome::success(
+                ServerSendingChannel::Call,
+            ))
+            .await;
+    } else if next_status == "Error" {
+        let msg = status_message
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Call failed");
+        let _ = store
+            .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                ServerSendingChannel::Call,
+                "",
+                msg,
+                error_code.map(str::to_owned),
+            ))
+            .await;
+    }
 }
 
 fn merge_unique(base: &[String], extra: Vec<String>) -> Vec<String> {
@@ -941,9 +1174,14 @@ pub async fn handle_aws_sms_status_callback(
         if !is_valid_aws_sns_subscribe_url(subscribe_url) {
             return json_error(StatusCode::FORBIDDEN, "invalid aws sns subscribe url");
         }
+        let confirmed = confirm_aws_sns_subscription(subscribe_url).await;
         return (
             StatusCode::OK,
-            Json(json!({ "ok": true, "subscriptionValidated": true })),
+            Json(json!({
+                "ok": true,
+                "subscriptionValidated": true,
+                "subscriptionConfirmed": confirmed
+            })),
         )
             .into_response();
     }
@@ -969,11 +1207,7 @@ pub async fn handle_aws_sms_status_callback(
 
     if let (Some(store), Some(next_status)) = (&state.data_store, map_aws_sms_status(event_type)) {
         if let Ok(Some(log)) = store.find_sms_log_by_provider_message_id(message_id).await {
-            if !is_stale_sms_status(log.status.as_deref(), next_status) {
-                let _ = store
-                    .update_sms_log_status(&log.id, next_status, None, None)
-                    .await;
-            }
+            apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
         }
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -1024,11 +1258,7 @@ pub async fn handle_telnyx_sms_status_callback(
         })
         .unwrap_or("");
     if let Some(next_status) = map_telnyx_sms_status(raw_status) {
-        if !is_stale_sms_status(log.status.as_deref(), next_status) {
-            let _ = store
-                .update_sms_log_status(&log.id, next_status, None, None)
-                .await;
-        }
+        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1080,11 +1310,7 @@ pub async fn handle_vonage_sms_status_callback(
     let raw_status =
         form_or_json_str(json_body.as_ref(), &form_body, &["status"]).unwrap_or_default();
     if let Some(next_status) = map_vonage_sms_status(&raw_status) {
-        if !is_stale_sms_status(log.status.as_deref(), next_status) {
-            let _ = store
-                .update_sms_log_status(&log.id, next_status, None, None)
-                .await;
-        }
+        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1134,11 +1360,7 @@ pub async fn handle_plivo_sms_status_callback(
     )
     .unwrap_or_default();
     if let Some(next_status) = map_plivo_sms_status(&raw_status) {
-        if !is_stale_sms_status(log.status.as_deref(), next_status) {
-            let _ = store
-                .update_sms_log_status(&log.id, next_status, None, None)
-                .await;
-        }
+        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1200,11 +1422,8 @@ pub async fn handle_azure_acs_sms_events(
                     if let Ok(Some(log)) =
                         store.find_sms_log_by_provider_message_id(message_id).await
                     {
-                        if !is_stale_sms_status(log.status.as_deref(), next_status) {
-                            let _ = store
-                                .update_sms_log_status(&log.id, next_status, None, None)
-                                .await;
-                        }
+                        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None)
+                            .await;
                     }
                 }
             }
@@ -1242,11 +1461,7 @@ pub async fn handle_sinch_sms_status_callback(
         })
         .unwrap_or("");
     if let Some(next_status) = map_sinch_sms_status(raw_status) {
-        if !is_stale_sms_status(log.status.as_deref(), next_status) {
-            let _ = store
-                .update_sms_log_status(&log.id, next_status, None, None)
-                .await;
-        }
+        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1311,9 +1526,7 @@ pub async fn handle_telnyx_call_status_callback(
     .unwrap_or_default();
 
     if let Some(next_status) = map_telnyx_call_status(&call_status, &answered_by) {
-        let _ = store
-            .update_call_log_status(&log.id, next_status, None, None)
-            .await;
+        apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1366,9 +1579,7 @@ pub async fn handle_vonage_call_status_callback(
         .and_then(|v| v.get("status").and_then(Value::as_str))
         .unwrap_or("");
     if let Some(next_status) = map_vonage_call_status(raw_status) {
-        let _ = store
-            .update_call_log_status(&log.id, next_status, None, None)
-            .await;
+        apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1475,9 +1686,7 @@ pub async fn handle_plivo_call_status_callback(
     let machine = form_or_json_str(json_body.as_ref(), &form_body, &["Machine", "machine"])
         .unwrap_or_default();
     if let Some(next_status) = map_plivo_call_status(&call_status, &machine) {
-        let _ = store
-            .update_call_log_status(&log.id, next_status, None, None)
-            .await;
+        apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1520,10 +1729,47 @@ pub async fn handle_azure_acs_call_events(
                     .into_response();
             }
         }
+        if ev_type == "Microsoft.Communication.RecognizeCompleted" {
+            let tone = ev
+                .pointer("/data/recognizeResult/dtmfResult/tones/0")
+                .or_else(|| ev.pointer("/data/dtmfResult/tones/0"))
+                .or_else(|| ev.pointer("/data/tones/0"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let (Some(digit), Some(tid)) = (
+                map_azure_dtmf_tone(tone),
+                log.user_on_call_log_timeline_id.as_deref(),
+            ) {
+                let _ = store.apply_on_call_keypad_digit(tid, digit).await;
+            }
+            continue;
+        }
+        if ev_type == "Microsoft.Communication.CreateCallFailed" {
+            let sub_code = ev
+                .pointer("/data/resultInformation/subCode")
+                .or_else(|| ev.pointer("/data/resultInformation/code"))
+                .and_then(Value::as_u64);
+            let reason = ev
+                .pointer("/data/resultInformation/message")
+                .and_then(Value::as_str);
+            let next_status = match sub_code {
+                Some(486) => "Busy",
+                Some(480) | Some(408) => "Missed Call",
+                _ => "Error",
+            };
+            let code_str = sub_code.map(|c| c.to_string());
+            apply_call_callback_update(
+                store.as_ref(),
+                &log,
+                next_status,
+                reason,
+                code_str.as_deref(),
+            )
+            .await;
+            continue;
+        }
         if let Some(next_status) = map_azure_call_event_status(ev_type) {
-            let _ = store
-                .update_call_log_status(&log.id, next_status, None, None)
-                .await;
+            apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
         }
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -1538,6 +1784,23 @@ pub async fn handle_sinch_voice_callback(
 ) -> Response {
     let mut apps = state.alt_callback_secrets.sinch_voice_apps.clone();
     if let Some(store) = &state.data_store {
+        if let Ok(server_cfg) = store.load_server_telephony_config().await {
+            if let Some(alt) = server_cfg
+                .call_alt_provider
+                .as_ref()
+                .filter(|c| c.kind == TelephonyProviderKind::Sinch)
+            {
+                if !alt.api_key.is_empty() {
+                    if let Some(secret) = alt.api_secret.as_deref().filter(|s| !s.is_empty()) {
+                        apps.push(SinchVoiceAppSecret {
+                            application_key: alt.api_key.clone(),
+                            application_secret: secret.to_owned(),
+                            project_id: None,
+                        });
+                    }
+                }
+            }
+        }
         if let Ok(configs) = store.list_call_sms_configs_by_provider(None, "Sinch").await {
             for cfg in configs {
                 let sec = parse_secrets_object(cfg.provider_secrets.as_deref());
@@ -1608,6 +1871,28 @@ pub async fn handle_sinch_voice_callback(
         .and_then(Value::as_str)
         .unwrap_or("");
 
+    if ev_name == "pie" {
+        let digit = event
+            .pointer("/menuResult/value")
+            .or_else(|| event.pointer("/menuResult/input"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(store) = &state.data_store {
+            if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
+                if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
+                    let _ = store.apply_on_call_keypad_digit(tid, digit).await;
+                }
+            }
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "action": { "name": "hangup" }
+            })),
+        )
+            .into_response();
+    }
+
     if ev_name == "dice" {
         let result = event.get("result").and_then(Value::as_str).unwrap_or("");
         let reason = event.get("reason").and_then(Value::as_str).unwrap_or("");
@@ -1615,9 +1900,7 @@ pub async fn handle_sinch_voice_callback(
             (&state.data_store, map_sinch_dice_outcome(result, reason))
         {
             if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
-                let _ = store
-                    .update_call_log_status(&log.id, next_status, None, None)
-                    .await;
+                apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
             }
         }
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
@@ -1668,7 +1951,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
         &state,
         log.project_id.as_deref(),
         "SipVoiceGateway",
-        &["gatewaySecret", "sharedSecret"],
+        &["gatewaySecret", "sharedSecret", "secret"],
     )
     .await;
     let secrets = merge_unique(
@@ -1677,8 +1960,11 @@ pub async fn handle_sip_voice_gateway_status_callback(
     );
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
     let raw_body = String::from_utf8_lossy(&body);
-    if secrets.is_empty()
-        || !secrets
+    // Parity with Node SipVoiceGatewayCallback.ts (#14454 Finding 2):
+    // When a shared secret is configured, verify HMAC; when no secret is configured,
+    // authenticate on the per-call statusCallbackToken alone.
+    if !secrets.is_empty()
+        && !secrets
             .iter()
             .any(|sec| verify_sip_voice_gateway_signature(&raw_body, sig, sec))
     {
@@ -1694,10 +1980,58 @@ pub async fn handle_sip_voice_gateway_status_callback(
                 .and_then(Value::as_str)
         })
         .unwrap_or("");
+    let sip_code = parsed.as_ref().and_then(|v| {
+        v.get("sipStatusCode")
+            .or_else(|| v.get("sipCode"))
+            .and_then(|c| {
+                c.as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| c.as_str().map(str::to_owned))
+            })
+    });
+    let dtmf_digit = parsed
+        .as_ref()
+        .and_then(|v| v.get("dtmfDigit").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let detail_msg = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.get("error")
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("reason"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut msg_parts: Vec<String> = Vec::new();
+    if let Some(d) = detail_msg {
+        msg_parts.push(d.to_owned());
+    }
+    if let Some(code) = sip_code.as_deref() {
+        msg_parts.push(format!("SIP {code}"));
+    }
+    if let Some(digit) = dtmf_digit {
+        msg_parts.push(format!("DTMF {digit}"));
+    }
+    let composed_message = (!msg_parts.is_empty()).then(|| msg_parts.join(" | "));
+
+    if let (Some(digit), Some(tid)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
+        if matches!(digit, "1" | "2" | "3") {
+            let _ = store.apply_on_call_keypad_digit(tid, digit).await;
+        }
+    }
+
     if let Some(next_status) = map_sip_voice_gateway_outcome(raw_status) {
-        let _ = store
-            .update_call_log_status(&log.id, next_status, None, None)
-            .await;
+        apply_call_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            composed_message.as_deref(),
+            sip_code.as_deref(),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }

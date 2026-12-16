@@ -94,13 +94,14 @@ pub use crate::stripe_calls::{
 /// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
 /// implementation of it.
 pub use ou_billing::{
-    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
+    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription,
+    ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest, Invoice,
     InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, LiveUsageAuthorization,
     MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
     MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
-    PlanSubscription, ProductType, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusEntry,
-    SubscriptionStatusPage,
+    PlanSubscription, ProductType, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlan, SubscriptionPlans, SubscriptionStatus,
+    SubscriptionStatusEntry, SubscriptionStatusPage,
 };
 
 // ============================================================================
@@ -446,31 +447,31 @@ impl BillingProvider for StripeBillingProvider {
     ) -> Result<BillingSubscription, BillingError> {
         // Strip retired licensed metered price IDs without proration. Every item
         // sent gets an index of its own: `items[n][...]`, n counting the items.
-        let mut items: Vec<[(String, String); 2]> = Vec::new();
+        // Preserve `quantity` on the swapped plan item so Stripe never resets paid seats to 1 (#14483 #5).
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut idx = 0usize;
         let mut strips_retired = false;
         let mut replaced_primary = false;
         for item in current_items {
-            let idx = items.len();
             if RETIRED_LICENSED_METERED_PRICE_IDS.contains(&item.price_id.as_str()) {
-                items.push([
-                    (format!("items[{idx}][id]"), item.item_id.clone()),
-                    (format!("items[{idx}][deleted]"), "true".to_string()),
-                ]);
+                fields.push((format!("items[{idx}][id]"), item.item_id.clone()));
+                fields.push((format!("items[{idx}][deleted]"), "true".to_string()));
+                idx += 1;
                 strips_retired = true;
             } else if !replaced_primary {
-                items.push([
-                    (format!("items[{idx}][id]"), item.item_id.clone()),
-                    (
-                        format!("items[{idx}][price]"),
-                        new_plan_price_id.to_string(),
-                    ),
-                ]);
+                fields.push((format!("items[{idx}][id]"), item.item_id.clone()));
+                fields.push((
+                    format!("items[{idx}][price]"),
+                    new_plan_price_id.to_string(),
+                ));
+                if let Some(qty) = item.quantity {
+                    fields.push((format!("items[{idx}][quantity]"), qty.to_string()));
+                }
+                idx += 1;
                 replaced_primary = true;
             }
         }
-        let mut fields: Vec<(String, String)> = items.into_iter().flatten().collect();
         if !replaced_primary {
-            let idx = fields.len() / 2;
             fields.push((
                 format!("items[{idx}][price]"),
                 new_plan_price_id.to_string(),
@@ -553,6 +554,9 @@ impl BillingProvider for StripeBillingProvider {
                 Ok(resp) => {
                     let code = resp.status().as_u16();
                     let body_text = resp.text().await.unwrap_or_default();
+                    if is_subscription_already_gone(code, &body_text) {
+                        return Ok(());
+                    }
                     last_err = BillingError::StripeApi {
                         status: code,
                         message: stripe_error_message(&body_text),
@@ -716,6 +720,47 @@ impl BillingProvider for StripeBillingProvider {
     async fn should_send_invoices_by_email(&self, customer_id: &str) -> Result<bool, BillingError> {
         self.api().should_send_invoices_by_email(customer_id).await
     }
+
+    async fn change_plan_full(
+        &self,
+        request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        self.api().change_plan_full(request).await
+    }
+
+    async fn extend_trial_to_date(
+        &self,
+        request: ExtendTrialRequest<'_>,
+    ) -> Result<(), BillingError> {
+        self.api().extend_trial_to_date(request).await
+    }
+
+    async fn update_customer_business_details(
+        &self,
+        details: CustomerBusinessDetails<'_>,
+    ) -> Result<(), BillingError> {
+        self.api().update_customer_business_details(details).await
+    }
+
+    async fn create_coupon(
+        &self,
+        coupon: ResellerCouponRequest<'_>,
+    ) -> Result<String, BillingError> {
+        self.api().create_coupon(coupon).await
+    }
+}
+
+/// Returns `true` when Stripe reports a subscription is already missing or canceled
+/// (so deleting a project whose subscription ended does not block deletion, `#14483` #6).
+fn is_subscription_already_gone(status: u16, body_text: &str) -> bool {
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(body_text) else {
+        return false;
+    };
+    let code = body["error"]["code"].as_str().unwrap_or_default();
+    let msg = body["error"]["message"].as_str().unwrap_or_default();
+    (status == 404 && code == "resource_missing")
+        || msg.contains("No such subscription")
+        || msg.contains("already been canceled")
 }
 
 fn parse_subscription_json(val: serde_json::Value) -> BillingSubscription {

@@ -5,11 +5,12 @@ use async_trait::async_trait;
 use std::fmt;
 
 use crate::{
-    BillingError, BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions,
+    BillingError, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
+    CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge, InvoiceEmailOptions,
     InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription,
     MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
-    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionStatus,
-    SubscriptionStatusPage,
+    ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 
 /// The payment provider core's `BillingService` calls (Node's `BillingProvider`),
@@ -240,6 +241,43 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
     ) -> Result<String, BillingError> {
         Err(BillingError::NotEnabled)
     }
+
+    /// Full plan change or subscription reactivation preserving paid seats, trial dates,
+    /// and replacing finished/canceled flat-fee or metered subscriptions (Node's
+    /// `StripeBillingProvider.changePlan`).
+    async fn change_plan_full(
+        &self,
+        _request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    /// Extends a project's trial to an exact date: validates both subscriptions are active,
+    /// clears accrued metered usage first, then moves metered then flat-fee `trial_end` with
+    /// `proration_behavior = "none"` (Node's `StripeBillingProvider.extendTrial`).
+    async fn extend_trial_to_date(
+        &self,
+        _request: ExtendTrialRequest<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    /// Syncs company address, country, finance email list, and `send_invoices_by_email`
+    /// metadata to the Stripe customer (Node's `StripeBillingProvider.updateCustomerBusinessDetails`).
+    async fn update_customer_business_details(
+        &self,
+        _details: CustomerBusinessDetails<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    /// Creates a Stripe coupon (used by Reseller Plan activation, Node's `createCoupon`).
+    async fn create_coupon(
+        &self,
+        _coupon: ResellerCouponRequest<'_>,
+    ) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
 }
 
 #[cfg(test)]
@@ -438,6 +476,58 @@ mod tests {
                     balance_type: crate::MarketplaceBalanceType::Ai,
                     amount_in_usd: 25.0,
                     is_automatic: false,
+                })
+                .await,
+            Err(BillingError::NotEnabled)
+        );
+        let plan_for_change =
+            SubscriptionPlan::from_env_value("Scale,price_sm,price_sy,99,990,3,14");
+        assert_eq!(
+            provider
+                .change_plan_full(ChangePlanRequest {
+                    project_id: "proj-1",
+                    subscription_id: "sub_1",
+                    metered_subscription_id: Some("sub_m"),
+                    server_metered_plans: &[],
+                    new_plan: &plan_for_change,
+                    quantity: 5,
+                    is_yearly: false,
+                    end_trial_at: None,
+                    require_payment_method: true,
+                })
+                .await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider
+                .extend_trial_to_date(ExtendTrialRequest {
+                    subscription_id: "sub_1",
+                    metered_subscription_id: Some("sub_m"),
+                    trial_ends_at: chrono::Utc::now(),
+                    now: chrono::Utc::now(),
+                })
+                .await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider
+                .update_customer_business_details(CustomerBusinessDetails {
+                    customer_id: "cus_1",
+                    business_details: "Acme Inc",
+                    country_code: Some("US"),
+                    finance_accounting_email: Some("fin@acme.test"),
+                    send_invoices_by_email: Some(true),
+                })
+                .await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider
+                .create_coupon(ResellerCouponRequest {
+                    name: "Reseller 100%",
+                    percent_off: 100.0,
+                    max_redemptions: Some(1),
+                    duration_in_months: None,
                 })
                 .await,
             Err(BillingError::NotEnabled)

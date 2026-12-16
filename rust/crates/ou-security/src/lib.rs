@@ -3,12 +3,16 @@
 
 pub mod auth_middleware;
 pub mod client_ip;
+pub mod entity_risk;
+pub mod event_normalizer;
 pub mod http_guards;
 pub mod malware_scan;
 mod node_env;
 mod node_text;
 pub mod rate_limit;
+pub mod sigma;
 mod valkey_counters;
+pub mod watchlist;
 
 pub use auth_middleware::{
     sign_mcp_delegation_token, verify_mcp_delegation_token, AllowAllMcpPolicyCheck,

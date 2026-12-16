@@ -11,9 +11,11 @@
 //! `evaluationDetails`), and the resources a record links to.
 
 use crate::criteria::stored_id;
-use crate::grouping::IncomingRequestRecoveries;
+use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
 use crate::json::{is_uuid, items, truthy};
-use crate::record_text::{js_trim, render_markdown, render_title, storage_map, MonitorIdentity};
+use crate::record_text::{
+    js_trim, render_markdown, render_title, storage_map, Json, MonitorIdentity,
+};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
@@ -731,6 +733,79 @@ impl MonitorRecords {
         Ok(resolution)
     }
 
+    /// Reads open records of `kind` without resolving anything (used for event-only checks
+    /// such as SNMP traps where deduplication applies but non-matching traps must never resolve
+    /// existing incidents or alerts).
+    pub async fn load_open_without_resolving(
+        &self,
+        kind: RecordKind,
+        project_id: Uuid,
+        monitor_id: Uuid,
+    ) -> Result<Resolution, RecordsError> {
+        let states = self.project_states(kind, project_id).await?;
+        let open = self
+            .open_records(kind, monitor_id, &states.unresolved)
+            .await?;
+        Ok(Resolution {
+            resolved: Vec::new(),
+            open,
+        })
+    }
+
+    /// Per-series auto-resolution (`#14430` Server `*` disks, `#14431` grouped Metrics/Infra/Logs/Traces):
+    /// resolves open records whose `(createdCriteriaId, seriesFingerprint)` is no longer breaching
+    /// (or, when `explicit_resolved_only` is `Some`, ONLY those explicitly listed as resolved),
+    /// while leaving still-breaching peer series untouched.
+    pub async fn resolve_open_per_series(
+        &self,
+        kind: RecordKind,
+        resolving: Resolving<'_>,
+        evaluated_criteria_ids: &HashSet<String>,
+        breaching_by_criteria_id: &HashMap<String, HashSet<String>>,
+        explicit_resolved_only: Option<&HashSet<String>>,
+    ) -> Result<Resolution, RecordsError> {
+        let states = self.project_states(kind, resolving.project_id).await?;
+        let mut resolution = Resolution::default();
+        let open = self
+            .open_records(kind, resolving.monitor_id, &states.unresolved)
+            .await?;
+        for record in open {
+            let should_resolve = if let Some(explicit_fps) = explicit_resolved_only {
+                let fp_matches = record
+                    .series_fingerprint
+                    .as_deref()
+                    .is_some_and(|fp| explicit_fps.contains(fp));
+                fp_matches && is_auto_resolve_enabled(kind, &record, resolving.templates)
+            } else if let Some(cid) = record.created_criteria_id.as_deref() {
+                let fp = record
+                    .series_fingerprint
+                    .as_deref()
+                    .unwrap_or(WHOLE_MONITOR_FINGERPRINT);
+                let still_breaching = breaching_by_criteria_id
+                    .get(cid)
+                    .is_some_and(|fps| fps.contains(fp));
+                !still_breaching
+                    && evaluated_criteria_ids.contains(cid)
+                    && is_auto_resolve_enabled(kind, &record, resolving.templates)
+            } else {
+                false
+            };
+
+            if !should_resolve {
+                resolution.open.push(record);
+                continue;
+            }
+            let resolved = states
+                .resolved
+                .as_deref()
+                .ok_or(RecordsError::NoResolvedState)?;
+            self.resolve_one(kind, record.id, resolving, resolved)
+                .await?;
+            resolution.resolved.push(record.id);
+        }
+        Ok(resolution)
+    }
+
     /// `resolveOpen*`: the record moves to the project's resolved state.
     async fn resolve_one(
         &self,
@@ -793,6 +868,31 @@ impl MonitorRecords {
         series_fingerprint: Option<&str>,
         series_labels: Option<&Map<String, Value>>,
     ) -> Vec<Uuid> {
+        self.open_for_criteria_with_series(
+            kind,
+            opening,
+            open,
+            suppression,
+            series_fingerprint,
+            series_labels,
+            None,
+        )
+        .await
+    }
+
+    /// Opens a record of `kind` for each template of `opening.criteria`, scoped to a
+    /// `series_fingerprint`, `series_labels`, and optional `series_context`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_for_criteria_with_series(
+        &self,
+        kind: RecordKind,
+        opening: Opening<'_>,
+        open: &[OpenRecord],
+        suppression: &DependencySuppression,
+        series_fingerprint: Option<&str>,
+        series_labels: Option<&Map<String, Value>>,
+        series_context: Option<&Map<String, Value>>,
+    ) -> Vec<Uuid> {
         let monitor_id = opening.monitor_id;
         let noun = kind.noun();
         if !truthy(opening.criteria.get(kind.creates_key())) || self.is_disabled(kind) {
@@ -804,11 +904,17 @@ impl MonitorRecords {
             return Vec::new();
         }
         let criteria_id = stored_id(opening.criteria.get("id"));
+        let normalized_fp = series_fingerprint
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != WHOLE_MONITOR_FINGERPRINT);
         let of_criteria: Vec<&OpenRecord> = open
             .iter()
             .filter(|record| {
                 record.created_criteria_id == criteria_id
-                    && record.series_fingerprint.as_deref() == series_fingerprint
+                    && record.series_fingerprint.as_deref().filter(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && t != WHOLE_MONITOR_FINGERPRINT
+                    }) == normalized_fp
             })
             .collect();
         let mut opened = Vec::new();
@@ -838,8 +944,9 @@ impl MonitorRecords {
                     template,
                     criteria_id.as_deref(),
                     template_id,
-                    series_fingerprint,
+                    normalized_fp,
                     series_labels,
+                    series_context,
                 )
                 .await
             {
@@ -865,22 +972,18 @@ impl MonitorRecords {
         template_id: Option<String>,
         series_fingerprint: Option<&str>,
         series_labels: Option<&Map<String, Value>>,
+        series_context: Option<&Map<String, Value>>,
     ) -> Result<Option<Uuid>, RecordsError> {
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
         let noun = kind.noun();
         let criteria_name = opening.criteria_name();
         let mut map = storage_map(opening.monitor, opening.check);
-        if let (Some(labels), crate::record_text::Json::Object(entries)) = (series_labels, &mut map)
-        {
-            for (k, v) in labels {
-                let converted = crate::record_text::Json::from(v);
-                if let Some(existing) = entries.iter_mut().find(|(ek, _)| ek == k) {
-                    existing.1 = converted;
-                } else {
-                    entries.push((k.clone(), converted));
-                }
-            }
+        if let Some(labels) = series_labels {
+            inject_series_labels_into_storage_map(&mut map, labels);
+        }
+        if let Some(ctx) = series_context {
+            inject_flat_map_into_storage_map(&mut map, ctx);
         }
         let text = |key: &str| template.get(key).and_then(Value::as_str);
         let title = render_title(text("title").unwrap_or_default(), &map);
@@ -916,6 +1019,9 @@ impl MonitorRecords {
         }
         if let Some(fp) = series_fingerprint {
             data.insert("seriesFingerprint".to_string(), json!(fp));
+        }
+        if let Some(labels) = series_labels.filter(|l| !l.is_empty()) {
+            data.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
         }
         for (key, relation, table_name, model) in [
             (
@@ -1272,6 +1378,121 @@ impl MonitorRecords {
             }
         }
         Ok(suppression)
+    }
+}
+
+fn upsert_json_object_entry(entries: &mut Vec<(String, Json)>, key: String, val: Json) {
+    if let Some(existing) = entries.iter_mut().find(|(ek, _)| *ek == key) {
+        existing.1 = val;
+    } else {
+        entries.push((key, val));
+    }
+}
+
+fn upsert_nested_json_path(entries: &mut Vec<(String, Json)>, segments: &[&str], val: Json) {
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        upsert_json_object_entry(entries, (*first).to_string(), val);
+        return;
+    }
+    if let Some((_, existing)) = entries.iter_mut().find(|(ek, _)| ek == first) {
+        if let Json::Object(child_entries) = existing {
+            upsert_nested_json_path(child_entries, rest, val);
+            return;
+        }
+        let mut child_entries = Vec::new();
+        upsert_nested_json_path(&mut child_entries, rest, val);
+        *existing = Json::Object(child_entries);
+    } else {
+        let mut child_entries = Vec::new();
+        upsert_nested_json_path(&mut child_entries, rest, val);
+        entries.push(((*first).to_string(), Json::Object(child_entries)));
+    }
+}
+
+/// Injects per-series labels into a template storage map both flat AND nested
+/// along `.` segments (so `{{resource.host.name}}`, `{{resource.k8s.pod.name}}`,
+/// and `{{diskPath}}` all resolve cleanly), along with `seriesLabels`,
+/// `seriesResourceSummary`, `seriesResourceSuffix`, and `seriesResourceBlock`.
+pub(crate) fn inject_series_labels_into_storage_map(map: &mut Json, labels: &Map<String, Value>) {
+    let Json::Object(entries) = map else {
+        return;
+    };
+    if labels.is_empty() {
+        return;
+    }
+    let mut keys: Vec<&String> = labels.keys().collect();
+    keys.sort();
+
+    let mut summary_parts = Vec::with_capacity(keys.len());
+    let mut block_lines = Vec::with_capacity(keys.len());
+    let mut label_obj_entries = Vec::with_capacity(keys.len());
+
+    for k in &keys {
+        if let Some(v) = labels.get(*k) {
+            let converted = Json::from(v);
+            upsert_json_object_entry(entries, (*k).clone(), converted.clone());
+            if k.contains('.') {
+                let segs: Vec<&str> = k.split('.').filter(|s| !s.is_empty()).collect();
+                if segs.len() > 1 {
+                    upsert_nested_json_path(entries, &segs, converted.clone());
+                }
+            }
+            if let Some(stripped) = k.strip_prefix("resource.") {
+                upsert_json_object_entry(entries, stripped.to_string(), converted.clone());
+                if stripped.contains('.') {
+                    let segs: Vec<&str> = stripped.split('.').filter(|s| !s.is_empty()).collect();
+                    if segs.len() > 1 {
+                        upsert_nested_json_path(entries, &segs, converted.clone());
+                    }
+                }
+            }
+            label_obj_entries.push(((*k).clone(), converted));
+            let val_text = match v {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let display_k = k.strip_prefix("resource.").unwrap_or(k.as_str());
+            summary_parts.push(format!("{display_k}={val_text}"));
+            block_lines.push(format!("- **{display_k}**: `{val_text}`"));
+        }
+    }
+
+    let summary = summary_parts.join(", ");
+    let suffix = format!(" ({summary})");
+    let block = block_lines.join("\n");
+
+    upsert_json_object_entry(
+        entries,
+        "seriesLabels".to_string(),
+        Json::Object(label_obj_entries),
+    );
+    upsert_json_object_entry(
+        entries,
+        "seriesResourceSummary".to_string(),
+        Json::String(summary),
+    );
+    upsert_json_object_entry(
+        entries,
+        "seriesResourceSuffix".to_string(),
+        Json::String(suffix),
+    );
+    upsert_json_object_entry(
+        entries,
+        "seriesResourceBlock".to_string(),
+        Json::String(block),
+    );
+}
+
+fn inject_flat_map_into_storage_map(map: &mut Json, ctx: &Map<String, Value>) {
+    let Json::Object(entries) = map else {
+        return;
+    };
+    for (k, v) in ctx {
+        upsert_json_object_entry(entries, k.clone(), Json::from(v));
     }
 }
 

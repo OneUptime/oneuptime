@@ -403,7 +403,7 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         (
             Method::POST,
             "/api/member-onboarding/config",
-            Some(json!({ "role": "SRE" })),
+            Some(json!({ "phoneStepMode": "optional" })),
         ),
         (
             Method::POST,
@@ -482,7 +482,7 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
     for (path, body) in [
         (
             "/api/team-member/search-members",
-            json!({ "query": "Alice" }),
+            json!({ "text": "Alice" }),
         ),
         (
             "/api/team-member/invite-suggestions",
@@ -496,11 +496,17 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
             "/api/team-member/invitation-link",
             json!({ "teamMemberId": TM_MEMBER }),
         ),
-        ("/api/team-member/not-signed-up", json!({})),
-        ("/api/team-member/invitation-emails-not-sent", json!({})),
+        (
+            "/api/team-member/not-signed-up",
+            json!({ "teamMemberIds": [TM_MEMBER] }),
+        ),
+        (
+            "/api/team-member/invitation-emails-not-sent",
+            json!({ "userIds": [USER_MEMBER] }),
+        ),
         (
             "/api/team-member/invitation-emails-not-sent-in-projects",
-            json!({ "projectIds": [PROJ_ID] }),
+            json!({ "invitees": [{ "projectId": PROJ_ID, "userId": USER_MEMBER }] }),
         ),
         (
             format!("/api/team-member/{TM_MEMBER}/resend-invitation").as_str(),
@@ -508,7 +514,7 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         ),
         (
             "/api/team-member/project-removal-reach",
-            json!({ "userId": USER_MEMBER }),
+            json!({ "userIds": [USER_MEMBER] }),
         ),
     ] {
         let (st, _) = send_req(&fx.app, Method::POST, path, admin, Some(body)).await?;

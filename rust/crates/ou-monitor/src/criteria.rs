@@ -10,21 +10,27 @@
 //! nothing changes on a guess.
 
 use crate::active_hours::is_criteria_active;
-use crate::criteria_types::{extra_check_on, monitor_type};
-use crate::evaluation_summary::{
-    MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSummary,
+use crate::criteria_types::{
+    extra_check_on, find_disk_metric, is_metric_backed_monitor_type, monitor_type,
+    to_agent_disk_path,
 };
+use crate::evaluation_summary::{
+    MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
+    MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
+};
+use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::history::{
-    describe_recovered, describe_recovery_held, evaluate_over_time_filter, has_match_history,
-    judge_match_history_window, match_history_filter_key, metric_name_for_filter,
-    to_recovery_criteria, CriteriaInEffect, MonitorSeriesReader, MonitorStepSeriesScope,
+    describe_recovered, describe_recovery_held, evaluate_over_time_filter_detailed,
+    has_match_history, judge_match_history_window, match_history_filter_key,
+    metric_name_for_filter, to_recovery_criteria, CriteriaInEffect, MonitorSeriesReader,
+    MonitorStepSeriesScope, OverTimeOutcome,
 };
 use crate::js_expression::evaluate_javascript_expression;
 use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 /// The monitor types whose checks Node judges with `APIRequestCriteria`.
@@ -94,6 +100,19 @@ pub struct MetCriteria {
     pub root_cause: String,
 }
 
+/// One per-series (or per-disk / per-log-group) criteria match produced by
+/// `judge_step_async` when evaluating grouped metrics, Server `*` wildcard disks,
+/// or grouped Logs / Traces monitors.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerSeriesMatch {
+    pub criteria_id: String,
+    pub criteria: Map<String, Value>,
+    pub fingerprint: String,
+    pub labels: Map<String, Value>,
+    pub context: Option<Map<String, Value>>,
+    pub root_cause: String,
+}
+
 /// What a step's criteria made of a check (`processMonitorStep`): the first
 /// criteria met, which decides incidents and alerts, and the criteria whose
 /// status the monitor takes (the first met that changes the status).
@@ -102,6 +121,15 @@ pub struct StepVerdict {
     pub first_met: Option<MetCriteria>,
     pub status_met: Option<MetCriteria>,
     pub met: Vec<MetCriteria>,
+    /// True when `judge_step_async` evaluated independent series/disks/groups.
+    pub per_series_mode: bool,
+    /// IDs of enabled active criteria evaluated during this per-series run.
+    pub evaluated_criteria_ids: Vec<String>,
+    /// Per-series matches ordered by criteria priority (highest priority first).
+    pub series_matches: Vec<PerSeriesMatch>,
+    /// When `Some(fps)` (Logs `resolvedByAttributes`), ONLY open records whose
+    /// `seriesFingerprint` is in `fps` may auto-resolve; silence never auto-resolves.
+    pub explicit_resolved_fingerprints: Option<Vec<String>>,
 }
 
 /// The monitor a check is judged for, and when (certificate expiry is
@@ -517,7 +545,7 @@ pub fn judge_incoming_request_filter(
 }
 
 /// A date as a check carries it: ISO text, or tagged `{"_type": "DateTime", "value"}`.
-fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
+pub fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let value = value?;
     let text = value.get("value").unwrap_or(value).as_str()?;
     DateTime::parse_from_rfc3339(text)
@@ -1144,6 +1172,43 @@ async fn judge_filter_instantaneous(
         filter
     };
 
+    if ctx.monitor.monitor_type == monitor_type::SERVER
+        && check_on_str == check_on::IS_ONLINE
+        && response.get("isOnline").and_then(Value::as_bool).is_none()
+    {
+        let offline_minutes = if is_judged_over_time(filter) {
+            filter
+                .get("evaluateOverTimeOptions")
+                .and_then(|v| v.get("timeValueInMinutes"))
+                .and_then(|v| convert_to_number(Some(v)))
+                .filter(|&m| m > 0.0)
+                .unwrap_or(3.0)
+        } else {
+            3.0
+        };
+        if let Some(received_at) = date_at(response.get("requestReceivedAt")) {
+            let checked_at = date_at(response.get("timeNow")).unwrap_or(ctx.monitor.now);
+            let silence = ReceivingSilence::measure(
+                ctx.receiving_coverage,
+                received_at,
+                checked_at,
+                offline_minutes,
+            )
+            .await;
+            let is_online = (silence.receiving_minutes as f64) < offline_minutes;
+            return Ok(compare_boolean(
+                check_on_str,
+                Some(&Value::Bool(is_online)),
+                text_of(effective_filter, "filterType"),
+            ));
+        }
+        return Ok(compare_boolean(
+            check_on_str,
+            Some(&Value::Bool(false)),
+            text_of(effective_filter, "filterType"),
+        ));
+    }
+
     if let Some(coverage) = ctx.receiving_coverage {
         if ctx.monitor.monitor_type == INCOMING_REQUEST
             && check_on_str == check_on::INCOMING_REQUEST
@@ -1189,22 +1254,6 @@ async fn judge_filter_instantaneous(
             };
             return Ok(finding);
         }
-        if ctx.monitor.monitor_type == monitor_type::SERVER
-            && check_on_str == check_on::IS_ONLINE
-            && response.get("isOnline").and_then(Value::as_bool).is_none()
-        {
-            if let Some(received_at) = date_at(response.get("requestReceivedAt")) {
-                let checked_at = date_at(response.get("timeNow")).unwrap_or(ctx.monitor.now);
-                let silence =
-                    ReceivingSilence::measure(Some(coverage), received_at, checked_at, 2.0).await;
-                let is_online = silence.receiving_minutes <= 2;
-                return Ok(compare_boolean(
-                    check_on_str,
-                    Some(&Value::Bool(is_online)),
-                    text_of(effective_filter, "filterType"),
-                ));
-            }
-        }
     }
 
     judge_filter(ctx.monitor, response, effective_filter)
@@ -1224,6 +1273,8 @@ async fn judge_filter_async(
 ) -> Result<Option<String>, NotJudged> {
     let check_on_str = text_of(filter, "checkOn");
     let over_time = is_judged_over_time(filter);
+    let is_server_is_online =
+        ctx.monitor.monitor_type == monitor_type::SERVER && check_on_str == check_on::IS_ONLINE;
 
     if over_time {
         if has_match_history(ctx.monitor.monitor_type, check_on_str) {
@@ -1253,18 +1304,59 @@ async fn judge_filter_async(
 
         if metric_name_for_filter(filter).is_some() {
             if let Some(reader) = ctx.series_reader {
-                return Ok(evaluate_over_time_filter(
+                let mut extra_attrs: Vec<(String, String)> = Vec::new();
+                if ctx.monitor.monitor_type == monitor_type::SERVER
+                    && check_on_str == extra_check_on::DISK_USAGE_PERCENT
+                {
+                    if let Some(wanted) = filter
+                        .get("serverMonitorOptions")
+                        .and_then(|v| v.get("diskPath"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != "*")
+                    {
+                        let disks = response
+                            .pointer("/basicInfrastructureMetrics/diskMetrics")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let resolved = find_disk_metric(disks, Some(wanted))
+                            .and_then(|d| d.get("diskPath"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| to_agent_disk_path(Some(wanted)));
+                        extra_attrs.push(("diskPath".to_string(), resolved));
+                    }
+                }
+                match evaluate_over_time_filter_detailed(
                     reader,
                     ctx.project_id,
                     ctx.monitor_id,
                     filter,
                     ctx.monitoring_interval,
                     Some(step_scope),
+                    &extra_attrs,
                     ctx.monitor.now,
                 )
-                .await);
+                .await
+                {
+                    OverTimeOutcome::Data(res) => return Ok(res),
+                    OverTimeOutcome::NoData(no_data_res) => {
+                        // Server `Is Online` is exempted from NoDataPolicy::Ignore so a silent
+                        // server with 0 samples still trips offline after `timeValueInMinutes`!
+                        if is_server_is_online {
+                            return judge_filter_instantaneous(ctx, response, filter).await;
+                        }
+                        return Ok(no_data_res);
+                    }
+                }
             }
-            // No series reader attached: treat as insufficient data according to no-data policy.
+            // No series reader attached: Server `Is Online` still judges silence window.
+            if is_server_is_online {
+                return judge_filter_instantaneous(ctx, response, filter).await;
+            }
             let opts = filter.get("evaluateOverTimeOptions");
             let policy = opts
                 .and_then(|o| o.get("onNoDataPolicy"))
@@ -1393,110 +1485,136 @@ pub async fn judge_step_async(
     let mut match_history_checks: Vec<(String, bool, DateTime<Utc>)> = Vec::new();
     let mut seen_history_keys: HashSet<String> = HashSet::new();
 
-    for criteria in &instances {
-        if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        if !is_criteria_active(criteria, ctx.monitor.now) {
-            summary
-                .criteria_results
-                .push(MonitorEvaluationCriteriaResult {
-                    criteria_id: stored_id(criteria.get("id")),
-                    criteria_name: criteria
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string),
-                    filter_condition: match text_of(criteria, "filterCondition") {
-                        "Any" => "Any".to_string(),
-                        _ => "All".to_string(),
-                    },
-                    met: false,
-                    message: "Skipped: outside configured active hours.".to_string(),
-                    filters: Vec::new(),
-                });
-            continue;
-        }
+    // Check whether this evaluation runs in per-series mode:
+    //   1. Server `*` wildcard disk fan-out (`#14430`)
+    //   2. Metric / Infrastructure `seriesBreakdown` (`#14431`)
+    //   3. Logs / Traces `groupBreakdown` or `resolvedByAttributes` (`#14431`)
+    let per_series_handled = judge_step_per_series(
+        ctx,
+        step,
+        &step_id,
+        &step_scope,
+        &instances,
+        response,
+        &mut verdict,
+        &mut summary,
+        &mut match_history_checks,
+        &mut seen_history_keys,
+    )
+    .await?;
 
-        let judged_past_first = !verdict.met.is_empty();
-        if judged_past_first && (verdict.status_met.is_some() || !changes_monitor_status(criteria))
-        {
-            // Still record match-history checks for unjudged enabled criteria so
-            // recovery on later checks is never missed in ClickHouse!
-            record_unjudged_match_history(
+    if !per_series_handled {
+        for criteria in &instances {
+            if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+                continue;
+            }
+            if !is_criteria_active(criteria, ctx.monitor.now) {
+                summary
+                    .criteria_results
+                    .push(MonitorEvaluationCriteriaResult {
+                        criteria_id: stored_id(criteria.get("id")),
+                        criteria_name: criteria
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string),
+                        filter_condition: match text_of(criteria, "filterCondition") {
+                            "Any" => "Any".to_string(),
+                            _ => "All".to_string(),
+                        },
+                        met: false,
+                        message: "Skipped: outside configured active hours.".to_string(),
+                        filters: Vec::new(),
+                    });
+                continue;
+            }
+
+            let judged_past_first = !verdict.met.is_empty();
+            if judged_past_first
+                && (verdict.status_met.is_some() || !changes_monitor_status(criteria))
+            {
+                // Still record match-history checks for unjudged enabled criteria so
+                // recovery on later checks is never missed in ClickHouse!
+                record_unjudged_match_history(
+                    ctx,
+                    &step_id,
+                    response,
+                    criteria,
+                    &mut match_history_checks,
+                    &mut seen_history_keys,
+                )
+                .await;
+                continue;
+            }
+
+            let (mut filters_met, mut crit_result) = judge_criteria_async(
                 ctx,
                 &step_id,
+                &step_scope,
                 response,
                 criteria,
                 &mut match_history_checks,
                 &mut seen_history_keys,
             )
-            .await;
-            continue;
-        }
-
-        let (mut filters_met, mut crit_result) = judge_criteria_async(
-            ctx,
-            &step_id,
-            &step_scope,
-            response,
-            criteria,
-            &mut match_history_checks,
-            &mut seen_history_keys,
-        )
-        .await?;
-
-        // CriteriaRecovery: if trigger filters did NOT match, but this criteria is
-        // currently in effect and has recoveryFilters, hold it until recoveryFilters match.
-        if filters_met.is_none()
-            && crate::retry_hints::has_recovery_condition(criteria)
-            && ctx
-                .criteria_in_effect
-                .is_some_and(|cie| cie.is_in_effect(criteria))
-        {
-            let recovery_criteria = to_recovery_criteria(criteria);
-            let (rec_met, rec_result) = judge_criteria_async(
-                ctx,
-                &step_id,
-                &step_scope,
-                response,
-                &recovery_criteria,
-                &mut match_history_checks,
-                &mut seen_history_keys,
-            )
             .await?;
 
-            if rec_met.is_none() {
-                let (held_rc, held_msg) = describe_recovery_held(&rec_result);
-                crit_result.met = true;
-                crit_result.message = held_msg;
-                filters_met = Some(held_rc);
-            } else {
-                crit_result.message = describe_recovered(&rec_result);
+            // CriteriaRecovery: if trigger filters did NOT match, but this criteria is
+            // currently in effect and has recoveryFilters, hold it until recoveryFilters match.
+            if filters_met.is_none()
+                && crate::retry_hints::has_recovery_condition(criteria)
+                && ctx
+                    .criteria_in_effect
+                    .is_some_and(|cie| cie.is_in_effect(criteria))
+            {
+                let recovery_criteria = to_recovery_criteria(criteria);
+                let (rec_met, rec_result) = judge_criteria_async(
+                    ctx,
+                    &step_id,
+                    &step_scope,
+                    response,
+                    &recovery_criteria,
+                    &mut match_history_checks,
+                    &mut seen_history_keys,
+                )
+                .await?;
+
+                if rec_met.is_none() {
+                    let (held_rc, held_msg) = describe_recovery_held(&rec_result);
+                    crit_result.met = true;
+                    crit_result.message = held_msg;
+                    filters_met = Some(held_rc);
+                } else {
+                    crit_result.message = describe_recovered(&rec_result);
+                }
             }
-        }
 
-        summary.criteria_results.push(crit_result);
+            summary.criteria_results.push(crit_result);
 
-        let Some(filters_met) = filters_met else {
-            continue;
-        };
+            let Some(filters_met) = filters_met else {
+                continue;
+            };
 
-        let context = request_context(ctx.monitor, step, response);
-        let failure_cause = response.get("failureCause").and_then(Value::as_str);
-        let met = MetCriteria {
-            criteria_id: stored_id(criteria.get("id")).unwrap_or_default(),
-            criteria: (*criteria).clone(),
-            root_cause: render_root_cause(criteria, &filters_met, context.as_ref(), failure_cause),
-        };
-        if judged_past_first {
-            verdict.status_met = Some(met);
-            continue;
+            let context = request_context(ctx.monitor, step, response);
+            let failure_cause = response.get("failureCause").and_then(Value::as_str);
+            let met = MetCriteria {
+                criteria_id: stored_id(criteria.get("id")).unwrap_or_default(),
+                criteria: (*criteria).clone(),
+                root_cause: render_root_cause(
+                    criteria,
+                    &filters_met,
+                    context.as_ref(),
+                    failure_cause,
+                ),
+            };
+            if judged_past_first {
+                verdict.status_met = Some(met);
+                continue;
+            }
+            if changes_monitor_status(criteria) {
+                verdict.status_met = Some(met.clone());
+            }
+            verdict.first_met = Some(met.clone());
+            verdict.met.push(met);
         }
-        if changes_monitor_status(criteria) {
-            verdict.status_met = Some(met.clone());
-        }
-        verdict.first_met = Some(met.clone());
-        verdict.met.push(met);
     }
 
     // Best-effort match-history persistence after evaluation.
@@ -1552,4 +1670,725 @@ async fn record_unjudged_match_history(
             }
         }
     }
+}
+
+/// Maximum distinct series / disks / log groups judged in a single per-series evaluation.
+const MAX_PER_SERIES_EVALUATED: usize = 100;
+
+fn criteria_has_wildcard_disk(criteria: &Map<String, Value>) -> bool {
+    let check_arr = |key: &str| {
+        criteria
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .any(|f| {
+                text_of(f, "checkOn") == extra_check_on::DISK_USAGE_PERCENT
+                    && f.get("serverMonitorOptions")
+                        .and_then(|v| v.get("diskPath"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        == Some("*")
+            })
+    };
+    check_arr("filters") || check_arr("recoveryFilters")
+}
+
+fn narrow_wildcard_disk_criteria(
+    criteria: &Map<String, Value>,
+    disk_path: &str,
+) -> Map<String, Value> {
+    let mut copy = criteria.clone();
+    for arr_key in ["filters", "recoveryFilters"] {
+        if let Some(Value::Array(arr)) = copy.get_mut(arr_key) {
+            for item in arr.iter_mut() {
+                if let Some(fobj) = item.as_object_mut() {
+                    if text_of(fobj, "checkOn") == extra_check_on::DISK_USAGE_PERCENT {
+                        if let Some(Value::Object(opts)) = fobj.get_mut("serverMonitorOptions") {
+                            if opts.get("diskPath").and_then(Value::as_str).map(str::trim)
+                                == Some("*")
+                            {
+                                opts.insert(
+                                    "diskPath".to_string(),
+                                    Value::String(disk_path.to_string()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    copy
+}
+
+fn format_series_label_summary(labels: &Map<String, Value>) -> String {
+    let mut keys: Vec<&String> = labels.keys().collect();
+    keys.sort();
+    let mut parts = Vec::with_capacity(keys.len());
+    for k in keys {
+        let display_k = k.strip_prefix("resource.").unwrap_or(k);
+        let val = match labels.get(k) {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+        };
+        parts.push(format!("{display_k}={val}"));
+    }
+    parts.join(", ")
+}
+
+fn labels_to_btree(labels: &Map<String, Value>) -> BTreeMap<String, String> {
+    labels
+        .iter()
+        .map(|(k, v)| {
+            let val = match v {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            (k.clone(), val)
+        })
+        .collect()
+}
+
+fn extract_unique_server_disks(response: &Value) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut disks = Vec::new();
+    let Some(arr) = response
+        .pointer("/basicInfrastructureMetrics/diskMetrics")
+        .and_then(Value::as_array)
+    else {
+        return disks;
+    };
+    for disk in arr {
+        if disks.len() >= MAX_PER_SERIES_EVALUATED {
+            break;
+        }
+        let Some(path) = disk
+            .get("diskPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if seen.insert(path.to_string()) {
+            disks.push(path.to_string());
+        }
+    }
+    disks
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn judge_criteria_with_recovery(
+    ctx: &AsyncJudgeContext<'_>,
+    step_id: &str,
+    step_scope: &MonitorStepSeriesScope,
+    response: &Value,
+    eval_criteria: &Map<String, Value>,
+    original_criteria: &Map<String, Value>,
+    series_fingerprint: Option<&str>,
+    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
+    seen_history_keys: &mut HashSet<String>,
+) -> Result<(Option<String>, MonitorEvaluationCriteriaResult), NotJudged> {
+    let (mut filters_met, mut crit_result) = judge_criteria_async(
+        ctx,
+        step_id,
+        step_scope,
+        response,
+        eval_criteria,
+        match_history_checks,
+        seen_history_keys,
+    )
+    .await?;
+
+    if filters_met.is_none()
+        && crate::retry_hints::has_recovery_condition(original_criteria)
+        && ctx
+            .criteria_in_effect
+            .is_some_and(|cie| cie.is_in_effect_for_series(original_criteria, series_fingerprint))
+    {
+        let recovery_criteria = to_recovery_criteria(eval_criteria);
+        let (rec_met, rec_result) = judge_criteria_async(
+            ctx,
+            step_id,
+            step_scope,
+            response,
+            &recovery_criteria,
+            match_history_checks,
+            seen_history_keys,
+        )
+        .await?;
+
+        if rec_met.is_none() {
+            let (held_rc, held_msg) = describe_recovery_held(&rec_result);
+            crit_result.met = true;
+            crit_result.message = held_msg;
+            filters_met = Some(held_rc);
+        } else {
+            crit_result.message = describe_recovered(&rec_result);
+        }
+    }
+
+    Ok((filters_met, crit_result))
+}
+
+fn record_per_series_hit(
+    verdict: &mut StepVerdict,
+    criteria: &Map<String, Value>,
+    criteria_id: &str,
+    fingerprint: String,
+    labels: Map<String, Value>,
+    context: Option<Map<String, Value>>,
+    root_cause: String,
+) {
+    let met_entry = MetCriteria {
+        criteria_id: criteria_id.to_string(),
+        criteria: criteria.clone(),
+        root_cause: root_cause.clone(),
+    };
+    if verdict.first_met.is_none() {
+        verdict.first_met = Some(met_entry.clone());
+    }
+    if verdict.status_met.is_none() && changes_monitor_status(criteria) {
+        verdict.status_met = Some(met_entry.clone());
+    }
+    if !verdict.met.iter().any(|m| m.criteria_id == criteria_id) {
+        verdict.met.push(met_entry);
+    }
+    verdict.series_matches.push(PerSeriesMatch {
+        criteria_id: criteria_id.to_string(),
+        criteria: criteria.clone(),
+        fingerprint,
+        labels,
+        context,
+        root_cause,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn judge_step_per_series(
+    ctx: &AsyncJudgeContext<'_>,
+    step: &Map<String, Value>,
+    step_id: &str,
+    step_scope: &MonitorStepSeriesScope,
+    instances: &[&Map<String, Value>],
+    response: &Value,
+    verdict: &mut StepVerdict,
+    summary: &mut MonitorEvaluationSummary,
+    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
+    seen_history_keys: &mut HashSet<String>,
+) -> Result<bool, NotJudged> {
+    let mtype = ctx.monitor.monitor_type;
+
+    // Mode A: Server monitor with `*` wildcard disk path (`#14430`).
+    if mtype == monitor_type::SERVER
+        && response.get("onlyCheckRequestReceivedAt") != Some(&Value::Bool(true))
+        && instances.iter().any(|c| {
+            c.get("isEnabled") != Some(&Value::Bool(false))
+                && is_criteria_active(c, ctx.monitor.now)
+                && criteria_has_wildcard_disk(c)
+        })
+    {
+        let disks = extract_unique_server_disks(response);
+        if !disks.is_empty() {
+            verdict.per_series_mode = true;
+            let mut series_rows: Vec<MonitorEvaluationSeriesRow> = disks
+                .iter()
+                .map(|dp| {
+                    let mut labels = Map::new();
+                    labels.insert("diskPath".to_string(), Value::String(dp.clone()));
+                    MonitorEvaluationSeriesRow {
+                        fingerprint: compute_series_fingerprint(&labels),
+                        labels: labels_to_btree(&labels),
+                        value_kind: "disk".to_string(),
+                        value: None,
+                        unit: Some("%".to_string()),
+                        metric_name: Some("Disk Usage (in %)".to_string()),
+                        met_criteria_ids: Vec::new(),
+                        is_keeping_status: None,
+                    }
+                })
+                .collect();
+
+            for criteria in instances {
+                if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+                    continue;
+                }
+                if !is_criteria_active(criteria, ctx.monitor.now) {
+                    summary
+                        .criteria_results
+                        .push(MonitorEvaluationCriteriaResult {
+                            criteria_id: stored_id(criteria.get("id")),
+                            criteria_name: criteria
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            filter_condition: match text_of(criteria, "filterCondition") {
+                                "Any" => "Any".to_string(),
+                                _ => "All".to_string(),
+                            },
+                            met: false,
+                            message: "Skipped: outside configured active hours.".to_string(),
+                            filters: Vec::new(),
+                        });
+                    continue;
+                }
+                let cid = stored_id(criteria.get("id")).unwrap_or_default();
+                if !cid.is_empty() {
+                    verdict.evaluated_criteria_ids.push(cid.clone());
+                }
+
+                if criteria_has_wildcard_disk(criteria) {
+                    let mut any_disk_met = false;
+                    let mut first_crit_result: Option<MonitorEvaluationCriteriaResult> = None;
+                    for (idx, disk_path) in disks.iter().enumerate() {
+                        let narrowed = narrow_wildcard_disk_criteria(criteria, disk_path);
+                        let mut labels = Map::new();
+                        labels.insert("diskPath".to_string(), Value::String(disk_path.clone()));
+                        let fp = compute_series_fingerprint(&labels);
+                        let (filters_met, crit_result) = judge_criteria_with_recovery(
+                            ctx,
+                            step_id,
+                            step_scope,
+                            response,
+                            &narrowed,
+                            criteria,
+                            Some(&fp),
+                            match_history_checks,
+                            seen_history_keys,
+                        )
+                        .await?;
+                        if first_crit_result.is_none() || filters_met.is_some() {
+                            first_crit_result = Some(crit_result);
+                        }
+                        if let Some(fm) = filters_met {
+                            any_disk_met = true;
+                            if let Some(row) = series_rows.get_mut(idx) {
+                                row.met_criteria_ids.push(cid.clone());
+                            }
+                            let label_note = FeedMarkdown::template(
+                                &["**Disk**: `", "`\n"],
+                                &[MarkdownArg::Text(disk_path)],
+                            )
+                            .into_string();
+                            let combined_fm = format!("{label_note}{fm}");
+                            let context = request_context(ctx.monitor, step, response);
+                            let failure_cause =
+                                response.get("failureCause").and_then(Value::as_str);
+                            let rc = render_root_cause(
+                                criteria,
+                                &combined_fm,
+                                context.as_ref(),
+                                failure_cause,
+                            );
+                            record_per_series_hit(verdict, criteria, &cid, fp, labels, None, rc);
+                        }
+                    }
+                    if let Some(mut cr) = first_crit_result {
+                        cr.met = any_disk_met;
+                        summary.criteria_results.push(cr);
+                    }
+                } else {
+                    let (filters_met, crit_result) = judge_criteria_with_recovery(
+                        ctx,
+                        step_id,
+                        step_scope,
+                        response,
+                        criteria,
+                        criteria,
+                        Some(WHOLE_MONITOR_FINGERPRINT),
+                        match_history_checks,
+                        seen_history_keys,
+                    )
+                    .await?;
+                    summary.criteria_results.push(crit_result);
+                    if let Some(fm) = filters_met {
+                        let context = request_context(ctx.monitor, step, response);
+                        let failure_cause = response.get("failureCause").and_then(Value::as_str);
+                        let rc = render_root_cause(criteria, &fm, context.as_ref(), failure_cause);
+                        record_per_series_hit(
+                            verdict,
+                            criteria,
+                            &cid,
+                            WHOLE_MONITOR_FINGERPRINT.to_string(),
+                            Map::new(),
+                            None,
+                            rc,
+                        );
+                    }
+                }
+            }
+            summary.series_judged = Some(series_rows.len());
+            summary.series = Some(MonitorEvaluationSeries {
+                count: series_rows.len(),
+                rows: series_rows,
+            });
+            return Ok(true);
+        }
+    }
+
+    // Mode B: Metric / Infrastructure `seriesBreakdown` (`#14431`).
+    if is_metric_backed_monitor_type(mtype) {
+        if let Some(series_arr) = response
+            .get("seriesBreakdown")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            verdict.per_series_mode = true;
+            let capped = &series_arr[..series_arr.len().min(MAX_PER_SERIES_EVALUATED)];
+            let mut series_rows: Vec<MonitorEvaluationSeriesRow> = Vec::with_capacity(capped.len());
+            type SeriesPayloadEntry = (
+                String,
+                Map<String, Value>,
+                Option<Map<String, Value>>,
+                Value,
+            );
+            let mut series_payloads: Vec<SeriesPayloadEntry> = Vec::with_capacity(capped.len());
+
+            for item in capped {
+                let labels = item
+                    .get("labels")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let fp = item
+                    .get("fingerprint")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| compute_series_fingerprint(&labels));
+                let context = item.get("context").and_then(Value::as_object).cloned();
+
+                let mut view = response.clone();
+                if let Some(obj) = view.as_object_mut() {
+                    if let Some(agg) = item
+                        .get("aggregatedResults")
+                        .or_else(|| item.get("metricResult"))
+                    {
+                        obj.insert("metricResult".to_string(), agg.clone());
+                    }
+                    if let Some(b) = item.get("metricBaselinesByAlias") {
+                        obj.insert("metricBaselinesByAlias".to_string(), b.clone());
+                    }
+                    if let Some(b) = item.get("metricBaseline") {
+                        obj.insert("metricBaseline".to_string(), b.clone());
+                    }
+                    if let Some(cov) = item.get("metricWindowCoverage") {
+                        obj.insert("metricWindowCoverage".to_string(), cov.clone());
+                    }
+                    obj.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
+                }
+
+                let first_val = item
+                    .get("aggregatedResults")
+                    .or_else(|| item.get("metricResult"))
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(|r| r.get("data"))
+                    .and_then(Value::as_array)
+                    .and_then(|d| d.last())
+                    .and_then(|pt| pt.get("value"))
+                    .and_then(Value::as_f64);
+
+                series_rows.push(MonitorEvaluationSeriesRow {
+                    fingerprint: fp.clone(),
+                    labels: labels_to_btree(&labels),
+                    value_kind: "metric".to_string(),
+                    value: first_val,
+                    unit: None,
+                    metric_name: None,
+                    met_criteria_ids: Vec::new(),
+                    is_keeping_status: None,
+                });
+                series_payloads.push((fp, labels, context, view));
+            }
+
+            for criteria in instances {
+                if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+                    continue;
+                }
+                if !is_criteria_active(criteria, ctx.monitor.now) {
+                    summary
+                        .criteria_results
+                        .push(MonitorEvaluationCriteriaResult {
+                            criteria_id: stored_id(criteria.get("id")),
+                            criteria_name: criteria
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            filter_condition: match text_of(criteria, "filterCondition") {
+                                "Any" => "Any".to_string(),
+                                _ => "All".to_string(),
+                            },
+                            met: false,
+                            message: "Skipped: outside configured active hours.".to_string(),
+                            filters: Vec::new(),
+                        });
+                    continue;
+                }
+                let cid = stored_id(criteria.get("id")).unwrap_or_default();
+                if !cid.is_empty() {
+                    verdict.evaluated_criteria_ids.push(cid.clone());
+                }
+
+                let mut any_series_met = false;
+                let mut first_crit_result: Option<MonitorEvaluationCriteriaResult> = None;
+                for (idx, (fp, labels, context, view)) in series_payloads.iter().enumerate() {
+                    let (filters_met, crit_result) = judge_criteria_with_recovery(
+                        ctx,
+                        step_id,
+                        step_scope,
+                        view,
+                        criteria,
+                        criteria,
+                        Some(fp),
+                        match_history_checks,
+                        seen_history_keys,
+                    )
+                    .await?;
+                    if first_crit_result.is_none() || filters_met.is_some() {
+                        first_crit_result = Some(crit_result);
+                    }
+                    if let Some(fm) = filters_met {
+                        any_series_met = true;
+                        if let Some(row) = series_rows.get_mut(idx) {
+                            row.met_criteria_ids.push(cid.clone());
+                        }
+                        let label_summary = format_series_label_summary(labels);
+                        let combined_fm = if label_summary.is_empty() {
+                            fm
+                        } else {
+                            let prefix = FeedMarkdown::template(
+                                &["**Series**: `", "`\n"],
+                                &[MarkdownArg::Text(&label_summary)],
+                            )
+                            .into_string();
+                            format!("{prefix}{fm}")
+                        };
+                        let req_ctx = request_context(ctx.monitor, step, view);
+                        let failure_cause = view.get("failureCause").and_then(Value::as_str);
+                        let rc = render_root_cause(
+                            criteria,
+                            &combined_fm,
+                            req_ctx.as_ref(),
+                            failure_cause,
+                        );
+                        record_per_series_hit(
+                            verdict,
+                            criteria,
+                            &cid,
+                            fp.clone(),
+                            labels.clone(),
+                            context.clone(),
+                            rc,
+                        );
+                    }
+                }
+                if let Some(mut cr) = first_crit_result {
+                    cr.met = any_series_met;
+                    summary.criteria_results.push(cr);
+                }
+            }
+
+            summary.series_judged = Some(series_rows.len());
+            summary.series = Some(MonitorEvaluationSeries {
+                count: series_rows.len(),
+                rows: series_rows,
+            });
+            return Ok(true);
+        }
+    }
+
+    // Mode C: Logs / Traces `groupBreakdown` or `resolvedByAttributes` (`#14431`).
+    if matches!(mtype, monitor_type::LOGS | monitor_type::TRACES)
+        && (response.get("groupBreakdown").is_some()
+            || response.get("hasResolvedByAttributes") == Some(&Value::Bool(true)))
+    {
+        verdict.per_series_mode = true;
+        if response.get("hasResolvedByAttributes") == Some(&Value::Bool(true)) {
+            let mut resolved_fps: Vec<String> = Vec::new();
+            if let Some(arr) = response.get("resolvedGroups").and_then(Value::as_array) {
+                for item in arr {
+                    let labels = item
+                        .get("labels")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    let fp = item
+                        .get("fingerprint")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| compute_series_fingerprint(&labels));
+                    if !resolved_fps.contains(&fp) {
+                        resolved_fps.push(fp);
+                    }
+                }
+            }
+            verdict.explicit_resolved_fingerprints = Some(resolved_fps);
+        }
+
+        let groups_slice = response
+            .get("groupBreakdown")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let capped = &groups_slice[..groups_slice.len().min(MAX_PER_SERIES_EVALUATED)];
+        let count_field = if mtype == monitor_type::LOGS {
+            "logCount"
+        } else {
+            "spanCount"
+        };
+
+        let mut series_rows: Vec<MonitorEvaluationSeriesRow> = Vec::with_capacity(capped.len());
+        type GroupPayloadEntry = (
+            String,
+            Map<String, Value>,
+            Option<Map<String, Value>>,
+            Value,
+        );
+        let mut group_payloads: Vec<GroupPayloadEntry> = Vec::with_capacity(capped.len());
+
+        for item in capped {
+            let labels = item
+                .get("labels")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let fp = item
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| compute_series_fingerprint(&labels));
+            let context = item.get("context").and_then(Value::as_object).cloned();
+            let count_val = item.get("count").and_then(Value::as_f64).unwrap_or(0.0);
+
+            let mut view = response.clone();
+            if let Some(obj) = view.as_object_mut() {
+                obj.insert(count_field.to_string(), serde_json::json!(count_val));
+                if let Some(b) = item.get("countBaseline") {
+                    obj.insert("countBaseline".to_string(), b.clone());
+                }
+                obj.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
+                if let Some(ref c) = context {
+                    obj.insert("groupContext".to_string(), Value::Object(c.clone()));
+                }
+            }
+
+            series_rows.push(MonitorEvaluationSeriesRow {
+                fingerprint: fp.clone(),
+                labels: labels_to_btree(&labels),
+                value_kind: if mtype == monitor_type::LOGS {
+                    "log_group".to_string()
+                } else {
+                    "span_group".to_string()
+                },
+                value: Some(count_val),
+                unit: None,
+                metric_name: None,
+                met_criteria_ids: Vec::new(),
+                is_keeping_status: None,
+            });
+            group_payloads.push((fp, labels, context, view));
+        }
+
+        for criteria in instances {
+            if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+                continue;
+            }
+            if !is_criteria_active(criteria, ctx.monitor.now) {
+                summary
+                    .criteria_results
+                    .push(MonitorEvaluationCriteriaResult {
+                        criteria_id: stored_id(criteria.get("id")),
+                        criteria_name: criteria
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string),
+                        filter_condition: match text_of(criteria, "filterCondition") {
+                            "Any" => "Any".to_string(),
+                            _ => "All".to_string(),
+                        },
+                        met: false,
+                        message: "Skipped: outside configured active hours.".to_string(),
+                        filters: Vec::new(),
+                    });
+                continue;
+            }
+            let cid = stored_id(criteria.get("id")).unwrap_or_default();
+            if !cid.is_empty() {
+                verdict.evaluated_criteria_ids.push(cid.clone());
+            }
+
+            let mut any_group_met = false;
+            let mut first_crit_result: Option<MonitorEvaluationCriteriaResult> = None;
+            for (idx, (fp, labels, context, view)) in group_payloads.iter().enumerate() {
+                let (filters_met, crit_result) = judge_criteria_with_recovery(
+                    ctx,
+                    step_id,
+                    step_scope,
+                    view,
+                    criteria,
+                    criteria,
+                    Some(fp),
+                    match_history_checks,
+                    seen_history_keys,
+                )
+                .await?;
+                if first_crit_result.is_none() || filters_met.is_some() {
+                    first_crit_result = Some(crit_result);
+                }
+                if let Some(fm) = filters_met {
+                    any_group_met = true;
+                    if let Some(row) = series_rows.get_mut(idx) {
+                        row.met_criteria_ids.push(cid.clone());
+                    }
+                    let label_summary = format_series_label_summary(labels);
+                    let combined_fm = if label_summary.is_empty() {
+                        fm
+                    } else {
+                        let prefix = FeedMarkdown::template(
+                            &["**Group**: `", "`\n"],
+                            &[MarkdownArg::Text(&label_summary)],
+                        )
+                        .into_string();
+                        format!("{prefix}{fm}")
+                    };
+                    let req_ctx = request_context(ctx.monitor, step, view);
+                    let failure_cause = view.get("failureCause").and_then(Value::as_str);
+                    let rc =
+                        render_root_cause(criteria, &combined_fm, req_ctx.as_ref(), failure_cause);
+                    record_per_series_hit(
+                        verdict,
+                        criteria,
+                        &cid,
+                        fp.clone(),
+                        labels.clone(),
+                        context.clone(),
+                        rc,
+                    );
+                }
+            }
+            if let Some(mut cr) = first_crit_result {
+                cr.met = any_group_met;
+                summary.criteria_results.push(cr);
+            }
+        }
+
+        summary.series_judged = Some(series_rows.len());
+        summary.series = Some(MonitorEvaluationSeries {
+            count: series_rows.len(),
+            rows: series_rows,
+        });
+        return Ok(true);
+    }
+
+    Ok(false)
 }

@@ -11,7 +11,10 @@ use crate::probe_work::{
     MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
 };
-use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
+use crate::secondary::{
+    parse_syslog_message, syslog_to_log_row, ParsedSyslogMessage, LARGE_BODY_LIMIT,
+};
+use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
     capture_request_id, ct_eq_bytes, current_request_id, decode_http_body, header_str, json_error,
     json_error_with_retry_after, json_refusal, parse_multipart_form, sha256_hex,
@@ -24,14 +27,18 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
-use ou_db_ch::IngestBuffer;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
 use ou_monitor::ingest_jobs::{
     ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
 };
 use ou_monitor::probe_extras::{pending_work_feature, ProbeSchedulingMetrics};
+use ou_monitor::probe_flow_syslog::{
+    build_network_flow_v1_rows, build_probe_syslog_log_item_v3_rows,
+    insert_network_flows_clickhouse, insert_syslog_rows_clickhouse, DEFAULT_SYSLOG_RETENTION_DAYS,
+};
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
@@ -485,6 +492,10 @@ pub struct ProbeIngestState {
     pub heartbeat_stores: ProbeHeartbeatStores,
     /// PostgreSQL work claim store for non-monitor probe routes (#14020).
     pub work_store: Option<Arc<PgProbeWorkStore>>,
+    /// Optional direct ClickHouse client for `NetworkFlowV1` & `LogItemV3` inserts (#14428).
+    pub clickhouse: Option<Arc<ClickHouseClient>>,
+    /// Whether hosted billing is enabled (used for billing-aware flow device attribution).
+    pub is_billing_enabled: bool,
     /// Rolling scheduling metrics recorder (#14055).
     pub scheduling_metrics: Arc<ProbeSchedulingMetrics>,
 }
@@ -496,6 +507,7 @@ impl std::fmt::Debug for ProbeIngestState {
             .field("scheduling_limiter", &self.scheduling_limiter)
             .field("has_probe_store", &self.probe_store.is_some())
             .field("has_work_store", &self.work_store.is_some())
+            .field("has_clickhouse", &self.clickhouse.is_some())
             .finish()
     }
 }
@@ -517,6 +529,8 @@ impl ProbeIngestState {
             probe_store: None,
             heartbeat_stores: ProbeHeartbeatStores::default(),
             work_store: None,
+            clickhouse: None,
+            is_billing_enabled: false,
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
         }
     }
@@ -541,6 +555,18 @@ impl ProbeIngestState {
     /// Attaches the PostgreSQL work claim store for non-monitor probe routes.
     pub fn with_work_store(mut self, work_store: PgProbeWorkStore) -> Self {
         self.work_store = Some(Arc::new(work_store));
+        self
+    }
+
+    /// Attaches a direct ClickHouse client for synchronous probe flow & syslog inserts.
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
+        self.clickhouse = Some(Arc::new(clickhouse));
+        self
+    }
+
+    /// Configures whether hosted billing is enabled for flow attribution.
+    pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
+        self.is_billing_enabled = enabled;
         self
     }
 
@@ -1767,21 +1793,54 @@ async fn network_device_list(
         .into_response())
 }
 
+fn extract_probe_capabilities_list(val: Option<&Value>) -> Vec<Value> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| Value::String(s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 async fn network_device_ingest(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    enqueue_authenticated_probe(
-        &state,
-        &headers,
-        peer,
-        &body,
-        "probe-network-device-poll",
-        "payload",
-    )
-    .await
+    let data_received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let (probe, mut data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let probe_capabilities = extract_probe_capabilities_list(data.get("probeCapabilities"));
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert(
+            "dataReceivedAt".to_string(),
+            Value::String(data_received_at.clone()),
+        );
+        if !probe_capabilities.is_empty() {
+            obj.insert(
+                "probeCapabilities".to_string(),
+                Value::Array(probe_capabilities.clone()),
+            );
+        }
+    }
+    let mut job_payload = json!({
+        "probeId": probe.id,
+        "dataReceivedAt": data_received_at,
+        "payload": data,
+    });
+    if !probe_capabilities.is_empty() {
+        if let Some(obj) = job_payload.as_object_mut() {
+            obj.insert(
+                "probeCapabilities".to_string(),
+                Value::Array(probe_capabilities),
+            );
+        }
+    }
+    Ok(enqueue_or_503(&state, "probe-network-device-poll", job_payload).await)
 }
 
 async fn network_device_ingest_batch(
@@ -1790,8 +1849,10 @@ async fn network_device_ingest_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
+    let data_received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let items = data
+    let batch_capabilities = extract_probe_capabilities_list(data.get("probeCapabilities"));
+    let mut items = data
         .get("responses")
         .and_then(Value::as_array)
         .cloned()
@@ -1802,12 +1863,37 @@ async fn network_device_ingest_batch(
             format!("Batch exceeds {MAX_PROBE_BATCH_ITEMS} items."),
         ));
     }
-    Ok(enqueue_or_503(
-        &state,
-        "probe-network-device-poll-batch",
-        json!({ "probeId": probe.id, "responses": items }),
-    )
-    .await)
+    for item in &mut items {
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert(
+                "dataReceivedAt".to_string(),
+                Value::String(data_received_at.clone()),
+            );
+            let item_caps = extract_probe_capabilities_list(obj.get("probeCapabilities"));
+            if !item_caps.is_empty() {
+                obj.insert("probeCapabilities".to_string(), Value::Array(item_caps));
+            } else if !batch_capabilities.is_empty() {
+                obj.insert(
+                    "probeCapabilities".to_string(),
+                    Value::Array(batch_capabilities.clone()),
+                );
+            }
+        }
+    }
+    let mut job_payload = json!({
+        "probeId": probe.id,
+        "dataReceivedAt": data_received_at,
+        "responses": items,
+    });
+    if !batch_capabilities.is_empty() {
+        if let Some(obj) = job_payload.as_object_mut() {
+            obj.insert(
+                "probeCapabilities".to_string(),
+                Value::Array(batch_capabilities),
+            );
+        }
+    }
+    Ok(enqueue_or_503(&state, "probe-network-device-poll-batch", job_payload).await)
 }
 
 async fn network_device_diagnostic_list(
@@ -2135,24 +2221,41 @@ async fn probe_network_flow(
         ));
     }
 
-    let now_iso = Utc::now().to_rfc3339();
-    let project_id = probe.project_id.clone().unwrap_or_default();
-    let rows: Vec<Value> = records
-        .iter()
-        .map(|rec| {
-            json!({
-                "projectId": project_id,
-                "probeId": probe.id,
-                "time": now_iso,
-                "flow": rec,
-            })
-        })
-        .collect();
-
-    if write_ch_rows(state.ingest_buffer.as_ref(), "NetworkFlowV1", &rows)
-        .await
-        .is_err()
+    let now = Utc::now();
+    let probe_project_uuid = probe
+        .project_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let rows = if let (Some(work), Ok(probe_uuid)) =
+        (&state.work_store, Uuid::parse_str(probe.id.trim()))
     {
+        build_network_flow_v1_rows(
+            work.pool(),
+            probe_uuid,
+            probe_project_uuid,
+            records,
+            data.get("addressNames"),
+            now,
+            state.is_billing_enabled,
+        )
+        .await
+    } else {
+        let project_id = probe.project_id.clone().unwrap_or_default();
+        let address_names = data.get("addressNames").and_then(Value::as_object);
+        build_network_flow_rows(&project_id, &probe.id, records, address_names, now)
+    };
+
+    let insert_result = if let Some(ch) = &state.clickhouse {
+        insert_network_flows_clickhouse(ch, &rows)
+            .await
+            .map(|_| ())
+            .map_err(|_| ())
+    } else {
+        write_ch_rows(state.ingest_buffer.as_ref(), "NetworkFlowV1", &rows)
+            .await
+            .map_err(|_| ())
+    };
+    if insert_result.is_err() {
         return Err(queue_unavailable_503());
     }
 
@@ -2231,22 +2334,115 @@ async fn probe_syslog(
             UNREADABLE_SYSLOG_BATCH_MESSAGE,
         ));
     };
+    let now = Utc::now();
     let project_id = probe.project_id.clone().unwrap_or_default();
+    let probe_project_uuid = probe
+        .project_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
     let mut rows = Vec::new();
+    let mut structured_items: Vec<Value> = Vec::new();
+    let has_pg_probe = state.work_store.is_some() && Uuid::parse_str(probe.id.trim()).is_ok();
+
     for item in messages {
-        let raw = item
-            .as_str()
-            .or_else(|| item.get("raw").and_then(Value::as_str))
-            .or_else(|| item.get("message").and_then(Value::as_str))
-            .unwrap_or("");
-        if let Some(parsed) = parse_syslog_message(raw) {
-            rows.push(syslog_to_log_row(&project_id, &parsed));
+        if let Some(obj) = item.as_object() {
+            if has_pg_probe
+                && (obj.contains_key("sourceIpAddress")
+                    || obj.contains_key("facility")
+                    || obj.contains_key("severity"))
+            {
+                structured_items.push(item.clone());
+                continue;
+            }
+            if let Some(raw) = obj.get("raw").and_then(Value::as_str) {
+                if let Some(parsed) = parse_syslog_message(raw) {
+                    rows.push(syslog_to_log_row(&project_id, &parsed));
+                    continue;
+                }
+            }
+            if let Some(msg_text) = obj.get("message").and_then(Value::as_str) {
+                if obj.contains_key("severity")
+                    || obj.contains_key("facility")
+                    || obj.contains_key("sourceIpAddress")
+                {
+                    let parsed = ParsedSyslogMessage {
+                        raw: msg_text.to_string(),
+                        message: msg_text.to_string(),
+                        priority: obj
+                            .get("priority")
+                            .and_then(Value::as_u64)
+                            .map(|v| v as u16),
+                        facility: obj
+                            .get("facility")
+                            .and_then(Value::as_u64)
+                            .map(|v| v as u16),
+                        severity: obj
+                            .get("severity")
+                            .and_then(Value::as_u64)
+                            .map(|v| v as u16),
+                        version: None,
+                        timestamp: obj
+                            .get("timestamp")
+                            .and_then(Value::as_str)
+                            .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+                            .map(|dt| dt.with_timezone(&Utc)),
+                        hostname: obj
+                            .get("hostname")
+                            .or_else(|| obj.get("sourceIpAddress"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string),
+                        app_name: obj
+                            .get("appName")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string),
+                        proc_id: obj
+                            .get("procId")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string),
+                        msg_id: None,
+                        structured_data: HashMap::new(),
+                    };
+                    rows.push(syslog_to_log_row(&project_id, &parsed));
+                    continue;
+                }
+                if let Some(parsed) = parse_syslog_message(msg_text) {
+                    rows.push(syslog_to_log_row(&project_id, &parsed));
+                }
+            }
+        } else if let Some(raw) = item.as_str() {
+            if let Some(parsed) = parse_syslog_message(raw) {
+                rows.push(syslog_to_log_row(&project_id, &parsed));
+            }
         }
     }
-    if write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &rows)
-        .await
-        .is_err()
-    {
+
+    if !structured_items.is_empty() {
+        if let (Some(work), Ok(probe_uuid)) = (&state.work_store, Uuid::parse_str(probe.id.trim()))
+        {
+            let pg_rows = build_probe_syslog_log_item_v3_rows(
+                work.pool(),
+                probe_uuid,
+                probe_project_uuid,
+                &structured_items,
+                now,
+                DEFAULT_SYSLOG_RETENTION_DAYS,
+            )
+            .await;
+            rows.extend(pg_rows);
+        }
+    }
+
+    let insert_result = if let Some(ch) = &state.clickhouse {
+        insert_syslog_rows_clickhouse(ch, &rows)
+            .await
+            .map(|_| ())
+            .map_err(|_| ())
+    } else {
+        write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &rows)
+            .await
+            .map_err(|_| ())
+    };
+    if insert_result.is_err() {
         return Err(json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
             PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,

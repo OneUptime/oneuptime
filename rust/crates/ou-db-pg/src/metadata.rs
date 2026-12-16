@@ -926,111 +926,513 @@ impl BillingPlanGate {
     }
 }
 
-/// Extensible billing plan gate registry pre-populated with key OneUptime `@TableBillingAccessControl` gates.
+/// Column-level billing plan requirements (`@ColumnBillingAccessControl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ColumnBillingPlanGate {
+    /// Minimum plan to set this column on create (`None` or `Free` = open to all plans).
+    pub create: Option<PlanType>,
+    /// Minimum plan to read this column.
+    pub read: Option<PlanType>,
+    /// Minimum plan to update this column.
+    pub update: Option<PlanType>,
+}
+
+impl ColumnBillingPlanGate {
+    /// Returns the required plan for `op`, or `None` if met by every plan (`None` or `Free`).
+    pub const fn required_for(&self, op: DatabaseRequestType) -> Option<PlanType> {
+        let plan = match op {
+            DatabaseRequestType::Create => self.create,
+            DatabaseRequestType::Read => self.read,
+            DatabaseRequestType::Update => self.update,
+            DatabaseRequestType::Delete => None,
+        };
+        match plan {
+            None | Some(PlanType::Free) => None,
+            other => other,
+        }
+    }
+}
+
+/// Downgrade-leftover policy for a plan-gated table (`PlanGatedTable.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TableBillingLeftoverPolicy {
+    /// Whether a project below the table's read plan may still read existing records.
+    pub readable_below_plan: bool,
+    /// Whether deleting records stays gated below the table's delete plan.
+    pub delete_stays_gated: bool,
+}
+
+const F: Option<PlanType> = Some(PlanType::Free);
+const G: Option<PlanType> = Some(PlanType::Growth);
+const S: Option<PlanType> = Some(PlanType::Scale);
+const E: Option<PlanType> = Some(PlanType::Enterprise);
+
+const fn tbl_gate(
+    table: &'static str,
+    create: Option<PlanType>,
+    read: Option<PlanType>,
+    update: Option<PlanType>,
+    delete: Option<PlanType>,
+    readable_below_plan: bool,
+    delete_stays_gated: bool,
+) -> (&'static str, BillingPlanGate, TableBillingLeftoverPolicy) {
+    (
+        table,
+        BillingPlanGate {
+            create,
+            read,
+            update,
+            delete,
+        },
+        TableBillingLeftoverPolicy {
+            readable_below_plan,
+            delete_stays_gated,
+        },
+    )
+}
+
+const fn col_gate(
+    table: &'static str,
+    column: &'static str,
+    create: Option<PlanType>,
+    read: Option<PlanType>,
+    update: Option<PlanType>,
+) -> (&'static str, &'static str, ColumnBillingPlanGate) {
+    (
+        table,
+        column,
+        ColumnBillingPlanGate {
+            create,
+            read,
+            update,
+        },
+    )
+}
+
+/// All PostgreSQL table billing gates from `rust/schema-ir/schema-ir.json.gz`.
+pub const SCHEMA_TABLE_BILLING_GATES: &[(&str, BillingPlanGate, TableBillingLeftoverPolicy)] = &[
+    tbl_gate("AIAgent", G, F, G, F, false, false),
+    tbl_gate("AIAgentOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("AIAgentOwnerUser", G, F, G, F, false, false),
+    tbl_gate("AIAgentTaskPullRequest", G, G, G, G, false, false),
+    tbl_gate("AIConversation", G, F, G, F, false, false),
+    tbl_gate("AIConversationMessage", G, F, G, F, false, false),
+    tbl_gate("AIInsight", G, F, G, F, false, false),
+    tbl_gate("AIRun", G, F, G, F, false, false),
+    tbl_gate("AIRunEvent", G, F, G, F, false, false),
+    tbl_gate("AlertCustomField", G, G, G, G, false, false),
+    tbl_gate("AlertNoteTemplate", G, G, G, G, false, false),
+    tbl_gate("AlertSeverity", G, F, G, G, false, false),
+    tbl_gate("AlertState", G, F, G, F, false, false),
+    tbl_gate("ApiKey", G, G, G, G, true, false),
+    tbl_gate("ApiKeyCustomRole", S, F, S, F, false, false),
+    tbl_gate("ApiKeyPermission", G, G, G, G, true, true),
+    tbl_gate("AuditLogExport", E, E, E, E, true, false),
+    tbl_gate("CloudAccount", F, F, F, F, false, false),
+    tbl_gate("CloudBudget", F, F, F, F, false, false),
+    tbl_gate("CloudCommitment", F, F, F, F, false, false),
+    tbl_gate("CloudConnection", F, F, F, F, false, false),
+    tbl_gate("CloudCostGroup", F, F, F, F, false, false),
+    tbl_gate("CloudCostLineItem", F, F, F, F, false, false),
+    tbl_gate("CloudCostRecommendation", F, F, F, F, false, false),
+    tbl_gate("CloudCostReport", F, F, F, F, false, false),
+    tbl_gate("CloudCostSetting", F, F, F, F, false, false),
+    tbl_gate("CloudCostView", F, F, F, F, false, false),
+    tbl_gate("CloudOffHoursSchedule", F, F, F, F, false, false),
+    tbl_gate("CloudRequiredTag", F, F, F, F, false, false),
+    tbl_gate("CloudSavingsAction", F, F, F, F, false, false),
+    tbl_gate("CloudTagCoverageDay", F, F, F, F, false, false),
+    tbl_gate("CloudTagFinding", F, F, F, F, false, false),
+    tbl_gate("CloudTagSetting", F, F, F, F, false, false),
+    tbl_gate("CodeRepository", G, G, G, G, false, false),
+    tbl_gate("CustomRole", S, F, S, F, false, false),
+    tbl_gate("CustomRolePermission", S, F, S, F, false, false),
+    tbl_gate("DashboardOIDC", S, S, S, S, true, false),
+    tbl_gate("DashboardPrivateUser", G, G, G, G, false, false),
+    tbl_gate("DashboardPrivateUserSession", G, G, G, G, false, false),
+    tbl_gate("DashboardSSO", S, S, S, S, true, false),
+    tbl_gate("DataAsset", F, F, F, F, false, false),
+    tbl_gate("DataBiConnection", F, F, F, F, false, false),
+    tbl_gate("DataCheck", F, F, F, F, false, false),
+    tbl_gate("DataDashboard", F, F, F, F, false, false),
+    tbl_gate("DataIssueReport", F, F, F, F, false, false),
+    tbl_gate("DataObservabilitySetting", F, F, F, F, false, false),
+    tbl_gate("DataPipeline", F, F, F, F, false, false),
+    tbl_gate("DataProduct", F, F, F, F, false, false),
+    tbl_gate("DataReconciliation", F, F, F, F, false, false),
+    tbl_gate("DataSecurityAiDecision", F, F, F, F, false, false),
+    tbl_gate("DataSecurityAiProposal", F, F, F, F, false, false),
+    tbl_gate("DataSecurityCheckSetting", F, F, F, F, false, false),
+    tbl_gate("DataSecurityComplianceSetting", F, F, F, F, false, false),
+    tbl_gate("DataSecurityCustomDataType", F, F, F, F, false, false),
+    tbl_gate("DataSecurityFlow", F, F, F, F, false, false),
+    tbl_gate("DataSecurityIdentity", F, F, F, F, false, false),
+    tbl_gate("DataSecurityIssue", F, F, F, F, false, false),
+    tbl_gate("DataSecurityIssueFeed", F, F, F, F, false, false),
+    tbl_gate("DataSecurityIssuePullRequest", F, F, F, F, false, false),
+    tbl_gate("DataSecurityResidencyRule", F, F, F, F, false, false),
+    tbl_gate("DataSecurityScan", F, F, F, F, false, false),
+    tbl_gate("DataSecuritySetting", F, F, F, F, false, false),
+    tbl_gate("DataSource", G, F, G, F, false, false),
+    tbl_gate("DataStore", F, F, F, F, false, false),
+    tbl_gate("DataStoreAccess", F, F, F, F, false, false),
+    tbl_gate("DataStoreFinding", F, F, F, F, false, false),
+    tbl_gate("DataWarehouseJob", F, F, F, F, false, false),
+    tbl_gate("DetectionRule", F, F, F, F, false, false),
+    tbl_gate("DetectionRuleException", F, F, F, F, false, false),
+    tbl_gate("DeviceManagementConnection", F, F, F, F, false, false),
+    tbl_gate("ExceptionSavedView", F, F, F, F, false, false),
+    tbl_gate("ExternalMcpServer", G, F, G, F, false, false),
+    tbl_gate("ExternalMcpToolReadOnlyMark", G, F, G, F, false, false),
+    tbl_gate("Form", G, G, G, G, false, false),
+    tbl_gate("FormDomain", G, G, G, G, false, false),
+    tbl_gate("FormOIDC", S, S, S, S, true, false),
+    tbl_gate("FormPrivateUser", G, G, G, G, false, false),
+    tbl_gate("FormPrivateUserSession", G, G, G, G, false, false),
+    tbl_gate("FormSSO", S, S, S, S, true, false),
+    tbl_gate("FormSubmission", G, G, G, G, false, false),
+    tbl_gate("FormSubmissionFollower", G, G, G, G, false, false),
+    tbl_gate("FormSubmissionMessage", G, G, G, G, false, false),
+    tbl_gate("Holiday", G, G, G, G, true, false),
+    tbl_gate("HolidayCalendar", G, G, G, G, true, false),
+    tbl_gate("IncidentCustomField", G, G, G, G, false, false),
+    tbl_gate("IncidentNoteTemplate", G, G, G, G, false, false),
+    tbl_gate("IncidentPostmortemStatus", G, F, G, F, false, false),
+    tbl_gate("IncidentPostmortemTemplate", G, G, G, G, false, false),
+    tbl_gate("IncidentRole", G, F, G, G, false, false),
+    tbl_gate("IncidentSeverity", G, F, G, G, false, false),
+    tbl_gate("IncidentState", G, F, G, F, false, false),
+    tbl_gate("IncidentTemplate", G, G, G, G, false, false),
+    tbl_gate("IncomingCallPolicyOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("IncomingCallPolicyOwnerUser", G, F, G, F, false, false),
+    tbl_gate("InventoryItemCustomField", G, G, G, G, false, false),
+    tbl_gate("Label", G, F, G, F, false, false),
+    tbl_gate("LlmCostBudget", F, F, F, F, false, false),
+    tbl_gate("LlmModelPrice", F, F, F, F, false, false),
+    tbl_gate("LlmObservabilityConnection", F, F, F, F, false, false),
+    tbl_gate("LlmProvider", G, F, G, F, false, false),
+    tbl_gate("LogDropFilter", F, F, F, F, false, false),
+    tbl_gate("LogPipeline", F, F, F, F, false, false),
+    tbl_gate("LogPipelineProcessor", F, F, F, F, false, false),
+    tbl_gate("LogRecordingRule", F, F, F, F, false, false),
+    tbl_gate("LogSavedView", F, F, F, F, false, false),
+    tbl_gate("LogScrubRule", F, F, F, F, false, false),
+    tbl_gate("ManagedDevice", F, F, F, F, false, false),
+    tbl_gate("ManagedDeviceApp", F, F, F, F, false, false),
+    tbl_gate("McpOAuthGrant", G, F, F, F, false, false),
+    tbl_gate("MetricPipelineRule", F, F, F, F, false, false),
+    tbl_gate("MetricRecordingRule", F, F, F, F, false, false),
+    tbl_gate("MetricSavedView", F, F, F, F, false, false),
+    tbl_gate("MonitorCustomField", G, G, G, G, false, false),
+    tbl_gate("MonitorGroup", S, S, S, S, false, false),
+    tbl_gate("MonitorGroupOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("MonitorGroupOwnerUser", G, F, G, F, false, false),
+    tbl_gate("MonitorOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("MonitorOwnerUser", G, F, G, F, false, false),
+    tbl_gate("MonitorSecret", G, G, G, G, false, false),
+    tbl_gate("MonitorStatus", G, F, G, F, false, false),
+    tbl_gate("NetworkControllerConnection", F, F, F, F, false, false),
+    tbl_gate("OnCallDutyPolicyCustomField", G, G, G, G, false, false),
+    tbl_gate("OnCallDutyPolicyExecutionLog", G, G, G, G, false, false),
+    tbl_gate(
+        "OnCallDutyPolicyExecutionLogTimeline",
+        G,
+        G,
+        G,
+        G,
+        false,
+        false,
+    ),
+    tbl_gate("OnCallDutyPolicyOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("OnCallDutyPolicyOwnerUser", G, F, G, F, false, false),
+    tbl_gate("OnCallDutyPolicySchedule", G, G, G, G, true, false),
+    tbl_gate(
+        "OnCallDutyPolicyScheduleCalendarFeed",
+        G,
+        G,
+        G,
+        G,
+        false,
+        false,
+    ),
+    tbl_gate("OnCallDutyPolicyScheduleLayer", G, G, G, G, false, false),
+    tbl_gate(
+        "OnCallDutyPolicyScheduleLayerUser",
+        G,
+        G,
+        G,
+        G,
+        false,
+        false,
+    ),
+    tbl_gate(
+        "OnCallDutyPolicyScheduleOwnerTeam",
+        G,
+        F,
+        G,
+        F,
+        false,
+        false,
+    ),
+    tbl_gate(
+        "OnCallDutyPolicyScheduleOwnerUser",
+        G,
+        F,
+        G,
+        F,
+        false,
+        false,
+    ),
+    tbl_gate("OnCallDutyPolicyTimeLog", G, G, G, G, false, false),
+    tbl_gate("OnCallDutyPolicyUserOverride", G, G, G, G, false, false),
+    tbl_gate("OpenStackBudget", F, F, F, F, false, false),
+    tbl_gate("OpenStackProjectNotice", F, F, F, F, false, false),
+    tbl_gate("OpenStackProjectNoticeDelivery", F, F, F, F, false, false),
+    tbl_gate("Probe", G, F, G, F, false, false),
+    tbl_gate("ProbeOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("ProbeOwnerUser", G, F, G, F, false, false),
+    tbl_gate("ProjectCallSMSConfig", G, G, G, G, false, false),
+    tbl_gate("ProjectOIDC", S, S, S, S, true, false),
+    tbl_gate("ProjectOnCallCalendarFeed", G, G, G, G, false, false),
+    tbl_gate("ProjectSCIM", S, S, S, S, true, false),
+    tbl_gate("ProjectSMTPConfig", G, G, G, G, false, false),
+    tbl_gate("ProjectSSO", S, S, S, S, true, false),
+    tbl_gate("ProjectUserProfile", G, G, G, G, false, false),
+    tbl_gate("RumProductAnalyticsSavedView", G, G, G, G, false, false),
+    tbl_gate("RunbookVariable", G, G, G, G, false, false),
+    tbl_gate("ScheduledMaintenanceCustomField", G, G, G, G, false, false),
+    tbl_gate("ScheduledMaintenanceState", G, F, G, F, false, false),
+    tbl_gate("ScheduledMaintenanceTemplate", G, G, G, G, false, false),
+    tbl_gate("SecurityAutomaticResponseAction", F, F, F, F, false, false),
+    tbl_gate("SecurityAutomaticResponsePolicy", F, F, F, F, false, false),
+    tbl_gate("SecurityBlock", F, F, F, F, false, false),
+    tbl_gate("SecurityBlockCloudWaf", F, F, F, F, false, false),
+    tbl_gate("SecurityBlockEnforcement", F, F, F, F, false, false),
+    tbl_gate("SecurityBlocklistFeed", F, F, F, F, false, false),
+    tbl_gate("SecurityBlocklistFeedFetch", F, F, F, F, false, false),
+    tbl_gate("SecurityCase", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseAiAction", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseCustomField", G, G, G, G, false, false),
+    tbl_gate("SecurityCaseEvidence", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseFeed", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseNote", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseNoteTemplate", G, G, G, G, false, false),
+    tbl_gate("SecurityCasePriority", F, F, F, F, false, false),
+    tbl_gate("SecurityCasePullRequest", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseStatus", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseStepCheck", F, F, F, F, false, false),
+    tbl_gate("SecurityCaseTask", F, F, F, F, false, false),
+    tbl_gate("SecurityDetection", F, F, F, F, false, false),
+    tbl_gate("SecurityEntityCriticality", F, F, F, F, false, false),
+    tbl_gate("SecurityEntityRisk", F, F, F, F, false, false),
+    tbl_gate("SecurityEventConnection", F, F, F, F, false, false),
+    tbl_gate("SecurityEventConnectionRun", F, F, F, F, false, false),
+    tbl_gate("SecurityEventDestination", F, F, F, F, false, false),
+    tbl_gate("SecurityHunt", F, F, F, F, false, false),
+    tbl_gate("SecurityHuntRun", F, F, F, F, false, false),
+    tbl_gate("SecurityLogSource", F, F, F, F, false, false),
+    tbl_gate("SecurityPlaybook", F, F, F, F, false, false),
+    tbl_gate("SecurityPlaybookRun", F, F, F, F, false, false),
+    tbl_gate("SecurityProtectedEntity", F, F, F, F, false, false),
+    tbl_gate("SecurityTelemetrySource", F, F, F, F, false, false),
+    tbl_gate("SecurityWatchlist", F, F, F, F, false, false),
+    tbl_gate("SecurityWatchlistItem", F, F, F, F, false, false),
+    tbl_gate("ServiceCustomField", G, G, G, G, false, false),
+    tbl_gate("ServiceOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("ServiceOwnerUser", G, F, G, F, false, false),
+    tbl_gate("StatusPageAnnouncement", G, F, G, F, false, false),
+    tbl_gate("StatusPageAnnouncementTemplate", G, G, G, G, false, false),
+    tbl_gate("StatusPageCustomField", G, G, G, G, false, false),
+    tbl_gate("StatusPageGroup", G, F, G, F, false, false),
+    tbl_gate("StatusPageOIDC", S, S, S, S, true, false),
+    tbl_gate("StatusPageOwnerTeam", G, F, G, F, false, false),
+    tbl_gate("StatusPageOwnerUser", G, F, G, F, false, false),
+    tbl_gate("StatusPagePrivateUser", G, G, G, G, false, false),
+    tbl_gate("StatusPagePrivateUserSession", G, G, G, G, false, false),
+    tbl_gate("StatusPageSCIM", S, S, S, S, true, false),
+    tbl_gate("StatusPageSSO", S, S, S, S, true, false),
+    tbl_gate(
+        "StatusPageSubscriberNotificationTemplate",
+        S,
+        S,
+        S,
+        F,
+        false,
+        false,
+    ),
+    tbl_gate(
+        "StatusPageSubscriberNotificationTemplateStatusPage",
+        S,
+        S,
+        S,
+        S,
+        false,
+        false,
+    ),
+    tbl_gate("TableView", F, F, F, F, false, false),
+    tbl_gate("Team", S, F, G, F, false, false),
+    tbl_gate("TeamComplianceSetting", S, F, S, F, false, false),
+    tbl_gate("TeamCustomField", G, G, G, G, false, false),
+    tbl_gate("TeamCustomRole", S, F, S, F, false, false),
+    tbl_gate("TeamMemberCustomField", G, G, G, G, false, false),
+    tbl_gate("TeamPermission", S, F, S, F, false, false),
+    tbl_gate("ThreatIntelFeed", F, F, F, F, false, false),
+    tbl_gate("TraceDropFilter", F, F, F, F, false, false),
+    tbl_gate("TracePipeline", F, F, F, F, false, false),
+    tbl_gate("TracePipelineProcessor", F, F, F, F, false, false),
+    tbl_gate("TraceRecordingRule", F, F, F, F, false, false),
+    tbl_gate("TraceSavedView", F, F, F, F, false, false),
+    tbl_gate("TraceScrubRule", F, F, F, F, false, false),
+    tbl_gate("UserOnCallCalendarFeed", G, G, G, G, false, false),
+    tbl_gate("UserOnCallLog", G, G, G, G, false, false),
+    tbl_gate("UserOnCallLogTimeline", G, G, G, G, false, false),
+    tbl_gate("Workflow", G, G, G, G, false, false),
+    tbl_gate("WorkflowVariable", G, G, G, G, false, false),
+    tbl_gate("WorkspaceNotificationRule", G, G, G, G, true, false),
+    tbl_gate(
+        "WorkspaceNotificationRuleOwningTeam",
+        G,
+        G,
+        G,
+        G,
+        true,
+        false,
+    ),
+    tbl_gate("WorkspaceNotificationSummary", G, G, G, G, true, false),
+    tbl_gate("WorkspaceUserGroup", G, G, G, G, true, false),
+];
+
+/// All PostgreSQL column billing gates from `rust/schema-ir/schema-ir.json.gz`.
+pub const SCHEMA_COLUMN_BILLING_GATES: &[(&str, &str, ColumnBillingPlanGate)] = &[
+    col_gate("CephCluster", "retainTelemetryDataForDays", S, F, S),
+    col_gate("CephCluster", "telemetryRetentionConfig", S, F, S),
+    col_gate("CloudResource", "retainTelemetryDataForDays", S, F, S),
+    col_gate("CloudResource", "telemetryRetentionConfig", S, F, S),
+    col_gate("Dashboard", "ipWhitelist", S, F, S),
+    col_gate("Dashboard", "isPublicDashboard", G, F, G),
+    col_gate("Dashboard", "requireSignIn", G, F, G),
+    col_gate("Dashboard", "requireSsoForLogin", S, F, S),
+    col_gate("DatabaseServer", "retainTelemetryDataForDays", S, F, S),
+    col_gate("DatabaseServer", "telemetryRetentionConfig", S, F, S),
+    col_gate("DockerHost", "retainTelemetryDataForDays", S, F, S),
+    col_gate("DockerHost", "telemetryRetentionConfig", S, F, S),
+    col_gate("DockerSwarmCluster", "retainTelemetryDataForDays", S, F, S),
+    col_gate("DockerSwarmCluster", "telemetryRetentionConfig", S, F, S),
+    col_gate("Form", "ipWhitelist", S, F, S),
+    col_gate("Form", "requireSsoForLogin", S, F, S),
+    col_gate("Host", "retainTelemetryDataForDays", S, F, S),
+    col_gate("Host", "telemetryRetentionConfig", S, F, S),
+    col_gate("IoTFleet", "retainTelemetryDataForDays", S, F, S),
+    col_gate("IoTFleet", "telemetryRetentionConfig", S, F, S),
+    col_gate("KubernetesCluster", "retainTelemetryDataForDays", S, F, S),
+    col_gate("KubernetesCluster", "telemetryRetentionConfig", S, F, S),
+    col_gate("OpenStackCloud", "retainTelemetryDataForDays", S, F, S),
+    col_gate("OpenStackCloud", "telemetryRetentionConfig", S, F, S),
+    col_gate("PodmanHost", "retainTelemetryDataForDays", S, F, S),
+    col_gate("PodmanHost", "telemetryRetentionConfig", S, F, S),
+    col_gate("Project", "auditLogsRetentionInDays", E, F, E),
+    col_gate("Project", "enableAuditLogs", E, F, E),
+    col_gate("Project", "manageSignInWithSso", S, F, S),
+    col_gate("Project", "requireSsoForLogin", S, F, S),
+    col_gate("Project", "storeSystemEventsInAuditLogs", E, F, E),
+    col_gate("Project", "telemetryRetentionConfig", S, F, S),
+    col_gate("ProxmoxCluster", "retainTelemetryDataForDays", S, F, S),
+    col_gate("ProxmoxCluster", "telemetryRetentionConfig", S, F, S),
+    col_gate("RumApplication", "retainTelemetryDataForDays", S, F, S),
+    col_gate("RumApplication", "telemetryRetentionConfig", S, F, S),
+    col_gate("ServerlessFunction", "retainTelemetryDataForDays", S, F, S),
+    col_gate("ServerlessFunction", "telemetryRetentionConfig", S, F, S),
+    col_gate("Service", "retainTelemetryDataForDays", S, F, S),
+    col_gate("Service", "telemetryRetentionConfig", S, F, S),
+    col_gate("StatusPage", "allowedSubscriberEmailDomains", S, F, S),
+    col_gate("StatusPage", "allowSubscribersToChooseEventTypes", S, F, S),
+    col_gate("StatusPage", "allowSubscribersToChooseResources", S, F, S),
+    col_gate("StatusPage", "customCSS", G, F, G),
+    col_gate("StatusPage", "customJavaScript", G, F, G),
+    col_gate("StatusPage", "embeddedOverallStatusToken", G, F, G),
+    col_gate("StatusPage", "enableEmbeddedOverallStatus", G, F, G),
+    col_gate("StatusPage", "enableMicrosoftTeamsSubscribers", S, F, S),
+    col_gate("StatusPage", "enableSlackSubscribers", S, F, S),
+    col_gate("StatusPage", "enableSmsSubscribers", G, F, G),
+    col_gate("StatusPage", "enableWebhookSubscribers", S, F, S),
+    col_gate("StatusPage", "footerHTML", G, F, G),
+    col_gate("StatusPage", "headerHTML", G, F, G),
+    col_gate("StatusPage", "hidePoweredByOneUptimeBranding", S, F, S),
+    col_gate("StatusPage", "ipWhitelist", S, F, S),
+    col_gate("StatusPage", "isPublicStatusPage", G, F, G),
+    col_gate("StatusPage", "isReportEnabled", G, F, G),
+    col_gate("StatusPage", "limitSubscribersToPrivateUsers", S, F, S),
+    col_gate("StatusPage", "privateUserSessionLengthInHours", S, F, S),
+    col_gate("StatusPage", "reportDataInDays", G, F, G),
+    col_gate("StatusPage", "reportPeriodType", G, F, G),
+    col_gate("StatusPage", "reportRecurringInterval", G, F, G),
+    col_gate("StatusPage", "reportStartDateTime", G, F, G),
+    col_gate("StatusPage", "reportTimezone", G, F, G),
+    col_gate("StatusPage", "requireSsoForLogin", S, F, S),
+    col_gate("StatusPage", "sendNextReportBy", G, F, G),
+    col_gate("StatusPage", "showAnnouncementsOnStatusPage", G, F, G),
+    col_gate("StatusPage", "showEpisodeHistoryInDays", G, F, G),
+    col_gate("StatusPage", "showEpisodeLabelsOnStatusPage", G, F, G),
+    col_gate("StatusPage", "showEpisodesOnStatusPage", G, F, G),
+    col_gate("StatusPage", "showIncidentLabelsOnStatusPage", G, F, G),
+    col_gate("StatusPage", "showIncidentsOnStatusPage", G, F, G),
+    col_gate(
+        "StatusPage",
+        "showOverallUptimePercentOnStatusPage",
+        S,
+        F,
+        S,
+    ),
+    col_gate(
+        "StatusPage",
+        "showScheduledEventLabelsOnStatusPage",
+        G,
+        F,
+        G,
+    ),
+    col_gate(
+        "StatusPage",
+        "showScheduledMaintenanceEventsOnStatusPage",
+        G,
+        F,
+        G,
+    ),
+    col_gate("StatusPage", "showSubscriberPageOnStatusPage", G, F, G),
+    col_gate("StorageArray", "retainTelemetryDataForDays", S, F, S),
+    col_gate("StorageArray", "telemetryRetentionConfig", S, F, S),
+    col_gate("VMwareVCenter", "retainTelemetryDataForDays", S, F, S),
+    col_gate("VMwareVCenter", "telemetryRetentionConfig", S, F, S),
+    col_gate("XcpNgPool", "retainTelemetryDataForDays", S, F, S),
+    col_gate("XcpNgPool", "telemetryRetentionConfig", S, F, S),
+];
+
+/// Extensible billing plan gate registry pre-populated with all OneUptime
+/// `@TableBillingAccessControl` and `@ColumnBillingAccessControl` gates from
+/// `rust/schema-ir/schema-ir.json.gz`.
 #[derive(Debug, Clone)]
 pub struct BillingPlanGateRegistry {
     gates: HashMap<String, BillingPlanGate>,
+    leftovers: HashMap<String, TableBillingLeftoverPolicy>,
+    column_gates: HashMap<(String, String), ColumnBillingPlanGate>,
 }
 
 impl Default for BillingPlanGateRegistry {
     fn default() -> Self {
-        let mut gates = HashMap::new();
-        let defaults: &[(&str, BillingPlanGate)] = &[
-            (
-                "ApiKey",
-                BillingPlanGate {
-                    create: Some(PlanType::Growth),
-                    read: Some(PlanType::Growth),
-                    update: Some(PlanType::Growth),
-                    delete: Some(PlanType::Growth),
-                },
-            ),
-            (
-                "ApiKeyPermission",
-                BillingPlanGate {
-                    create: Some(PlanType::Growth),
-                    read: Some(PlanType::Growth),
-                    update: Some(PlanType::Growth),
-                    delete: Some(PlanType::Growth),
-                },
-            ),
-            (
-                "ProjectSSO",
-                BillingPlanGate {
-                    create: Some(PlanType::Scale),
-                    read: Some(PlanType::Scale),
-                    update: Some(PlanType::Scale),
-                    delete: Some(PlanType::Scale),
-                },
-            ),
-            (
-                "ProjectSCIM",
-                BillingPlanGate {
-                    create: Some(PlanType::Enterprise),
-                    read: Some(PlanType::Enterprise),
-                    update: Some(PlanType::Enterprise),
-                    delete: Some(PlanType::Enterprise),
-                },
-            ),
-            (
-                "StatusPageSCIM",
-                BillingPlanGate {
-                    create: Some(PlanType::Enterprise),
-                    read: Some(PlanType::Enterprise),
-                    update: Some(PlanType::Enterprise),
-                    delete: Some(PlanType::Enterprise),
-                },
-            ),
-            (
-                "StatusPagePrivateUser",
-                BillingPlanGate {
-                    create: Some(PlanType::Growth),
-                    read: Some(PlanType::Growth),
-                    update: Some(PlanType::Growth),
-                    delete: Some(PlanType::Growth),
-                },
-            ),
-            (
-                "AIAgent",
-                BillingPlanGate {
-                    create: Some(PlanType::Growth),
-                    read: Some(PlanType::Free),
-                    update: Some(PlanType::Growth),
-                    delete: Some(PlanType::Free),
-                },
-            ),
-            (
-                "AlertCustomField",
-                BillingPlanGate {
-                    create: Some(PlanType::Growth),
-                    read: Some(PlanType::Growth),
-                    update: Some(PlanType::Growth),
-                    delete: Some(PlanType::Growth),
-                },
-            ),
-            (
-                "IncidentCustomField",
-                BillingPlanGate {
-                    create: Some(PlanType::Growth),
-                    read: Some(PlanType::Growth),
-                    update: Some(PlanType::Growth),
-                    delete: Some(PlanType::Growth),
-                },
-            ),
-            (
-                "Workflow",
-                BillingPlanGate {
-                    create: Some(PlanType::Free),
-                    read: Some(PlanType::Free),
-                    update: Some(PlanType::Free),
-                    delete: Some(PlanType::Free),
-                },
-            ),
-        ];
-        for &(table, gate) in defaults {
+        let mut gates = HashMap::with_capacity(SCHEMA_TABLE_BILLING_GATES.len());
+        let mut leftovers = HashMap::with_capacity(SCHEMA_TABLE_BILLING_GATES.len());
+        for &(table, gate, policy) in SCHEMA_TABLE_BILLING_GATES {
             gates.insert(table.to_string(), gate);
+            leftovers.insert(table.to_string(), policy);
         }
-        Self { gates }
+        let mut column_gates = HashMap::with_capacity(SCHEMA_COLUMN_BILLING_GATES.len());
+        for &(table, column, gate) in SCHEMA_COLUMN_BILLING_GATES {
+            column_gates.insert((table.to_string(), column.to_string()), gate);
+        }
+        Self {
+            gates,
+            leftovers,
+            column_gates,
+        }
     }
 }
 
@@ -1043,6 +1445,57 @@ impl BillingPlanGateRegistry {
     /// Looks up the plan gate for `table_name`.
     pub fn get(&self, table_name: &str) -> Option<BillingPlanGate> {
         self.gates.get(table_name).copied()
+    }
+
+    /// Registers or overrides the downgrade-leftover policy for `table_name`.
+    pub fn set_leftover_policy(
+        &mut self,
+        table_name: impl Into<String>,
+        policy: TableBillingLeftoverPolicy,
+    ) {
+        self.leftovers.insert(table_name.into(), policy);
+    }
+
+    /// Whether existing rows on `table_name` remain readable below its plan (`readableBelowPlan`).
+    pub fn is_readable_below_plan(&self, table_name: &str) -> bool {
+        self.leftovers
+            .get(table_name)
+            .is_some_and(|policy| policy.readable_below_plan)
+    }
+
+    /// Whether deleting rows on `table_name` stays gated below its plan (`deleteStaysGated`).
+    pub fn delete_stays_gated(&self, table_name: &str) -> bool {
+        self.leftovers
+            .get(table_name)
+            .is_some_and(|policy| policy.delete_stays_gated)
+    }
+
+    /// Registers or overrides the column billing plan gate for `(table_name, column_name)`.
+    pub fn register_column(
+        &mut self,
+        table_name: impl Into<String>,
+        column_name: impl Into<String>,
+        gate: ColumnBillingPlanGate,
+    ) {
+        self.column_gates
+            .insert((table_name.into(), column_name.into()), gate);
+    }
+
+    /// Looks up the column billing plan gate for `(table_name, column_name)`.
+    pub fn get_column(&self, table_name: &str, column_name: &str) -> Option<ColumnBillingPlanGate> {
+        self.column_gates
+            .get(&(table_name.to_string(), column_name.to_string()))
+            .copied()
+    }
+
+    /// Total number of table billing gates registered.
+    pub fn table_count(&self) -> usize {
+        self.gates.len()
+    }
+
+    /// Total number of column billing gates registered.
+    pub fn column_count(&self) -> usize {
+        self.column_gates.len()
     }
 }
 
@@ -1675,6 +2128,8 @@ pub fn join_table_columns(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_schema_ir::SchemaIrDocument;
+    use std::path::Path;
 
     #[test]
     fn metadata_registries_cover_real_schema_ir_tables() -> Result<(), Box<dyn std::error::Error>> {
@@ -1782,7 +2237,14 @@ mod tests {
         let scim_gate = billing.get("ProjectSCIM").ok_or("scim gate")?;
         assert_eq!(
             scim_gate.required_for(DatabaseRequestType::Create),
-            Some(PlanType::Enterprise)
+            Some(PlanType::Scale)
+        );
+        let sp_scim_gate = billing
+            .get("StatusPageSCIM")
+            .ok_or("status page scim gate")?;
+        assert_eq!(
+            sp_scim_gate.required_for(DatabaseRequestType::Create),
+            Some(PlanType::Scale)
         );
         let ai_gate = billing.get("AIAgent").ok_or("ai gate")?;
         assert_eq!(ai_gate.required_for(DatabaseRequestType::Read), None);
@@ -1912,6 +2374,96 @@ mod tests {
             Some("many-to-many")
         );
         assert_eq!(parent_access_rule(announcement), None);
+        Ok(())
+    }
+
+    #[test]
+    fn billing_plan_gate_registry_matches_schema_ir_and_scim_scale_access(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ir_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
+        let doc = SchemaIrDocument::from_gzip_path(&ir_path)?;
+        let registry = BillingPlanGateRegistry::default();
+
+        let parse_opt = |raw: Option<&str>| -> Option<PlanType> { raw.and_then(PlanType::parse) };
+        let mut expected_tables = 0usize;
+        let mut expected_columns = 0usize;
+
+        for model in &doc.postgres_models {
+            if let Some(ref tb) = model.table_billing_access_control {
+                expected_tables += 1;
+                let expected_gate = BillingPlanGate {
+                    create: parse_opt(tb.create.as_deref()),
+                    read: parse_opt(tb.read.as_deref()),
+                    update: parse_opt(tb.update.as_deref()),
+                    delete: parse_opt(tb.delete.as_deref()),
+                };
+                assert_eq!(
+                    registry.get(&model.table_name),
+                    Some(expected_gate),
+                    "table billing gate mismatch for {}",
+                    model.table_name
+                );
+                assert_eq!(
+                    registry.is_readable_below_plan(&model.table_name),
+                    tb.readable_below_plan,
+                    "readableBelowPlan mismatch for {}",
+                    model.table_name
+                );
+                assert_eq!(
+                    registry.delete_stays_gated(&model.table_name),
+                    tb.delete_stays_gated,
+                    "deleteStaysGated mismatch for {}",
+                    model.table_name
+                );
+            }
+            for col in &model.columns {
+                if let Some(ref cb) = col.billing_access_control {
+                    expected_columns += 1;
+                    let expected_col = ColumnBillingPlanGate {
+                        create: parse_opt(cb.create.as_deref()),
+                        read: parse_opt(cb.read.as_deref()),
+                        update: parse_opt(cb.update.as_deref()),
+                    };
+                    assert_eq!(
+                        registry.get_column(&model.table_name, &col.name),
+                        Some(expected_col),
+                        "column billing gate mismatch for {}.{}",
+                        model.table_name,
+                        col.name
+                    );
+                }
+            }
+        }
+
+        assert_eq!(registry.table_count(), expected_tables);
+        assert_eq!(registry.column_count(), expected_columns);
+        assert!(expected_tables >= 111);
+        assert!(expected_columns >= 80);
+
+        // Verify strict plan tier ordering Free < Growth < Scale < Enterprise.
+        assert!(PlanType::Free < PlanType::Growth);
+        assert!(PlanType::Growth < PlanType::Scale);
+        assert!(PlanType::Scale < PlanType::Enterprise);
+
+        // Both ProjectSCIM and StatusPageSCIM require Scale (so Scale & Enterprise are allowed,
+        // while Free & Growth are refused).
+        for scim_table in ["ProjectSCIM", "StatusPageSCIM"] {
+            let gate = registry.get(scim_table).ok_or(scim_table)?;
+            let req = gate
+                .required_for(DatabaseRequestType::Create)
+                .ok_or("expected Scale requirement")?;
+            assert_eq!(req, PlanType::Scale);
+            assert!(!PlanType::Free.satisfies(req));
+            assert!(!PlanType::Growth.satisfies(req));
+            assert!(PlanType::Scale.satisfies(req));
+            assert!(PlanType::Enterprise.satisfies(req));
+            assert!(registry.is_readable_below_plan(scim_table));
+            assert!(!registry.delete_stays_gated(scim_table));
+        }
+
+        // ApiKeyPermission is the one table where delete stays gated.
+        assert!(registry.delete_stays_gated("ApiKeyPermission"));
         Ok(())
     }
 }

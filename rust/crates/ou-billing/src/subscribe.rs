@@ -104,6 +104,87 @@ pub struct MeteredSubscription {
     pub trial_ends_at: Option<DateTime<Utc>>,
 }
 
+/// What a full plan change (or subscription reactivation) is handed
+/// (Node's `StripeBillingProvider.changePlan`).
+#[derive(Debug, Clone, Copy)]
+pub struct ChangePlanRequest<'a> {
+    /// The project changing plans.
+    pub project_id: &'a str,
+    /// Current flat-fee subscription ID (`sub_...`).
+    pub subscription_id: &'a str,
+    /// Current metered subscription ID (`sub_...`), when present.
+    pub metered_subscription_id: Option<&'a str>,
+    /// Every metered plan (`MeteredPlanUtil.getAllMeteredPlans`), used when recreating a dead metered subscription.
+    pub server_metered_plans: &'a [Arc<dyn ServerMeteredPlan>],
+    /// Target subscription plan.
+    pub new_plan: &'a SubscriptionPlan,
+    /// Seat quantity to preserve on the flat-fee subscription item.
+    pub quantity: u64,
+    /// Whether the target price is yearly (`true`) or monthly (`false`).
+    pub is_yearly: bool,
+    /// Caller's known trial end date, if still in the future.
+    pub end_trial_at: Option<DateTime<Utc>>,
+    /// Whether a payment method on file is required (`false` only for master-admin moves).
+    pub require_payment_method: bool,
+}
+
+/// Outcome of a full plan change or subscription reactivation
+/// (Node's `StripeBillingProvider.changePlan` return value).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangePlanOutcome {
+    /// Resulting flat-fee subscription ID (same when swapped in place, new when replaced).
+    pub subscription_id: String,
+    /// Resulting metered subscription ID (same when kept, new when replaced).
+    pub metered_subscription_id: String,
+    /// Effective trial end date applied to both subscriptions, if still in the future.
+    pub trial_ends_at: Option<DateTime<Utc>>,
+    /// Any replaced subscriptions that failed cancellation after retries and need follow-up.
+    pub subscription_ids_pending_cancellation: Vec<String>,
+}
+
+/// Parameters for extending a project's trial to an exact target date
+/// (Node's `StripeBillingProvider.extendTrial`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtendTrialRequest<'a> {
+    /// Flat-fee subscription ID (`sub_...`).
+    pub subscription_id: &'a str,
+    /// Metered subscription ID (`sub_...`), moved before the flat-fee subscription.
+    pub metered_subscription_id: Option<&'a str>,
+    /// Target trial end date (must be in the future and <= 730 days ahead).
+    pub trial_ends_at: DateTime<Utc>,
+    /// Reference current time.
+    pub now: DateTime<Utc>,
+}
+
+/// Customer invoice & business details synced to Stripe
+/// (Node's `StripeBillingProvider.updateCustomerBusinessDetails`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomerBusinessDetails<'a> {
+    /// Stripe customer ID (`cus_...`).
+    pub customer_id: &'a str,
+    /// Free-form company/address details.
+    pub business_details: &'a str,
+    /// Optional 2-letter ISO country code.
+    pub country_code: Option<&'a str>,
+    /// Optional comma/semicolon-separated finance/accounting emails.
+    pub finance_accounting_email: Option<&'a str>,
+    /// Optional toggle for emailing invoices (`metadata.send_invoices_by_email`).
+    pub send_invoices_by_email: Option<bool>,
+}
+
+/// Stripe coupon creation request for reseller plans (Node's `createCoupon`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResellerCouponRequest<'a> {
+    /// Coupon name.
+    pub name: &'a str,
+    /// Percentage discount (`0.0..=100.0`).
+    pub percent_off: f64,
+    /// Max redemptions (optional).
+    pub max_redemptions: Option<u64>,
+    /// Duration in months (`None` = `"forever"`, `Some(m)` = `"repeating"`).
+    pub duration_in_months: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

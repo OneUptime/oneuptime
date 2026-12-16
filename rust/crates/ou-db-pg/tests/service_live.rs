@@ -5,11 +5,11 @@
 use async_trait::async_trait;
 use ou_crypto::verify_password;
 use ou_db_pg::{
-    compute_move_in_list, decode_buffer_object, encode_bytea_wire, CompiledSql, CreateBy, DbError,
-    HookContext, InteractionProps, ListChange, ListChanges, ModelHooks, MoveInListExecRequest,
-    OnCreate, PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlParam,
-    SqlxPgExecutor, UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent,
+    compute_move_in_list, decode_buffer_object, encode_bytea_wire, AccessChange,
+    AccessChangeAnnouncer, AccessChangeRelay, CompiledSql, CreateBy, DbError, HookContext,
+    InteractionProps, ListChange, ListChanges, ModelHooks, MoveInListExecRequest, OnCreate,
+    PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlParam, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
@@ -1650,6 +1650,327 @@ async fn virtual_columns_required_fields_and_empty_secret_update_hold_on_live_pg
         .ok_or("key row")?;
     assert_eq!(read_key.get("name"), Some(&json!("Prod Ingest Key v2")));
     assert_eq!(read_key.get("secretKey"), Some(&json!(raw_secret)));
+
+    Ok(())
+}
+
+/// Verifies `#14406` Finding 5 (deleting records cleans up unheld attached files
+/// and custom-field files while preserving files still held elsewhere),
+/// `#14421` Finding 7 (`PublishedImages` toggles `File.isPublic` and `ShownImages`
+/// records references), and `#14486` Finding 8 (`ProjectUsageChanged` announced on
+/// first record of a switchable product).
+#[tokio::test]
+async fn delete_cleans_unheld_files_published_images_toggle_and_usage_announced() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    #[derive(Default)]
+    struct RecordingAnnouncer(Mutex<Vec<AccessChange>>);
+    #[async_trait]
+    impl AccessChangeAnnouncer for RecordingAnnouncer {
+        async fn announce(&self, change: AccessChange) {
+            self.0.lock().push(change);
+        }
+    }
+
+    let announcer = Arc::new(RecordingAnnouncer::default());
+    let relay = AccessChangeRelay::new();
+    relay.relay_to(announcer.clone());
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    )
+    .with_access_changes(relay);
+    let root = InteractionProps::root();
+
+    // Seed IncidentState + IncidentSeverity for creating incidents.
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', 1, true)"#,
+    )
+    .bind(inc_state_id)
+    .bind(Uuid::parse_str(PROJECT)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(Uuid::parse_str(PROJECT)?)
+    .execute(&pool)
+    .await?;
+
+    // 1. ProjectUsageChanged announced on first Incident, NOT repeated on second Incident.
+    let inc_table = table("Incident")?;
+    let inc1_res = service
+        .create(
+            inc_table,
+            object(json!({
+                "projectId": PROJECT,
+                "title": "First Incident",
+                "currentIncidentStateId": inc_state_id.to_string(),
+                "incidentSeverityId": inc_sev_id.to_string(),
+                "isVisibleOnStatusPage": false,
+                "incidentNumber": 1,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let inc1_id = Uuid::parse_str(inc1_res.record["_id"].as_str().ok_or("inc1 _id")?)?;
+    assert_eq!(
+        *announcer.0.lock(),
+        vec![AccessChange::ProjectUsageChanged {
+            project_id: PROJECT.to_string()
+        }]
+    );
+
+    let inc2_res = service
+        .create(
+            inc_table,
+            object(json!({
+                "projectId": PROJECT,
+                "title": "Second Incident",
+                "currentIncidentStateId": inc_state_id.to_string(),
+                "incidentSeverityId": inc_sev_id.to_string(),
+                "isVisibleOnStatusPage": false,
+                "incidentNumber": 2,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let inc2_id = Uuid::parse_str(inc2_res.record["_id"].as_str().ok_or("inc2 _id")?)?;
+    assert_eq!(
+        announcer.0.lock().len(),
+        1,
+        "second record of same table must not re-announce ProjectUsageChanged"
+    );
+
+    // 2. Attached files & custom-field files deleted on delete ONLY when unheld (`#14406` Finding 5).
+    let file_table = table("File")?;
+    let make_file = |name: &str, token: &str| {
+        object(json!({
+            "projectId": PROJECT,
+            "name": name,
+            "fileType": "image/png",
+            "isPublic": false,
+            "imageAccessToken": token,
+            "file": encode_bytea_wire(&[0x89, 0x50, 0x4e, 0x47]),
+        }))
+    };
+    let sole_attach = Uuid::parse_str(
+        service
+            .create(
+                file_table,
+                make_file("sole.png", "tok_sole_attach_1234567890")?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("sole _id")?,
+    )?;
+    let shared_attach = Uuid::parse_str(
+        service
+            .create(
+                file_table,
+                make_file("shared.png", "tok_shared_attach_12345678")?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("shared _id")?,
+    )?;
+    let cf_file = Uuid::parse_str(
+        service
+            .create(
+                file_table,
+                make_file("cf.png", "tok_custom_field_123456789")?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("cf _id")?,
+    )?;
+    let pub_img_token = "tok_published_img_abcdef1234567890";
+    let pub_img_file = Uuid::parse_str(
+        service
+            .create(
+                file_table,
+                make_file("pub.png", pub_img_token)?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("pub _id")?,
+    )?;
+
+    // Attach sole_attach + shared_attach to note1 on inc1, and shared_attach to note2 on inc2.
+    let note_table = table("IncidentInternalNote")?;
+    let note1_id = Uuid::parse_str(
+        service
+            .create(
+                note_table,
+                object(json!({
+                    "projectId": PROJECT,
+                    "incidentId": inc1_id.to_string(),
+                    "note": "internal note 1",
+                }))?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("note1 _id")?,
+    )?;
+    let note2_id = Uuid::parse_str(
+        service
+            .create(
+                note_table,
+                object(json!({
+                    "projectId": PROJECT,
+                    "incidentId": inc2_id.to_string(),
+                    "note": "internal note 2",
+                }))?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("note2 _id")?,
+    )?;
+    for (nid, fid) in [
+        (note1_id, sole_attach),
+        (note1_id, shared_attach),
+        (note2_id, shared_attach),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentInternalNoteFile" ("incidentInternalNoteId", "fileId") VALUES ($1, $2)"#,
+        )
+        .bind(nid)
+        .bind(fid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Store cf_file in inc1.customFields AND embed pub_img_token in inc1.description while visible.
+    service
+        .update_one_by_id(
+            inc_table,
+            inc1_id,
+            object(json!({
+                "isVisibleOnStatusPage": true,
+                "description": format!("Status diagram: ![img](/file/image/access-token/{pub_img_token})"),
+                "customFields": { "attachment": cf_file.to_string() },
+            }))?,
+            None,
+            &root,
+        )
+        .await?;
+
+    // ShownImages recorded inc1 -> pub_img_file AND PublishedImages flipped isPublic = true!
+    let shown_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ShownImage" WHERE "fileId" = $1 AND "recordTableName" = 'Incident' AND "recordId" = $2"#,
+    )
+    .bind(pub_img_file)
+    .bind(inc1_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(shown_count, 1, "ShownImage row must be recorded on write");
+    let is_pub_after_publish: bool =
+        sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+            .bind(pub_img_file)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        is_pub_after_publish,
+        "PublishedImages must mark File.isPublic = true when visible incident shows token"
+    );
+
+    // Also show pub_img_token on a StatusPageAnnouncement (now visible) so deleting inc1 keeps it public.
+    let ann_table = table("StatusPageAnnouncement")?;
+    let ann_id = Uuid::parse_str(
+        service
+            .create(
+                ann_table,
+                object(json!({
+                    "projectId": PROJECT,
+                    "title": "Public update",
+                    "description": format!("See ![img](/file/image/access-token/{pub_img_token})"),
+                    "showAnnouncementAt": "2020-01-01T00:00:00.000Z",
+                }))?,
+                &root,
+                Vec::new(),
+            )
+            .await?
+            .record["_id"]
+            .as_str()
+            .ok_or("ann _id")?,
+    )?;
+
+    // Delete inc1 -> sole_attach and cf_file MUST be deleted, shared_attach MUST stay,
+    // and pub_img_file MUST stay public while announcement still shows it!
+    service
+        .delete_one_by_id(inc_table, inc1_id, false, &root)
+        .await?;
+
+    let exists = |fid: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(r#"SELECT EXISTS(SELECT 1 FROM "File" WHERE "_id" = $1)"#)
+                .bind(fid)
+                .fetch_one(&pool)
+                .await
+        }
+    };
+    assert!(
+        !exists(sole_attach).await?,
+        "unheld note attachment must be deleted with incident"
+    );
+    assert!(
+        !exists(cf_file).await?,
+        "unheld customFields file must be deleted with incident"
+    );
+    assert!(
+        exists(shared_attach).await?,
+        "attachment still held by note2 must stay"
+    );
+    let still_pub: bool = sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+        .bind(pub_img_file)
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        still_pub,
+        "image still shown by announcement must remain public"
+    );
+
+    // Delete the announcement -> now nothing published shows pub_img_token -> File.isPublic flips back to false!
+    service
+        .delete_one_by_id(ann_table, ann_id, false, &root)
+        .await?;
+    let pub_after_all_deleted: bool =
+        sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE "_id" = $1"#)
+            .bind(pub_img_file)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        !pub_after_all_deleted,
+        "image must return to isPublic = false once no published record shows it"
+    );
 
     Ok(())
 }

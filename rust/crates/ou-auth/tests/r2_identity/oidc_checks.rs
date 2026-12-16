@@ -111,6 +111,7 @@ impl Es256 {
                 jwks_uri: "https://idp.example.com/jwks".to_string(),
                 userinfo_endpoint: None,
                 id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+                token_endpoint_auth_methods_supported: None,
             },
         )?;
         provider.set("https://idp.example.com/jwks", &JwkSet { keys: vec![jwk] })?;

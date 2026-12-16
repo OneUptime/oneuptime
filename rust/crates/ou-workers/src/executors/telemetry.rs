@@ -7,12 +7,15 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
+use crate::user_notifications::{
+    ChannelDispatcher, ExceptionAssignmentNotice, NotificationAbout, UserNotificationService,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -220,13 +223,103 @@ async fn delete_old_telemetry_usage(
     Ok(res.rows_affected())
 }
 
+/// Deterministic idempotency UUID for one `(projectId, primaryEntityId, productType, day)`
+/// `"TelemetryUsageBilling"` staging row (`#14484` #1/#2).
+fn telemetry_usage_billing_row_id(
+    project_id: Uuid,
+    primary_entity_id: Uuid,
+    product_type: &str,
+    day_utc: &str,
+) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(b"oneuptime:telemetry-usage-billing:v1:");
+    hasher.update(project_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(primary_entity_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(product_type.as_bytes());
+    hasher.update(b":");
+    hasher.update(day_utc.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    // Set RFC 4122 version 5 and variant 10 bits.
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Node's canonical retention-prorated telemetry usage cost formula matching
+/// `ee/Rust/ou-ee/src/pg_billing.rs::calculate_telemetry_usage_cost_usd`
+/// (`$0.10/GB` for 15-day retention, 7-day minimum, `$0.0` when `is_billable` is `false`).
+fn calculate_telemetry_usage_cost_usd(
+    data_ingested_in_gb: f64,
+    retention_days: i32,
+    is_billable: bool,
+) -> f64 {
+    if !is_billable || !data_ingested_in_gb.is_finite() || data_ingested_in_gb <= 0.0 {
+        return 0.0;
+    }
+    let effective_days = f64::from(retention_days.max(7));
+    data_ingested_in_gb * 0.10 * (effective_days / 15.0)
+}
+
+async fn resolve_telemetry_usage_retention_days(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    primary_entity_id: Uuid,
+    primary_entity_type: &str,
+    product_type: &str,
+) -> i32 {
+    if product_type == "Session Replay" {
+        if let Ok(Some(days)) = sqlx::query_scalar::<_, i32>(
+            r#"SELECT "sessionReplayRetentionInDays"
+               FROM "RumApplication"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(primary_entity_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        {
+            return days.max(7);
+        }
+    } else if primary_entity_type == "Service" {
+        if let Ok(Some(Some(days))) = sqlx::query_scalar::<_, Option<i32>>(
+            r#"SELECT "retainTelemetryDataForDays"
+               FROM "Service"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(primary_entity_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        {
+            return days.max(7);
+        }
+    }
+
+    let project_default: Option<i32> = sqlx::query_scalar(
+        r#"SELECT "defaultTelemetryRetentionInDays"
+           FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    project_default.unwrap_or(15).max(7)
+}
+
 /// Meters prior-UTC-day telemetry usage per project from ClickHouse into
-/// `TelemetryUsageBilling` (`TelemetryUsage:MeterTelemetryUsage`).
+/// `"TelemetryUsageBilling"` matching the exact schema, `ProductType` values,
+/// retention proration, and cost formula consumed by `ou-ee` (`#14484` #1/#2).
 async fn meter_telemetry_usage(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    if deadline.has_passed() || deps.billing_enabled {
+    if deadline.has_passed() {
         return Ok(0);
     }
     let Some(ref ch) = deps.clickhouse else {
@@ -291,6 +384,43 @@ async fn meter_telemetry_usage(
                  GROUP BY projectId, primaryEntityId, primaryEntityType"
             ),
         ),
+        (
+            "Profiles",
+            format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(primaryEntityId) AS primaryEntityId, \
+                        toString(ifNull(primaryEntityType, 'Unknown')) AS primaryEntityType, \
+                        toFloat64(sum(greatest(toInt64(sampleCount), 1) * 512)) AS bytes \
+                 FROM ProfileItemV3 \
+                 WHERE startTime >= '{y_str}' AND startTime < '{t_str}' \
+                 GROUP BY projectId, primaryEntityId, primaryEntityType"
+            ),
+        ),
+        (
+            "Session Replay",
+            format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(primaryEntityId) AS primaryEntityId, \
+                        toString(ifNull(primaryEntityType, 'RumApplication')) AS primaryEntityType, \
+                        toFloat64(sum(payloadBytes)) AS bytes \
+                 FROM RumSessionChunkV1 \
+                 WHERE chunkStartTime >= '{y_str}' AND chunkStartTime < '{t_str}' \
+                   AND isPinnedCopy = false \
+                 GROUP BY projectId, primaryEntityId, primaryEntityType"
+            ),
+        ),
+        (
+            "Security Events",
+            format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(primaryEntityId) AS primaryEntityId, \
+                        toString(ifNull(primaryEntityType, 'Unknown')) AS primaryEntityType, \
+                        toFloat64(sum(length(message) + 512)) AS bytes \
+                 FROM SecurityEventItemV1 \
+                 WHERE time >= '{y_str}' AND time < '{t_str}' \
+                 GROUP BY projectId, primaryEntityId, primaryEntityType"
+            ),
+        ),
     ];
 
     let mut metered = 0u64;
@@ -317,6 +447,10 @@ async fn meter_telemetry_usage(
             let Ok(project_id) = Uuid::parse_str(row.project_id.trim()) else {
                 continue;
             };
+            let gb = (row.bytes / (1024.0 * 1024.0 * 1024.0)).max(0.0);
+            if !gb.is_finite() || gb <= 0.0 {
+                continue;
+            }
             // Match Node's TelemetryUsageBilling: unattributed rows bucket under
             // primaryEntityId = projectId with primaryEntityType = "Unknown".
             let (primary_entity_id, primary_entity_type) = match row
@@ -337,7 +471,6 @@ async fn meter_telemetry_usage(
                 }
                 None => (project_id, "Unknown".to_string()),
             };
-            let gb = (row.bytes / (1024.0 * 1024.0 * 1024.0)).max(0.0);
             let exists: bool = sqlx::query_scalar(
                 r#"SELECT EXISTS(
                        SELECT 1 FROM "TelemetryUsageBilling"
@@ -358,25 +491,53 @@ async fn meter_telemetry_usage(
             if exists {
                 continue;
             }
+            let effective_retention = resolve_telemetry_usage_retention_days(
+                &deps.pool,
+                project_id,
+                primary_entity_id,
+                &primary_entity_type,
+                product_type,
+            )
+            .await;
+            let cost_usd =
+                calculate_telemetry_usage_cost_usd(gb, effective_retention, deps.billing_enabled);
+            let row_id = telemetry_usage_billing_row_id(
+                project_id,
+                primary_entity_id,
+                product_type,
+                &day_label,
+            );
             let res = sqlx::query(
                 r#"INSERT INTO "TelemetryUsageBilling"
                    ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "primaryEntityId", "primaryEntityType", "productType",
-                    "day", "dataIngestedInGB", "retainTelemetryDataForDays",
+                    "primaryEntityId", "primaryEntityType", "day", "productType",
+                    "retainTelemetryDataForDays", "dataIngestedInGB",
                     "totalCostInUSD", "isReportedToBillingProvider")
-                   VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7::float8::numeric, 15, 0, FALSE)"#,
+                   VALUES (
+                    $1, NOW(), NOW(), 1, $2,
+                    $3, $4, $5, $6,
+                    $7, $8::float8::numeric,
+                    $9::float8::numeric, FALSE
+                   )
+                   ON CONFLICT ("_id") DO NOTHING"#,
             )
-            .bind(Uuid::new_v4())
+            .bind(row_id)
             .bind(project_id)
             .bind(primary_entity_id)
             .bind(&primary_entity_type)
-            .bind(product_type)
             .bind(&day_label)
+            .bind(product_type)
+            .bind(effective_retention)
             .bind(gb)
+            .bind(cost_usd)
             .execute(&deps.pool)
             .await;
             match res {
-                Ok(_) => metered = metered.saturating_add(1),
+                Ok(done) => {
+                    if done.rows_affected() > 0 {
+                        metered = metered.saturating_add(1);
+                    }
+                }
                 Err(err) => {
                     tracing::error!(
                         project_id = %project_id,
@@ -1379,8 +1540,10 @@ async fn merge_back_split_exceptions(
     Ok(0)
 }
 
-/// Emails assigned user or team members for pending `Assigned` entries on
-/// `"TelemetryExceptionActivity"`, claiming `"isAssigneeNotified" = TRUE` before sending.
+/// Dispatches multi-channel exception assignment notifications via
+/// [`UserNotificationService::send_exception_assigned_notification`] for pending
+/// `Assigned` entries on `"TelemetryExceptionActivity"`, claiming
+/// `"isAssigneeNotified" = TRUE` atomically before sending (`#14422` Finding 3).
 async fn send_assigned_exception_notifications(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1390,11 +1553,15 @@ async fn send_assigned_exception_notifications(
     }
     let rows = sqlx::query(
         r#"SELECT a."_id", a."projectId", a."telemetryExceptionId",
+                  a."userId" AS "actorUserId", a."createdByUserId",
                   a."assigneeUserId", a."assigneeTeamId",
-                  e."exceptionType", e."message"
+                  e."exceptionType", e."message", e."primaryEntityId",
+                  s."name" AS "serviceName"
            FROM "TelemetryExceptionActivity" a
            INNER JOIN "TelemetryException" e
              ON e."_id" = a."telemetryExceptionId" AND e."deletedAt" IS NULL
+           LEFT JOIN "Service" s
+             ON s."_id" = e."primaryEntityId" AND s."deletedAt" IS NULL
            WHERE a."deletedAt" IS NULL
              AND a."activityType" = 'Assigned'
              AND COALESCE(a."isAssigneeNotified", FALSE) = FALSE
@@ -1407,7 +1574,7 @@ async fn send_assigned_exception_notifications(
     .await
     .map_err(failed)?;
 
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
+    let notif_service = UserNotificationService::from_executor_deps(deps);
     let mut notified = 0u64;
 
     for row in rows {
@@ -1417,6 +1584,15 @@ async fn send_assigned_exception_notifications(
         let act_id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
         let exc_id: Uuid = row.try_get("telemetryExceptionId").map_err(failed)?;
+        let actor_user_id: Option<Uuid> = row
+            .try_get::<Option<Uuid>, _>("actorUserId")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                row.try_get::<Option<Uuid>, _>("createdByUserId")
+                    .ok()
+                    .flatten()
+            });
         let user_id: Option<Uuid> = row.try_get("assigneeUserId").ok().flatten();
         let team_id: Option<Uuid> = row.try_get("assigneeTeamId").ok().flatten();
         let exc_type: String = row
@@ -1429,8 +1605,13 @@ async fn send_assigned_exception_notifications(
             .ok()
             .flatten()
             .unwrap_or_default();
+        let service_name: Option<String> = row
+            .try_get::<Option<String>, _>("serviceName")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
 
-        // Mark notified atomically before sending to prevent duplicate emails.
+        // Mark notified atomically before sending to prevent duplicate notifications.
         let claimed = sqlx::query(
             r#"UPDATE "TelemetryExceptionActivity"
                SET "isAssigneeNotified" = TRUE, "updatedAt" = NOW()
@@ -1444,27 +1625,35 @@ async fn send_assigned_exception_notifications(
             continue;
         }
 
-        let mut recipients: Vec<(Uuid, String)> = Vec::new();
-        let mut seen_emails: HashSet<String> = HashSet::new();
-        if let Some(uid) = user_id {
-            if let Ok(Some((id, Some(email)))) = sqlx::query_as::<_, (Uuid, Option<String>)>(
-                r#"SELECT "_id", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        let assigned_by_name = if let Some(aid) = actor_user_id {
+            sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
-            .bind(uid)
+            .bind(aid)
             .fetch_optional(&deps.pool)
             .await
-            {
-                let norm = email.trim().to_ascii_lowercase();
-                if !norm.is_empty() && seen_emails.insert(norm) {
-                    recipients.push((id, email));
-                }
+            .ok()
+            .flatten()
+            .and_then(|(n, e)| {
+                n.filter(|s| !s.trim().is_empty())
+                    .or_else(|| e.filter(|s| !s.trim().is_empty()))
+            })
+        } else {
+            None
+        };
+
+        let mut recipient_ids: Vec<Uuid> = Vec::new();
+        let mut seen_ids: HashSet<Uuid> = HashSet::new();
+        if let Some(uid) = user_id {
+            if seen_ids.insert(uid) {
+                recipient_ids.push(uid);
             }
         }
         if let Some(tid) = team_id {
-            let team_users: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-                r#"SELECT u."_id", u."email"
+            let team_users: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT tm."userId"
                    FROM "TeamMember" tm
-                   JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
+                   INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
                    WHERE tm."teamId" = $1
                      AND tm."projectId" = $2
                      AND tm."hasAcceptedInvitation" = TRUE
@@ -1476,46 +1665,36 @@ async fn send_assigned_exception_notifications(
             .fetch_all(&deps.pool)
             .await
             .unwrap_or_default();
-            for (id, email_opt) in team_users {
-                if let Some(email) = email_opt {
-                    let norm = email.trim().to_ascii_lowercase();
-                    if !norm.is_empty() && seen_emails.insert(norm) {
-                        recipients.push((id, email));
-                    }
+            for uid in team_users {
+                if seen_ids.insert(uid) {
+                    recipient_ids.push(uid);
                 }
             }
         }
 
-        let view_url = format!(
-            "{}/dashboard/{}/telemetry/exceptions/{}",
-            deps.public_base_url().trim_end_matches('/'),
-            project_id,
-            exc_id
-        );
-        for (uid, email) in recipients {
-            let subj = format!("Exception assigned: {exc_type}");
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), json!(subj));
-            vars.insert(
-                "message".to_string(),
-                json!(format!(
-                    "An exception ({exc_type}) was assigned to you: {exc_msg}. View: {view_url}"
-                )),
-            );
-            let env = EmailEnvelope {
-                subject: subj,
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
+        for uid in recipient_ids {
+            let notice = ExceptionAssignmentNotice {
+                project_id,
+                exception_id: exc_id,
+                recipient_user_id: uid,
+                assigned_by_user_id: actor_user_id,
+                assigned_by_name: assigned_by_name.as_deref(),
+                exception_type: &exc_type,
+                exception_message: &exc_msg,
+                service_name: service_name.as_deref(),
             };
-            let about = NotificationAbout {
-                project_id: Some(project_id),
-                user_id: Some(uid),
-                ..NotificationAbout::default()
-            };
-            let _ = dispatcher.send_email(&email, env, &about, None).await;
+            if let Err(err) = notif_service
+                .send_exception_assigned_notification(&notice)
+                .await
+            {
+                tracing::warn!(
+                    project_id = %project_id,
+                    exception_id = %exc_id,
+                    user_id = %uid,
+                    error = %err,
+                    "Failed to send exception assignment notification"
+                );
+            }
         }
         notified += 1;
     }

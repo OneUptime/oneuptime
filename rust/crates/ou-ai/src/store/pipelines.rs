@@ -1534,4 +1534,14 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<ExternalMcpServerEntry>, DbError>;
+
+    /// Returns the underlying PostgreSQL pool if this store is Postgres-backed.
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
+    /// Returns `(encryption_secret, previous_encryption_secret)` if configured on this store.
+    fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
+        None
+    }
 }

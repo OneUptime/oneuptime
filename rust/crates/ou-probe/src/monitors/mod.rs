@@ -12,6 +12,7 @@ pub(crate) mod online_check;
 pub(crate) mod ping;
 pub(crate) mod probe_egress;
 pub mod snmp;
+pub(crate) mod snmp_des;
 pub(crate) mod sql;
 pub mod ssl;
 pub mod status_page;
@@ -52,12 +53,13 @@ use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
     execute_http_monitor, ApiRequestBody, HttpMonitorRequestConfig, StatusCodeRange,
 };
+use crate::network_device::DeviceReachabilityCheck;
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use crate::wire::{
     BrowserType, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse, DomainLookupMethod,
-    DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace, ProbeMonitorResponse,
-    ScreenSizeType, TaggedDestination, TaggedPort, TraceRoute,
+    DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace, PingMonitorResponse,
+    ProbeMonitorResponse, ScreenSizeType, TaggedDestination, TaggedPort, TraceRoute,
 };
 use chrono::Utc;
 use http::Method;
@@ -292,35 +294,57 @@ impl MonitorExecutor {
         }
     }
 
-    /// Runs a bounded ping check returning `(is_online, avg_rtt_ms, packet_loss_percent, failure_cause, ping_response)`.
+    /// Runs a bounded ping check returning `(DeviceReachabilityCheck, Option<PingMonitorResponse>)`.
     pub async fn check_device_reachability(
         &self,
         host: &str,
         timeout: Duration,
-    ) -> (
-        bool,
-        Option<f64>,
-        Option<f64>,
-        Option<String>,
-        Option<crate::wire::PingMonitorResponse>,
-    ) {
+    ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
         let Some(target) = PingTarget::new(host) else {
             return (
-                false,
-                None,
-                None,
-                Some(format!("\"{host}\" is not a valid hostname or IP address.")),
+                DeviceReachabilityCheck {
+                    is_online: false,
+                    avg_rtt_ms: None,
+                    packet_loss_percent: None,
+                    failure_cause: Some(format!(
+                        "\"{host}\" is not a valid hostname or IP address."
+                    )),
+                    resolved_host: None,
+                    resolved_address: None,
+                    packets_sent: None,
+                    packets_received: None,
+                },
                 None,
             );
         };
+        let target_is_dns = target.address().parse::<IpAddr>().is_err();
         if self.icmp.is_fallback_active() {
             let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
             let failure =
                 (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
-            let ping_resp = crate::wire::PingMonitorResponse {
-                packets_sent: 1,
-                packets_received: u32::from(out.is_online),
-                packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
+            let resolved_address = if target_is_dns {
+                tokio::time::timeout(
+                    timeout.min(Duration::from_secs(2)),
+                    tokio::net::lookup_host((target.address(), self.icmp.fallback_port())),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|mut iter| iter.next())
+                .map(|sock| sock.ip().to_string())
+            } else {
+                None
+            };
+            let resolved_host = resolved_address
+                .as_ref()
+                .map(|_| target.address().to_string());
+            let packets_sent = 1u32;
+            let packets_received = u32::from(out.is_online);
+            let packet_loss_percent = if out.is_online { 0.0 } else { 100.0 };
+            let ping_resp = PingMonitorResponse {
+                packets_sent,
+                packets_received,
+                packet_loss_percent,
                 min_round_trip_time_in_ms: out.response_time_in_ms,
                 avg_round_trip_time_in_ms: out.response_time_in_ms,
                 max_round_trip_time_in_ms: out.response_time_in_ms,
@@ -329,10 +353,16 @@ impl MonitorExecutor {
                 failure_cause: failure.clone(),
             };
             return (
-                out.is_online,
-                out.response_time_in_ms,
-                Some(ping_resp.packet_loss_percent),
-                failure,
+                DeviceReachabilityCheck {
+                    is_online: out.is_online,
+                    avg_rtt_ms: out.response_time_in_ms,
+                    packet_loss_percent: Some(packet_loss_percent),
+                    failure_cause: failure,
+                    resolved_host,
+                    resolved_address,
+                    packets_sent: Some(packets_sent),
+                    packets_received: Some(packets_received),
+                },
                 Some(ping_resp),
             );
         }
@@ -353,13 +383,52 @@ impl MonitorExecutor {
                 let loss = out.ping_response.as_ref().map(|p| p.packet_loss_percent);
                 let failure =
                     (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
-                (out.is_online, avg, loss, failure, out.ping_response)
+                let packets_sent = out
+                    .ping_response
+                    .as_ref()
+                    .map(|p| p.packets_sent)
+                    .or(out.packets_sent);
+                let packets_received = out
+                    .ping_response
+                    .as_ref()
+                    .map(|p| p.packets_received)
+                    .or(out.packets_received);
+                let (resolved_host, resolved_address) = if target_is_dns {
+                    match out
+                        .resolved_address
+                        .filter(|ip| ip.parse::<IpAddr>().is_ok())
+                    {
+                        Some(ip) => (Some(target.address().to_string()), Some(ip)),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
+                (
+                    DeviceReachabilityCheck {
+                        is_online: out.is_online,
+                        avg_rtt_ms: avg,
+                        packet_loss_percent: loss,
+                        failure_cause: failure,
+                        resolved_host,
+                        resolved_address,
+                        packets_sent,
+                        packets_received,
+                    },
+                    out.ping_response,
+                )
             }
             None => (
-                false,
-                None,
-                Some(100.0),
-                Some("Ping could not be executed".to_string()),
+                DeviceReachabilityCheck {
+                    is_online: false,
+                    avg_rtt_ms: None,
+                    packet_loss_percent: Some(100.0),
+                    failure_cause: Some("Ping could not be executed".to_string()),
+                    resolved_host: None,
+                    resolved_address: None,
+                    packets_sent: None,
+                    packets_received: None,
+                },
                 None,
             ),
         }
@@ -1151,6 +1220,14 @@ impl MonitorExecutor {
                     return Some(resp);
                 };
                 let mut snmp_cfg = SnmpPollConfig::from_json(cfg);
+                if step
+                    .get("networkDeviceMonitor")
+                    .and_then(|nd| nd.get("collectEndpoints"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    snmp_cfg.collect_endpoints = true;
+                }
                 snmp_cfg.get_chunk_size = self.snmp_get_chunk_size;
                 if snmp_cfg.hostname.is_empty() {
                     if let Some(dest) = extract_wrapped_str(step.get("monitorDestination")) {

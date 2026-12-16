@@ -7,7 +7,7 @@ use crate::otlp::OtlpExporter;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use reqwest::{redirect, Client, Proxy};
+use reqwest::{redirect, Client, NoProxy, Proxy};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,7 +166,7 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
 }
 
 /// Builds a pooled `reqwest::Client` configured with `same_server_redirect_policy`,
-/// timeout, and optional proxy URL.
+/// timeout, and optional proxy URL (honoring `NO_PROXY` / `no_proxy` from env).
 pub fn build_http_client(
     proxy_url: Option<&str>,
     timeout: Duration,
@@ -179,12 +179,150 @@ pub fn build_http_client(
     };
     let mut builder = Client::builder().timeout(timeout).redirect(policy);
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty()) {
-        let proxy = Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?;
+        let mut proxy = Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?;
+        if let Some(no_proxy) = NoProxy::from_env() {
+            proxy = proxy.no_proxy(Some(no_proxy));
+        }
         builder = builder.proxy(proxy);
     }
     builder
         .build()
         .map_err(http_error("failed to build HTTP client"))
+}
+
+/// Builds a pooled `reqwest::Client` that respects separate `HTTP_PROXY`, `HTTPS_PROXY`,
+/// and `NO_PROXY` settings (both uppercase and lowercase) from `env`, automatically
+/// excluding in-cluster Kubernetes and loopback hosts from proxying.
+pub fn build_http_client_with_proxy(
+    http_proxy: Option<&str>,
+    https_proxy: Option<&str>,
+    no_proxy: Option<&str>,
+    timeout: Duration,
+    follow_same_server_redirects: bool,
+) -> AgentResult<Client> {
+    let policy = if follow_same_server_redirects {
+        same_server_redirect_policy()
+    } else {
+        redirect::Policy::none()
+    };
+    let mut builder = Client::builder()
+        .timeout(timeout)
+        .redirect(policy)
+        .no_proxy();
+
+    let combined_no_proxy = build_effective_no_proxy(no_proxy, None);
+    let parsed_no_proxy = NoProxy::from_string(&combined_no_proxy);
+
+    let http_clean = http_proxy.map(str::trim).filter(|p| !p.is_empty());
+    let https_clean = https_proxy.map(str::trim).filter(|p| !p.is_empty());
+
+    if let Some(raw) = http_clean {
+        let proxy = Proxy::http(raw)
+            .map_err(http_error("invalid HTTP proxy URL"))?
+            .no_proxy(parsed_no_proxy.clone());
+        builder = builder.proxy(proxy);
+    }
+    if let Some(raw) = https_clean {
+        let proxy = Proxy::https(raw)
+            .map_err(http_error("invalid HTTPS proxy URL"))?
+            .no_proxy(parsed_no_proxy);
+        builder = builder.proxy(proxy);
+    }
+
+    builder
+        .build()
+        .map_err(http_error("failed to build HTTP client"))
+}
+
+/// Builds a pooled `reqwest::Client` explicitly bypassing all HTTP(S) proxies,
+/// for in-cluster Kubernetes API, cost engine, and Prometheus requests.
+pub fn build_in_cluster_http_client(
+    timeout: Duration,
+    follow_same_server_redirects: bool,
+) -> AgentResult<Client> {
+    let policy = if follow_same_server_redirects {
+        same_server_redirect_policy()
+    } else {
+        redirect::Policy::none()
+    };
+    Client::builder()
+        .timeout(timeout)
+        .redirect(policy)
+        .no_proxy()
+        .build()
+        .map_err(http_error("failed to build in-cluster HTTP client"))
+}
+
+/// Builds the combined `NO_PROXY` string by merging explicit entries with
+/// loopback and Kubernetes in-cluster suffixes (`.svc`, `.svc.cluster.local`,
+/// `.cluster.local`, plus optional `KUBERNETES_SERVICE_HOST`).
+pub fn build_effective_no_proxy(
+    no_proxy: Option<&str>,
+    kubernetes_service_host: Option<&str>,
+) -> String {
+    let mut entries: Vec<String> = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+        ".svc".to_string(),
+        ".svc.cluster.local".to_string(),
+        ".cluster.local".to_string(),
+    ];
+    if let Some(k8s_host) = kubernetes_service_host
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        if !entries.iter().any(|e| e.eq_ignore_ascii_case(k8s_host)) {
+            entries.push(k8s_host.to_string());
+        }
+    }
+    if let Some(raw) = no_proxy {
+        for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if !entries.iter().any(|e| e.eq_ignore_ascii_case(part)) {
+                entries.push(part.to_string());
+            }
+        }
+    }
+    entries.join(",")
+}
+
+/// Evaluates whether a target URL should bypass an HTTP proxy given a `NO_PROXY` list.
+pub fn should_bypass_proxy(
+    url: &Url,
+    no_proxy: Option<&str>,
+    kubernetes_service_host: Option<&str>,
+) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_lc = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let effective = build_effective_no_proxy(no_proxy, kubernetes_service_host);
+    for rule in effective
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        if rule == "*" {
+            return true;
+        }
+        let rule_host = rule
+            .split(':')
+            .next()
+            .unwrap_or(rule)
+            .trim()
+            .to_ascii_lowercase();
+        if rule_host.is_empty() {
+            continue;
+        }
+        if let Some(suffix) = rule_host.strip_prefix('.') {
+            if host_lc == suffix || host_lc.ends_with(&format!(".{suffix}")) {
+                return true;
+            }
+        } else if host_lc == rule_host || host_lc.ends_with(&format!(".{rule_host}")) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Maps a `reqwest::Error` to `AgentError::Http` prefixed with `context`.
@@ -687,6 +825,43 @@ mod tests {
             .err()
             .ok_or("closed port must fail")?;
         assert!(!is_redirect_refused_error(&net_err));
+        Ok(())
+    }
+
+    #[test]
+    fn no_proxy_bypasses_in_cluster_and_explicit_hosts() -> Result<(), Box<dyn std::error::Error>> {
+        let svc_url = Url::parse("http://opencost.oneuptime.svc.cluster.local:9003/allocation")?;
+        let k8s_ip = Url::parse("https://10.96.0.1:443/api/v1/pods")?;
+        let external = Url::parse("https://oneuptime.com/otlp/v1/logs")?;
+        let custom_bypass = Url::parse("https://internal.corp.example/api")?;
+
+        assert!(should_bypass_proxy(&svc_url, None, Some("10.96.0.1")));
+        assert!(should_bypass_proxy(&k8s_ip, None, Some("10.96.0.1")));
+        assert!(!should_bypass_proxy(&external, None, Some("10.96.0.1")));
+        assert!(should_bypass_proxy(
+            &custom_bypass,
+            Some(".corp.example"),
+            Some("10.96.0.1")
+        ));
+        assert!(should_bypass_proxy(&external, Some("*"), None));
+
+        assert!(build_in_cluster_http_client(Duration::from_secs(5), false).is_ok());
+        assert!(build_http_client_with_proxy(
+            Some("http://127.0.0.1:8080"),
+            Some("http://127.0.0.1:8443"),
+            Some(".internal.local"),
+            Duration::from_secs(5),
+            true,
+        )
+        .is_ok());
+        assert!(build_http_client_with_proxy(
+            Some("://bad"),
+            None,
+            None,
+            Duration::from_secs(5),
+            true,
+        )
+        .is_err());
         Ok(())
     }
 }

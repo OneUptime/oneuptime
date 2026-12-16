@@ -841,7 +841,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     .bind(now - ChronoDuration::minutes(2))
     .bind(now + ChronoDuration::hours(12))
     .bind(now - ChronoDuration::minutes(20))
-    .bind(now - ChronoDuration::minutes(40))
+    .bind(now - ChronoDuration::minutes(65))
     .bind(now - ChronoDuration::minutes(200))
     .bind(now - ChronoDuration::minutes(1))
     .execute(&pool)

@@ -12,28 +12,46 @@
 //! updates `UserOnCallLogTimeline` using Node's 3-attempt optimistic CAS.
 
 use crate::executors::support::ExecutorDeps;
+use async_trait::async_trait;
 use chrono::Utc;
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    send_signed_webhook, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
-    PushDeliveryLevel, TelegramClient, WhatsAppClient,
+    send_signed_webhook, ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
+    TelegramClient, WhatsAppClient,
+};
+use ou_notifications::push_support::{
+    build_expo_push_client, deactivate_gone_push_device, enqueue_pending_expo_push_receipts,
+    load_or_create_vapid_keys_with_pool, send_push_to_device, DevicePushMessage,
+    PendingExpoPushReceipt, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::router::alt_callbacks::{
     alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
+    provider_kind_db_name,
 };
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
+use ou_notifications::sending_health::{
+    record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
+    ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
+};
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::voice_sms::{
-    AlternativeTelephonyDispatcher, TelephonyProviderKind, TwilioClient, TwimlStep,
+use ou_notifications::telephony_config::{
+    fit_notification_sms_for_sending, is_high_risk_phone_number,
+    load_server_telephony_config_with_pool, record_or_defer_owner_email, EmailRollupDecision,
+    ServerTelephonyConfig,
 };
-use serde_json::{json, Value};
+use ou_notifications::voice_sms::{
+    build_call_and_sms_gateway_payload, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -92,6 +110,100 @@ pub const EVENT_ALERT_REMINDER: &str =
 /// Exact `UserNotificationSetting.eventType` string for incomplete scheduled maintenance reminders.
 pub const EVENT_SCHEDULED_MAINTENANCE_REMINDER: &str =
     "Send reminder notification when a scheduled maintenance event I own is still not complete";
+
+// Canonical NotificationSettingEventType constants (100% parity with Node NotificationSettingEventType.ts)
+pub const EVENT_INCIDENT_NOTE_POSTED: &str =
+    "Send incident note posted notification when I am the owner of the incident";
+pub const EVENT_INCIDENT_STATE_CHANGED: &str =
+    "Send incident state changed notification when I am the owner of the incident";
+pub const EVENT_INCIDENT_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the incident";
+pub const EVENT_INCIDENT_MEMBER_ADDED: &str =
+    "Send notification when I am assigned to an incident as a member";
+
+pub const EVENT_ALERT_NOTE_POSTED: &str =
+    "Send alert note posted notification when I am the owner of the alert";
+pub const EVENT_ALERT_STATE_CHANGED: &str =
+    "Send alert state changed notification when I am the owner of the alert";
+pub const EVENT_ALERT_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the alert";
+
+pub const EVENT_ALERT_EPISODE_CREATED: &str =
+    "Send alert episode created notification when I am the owner of the alert episode";
+pub const EVENT_ALERT_EPISODE_NOTE_POSTED: &str =
+    "Send alert episode note posted notification when I am the owner of the alert episode";
+pub const EVENT_ALERT_EPISODE_STATE_CHANGED: &str =
+    "Send alert episode state changed notification when I am the owner of the alert episode";
+pub const EVENT_ALERT_EPISODE_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the alert episode";
+pub const EVENT_ALERT_ADDED_TO_EPISODE: &str =
+    "Send notification when a new alert is added to an alert episode I own";
+
+pub const EVENT_INCIDENT_EPISODE_CREATED: &str =
+    "Send incident episode created notification when I am the owner of the incident episode";
+pub const EVENT_INCIDENT_EPISODE_NOTE_POSTED: &str =
+    "Send incident episode note posted notification when I am the owner of the incident episode";
+pub const EVENT_INCIDENT_EPISODE_STATE_CHANGED: &str =
+    "Send incident episode state changed notification when I am the owner of the incident episode";
+pub const EVENT_INCIDENT_EPISODE_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the incident episode";
+pub const EVENT_INCIDENT_ADDED_TO_EPISODE: &str =
+    "Send notification when a new incident is added to an incident episode I own";
+
+pub const EVENT_MONITOR_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the monitor";
+pub const EVENT_MONITOR_CREATED: &str =
+    "Send monitor created notification when I am the owner of the monitor";
+pub const EVENT_MONITOR_STATUS_CHANGED: &str =
+    "Send monitor status changed notification when I am the owner of the monitor";
+pub const EVENT_MONITOR_GROUP_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a monitor group";
+
+pub const EVENT_SCHEDULED_MAINTENANCE_CREATED: &str =
+    "Send event created notification when I am the owner of the event";
+pub const EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED: &str =
+    "Send event note posted notification when I am the owner of the event";
+pub const EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the event";
+pub const EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED: &str =
+    "Send event state changed notification when I am the owner of the event";
+
+pub const EVENT_STATUS_PAGE_CREATED: &str =
+    "Send status page created notification when I am the owner of the status page";
+pub const EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED: &str =
+    "Send status page announcement created notification when I am the owner of the status page";
+pub const EVENT_STATUS_PAGE_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the status page";
+
+pub const EVENT_PROBE_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the probe";
+pub const EVENT_AI_AGENT_OWNER_ADDED: &str =
+    "Send notification when I am added as a owner to the AI agent";
+pub const EVENT_SLO_OWNER_ADDED: &str = "Send notification when I am added as a owner to the SLO";
+pub const EVENT_DATA_ASSET_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a table";
+pub const EVENT_DATA_PIPELINE_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a pipeline";
+pub const EVENT_DATA_STORE_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a data store";
+pub const EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a service or infrastructure";
+pub const EVENT_DASHBOARD_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a dashboard";
+pub const EVENT_WORKFLOW_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a workflow";
+pub const EVENT_RUNBOOK_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a runbook";
+pub const EVENT_RUNNER_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of a runner";
+pub const EVENT_ON_CALL_POLICY_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of an on-call policy";
+pub const EVENT_ON_CALL_SCHEDULE_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of an on-call schedule";
+pub const EVENT_INCOMING_CALL_POLICY_OWNER_ADDED: &str =
+    "Send notification when I am added as an owner of an incoming call policy";
+pub const EVENT_EXCEPTION_ASSIGNED: &str =
+    "Send notification when an exception is assigned to me or to a team I am on";
 
 /// Per-channel messaging costs in integer US cents parsed from environment variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -439,6 +551,19 @@ pub async fn record_timeline_send_result(
     Ok(false)
 }
 
+/// Optional hook invoked when a project's messaging balance falls below its
+/// auto-recharge threshold (`Project.enableAutoRechargeSmsOrCallBalance = TRUE`).
+/// Returns the updated balance in cents after attempting recharge.
+#[async_trait]
+pub trait AutoRechargeHandler: Send + Sync + fmt::Debug {
+    async fn attempt_auto_recharge(
+        &self,
+        project_id: Uuid,
+        current_balance_cents: i32,
+        recharge_amount_usd: i32,
+    ) -> Result<i32, String>;
+}
+
 /// Checks whether a project allows sending on `channel` and has sufficient
 /// messaging balance when `should_charge && cost_cents > 0`.
 pub async fn check_project_channel_gate(
@@ -448,11 +573,45 @@ pub async fn check_project_channel_gate(
     cost_cents: i32,
     should_charge: bool,
 ) -> Result<ChannelGateOutcome, sqlx::Error> {
+    check_project_channel_gate_with_notice(
+        pool,
+        project_id,
+        channel,
+        cost_cents,
+        should_charge,
+        None,
+        "",
+        None,
+    )
+    .await
+}
+
+/// Full parity project channel gate (`#14454` Finding 5):
+/// - Attempts auto-recharge when `enableAutoRechargeSmsOrCallBalance = TRUE` and balance
+///   is below threshold/cost.
+/// - Emails project owners BEFORE keeping `notEnabledSmsOrCallNotificationSentToOwners` or
+///   `lowCallAndSMSBalanceNotificationSentToOwners` set to `TRUE` (resetting the flag to
+///   `FALSE` if emailing fails so owners aren't silenced on transient SMTP failure).
+#[allow(clippy::too_many_arguments)]
+pub async fn check_project_channel_gate_with_notice(
+    pool: &PgPool,
+    project_id: Uuid,
+    channel: PaidMessagingChannel,
+    cost_cents: i32,
+    should_charge: bool,
+    mail_service: Option<&Arc<MailService>>,
+    public_base_url: &str,
+    auto_recharge: Option<&Arc<dyn AutoRechargeHandler>>,
+) -> Result<ChannelGateOutcome, sqlx::Error> {
     let col = channel.project_flag_column();
     let sql = format!(
-        r#"SELECT COALESCE("isBlocked", FALSE) AS "isBlocked",
+        r#"SELECT "name",
+                  COALESCE("isBlocked", FALSE) AS "isBlocked",
                   COALESCE("{col}", FALSE) AS "enabled",
-                  COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) AS "balance"
+                  COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) AS "balance",
+                  COALESCE("enableAutoRechargeSmsOrCallBalance", FALSE) AS "autoRecharge",
+                  COALESCE("autoRechargeSmsOrCallByBalanceInUSD", 0) AS "rechargeAmountUsd",
+                  COALESCE("autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD", 0) AS "rechargeThresholdUsd"
            FROM "Project"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#
     );
@@ -466,6 +625,11 @@ pub async fn check_project_channel_gate(
         ));
     };
 
+    let project_name: String = row
+        .try_get::<Option<String>, _>("name")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "your project".to_owned());
     let is_blocked: bool = row.try_get("isBlocked").unwrap_or(false);
     if is_blocked {
         return Ok(ChannelGateOutcome::ProjectBlocked);
@@ -473,16 +637,47 @@ pub async fn check_project_channel_gate(
 
     let enabled: bool = row.try_get("enabled").unwrap_or(false);
     if !enabled {
-        let _ = sqlx::query(
+        let claimed: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "Project"
                SET "notEnabledSmsOrCallNotificationSentToOwners" = TRUE,
                    "updatedAt" = NOW()
                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                 AND COALESCE("notEnabledSmsOrCallNotificationSentToOwners", FALSE) = FALSE"#,
+                 AND COALESCE("notEnabledSmsOrCallNotificationSentToOwners", FALSE) = FALSE
+               RETURNING "_id""#,
         )
         .bind(project_id)
-        .execute(pool)
-        .await;
+        .fetch_optional(pool)
+        .await?;
+
+        if claimed.is_some() {
+            if let Some(mailer) = mail_service {
+                let sent_any = email_project_owners_billing_notice(
+                    pool,
+                    mailer,
+                    project_id,
+                    &project_name,
+                    public_base_url,
+                    &format!("Action Required: {} notifications are not enabled", channel.label()),
+                    &format!(
+                        "{} notifications could not be sent for project \"{project_name}\" because {} notifications are currently disabled. Enable them in Project Settings > Usage & Notification Settings.",
+                        channel.label(),
+                        channel.label()
+                    ),
+                )
+                .await;
+                if !sent_any {
+                    let _ = sqlx::query(
+                        r#"UPDATE "Project"
+                           SET "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
+                               "updatedAt" = NOW()
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(project_id)
+                    .execute(pool)
+                    .await;
+                }
+            }
+        }
         return Ok(ChannelGateOutcome::ChannelDisabled(format!(
             "{} notifications are not enabled for this project.",
             channel.label()
@@ -490,18 +685,79 @@ pub async fn check_project_channel_gate(
     }
 
     if should_charge && cost_cents > 0 {
-        let balance: i32 = row.try_get("balance").unwrap_or(0);
+        let mut balance: i32 = row.try_get("balance").unwrap_or(0);
+        let auto_recharge_enabled: bool = row.try_get("autoRecharge").unwrap_or(false);
+        let recharge_amount_usd: i32 = row.try_get("rechargeAmountUsd").unwrap_or(0);
+        let recharge_threshold_cents: i32 = row
+            .try_get::<i32, _>("rechargeThresholdUsd")
+            .unwrap_or(0)
+            .saturating_mul(100);
+
+        if auto_recharge_enabled
+            && recharge_amount_usd > 0
+            && (balance < cost_cents || balance <= recharge_threshold_cents)
+        {
+            if let Some(handler) = auto_recharge {
+                match handler
+                    .attempt_auto_recharge(project_id, balance, recharge_amount_usd)
+                    .await
+                {
+                    Ok(new_balance) => {
+                        balance = new_balance;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            project_id = %project_id,
+                            error = %err,
+                            "Auto-recharge of SMS/Call balance failed"
+                        );
+                    }
+                }
+            }
+        }
+
         if balance < cost_cents {
-            let _ = sqlx::query(
+            let claimed: Option<Uuid> = sqlx::query_scalar(
                 r#"UPDATE "Project"
                    SET "lowCallAndSMSBalanceNotificationSentToOwners" = TRUE,
                        "updatedAt" = NOW()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL
-                     AND COALESCE("lowCallAndSMSBalanceNotificationSentToOwners", FALSE) = FALSE"#,
+                     AND COALESCE("lowCallAndSMSBalanceNotificationSentToOwners", FALSE) = FALSE
+                   RETURNING "_id""#,
             )
             .bind(project_id)
-            .execute(pool)
-            .await;
+            .fetch_optional(pool)
+            .await?;
+
+            if claimed.is_some() {
+                if let Some(mailer) = mail_service {
+                    let balance_usd = format!("${:.2}", f64::from(balance) / 100.0);
+                    let sent_any = email_project_owners_billing_notice(
+                        pool,
+                        mailer,
+                        project_id,
+                        &project_name,
+                        public_base_url,
+                        "Action Required: Low SMS & Call Balance",
+                        &format!(
+                            "Your OneUptime project \"{project_name}\" has a low messaging balance ({balance_usd}), so {} notifications cannot be sent. Add funds or configure auto-recharge in Project Settings.",
+                            channel.label()
+                        ),
+                    )
+                    .await;
+                    if !sent_any {
+                        let _ = sqlx::query(
+                            r#"UPDATE "Project"
+                               SET "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1"#,
+                        )
+                        .bind(project_id)
+                        .execute(pool)
+                        .await;
+                    }
+                }
+            }
             return Ok(ChannelGateOutcome::LowBalance {
                 current_cents: balance,
                 required_cents: cost_cents,
@@ -510,6 +766,83 @@ pub async fn check_project_channel_gate(
     }
 
     Ok(ChannelGateOutcome::Allowed)
+}
+
+async fn email_project_owners_billing_notice(
+    pool: &PgPool,
+    mail_service: &Arc<MailService>,
+    project_id: Uuid,
+    project_name: &str,
+    public_base_url: &str,
+    subject: &str,
+    message: &str,
+) -> bool {
+    let owner_emails: Vec<String> = sqlx::query_scalar(
+        r#"SELECT DISTINCT u."email"
+           FROM "TeamMember" tm
+           JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
+           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
+           WHERE tm."projectId" = $1
+             AND tm."deletedAt" IS NULL
+             AND COALESCE(tm."hasAcceptedInvitation", FALSE) = TRUE
+             AND tp."permission" = 'ProjectOwner'
+             AND u."email" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    if owner_emails.is_empty() {
+        return false;
+    }
+
+    let settings_url = if public_base_url.is_empty() {
+        format!("/dashboard/{project_id}/settings/usage-history")
+    } else {
+        format!(
+            "{}/dashboard/{project_id}/settings/usage-history",
+            public_base_url.trim_end_matches('/')
+        )
+    };
+    let mut sent_any = false;
+    for email in owner_emails {
+        let mut vars = Map::new();
+        vars.insert("subject".to_owned(), Value::String(subject.to_owned()));
+        vars.insert("title".to_owned(), Value::String(subject.to_owned()));
+        vars.insert("message".to_owned(), Value::String(message.to_owned()));
+        vars.insert(
+            "projectName".to_owned(),
+            Value::String(project_name.to_owned()),
+        );
+        vars.insert("ctaUrl".to_owned(), Value::String(settings_url.clone()));
+        vars.insert(
+            "ctaText".to_owned(),
+            Value::String("Manage Notification Settings".to_owned()),
+        );
+        let envelope = EmailEnvelope {
+            subject: subject.to_owned(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_owned()),
+            vars,
+            body: None,
+            language: None,
+        };
+        let outgoing = OutgoingEmail {
+            to_email: email.clone(),
+            envelope,
+            ..OutgoingEmail::default()
+        };
+        let options = EmailSendOptions {
+            project_id: Some(project_id.to_string()),
+            about: EmailAbout::default(),
+            ..EmailSendOptions::default()
+        };
+        if mail_service.send(&outgoing, &options).await.is_ok() {
+            sent_any = true;
+        }
+    }
+    sent_any
 }
 
 /// Atomically deducts `cost_cents` from `"Project"."smsOrCallCurrentBalanceInUSDCents"`
@@ -553,6 +886,8 @@ pub async fn deduct_project_messaging_balance(
 pub struct ChannelDispatcher {
     pool: PgPool,
     mail_service: Option<Arc<MailService>>,
+    cache: Option<Arc<dyn CacheBackend>>,
+    env: Arc<EnvSource>,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     billing_enabled: bool,
@@ -560,6 +895,12 @@ pub struct ChannelDispatcher {
     global_twilio: Option<(String, String, String, String)>,
     alternative_dispatcher: AlternativeTelephonyDispatcher,
     expo_push_client: ExpoPushClient,
+    push_via_relay: bool,
+    push_relay_url: String,
+    vapid_public_key: Option<String>,
+    vapid_private_key: Option<String>,
+    vapid_subject: String,
+    enforce_web_push_allowlist: bool,
     telegram_client: TelegramClient,
     whatsapp_client: WhatsAppClient,
     slack_client: SlackClient,
@@ -568,15 +909,18 @@ pub struct ChannelDispatcher {
     webhook_ssrf_policy: SsrfPolicy,
     http_client: reqwest::Client,
     public_base_url: String,
+    auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
 }
 
 impl fmt::Debug for ChannelDispatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChannelDispatcher")
             .field("has_mail_service", &self.mail_service.is_some())
+            .field("has_cache", &self.cache.is_some())
             .field("billing_enabled", &self.billing_enabled)
             .field("costs", &self.costs)
             .field("has_global_twilio", &self.global_twilio.is_some())
+            .field("push_via_relay", &self.push_via_relay)
             .finish_non_exhaustive()
     }
 }
@@ -593,6 +937,7 @@ impl ChannelDispatcher {
             deps.billing_enabled,
             deps.public_base_url(),
         )
+        .with_cache(Arc::clone(&deps.cache))
     }
 
     /// Constructs a [`ChannelDispatcher`] from explicit pool, optional mail service,
@@ -627,6 +972,14 @@ impl ChannelDispatcher {
             _ => None,
         };
         let expo_token = env.get_non_empty("EXPO_ACCESS_TOKEN");
+        let relay_url_env = env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
+        let (expo_push_client, push_via_relay, push_relay_url) =
+            build_expo_push_client(expo_token.as_deref(), relay_url_env.as_deref());
+        let vapid_public_key = env.get_non_empty("VAPID_PUBLIC_KEY");
+        let vapid_private_key = env.get_non_empty("VAPID_PRIVATE_KEY");
+        let vapid_subject = env
+            .get_non_empty("VAPID_SUBJECT")
+            .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
         let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
@@ -635,17 +988,21 @@ impl ChannelDispatcher {
         Self {
             pool,
             mail_service,
+            cache: None,
+            env: Arc::new(env.clone()),
             encryption_secret,
             previous_encryption_secret,
             billing_enabled,
             costs,
             global_twilio,
             alternative_dispatcher: AlternativeTelephonyDispatcher::new(),
-            expo_push_client: ExpoPushClient::new(
-                DEFAULT_EXPO_SEND_URL,
-                DEFAULT_EXPO_RECEIPTS_URL,
-                expo_token,
-            ),
+            expo_push_client,
+            push_via_relay,
+            push_relay_url,
+            vapid_public_key,
+            vapid_private_key,
+            vapid_subject,
+            enforce_web_push_allowlist: true,
             telegram_client: TelegramClient::default(),
             whatsapp_client: WhatsAppClient::default(),
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
@@ -654,13 +1011,36 @@ impl ChannelDispatcher {
             webhook_ssrf_policy: SsrfPolicy::default(),
             http_client,
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
+            auto_recharge_handler: None,
         }
+    }
+
+    /// Attaches a cache backend (used for Expo push receipt queueing in Valkey).
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Attaches an auto-recharge handler invoked when project messaging balance is low.
+    #[must_use]
+    pub fn with_auto_recharge_handler(mut self, handler: Arc<dyn AutoRechargeHandler>) -> Self {
+        self.auto_recharge_handler = Some(handler);
+        self
+    }
+
+    /// Controls whether Web Push enforces the browser push host allowlist (disable only in tests).
+    #[must_use]
+    pub fn with_web_push_allowlist_enforced(mut self, enforce: bool) -> Self {
+        self.enforce_web_push_allowlist = enforce;
+        self
     }
 
     /// Overrides the Expo Push client (e.g. for mock servers in tests).
     #[must_use]
     pub fn with_expo_push_client(mut self, client: ExpoPushClient) -> Self {
         self.expo_push_client = client;
+        self.push_via_relay = false;
         self
     }
 
@@ -800,7 +1180,9 @@ impl ChannelDispatcher {
         }
     }
 
-    /// Resolves a project's `ProjectCallSMSConfig` row (explicit ID or project default).
+    /// Resolves a project's `ProjectCallSMSConfig` row (explicit ID or strict per-channel default
+    /// filtered by `usedFor`, `#14454` Finding 1). Never picks a non-default or incompatible-`usedFor`
+    /// provider — returns `None` so OneUptime falls back to the server-wide provider.
     async fn load_project_call_sms_config(
         &self,
         project_id: Uuid,
@@ -812,19 +1194,26 @@ impl ChannelDispatcher {
         } else {
             "isProjectDefaultForSms"
         };
+        let used_for_filter = if is_call {
+            "COALESCE(\"usedFor\", '') IN ('', 'Calls and SMS', 'Calls only', 'Calls', 'Both')"
+        } else {
+            "COALESCE(\"usedFor\", '') IN ('', 'Calls and SMS', 'SMS only', 'SMS', 'Both')"
+        };
         let row = if let Some(cfg_id) = explicit_id {
-            sqlx::query(
+            let sql = format!(
                 r#"SELECT "_id", "projectId", "providerType", "twilioAccountSID", "twilioAuthToken",
                           "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "twilioCallVoice",
                           "providerConfig", "providerSecrets"
                    FROM "ProjectCallSMSConfig"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(cfg_id)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
-            .await?
+                     AND {used_for_filter}
+                   LIMIT 1"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(cfg_id)
+                .bind(project_id)
+                .fetch_optional(&self.pool)
+                .await?
         } else {
             let sql = format!(
                 r#"SELECT "_id", "projectId", "providerType", "twilioAccountSID", "twilioAuthToken",
@@ -832,6 +1221,9 @@ impl ChannelDispatcher {
                           "providerConfig", "providerSecrets"
                    FROM "ProjectCallSMSConfig"
                    WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                     AND {used_for_filter}
+                     AND (COALESCE("{default_col}", FALSE) = TRUE
+                          OR COALESCE("isProjectDefault", FALSE) = TRUE)
                    ORDER BY COALESCE("{default_col}", FALSE) DESC,
                             COALESCE("isProjectDefault", FALSE) DESC,
                             "createdAt" ASC
@@ -879,9 +1271,120 @@ impl ChannelDispatcher {
         Ok(Some((rec, sms_from)))
     }
 
+    async fn load_server_telephony_config(&self) -> ServerTelephonyConfig {
+        let env = Arc::clone(&self.env);
+        let secret = self.encryption_secret.clone();
+        let prev = self.previous_encryption_secret.clone();
+        load_server_telephony_config_with_pool(
+            &self.pool,
+            &move |k| env.get_non_empty(k),
+            move |value| {
+                let raw = value?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
+                    decrypt_with_rotation(trimmed, &secret, prev.as_deref()).ok()
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            },
+        )
+        .await
+    }
+
+    async fn load_or_create_vapid_keys(
+        &self,
+    ) -> Option<ou_notifications::push_support::VapidKeyPair> {
+        let secret = self.encryption_secret.clone();
+        let prev = self.previous_encryption_secret.clone();
+        let enc_secret = secret.clone();
+        load_or_create_vapid_keys_with_pool(
+            &self.pool,
+            self.vapid_public_key.as_deref(),
+            self.vapid_private_key.as_deref(),
+            move |plain| {
+                if enc_secret.is_empty() {
+                    Ok(plain.to_owned())
+                } else {
+                    Ok(encrypt_secret_value(plain, &enc_secret))
+                }
+            },
+            move |stored| {
+                let trimmed = stored.trim();
+                if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
+                    decrypt_with_rotation(trimmed, &secret, prev.as_deref())
+                        .map_err(|e| e.to_string())
+                } else {
+                    Ok(trimmed.to_owned())
+                }
+            },
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn twilio_sms_status_callback_url(&self, log_id: Option<Uuid>, token: &str) -> Option<String> {
+        let lid = log_id.filter(|id| !id.is_nil())?;
+        if self.public_base_url.is_empty() || token.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/notification/sms/status-callback/{lid}/{token}#rc=3&rp=ct,5xx",
+            self.public_base_url
+        ))
+    }
+
+    fn twilio_call_status_callback_url(&self, log_id: Option<Uuid>, token: &str) -> Option<String> {
+        let lid = log_id.filter(|id| !id.is_nil())?;
+        if self.public_base_url.is_empty() || token.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/notification/call/status-callback/{lid}/{token}#rc=3&rp=ct,5xx",
+            self.public_base_url
+        ))
+    }
+
+    fn twilio_call_amd_callback_url(
+        &self,
+        log_id: Option<Uuid>,
+        token: &str,
+        about: &NotificationAbout,
+    ) -> Option<String> {
+        about.user_on_call_log_timeline_id?;
+        let lid = log_id.filter(|id| !id.is_nil())?;
+        if self.public_base_url.is_empty() || token.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/notification/call/amd-callback/{lid}/{token}",
+            self.public_base_url
+        ))
+    }
+
+    fn gateway_status_callback_url(
+        &self,
+        channel: &str,
+        log_id: Option<Uuid>,
+        token: &str,
+    ) -> Option<String> {
+        let lid = log_id.filter(|id| !id.is_nil())?;
+        if self.public_base_url.is_empty() || token.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/notification/call-and-sms-gateway/status-callback/{channel}/{lid}/{token}",
+            self.public_base_url
+        ))
+    }
+
     /// Sends an SMS with project channel gating, billing/balance checks, `SmsLog`
     /// persistence (pre-insert `'Sending'` -> CAS update `'Sent'`/`'Error'` + redacted
-    /// subscription tokens), `AlternativeTelephonyDispatcher` + Twilio support,
+    /// subscription tokens), `AlternativeTelephonyDispatcher` + Twilio + Gateway +
+    /// GlobalConfig support, high-risk country pricing, status callbacks, sending health,
     /// balance deduction, and `UserOnCallLogTimeline` CAS update.
     pub async fn send_sms(
         &self,
@@ -899,7 +1402,12 @@ impl ChannelDispatcher {
         };
         let has_custom_provider = project_cfg.is_some();
         let segments = sms_segment_count(sms_text);
-        let cost_per_seg = self.costs.sms_default_cents;
+        let cost_per_seg =
+            if is_high_risk_phone_number(to_number) && self.costs.sms_high_risk_cents > 0 {
+                self.costs.sms_high_risk_cents
+            } else {
+                self.costs.sms_default_cents
+            };
         let cost_cents = i32::try_from(segments)
             .unwrap_or(1)
             .saturating_mul(cost_per_seg);
@@ -907,12 +1415,15 @@ impl ChannelDispatcher {
         let logged_text = redact_subscription_credentials(sms_text);
 
         if let Some(pid) = about.project_id {
-            match check_project_channel_gate(
+            match check_project_channel_gate_with_notice(
                 &self.pool,
                 pid,
                 PaidMessagingChannel::Sms,
                 cost_cents,
                 should_charge,
+                self.mail_service.as_ref(),
+                &self.public_base_url,
+                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -1019,6 +1530,12 @@ impl ChannelDispatcher {
             }
         }
 
+        let server_cfg = if project_cfg.is_none() {
+            Some(self.load_server_telephony_config().await)
+        } else {
+            None
+        };
+
         // Pre-insert `SmsLog` in `'Sending'` with a random callback token.
         let callback_token = Uuid::new_v4().simple().to_string();
         let (provider_type_label, from_number): (String, Option<String>) =
@@ -1029,6 +1546,21 @@ impl ChannelDispatcher {
                         .unwrap_or_else(|| "Twilio".to_string()),
                     sms_from.clone(),
                 )
+            } else if let Some(ref sc) = server_cfg {
+                if let Some(ref alt) = sc.sms_alt_provider {
+                    (
+                        provider_kind_db_name(alt.kind).to_string(),
+                        (!alt.from.is_empty()).then(|| alt.from.clone()),
+                    )
+                } else if sc.gateway.is_some() {
+                    ("CallAndSmsGateway".to_string(), None)
+                } else if let Some((_, _, from)) = sc.twilio_credentials(false) {
+                    ("Twilio".to_string(), Some(from))
+                } else if let Some((_, _, _, ref sms_from)) = self.global_twilio {
+                    ("Twilio".to_string(), Some(sms_from.clone()))
+                } else {
+                    ("Twilio".to_string(), None)
+                }
             } else if let Some((_, _, _, ref sms_from)) = self.global_twilio {
                 ("Twilio".to_string(), Some(sms_from.clone()))
             } else {
@@ -1052,7 +1584,9 @@ impl ChannelDispatcher {
             .await
             .ok();
 
-        // Dispatch via AlternativeTelephonyDispatcher (for non-Twilio project configs) or TwilioClient.
+        let twilio_cb = self.twilio_sms_status_callback_url(log_id, &callback_token);
+
+        // Dispatch via project provider, or unified server telephony config (alt / gateway / GlobalConfig Twilio / env Twilio).
         let dispatch_res: Result<String, String> = if let Some((ref cfg, ref sms_from)) =
             project_cfg
         {
@@ -1088,11 +1622,80 @@ impl ChannelDispatcher {
                     self.twilio_base_url.clone(),
                 );
                 client
-                    .send_sms(to_number, sms_text, None)
+                    .send_sms(to_number, sms_text, twilio_cb.as_deref())
                     .await
                     .map_err(|e| e.to_string())
             } else {
                 Err("Project SMS provider configuration is incomplete.".to_string())
+            }
+        } else if let Some(ref sc) = server_cfg {
+            if let Some(mut alt_cfg) = sc.sms_alt_provider.clone() {
+                if alt_cfg.status_callback_url.is_none() {
+                    if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
+                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
+                            &self.public_base_url,
+                            alt_cfg.kind,
+                            &lid.to_string(),
+                            &callback_token,
+                            false,
+                        );
+                    }
+                }
+                self.alternative_dispatcher
+                    .dispatch(&alt_cfg, to_number, sms_text, false)
+                    .await
+                    .map(|r| {
+                        r.external_id
+                            .unwrap_or_else(|| format!("http-{}", r.status_code))
+                    })
+                    .map_err(|e| e.to_string())
+            } else if let Some((url, secret)) = sc.gateway_config() {
+                let gw = CallAndSmsGatewayClient::new(url, secret);
+                let gw_cb = self.gateway_status_callback_url("sms", log_id, &callback_token);
+                let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+                    event: CallAndSmsGatewayEvent::Sms,
+                    id: log_id
+                        .filter(|id| !id.is_nil())
+                        .unwrap_or_else(Uuid::new_v4)
+                        .to_string(),
+                    sent_at: Utc::now(),
+                    to: Some(to_number.to_owned()),
+                    message: sms_text.to_owned(),
+                    is_sensitive: false,
+                    project: about.project_id.map(|p| (p.to_string(), String::new())),
+                    actions: None,
+                    in_language: None,
+                    status_callback_url: gw_cb,
+                });
+                let out = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+                if out.delivered {
+                    Ok(format!("gateway-http-{}", out.status_code.unwrap_or(200)))
+                } else {
+                    Err(if out.message.trim().is_empty() {
+                        "Call and SMS gateway rejected SMS.".to_owned()
+                    } else {
+                        out.message
+                    })
+                }
+            } else if let Some((sid, tok, from)) = sc.twilio_credentials(false) {
+                let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
+                client
+                    .send_sms(to_number, sms_text, twilio_cb.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())
+            } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
+                let client = TwilioClient::new(
+                    sid.clone(),
+                    tok.clone(),
+                    sms_from.clone(),
+                    self.twilio_base_url.clone(),
+                );
+                client
+                    .send_sms(to_number, sms_text, twilio_cb.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                Err("SMS provider is not configured.".to_string())
             }
         } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
             let client = TwilioClient::new(
@@ -1102,7 +1705,7 @@ impl ChannelDispatcher {
                 self.twilio_base_url.clone(),
             );
             client
-                .send_sms(to_number, sms_text, None)
+                .send_sms(to_number, sms_text, twilio_cb.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         } else {
@@ -1127,6 +1730,31 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
+                if let Some((ref cfg, _)) = project_cfg {
+                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
+                        let _ = record_project_sending_outcome(
+                            &self.pool,
+                            &ProjectSendingOutcome {
+                                project_id: pid,
+                                sender_type: ProjectSenderType::CallSmsConfig,
+                                sender_id: cid,
+                                part: ProjectSendingPart::Sms,
+                                succeeded: true,
+                                failure_reason: None,
+                                error_code: None,
+                                at: Utc::now(),
+                            },
+                            self.mail_service.as_ref(),
+                        )
+                        .await;
+                    }
+                } else {
+                    let _ = record_server_sending_outcome(
+                        &self.pool,
+                        &ServerSendingOutcome::success(ServerSendingChannel::Sms),
+                    )
+                    .await;
+                }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
                 }
@@ -1142,6 +1770,35 @@ impl ChannelDispatcher {
                 let msg = clip_text(&err, MAX_STATUS_MSG_LEN);
                 if let Some(lid) = log_id {
                     self.finalize_sms_log(lid, "Error", &msg, None, 0, 1).await;
+                }
+                if let Some((ref cfg, _)) = project_cfg {
+                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
+                        let _ = record_project_sending_outcome(
+                            &self.pool,
+                            &ProjectSendingOutcome {
+                                project_id: pid,
+                                sender_type: ProjectSenderType::CallSmsConfig,
+                                sender_id: cid,
+                                part: ProjectSendingPart::Sms,
+                                succeeded: false,
+                                failure_reason: Some(msg.clone()),
+                                error_code: None,
+                                at: Utc::now(),
+                            },
+                            self.mail_service.as_ref(),
+                        )
+                        .await;
+                    }
+                } else {
+                    let _ = record_server_sending_outcome(
+                        &self.pool,
+                        &ServerSendingOutcome::failure(
+                            ServerSendingChannel::Sms,
+                            msg.clone(),
+                            None,
+                        ),
+                    )
+                    .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1298,7 +1955,13 @@ impl ChannelDispatcher {
             None => None,
         };
         let has_custom_provider = project_cfg.is_some();
-        let cost_cents = self.costs.call_default_cents_per_min;
+        let cost_cents = if is_high_risk_phone_number(to_number)
+            && self.costs.call_high_risk_cents_per_min > 0
+        {
+            self.costs.call_high_risk_cents_per_min
+        } else {
+            self.costs.call_default_cents_per_min
+        };
         let should_charge = self.billing_enabled && !has_custom_provider;
         let call_data = json!({
             "message": plain_message,
@@ -1307,12 +1970,15 @@ impl ChannelDispatcher {
         });
 
         if let Some(pid) = about.project_id {
-            match check_project_channel_gate(
+            match check_project_channel_gate_with_notice(
                 &self.pool,
                 pid,
                 PaidMessagingChannel::Call,
                 cost_cents,
                 should_charge,
+                self.mail_service.as_ref(),
+                &self.public_base_url,
+                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -1401,6 +2067,12 @@ impl ChannelDispatcher {
             }
         }
 
+        let server_cfg = if project_cfg.is_none() {
+            Some(self.load_server_telephony_config().await)
+        } else {
+            None
+        };
+
         let callback_token = Uuid::new_v4().simple().to_string();
         let (provider_type_label, from_number): (String, Option<String>) =
             if let Some((ref cfg, _)) = project_cfg {
@@ -1410,14 +2082,29 @@ impl ChannelDispatcher {
                         .unwrap_or_else(|| "Twilio".to_string()),
                     cfg.twilio_primary_phone_number.clone(),
                 )
+            } else if let Some(ref sc) = server_cfg {
+                if let Some(ref alt) = sc.call_alt_provider {
+                    (
+                        provider_kind_db_name(alt.kind).to_string(),
+                        (!alt.from.is_empty()).then(|| alt.from.clone()),
+                    )
+                } else if sc.gateway.is_some() {
+                    ("CallAndSmsGateway".to_string(), None)
+                } else if let Some((_, _, from)) = sc.twilio_credentials(true) {
+                    ("Twilio".to_string(), Some(from))
+                } else if let Some((_, _, ref primary, _)) = self.global_twilio {
+                    ("Twilio".to_string(), Some(primary.clone()))
+                } else {
+                    ("Twilio".to_string(), None)
+                }
             } else if let Some((_, _, ref primary, _)) = self.global_twilio {
                 ("Twilio".to_string(), Some(primary.clone()))
             } else {
                 ("Twilio".to_string(), None)
             };
 
-        // Pre-insert CallLog in 'Calling' state so alternative-provider status/answer
-        // callback URLs carry the real CallLog UUID + statusCallbackToken (#14109).
+        // Pre-insert CallLog in 'Calling' state so status/AMD/answer callback URLs
+        // carry the real CallLog UUID + statusCallbackToken (#14109, #14455).
         let call_log_id = self
             .insert_call_log(
                 to_number,
@@ -1434,6 +2121,9 @@ impl ChannelDispatcher {
             )
             .await
             .ok();
+
+        let twilio_cb = self.twilio_call_status_callback_url(call_log_id, &callback_token);
+        let twilio_amd = self.twilio_call_amd_callback_url(call_log_id, &callback_token, about);
 
         let dispatch_res: Result<String, String> = if let Some((ref cfg, _)) = project_cfg {
             if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, true) {
@@ -1454,6 +2144,9 @@ impl ChannelDispatcher {
                             "{}/notification/call/plivo-answer/{lid_str}/{callback_token}",
                             self.public_base_url.trim_end_matches('/')
                         ));
+                    }
+                    if alt_cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+                        alt_cfg.call_id = Some(lid_str);
                     }
                 }
                 self.alternative_dispatcher
@@ -1477,11 +2170,114 @@ impl ChannelDispatcher {
                     self.twilio_base_url.clone(),
                 );
                 client
-                    .make_call(to_number, steps, language, effective_voice, None, None)
+                    .make_call(
+                        to_number,
+                        steps,
+                        language,
+                        effective_voice,
+                        twilio_cb.as_deref(),
+                        twilio_amd.as_deref(),
+                    )
                     .await
                     .map_err(|e| e.to_string())
             } else {
                 Err("Project call provider configuration is incomplete.".to_string())
+            }
+        } else if let Some(ref sc) = server_cfg {
+            if let Some(mut alt_cfg) = sc.call_alt_provider.clone() {
+                if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
+                    let lid_str = lid.to_string();
+                    if alt_cfg.status_callback_url.is_none() {
+                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
+                            &self.public_base_url,
+                            alt_cfg.kind,
+                            &lid_str,
+                            &callback_token,
+                            true,
+                        );
+                    }
+                    if alt_cfg.kind == TelephonyProviderKind::Plivo && alt_cfg.answer_url.is_none()
+                    {
+                        alt_cfg.answer_url = Some(format!(
+                            "{}/notification/call/plivo-answer/{lid_str}/{callback_token}",
+                            self.public_base_url.trim_end_matches('/')
+                        ));
+                    }
+                    if alt_cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+                        alt_cfg.call_id = Some(lid_str);
+                    }
+                }
+                self.alternative_dispatcher
+                    .dispatch(&alt_cfg, to_number, plain_message, true)
+                    .await
+                    .map(|r| {
+                        r.external_id
+                            .unwrap_or_else(|| format!("http-{}", r.status_code))
+                    })
+                    .map_err(|e| e.to_string())
+            } else if let Some((url, secret)) = sc.gateway_config() {
+                let gw = CallAndSmsGatewayClient::new(url, secret);
+                let gw_cb = self.gateway_status_callback_url("call", call_log_id, &callback_token);
+                let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+                    event: CallAndSmsGatewayEvent::Call,
+                    id: call_log_id
+                        .filter(|id| !id.is_nil())
+                        .unwrap_or_else(Uuid::new_v4)
+                        .to_string(),
+                    sent_at: Utc::now(),
+                    to: Some(to_number.to_owned()),
+                    message: plain_message.to_owned(),
+                    is_sensitive: false,
+                    project: about.project_id.map(|p| (p.to_string(), String::new())),
+                    actions: None,
+                    in_language: None,
+                    status_callback_url: gw_cb,
+                });
+                let out = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
+                if out.delivered {
+                    Ok(format!("gateway-http-{}", out.status_code.unwrap_or(200)))
+                } else {
+                    Err(if out.message.trim().is_empty() {
+                        "Call and SMS gateway rejected call.".to_owned()
+                    } else {
+                        out.message
+                    })
+                }
+            } else if let Some((sid, tok, from)) = sc.twilio_credentials(true) {
+                let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
+                let effective_voice =
+                    voice.or_else(|| sc.twilio.as_ref().and_then(|t| t.call_voice.as_deref()));
+                client
+                    .make_call(
+                        to_number,
+                        steps,
+                        language,
+                        effective_voice,
+                        twilio_cb.as_deref(),
+                        twilio_amd.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            } else if let Some((ref sid, ref tok, ref primary, _)) = self.global_twilio {
+                let client = TwilioClient::new(
+                    sid.clone(),
+                    tok.clone(),
+                    primary.clone(),
+                    self.twilio_base_url.clone(),
+                );
+                client
+                    .make_call(
+                        to_number,
+                        steps,
+                        language,
+                        voice,
+                        twilio_cb.as_deref(),
+                        twilio_amd.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                Err("Voice call provider is not configured.".to_string())
             }
         } else if let Some((ref sid, ref tok, ref primary, _)) = self.global_twilio {
             let client = TwilioClient::new(
@@ -1491,7 +2287,14 @@ impl ChannelDispatcher {
                 self.twilio_base_url.clone(),
             );
             client
-                .make_call(to_number, steps, language, voice, None, None)
+                .make_call(
+                    to_number,
+                    steps,
+                    language,
+                    voice,
+                    twilio_cb.as_deref(),
+                    twilio_amd.as_deref(),
+                )
                 .await
                 .map_err(|e| e.to_string())
         } else {
@@ -1516,6 +2319,31 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
+                if let Some((ref cfg, _)) = project_cfg {
+                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
+                        let _ = record_project_sending_outcome(
+                            &self.pool,
+                            &ProjectSendingOutcome {
+                                project_id: pid,
+                                sender_type: ProjectSenderType::CallSmsConfig,
+                                sender_id: cid,
+                                part: ProjectSendingPart::Call,
+                                succeeded: true,
+                                failure_reason: None,
+                                error_code: None,
+                                at: Utc::now(),
+                            },
+                            self.mail_service.as_ref(),
+                        )
+                        .await;
+                    }
+                } else {
+                    let _ = record_server_sending_outcome(
+                        &self.pool,
+                        &ServerSendingOutcome::success(ServerSendingChannel::Call),
+                    )
+                    .await;
+                }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
                 }
@@ -1531,6 +2359,35 @@ impl ChannelDispatcher {
                 let msg = clip_text(&err, MAX_STATUS_MSG_LEN);
                 if let Some(lid) = call_log_id {
                     self.finalize_call_log(lid, "Error", &msg, None, 0, 1).await;
+                }
+                if let Some((ref cfg, _)) = project_cfg {
+                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
+                        let _ = record_project_sending_outcome(
+                            &self.pool,
+                            &ProjectSendingOutcome {
+                                project_id: pid,
+                                sender_type: ProjectSenderType::CallSmsConfig,
+                                sender_id: cid,
+                                part: ProjectSendingPart::Call,
+                                succeeded: false,
+                                failure_reason: Some(msg.clone()),
+                                error_code: None,
+                                at: Utc::now(),
+                            },
+                            self.mail_service.as_ref(),
+                        )
+                        .await;
+                    }
+                } else {
+                    let _ = record_server_sending_outcome(
+                        &self.pool,
+                        &ServerSendingOutcome::failure(
+                            ServerSendingChannel::Call,
+                            msg.clone(),
+                            None,
+                        ),
+                    )
+                    .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1664,8 +2521,11 @@ impl ChannelDispatcher {
         Ok(id)
     }
 
-    /// Sends a push notification via `ExpoPushClient`, writes `"PushNotificationLog"`,
-    /// and updates `"UserOnCallLogTimeline"` via CAS.
+    /// Sends a push notification dispatched by `device_type` (Browser Web Push with VAPID,
+    /// UnifiedPush with RFC 8291, or Expo Push direct / OneUptime Push Relay), deactivates
+    /// dead devices (`DeviceNotRegistered` / 404 / 410), enqueues pending Expo push receipts
+    /// into Valkey, writes `"PushNotificationLog"`, updates server push sending health,
+    /// and updates `"UserOnCallLogTimeline"` via CAS (`#14453` Findings 1–5).
     pub async fn send_push(
         &self,
         target: ExpoPushTarget,
@@ -1675,30 +2535,52 @@ impl ChannelDispatcher {
     ) -> ChannelDeliveryOutcome {
         let title = target.title.clone();
         let body = target.body.clone();
-        let res = match self.expo_push_client.send_batch(&[target]).await {
-            Ok(ExpoRelayOutcome::Tickets(tickets)) => {
-                if let Some(ok_ticket) = tickets.iter().find(|t| t.status == "ok") {
-                    Ok(("Push notification sent.".to_string(), ok_ticket.id.clone()))
-                } else {
-                    let reason = tickets
-                        .first()
-                        .and_then(|t| t.message.clone())
-                        .unwrap_or_else(|| "Push delivery rejected.".to_string());
-                    Err(reason)
-                }
-            }
-            Ok(ExpoRelayOutcome::GoneDeactivate(msg)) => Err(msg),
-            Ok(ExpoRelayOutcome::InvalidPayload(msg)) => Err(msg),
-            Err(err) => Err(err.to_string()),
+        let device_token = target.to.clone();
+        let vapid_keys = if ou_notifications::push_support::classify_push_device_type(
+            device_type,
+            &device_token,
+        ) == ou_notifications::push_support::PushTransportKind::WebPush
+        {
+            self.load_or_create_vapid_keys().await
+        } else {
+            None
         };
-
-        let (sent, log_status, status_message, provider_id) = match res {
-            Ok((msg, id)) => (true, "Success", msg, id),
-            Err(err) => (false, "Error", clip_text(&err, MAX_STATUS_MSG_LEN), None),
+        let msg = DevicePushMessage {
+            device_token: &device_token,
+            device_type,
+            title: &title,
+            body: &body,
+            url: target.url.as_deref(),
+            level: target.level,
+            sound_name: target.sound_name.as_deref(),
+            volume: target.volume,
+            category_id: target.category_id.as_deref(),
+            data: target.data,
         };
+        let dispatch = send_push_to_device(
+            &msg,
+            &self.expo_push_client,
+            self.push_via_relay,
+            vapid_keys.as_ref(),
+            &self.vapid_subject,
+            self.enforce_web_push_allowlist,
+            &self.webhook_ssrf_policy,
+        )
+        .await;
 
+        if dispatch.device_gone {
+            let _ = deactivate_gone_push_device(&self.pool, &device_token, None).await;
+        }
+
+        let sent = dispatch.accepted;
+        let log_status = if sent { "Success" } else { "Error" };
+        let status_message = clip_text(&dispatch.status_message, MAX_STATUS_MSG_LEN);
+        let provider_id = dispatch.ticket_id.clone();
+
+        let push_log_id = Uuid::new_v4();
+        let mut wrote_push_log = false;
         if let Some(project_id) = about.project_id {
-            let _ = sqlx::query(
+            if sqlx::query(
                 r#"INSERT INTO "PushNotificationLog" (
                        "_id", "createdAt", "updatedAt", "version", "projectId",
                        "title", "body", "deviceType", "deviceName", "status", "statusMessage",
@@ -1714,14 +2596,14 @@ impl ChannelDispatcher {
                        $17, $18, $19
                    )"#,
             )
-            .bind(Uuid::new_v4())
+            .bind(push_log_id)
             .bind(project_id)
             .bind(clip_text(&title, 500))
             .bind(&body)
             .bind(device_type.map(|s| clip_text(s, 100)))
             .bind(device_name.map(|s| clip_text(s, 100)))
             .bind(log_status)
-            .bind(clip_text(&status_message, MAX_STATUS_MSG_LEN))
+            .bind(&status_message)
             .bind(about.incident_id)
             .bind(about.alert_id)
             .bind(about.monitor_id)
@@ -1734,6 +2616,45 @@ impl ChannelDispatcher {
             .bind(about.on_call_duty_policy_escalation_rule_id)
             .bind(about.on_call_duty_policy_schedule_id)
             .execute(&self.pool)
+            .await
+            .is_ok()
+            {
+                wrote_push_log = true;
+            }
+        }
+
+        // Enqueue Expo/Relay ticket for async receipt polling (`#14453` Findings 3 & 5).
+        if sent {
+            if let (Some(cache), Some(ticket_id)) = (&self.cache, provider_id.as_deref()) {
+                let pending = PendingExpoPushReceipt {
+                    ticket_id: ticket_id.to_owned(),
+                    device_token: device_token.clone(),
+                    push_log_id: wrote_push_log.then(|| push_log_id.to_string()),
+                    user_on_call_log_timeline_id: about
+                        .user_on_call_log_timeline_id
+                        .map(|id| id.to_string()),
+                    project_id: about.project_id.map(|id| id.to_string()),
+                    user_id: about.user_id.map(|id| id.to_string()),
+                    sent_at_ms: Utc::now().timestamp_millis(),
+                    via_relay: dispatch.via_relay,
+                    relay_url: dispatch.via_relay.then(|| self.push_relay_url.clone()),
+                };
+                let _ = enqueue_pending_expo_push_receipts(cache, &[pending]).await;
+            }
+            let _ = record_server_sending_outcome(
+                &self.pool,
+                &ServerSendingOutcome::success(ServerSendingChannel::Push),
+            )
+            .await;
+        } else if dispatch.server_failure {
+            let _ = record_server_sending_outcome(
+                &self.pool,
+                &ServerSendingOutcome::failure(
+                    ServerSendingChannel::Push,
+                    status_message.clone(),
+                    dispatch.error_code.clone(),
+                ),
+            )
             .await;
         }
 
@@ -1770,12 +2691,15 @@ impl ChannelDispatcher {
         let should_charge = self.billing_enabled && cost_cents > 0;
 
         if let Some(pid) = about.project_id {
-            match check_project_channel_gate(
+            match check_project_channel_gate_with_notice(
                 &self.pool,
                 pid,
                 PaidMessagingChannel::WhatsApp,
                 cost_cents,
                 should_charge,
+                self.mail_service.as_ref(),
+                &self.public_base_url,
+                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -2002,6 +2926,11 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
+                let _ = record_server_sending_outcome(
+                    &self.pool,
+                    &ServerSendingOutcome::success(ServerSendingChannel::WhatsApp),
+                )
+                .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
                 }
@@ -2015,6 +2944,15 @@ impl ChannelDispatcher {
             }
             Err(err) => {
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
+                let _ = record_server_sending_outcome(
+                    &self.pool,
+                    &ServerSendingOutcome::failure(
+                        ServerSendingChannel::WhatsApp,
+                        msg.clone(),
+                        None,
+                    ),
+                )
+                .await;
                 if let Some(lid) = log_id {
                     if !lid.is_nil() {
                         let _ = sqlx::query(
@@ -2120,12 +3058,15 @@ impl ChannelDispatcher {
         let should_charge = self.billing_enabled && cost_cents > 0;
 
         if let Some(pid) = about.project_id {
-            match check_project_channel_gate(
+            match check_project_channel_gate_with_notice(
                 &self.pool,
                 pid,
                 PaidMessagingChannel::Telegram,
                 cost_cents,
                 should_charge,
+                self.mail_service.as_ref(),
+                &self.public_base_url,
+                self.auto_recharge_handler.as_ref(),
             )
             .await
             {
@@ -2319,6 +3260,11 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
+                let _ = record_server_sending_outcome(
+                    &self.pool,
+                    &ServerSendingOutcome::success(ServerSendingChannel::Telegram),
+                )
+                .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
                 }
@@ -2332,6 +3278,15 @@ impl ChannelDispatcher {
             }
             Err(err) => {
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
+                let _ = record_server_sending_outcome(
+                    &self.pool,
+                    &ServerSendingOutcome::failure(
+                        ServerSendingChannel::Telegram,
+                        msg.clone(),
+                        None,
+                    ),
+                )
+                .await;
                 let _ = self
                     .insert_telegram_log(
                         chat_id,
@@ -3032,7 +3987,7 @@ impl UserNotificationService {
             }
         };
 
-        // 1. Email
+        // 1. Email (with EmailRollupWriter burst bundling for eligible owner notices, #14422 Finding 4)
         if allow_non_chat && setting.try_get::<bool, _>("alertByEmail").unwrap_or(false) {
             let emails: Vec<String> = sqlx::query_scalar(
                 r#"SELECT "email" FROM "UserEmail"
@@ -3051,11 +4006,35 @@ impl UserNotificationService {
                 self.dispatcher.public_base_url(),
                 req.project_id
             );
+
             for to_email in emails {
                 let mut env = req.email_envelope.clone();
                 env.vars
                     .entry("notificationPreferencesUrl".to_string())
                     .or_insert_with(|| Value::String(prefs_url.clone()));
+
+                if record_or_defer_owner_email(
+                    pool,
+                    req.project_id,
+                    req.user_id,
+                    &to_email,
+                    &req.event_type,
+                    &env,
+                    Utc::now(),
+                )
+                .await
+                    == EmailRollupDecision::DeferredToRollup
+                {
+                    record_outcome(&ChannelDeliveryOutcome {
+                        sent: true,
+                        log_status: "Deferred".to_string(),
+                        status_message: "Deferred to email rollup.".to_string(),
+                        provider_id: None,
+                        cost_cents: 0,
+                    });
+                    continue;
+                }
+
                 let out = self
                     .dispatcher
                     .send_email(&to_email, env, &about, None)
@@ -3064,7 +4043,7 @@ impl UserNotificationService {
             }
         }
 
-        // 2. SMS
+        // 2. SMS (shortened via GSM-7 NotificationSms to keep long owner texts within SMS budget, #14422 Finding 4)
         if allow_non_chat && setting.try_get::<bool, _>("alertBySMS").unwrap_or(false) {
             let phones: Vec<String> = sqlx::query_scalar(
                 r#"SELECT "phone" FROM "UserSMS"
@@ -3077,11 +4056,9 @@ impl UserNotificationService {
             .fetch_all(pool)
             .await
             .unwrap_or_default();
+            let fitted_sms = fit_notification_sms_for_sending(&req.sms_message);
             for phone in phones {
-                let out = self
-                    .dispatcher
-                    .send_sms(&phone, &req.sms_message, &about)
-                    .await;
+                let out = self.dispatcher.send_sms(&phone, &fitted_sms, &about).await;
                 record_outcome(&out);
             }
         }
@@ -3111,7 +4088,8 @@ impl UserNotificationService {
             }
         }
 
-        // 4. Push (never Critical for UserNotificationSetting; DND bypass is exclusive to on-call paging)
+        // 4. Push (never Critical for UserNotificationSetting; DND bypass is exclusive to on-call paging;
+        //    includes entityType / entityId / projectId in data for mobile/web navigation, #14422 Finding 2)
         if allow_non_chat && setting.try_get::<bool, _>("alertByPush").unwrap_or(false) {
             let devices: Vec<(String, String, Option<String>)> = sqlx::query_as(
                 r#"SELECT "deviceToken", "deviceType", "deviceName"
@@ -3125,6 +4103,7 @@ impl UserNotificationService {
             .fetch_all(pool)
             .await
             .unwrap_or_default();
+            let push_data = derive_push_entity_data(req, &about);
             for (token, device_type, device_name) in devices {
                 let platform = if device_type.eq_ignore_ascii_case("ios") {
                     ExpoPlatform::Ios
@@ -3141,7 +4120,7 @@ impl UserNotificationService {
                     volume: None,
                     platform,
                     category_id: None,
-                    data: BTreeMap::new(),
+                    data: push_data.clone(),
                 };
                 let out = self
                     .dispatcher
@@ -3408,6 +4387,224 @@ impl UserNotificationService {
 
         Ok(summary)
     }
+
+    /// Ensures `user_id` has a `"UserNotificationSetting"` row for `event_type` with
+    /// `alertByEmail = TRUE` (used by `ResourceOwnersAdded` and `ExceptionAssignmentNotifications`
+    /// so new product switches start with email enabled until the user changes them).
+    pub async fn ensure_default_email_notification_setting(
+        pool: &PgPool,
+        project_id: Uuid,
+        user_id: Uuid,
+        event_type: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting" (
+                   "_id", "createdAt", "updatedAt", "version",
+                   "projectId", "userId", "eventType",
+                   "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
+                   "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
+                   "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
+                   "alertByCustomChannel"
+               )
+               SELECT $1, NOW(), NOW(), 1,
+                      $2, $3, $4,
+                      TRUE, FALSE, FALSE, FALSE,
+                      FALSE, FALSE, FALSE,
+                      FALSE, FALSE, FALSE,
+                      FALSE
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM "UserNotificationSetting"
+                   WHERE "projectId" = $2 AND "userId" = $3 AND "eventType" = $4
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(user_id)
+        .bind(event_type)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Dispatches an exception-assigned notification respecting the recipient's
+    /// `EVENT_EXCEPTION_ASSIGNED` channel preferences (`#14422` Finding 3):
+    /// - Skips self-assignment (`assigned_by_user_id == Some(recipient_user_id)`).
+    /// - Verifies the recipient is an active `TeamMember` of `project_id`.
+    /// - Builds the valid dashboard link `{base_url}/dashboard/{project_id}/exceptions/{exception_id}`.
+    /// - Ensures a default email setting exists if the user has not customized one yet.
+    pub async fn send_exception_assigned_notification(
+        &self,
+        notice: &ExceptionAssignmentNotice<'_>,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        if notice.assigned_by_user_id == Some(notice.recipient_user_id) {
+            return Ok(SendUserNotificationSummary::default());
+        }
+        let pool = self.dispatcher.pool();
+        Self::ensure_default_email_notification_setting(
+            pool,
+            notice.project_id,
+            notice.recipient_user_id,
+            EVENT_EXCEPTION_ASSIGNED,
+        )
+        .await?;
+
+        let base = self.dispatcher.public_base_url().trim_end_matches('/');
+        let exception_link = format!(
+            "{base}/dashboard/{}/exceptions/{}",
+            notice.project_id, notice.exception_id
+        );
+        let title = if notice.exception_type.trim().is_empty() {
+            "Exception"
+        } else {
+            notice.exception_type.trim()
+        };
+        let message = notice.exception_message.trim();
+        let service_name = notice.service_name.unwrap_or("Unknown service").trim();
+        let assigned_by = notice.assigned_by_name.unwrap_or("A team member").trim();
+        let subject = format!("[OneUptime] Exception assigned to you: {title}");
+        let summary_line = if message.is_empty() {
+            format!("{assigned_by} assigned exception \"{title}\" ({service_name}) to you.")
+        } else {
+            format!(
+                "{assigned_by} assigned exception \"{title}: {message}\" ({service_name}) to you."
+            )
+        };
+
+        let mut vars = Map::new();
+        vars.insert("subject".to_owned(), Value::String(subject.clone()));
+        vars.insert("title".to_owned(), Value::String(title.to_owned()));
+        let email_markdown = format!("{summary_line}\n\n[View Exception]({exception_link})");
+        vars.insert(
+            "message".to_owned(),
+            Value::String(ou_markdown::email::render_email_markdown(&email_markdown)),
+        );
+        vars.insert(
+            "serviceName".to_owned(),
+            Value::String(service_name.to_owned()),
+        );
+        vars.insert("exceptionType".to_owned(), Value::String(title.to_owned()));
+        vars.insert(
+            "exceptionMessage".to_owned(),
+            Value::String(message.to_owned()),
+        );
+        vars.insert(
+            "assignedBy".to_owned(),
+            Value::String(assigned_by.to_owned()),
+        );
+        vars.insert(
+            "exceptionViewLink".to_owned(),
+            Value::String(exception_link.clone()),
+        );
+        vars.insert("ctaUrl".to_owned(), Value::String(exception_link.clone()));
+        vars.insert(
+            "ctaText".to_owned(),
+            Value::String("View Exception".to_owned()),
+        );
+        vars.insert(
+            "pushEntityType".to_owned(),
+            Value::String("ExceptionInstance".to_owned()),
+        );
+        vars.insert(
+            "pushEntityId".to_owned(),
+            Value::String(notice.exception_id.to_string()),
+        );
+
+        let sms_message = format!("OneUptime: {summary_line} {exception_link}");
+        let req = SendUserNotificationRequest {
+            project_id: notice.project_id,
+            user_id: notice.recipient_user_id,
+            event_type: EVENT_EXCEPTION_ASSIGNED.to_owned(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                subject,
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_owned()),
+                vars,
+                body: None,
+                language: None,
+            },
+            sms_message: sms_message.clone(),
+            call_message: summary_line.clone(),
+            push_title: format!("Exception assigned: {title}"),
+            push_body: summary_line,
+            push_url: Some(exception_link),
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: None,
+            about: NotificationAbout {
+                project_id: Some(notice.project_id),
+                user_id: Some(notice.recipient_user_id),
+                ..NotificationAbout::default()
+            },
+        };
+        self.send_user_notification(&req).await
+    }
+}
+
+/// Parameters for [`UserNotificationService::send_exception_assigned_notification`] (`#14422` Finding 3).
+#[derive(Debug, Clone)]
+pub struct ExceptionAssignmentNotice<'a> {
+    pub project_id: Uuid,
+    pub exception_id: Uuid,
+    pub recipient_user_id: Uuid,
+    pub assigned_by_user_id: Option<Uuid>,
+    pub assigned_by_name: Option<&'a str>,
+    pub exception_type: &'a str,
+    pub exception_message: &'a str,
+    pub service_name: Option<&'a str>,
+}
+
+/// Derives push notification navigation metadata (`entityType`, `entityId`, `projectId`)
+/// from `req.email_envelope.vars` or `about` (`#14422` Finding 2).
+fn derive_push_entity_data(
+    req: &SendUserNotificationRequest,
+    about: &NotificationAbout,
+) -> BTreeMap<String, String> {
+    let mut data = BTreeMap::new();
+    data.insert("projectId".to_owned(), req.project_id.to_string());
+    if let (Some(et), Some(eid)) = (
+        req.email_envelope
+            .vars
+            .get("pushEntityType")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+        req.email_envelope
+            .vars
+            .get("pushEntityId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+    ) {
+        data.insert("entityType".to_owned(), et.to_owned());
+        data.insert("entityId".to_owned(), eid.to_owned());
+        return data;
+    }
+    if let Some(id) = about.incident_id {
+        data.insert("entityType".to_owned(), "Incident".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.alert_id {
+        data.insert("entityType".to_owned(), "Alert".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.incident_episode_id {
+        data.insert("entityType".to_owned(), "IncidentEpisode".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.alert_episode_id {
+        data.insert("entityType".to_owned(), "AlertEpisode".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.scheduled_maintenance_id {
+        data.insert("entityType".to_owned(), "ScheduledMaintenance".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.monitor_id {
+        data.insert("entityType".to_owned(), "Monitor".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.status_page_announcement_id {
+        data.insert("entityType".to_owned(), "StatusPageAnnouncement".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    } else if let Some(id) = about.status_page_id {
+        data.insert("entityType".to_owned(), "StatusPage".to_owned());
+        data.insert("entityId".to_owned(), id.to_string());
+    }
+    data
 }
 
 /// Resolves DNS IPs for a webhook URL ahead of SSRF validation.

@@ -174,7 +174,7 @@ MANIFEST_UNKNOWN_STDERR="[0002] ERROR could not determine source: errors occurre
 # different build (the App Dockerfile's `enterprise` target adds ee/), while
 # every other enterprise tag is the same layers with different metadata. The
 # platforms are passed on every run below so the assertions state real numbers.
-EXPECTED_IMAGES=12
+EXPECTED_IMAGES=13
 EXPECTED_ENTERPRISE_TAGS=1
 EXPECTED_SBOMS_PER_PLATFORM=$(( EXPECTED_IMAGES + EXPECTED_ENTERPRISE_TAGS ))
 SKIPPED_IMAGE="home"
@@ -208,7 +208,7 @@ output="$(run_generate "$OUT_DIR" "linux/amd64,linux/arm64")" || status=$?
 assert_eq 0 "$status" "succeeds when every scan succeeds"
 assert_eq $(( EXPECTED_SBOMS_PER_PLATFORM * 2 )) "$(ls "$OUT_DIR"/*.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "writes one SBOM per scanned image tag per platform"
 assert_contains "$output" "Image list matches release.yml" "still checks image list drift against release.yml"
-assert_contains "$output" "12 scanned, 1 skipped: home" "reports what it skipped rather than skipping silently"
+assert_contains "$output" "13 scanned, 1 skipped: home" "reports what it skipped rather than skipping silently"
 assert_eq 0 "$(ls "$OUT_DIR"/${SKIPPED_IMAGE}-*.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "writes no SBOM for the skipped image"
 assert_eq 0 "$(count_matches "${FAKE_SYFT_STATE_DIR}/schemes" "/${SKIPPED_IMAGE}:")" "never invokes syft for the skipped image"
 # The enterprise App image is the one whose package set differs from its
@@ -219,7 +219,7 @@ assert_eq 1 "$(ls "$OUT_DIR"/app-enterprise-12.0.27-linux-arm64.cdx.json 2>/dev/
 assert_eq 1 "$(ls "$OUT_DIR"/app-12.0.27-linux-amd64.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "still writes the community App SBOM under its old name"
 assert_eq 2 "$(count_matches "${FAKE_SYFT_STATE_DIR}/schemes" "^registry ${REGISTRY_PREFIX}/app:enterprise-12.0.27$")" "reads the enterprise App tag from the registry once per platform"
 assert_eq "$EXPECTED_ENTERPRISE_TAGS" "$(ls "$OUT_DIR"/*-enterprise-*-linux-amd64.cdx.json 2>/dev/null | wc -l | tr -d ' ')" "scans no other image's enterprise tag (they duplicate the community layers)"
-assert_contains "$output" "Generated 26 CycloneDX SBOMs" "counts the enterprise SBOMs in the summary"
+assert_contains "$output" "Generated 28 CycloneDX SBOMs" "counts the enterprise SBOMs in the summary"
 # The unified Rust OneUptime Agent replaces the legacy Node Kubernetes and
 # resource agents, so it is scanned like any other image, on both platforms
 # (its kubectl binary differs per architecture).

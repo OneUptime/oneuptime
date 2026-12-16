@@ -4,10 +4,17 @@
 
 use ou_db_ch::testing::{client_for, fresh_clickhouse, TEST_CLUSTER};
 use ou_db_ch::{
-    apply_clickhouse_baseline, plan_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient,
-    ClickHouseConfig, ClickHouseError, ClusterTarget,
+    apply_clickhouse_baseline, apply_clickhouse_migrations, build_change_event_db_row,
+    build_deployment_status_change_entry, build_release_change_entry,
+    deserialize_clickhouse_json_row, parse_github_deployment_status, parse_github_release,
+    plan_clickhouse_baseline, plan_clickhouse_migrations, write_change_event_to_clickhouse,
+    ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClickHouseError,
+    ClickHouseSchemaMigration, ClusterTarget, GitHubChangeRepository, LocalDiskWal, WalConfig,
+    WalRecord, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, SCHEMA_MIGRATIONS_TABLE,
 };
 use ou_testkit::TestClickHouseDatabase;
+use serde::Deserialize;
+use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -65,7 +72,7 @@ async fn a_new_database_gets_every_table_and_view_once() -> TestResult {
     assert!(again.created.is_empty());
     assert_eq!(again.existing, 4);
 
-    // A table dropped by hand comes back; a column dropped by hand is refused.
+    // A table dropped by hand comes back; a column dropped by hand is reconciled via ALTER TABLE.
     client.execute("DROP TABLE EventCounts_mv SYNC").await?;
     let healed = apply_clickhouse_baseline(&client, &baseline, &target).await?;
     assert_eq!(healed.created, ["EventCounts_mv"]);
@@ -77,10 +84,10 @@ async fn a_new_database_gets_every_table_and_view_once() -> TestResult {
         .await?;
     let plan = plan_clickhouse_baseline(&client, &baseline, &target).await?;
     assert_eq!(plan.missing_columns["Events"], ["time"]);
-    assert!(matches!(
-        apply_clickhouse_baseline(&client, &baseline, &target).await,
-        Err(ClickHouseError::Schema(reason)) if reason.contains("Events (time)")
-    ));
+    let healed_col = apply_clickhouse_baseline(&client, &baseline, &target).await?;
+    assert_eq!(healed_col.added_columns["Events"], ["time"]);
+    let plan_after = plan_clickhouse_baseline(&client, &baseline, &target).await?;
+    assert!(plan_after.missing_columns.is_empty());
     Ok(())
 }
 
@@ -144,7 +151,7 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     let baseline = ClickHouseBaseline::embedded()?;
     let tables = client
         .execute(&format!(
-            "SELECT count() FROM system.tables WHERE database = '{}'",
+            "SELECT count() FROM system.tables WHERE database = '{}' AND name != '{SCHEMA_MIGRATIONS_TABLE}'",
             db.database()
         ))
         .await?;
@@ -153,5 +160,251 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     let plan = plan_clickhouse_baseline(&client, baseline, &target).await?;
     assert!(plan.missing.is_empty());
     assert!(plan.missing_columns.is_empty());
+    assert!(plan.missing_indexes.is_empty());
+    assert!(plan.missing_projections.is_empty());
+    assert!(plan.pending_migrations.is_empty());
+
+    // Dropping a skip index and projection on LogItemV3Local is detected and healed.
+    client
+        .execute(&format!(
+            "ALTER TABLE {}.LogItemV3Local ON CLUSTER '{TEST_CLUSTER}' DROP INDEX idx_severity",
+            db.database()
+        ))
+        .await?;
+    client
+        .execute(&format!(
+            "ALTER TABLE {}.LogItemV3Local ON CLUSTER '{TEST_CLUSTER}' DROP PROJECTION proj_severity_histogram_v2",
+            db.database()
+        ))
+        .await?;
+    let drifted = plan_clickhouse_baseline(&client, baseline, &target).await?;
+    assert!(drifted
+        .missing_indexes
+        .get("LogItemV3Local")
+        .is_some_and(|v| v.contains(&"idx_severity".to_string())));
+    assert!(drifted
+        .missing_projections
+        .get("LogItemV3Local")
+        .is_some_and(|v| v.contains(&"proj_severity_histogram_v2".to_string())));
+    let healed = apply_clickhouse_baseline(&client, baseline, &target).await?;
+    assert!(healed
+        .added_indexes
+        .get("LogItemV3Local")
+        .is_some_and(|v| v.contains(&"idx_severity".to_string())));
+    assert!(healed
+        .added_projections
+        .get("LogItemV3Local")
+        .is_some_and(|v| v.contains(&"proj_severity_histogram_v2".to_string())));
+
+    // Custom ordered ClickHouse schema migration runs once and is idempotent on rerun.
+    let custom = [ClickHouseSchemaMigration {
+        name: "20261216_test_add_note_col",
+        description: "Test migration adding a column on cluster",
+        required_tables: &["ChangeEventV1Local"],
+        statements: &[
+            "ALTER TABLE __OU_DATABASE__.ChangeEventV1Local ON CLUSTER '__OU_CLUSTER__' \
+             ADD COLUMN IF NOT EXISTS `migrationTestNote` Nullable(String)",
+        ],
+    }];
+    let pending = plan_clickhouse_migrations(&client, &target, &custom).await?;
+    assert_eq!(pending, ["20261216_test_add_note_col"]);
+    let applied = apply_clickhouse_migrations(&client, &target, &custom).await?;
+    assert_eq!(applied, ["20261216_test_add_note_col"]);
+    let rerun = apply_clickhouse_migrations(&client, &target, &custom).await?;
+    assert!(rerun.is_empty());
+
+    // Built-in severity canonicalization migration repairs legacy non-canonical rows.
+    let now_str = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let ret_str = (chrono::Utc::now() + chrono::Duration::days(7))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let bad_rows = format!(
+        "{}\n{}\n",
+        json!({
+            "_id": "01960000-0000-7000-8000-000000000001",
+            "createdAt": now_str,
+            "projectId": "proj-mig",
+            "time": format!("{now_str}.000000000"),
+            "timeUnixNano": 1_700_000_000_000_000_000i64,
+            "severityText": "WARN",
+            "severityNumber": 13,
+            "body": "legacy warn",
+            "retentionDate": ret_str,
+        }),
+        json!({
+            "_id": "01960000-0000-7000-8000-000000000002",
+            "createdAt": now_str,
+            "projectId": "proj-mig",
+            "time": format!("{now_str}.000000000"),
+            "timeUnixNano": 1_700_000_000_000_000_001i64,
+            "severityText": "CRIT",
+            "severityNumber": 0,
+            "body": "legacy crit",
+            "retentionDate": ret_str,
+        })
+    );
+    client
+        .insert_json_each_row_bytes("LogItemV3", bad_rows.as_bytes())
+        .await?;
+    let repair_rerun = [ClickHouseSchemaMigration {
+        name: "20261216_test_rerun_severity_repair",
+        description: "Verify severity repair statement on legacy rows",
+        required_tables: &["LogItemV3Local"],
+        statements: ou_db_ch::BUILTIN_CLICKHOUSE_MIGRATIONS[0].statements,
+    }];
+    apply_clickhouse_migrations(&client, &target, &repair_rerun).await?;
+    #[derive(Deserialize)]
+    struct SevRow {
+        #[serde(rename = "severityText")]
+        severity_text: String,
+        body: String,
+    }
+    let repaired: Vec<SevRow> = client
+        .query_readonly_json_rows(
+            "SELECT severityText, body FROM LogItemV3 WHERE projectId = 'proj-mig' ORDER BY body ASC",
+            10,
+        )
+        .await?;
+    assert_eq!(repaired.len(), 2);
+    assert_eq!(repaired[0].body, "legacy crit");
+    assert_eq!(repaired[0].severity_text, "Fatal");
+    assert_eq!(repaired[1].body, "legacy warn");
+    assert_eq!(repaired[1].severity_text, "Warning");
+
+    // GitHub deployment_status & release ChangeEventV1 rows round-trip through live ClickHouse!
+    let repo = GitHubChangeRepository {
+        organization_name: "acme".to_string(),
+        repository_name: "web".to_string(),
+    };
+    let ds = parse_github_deployment_status(&json!({
+        "action": "created",
+        "deployment": {
+            "id": 101,
+            "sha": "aabbccdd11223344",
+            "ref": "main",
+            "environment": "production"
+        },
+        "deployment_status": {
+            "id": 202,
+            "state": "success",
+            "description": "Shipped #55"
+        }
+    }))
+    .ok_or("expected parsed deployment_status")?;
+    let ds_entry =
+        build_deployment_status_change_entry(&repo, &ds, Some("deliv-gh-1"), chrono::Utc::now());
+    let _ = build_change_event_db_row(
+        &ds_entry,
+        "proj-gh",
+        None,
+        DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+        None,
+        chrono::Utc::now(),
+    );
+    write_change_event_to_clickhouse(
+        &client,
+        "proj-gh",
+        &ds_entry,
+        None,
+        DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+        None,
+    )
+    .await?;
+
+    let rel = parse_github_release(&json!({
+        "action": "published",
+        "release": {
+            "id": 303,
+            "tag_name": "v1.9.0",
+            "name": "v1.9.0",
+            "body": "Fixes #99",
+            "draft": false
+        }
+    }))
+    .ok_or("expected parsed release")?;
+    let rel_entry = build_release_change_entry(&repo, &rel, Some("deliv-gh-2"), chrono::Utc::now());
+    write_change_event_to_clickhouse(
+        &client,
+        "proj-gh",
+        &rel_entry,
+        None,
+        DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+        None,
+    )
+    .await?;
+
+    #[derive(Deserialize)]
+    struct ChangeRow {
+        #[serde(rename = "eventType")]
+        event_type: String,
+        title: String,
+        cnt: Option<u64>,
+    }
+    let changes: Vec<ChangeRow> = client
+        .query_readonly_json_rows(
+            "SELECT eventType, title FROM ChangeEventV1 WHERE projectId = 'proj-gh' AND retentionDate >= now() ORDER BY title ASC",
+            10,
+        )
+        .await?;
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].event_type, "deployment");
+    assert!(changes[0].title.contains("Deployed web main in production"));
+    assert!(changes[1].title.contains("Released web v1.9.0"));
+    assert!(changes[0].cnt.is_none());
+
+    // Quoted 64-bit integer deserialization (ClickHouse < 25.8 compatibility).
+    #[derive(Deserialize)]
+    struct CountRow {
+        total: u64,
+        signed: i64,
+        label: String,
+    }
+    let parsed_quoted: CountRow = deserialize_clickhouse_json_row(
+        r#"{"total":"9007199254740993","signed":"-42","label":"12345"}"#,
+    )?;
+    assert_eq!(parsed_quoted.total, 9_007_199_254_740_993);
+    assert_eq!(parsed_quoted.signed, -42);
+    assert_eq!(parsed_quoted.label, "12345");
+
+    // Coalesced & concurrent multi-table WAL flush against live ClickHouse.
+    let wal_dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(wal_dir.path().join("wal")))?;
+    for i in 0..5 {
+        let log_line = format!(
+            "{}\n",
+            json!({
+                "_id": format!("01960000-0000-7000-8000-00000000010{i}"),
+                "createdAt": now_str,
+                "projectId": "proj-wal-merge",
+                "time": format!("{now_str}.00000000{i}"),
+                "timeUnixNano": 1_700_000_000_000_000_100i64 + i,
+                "severityText": "Information",
+                "severityNumber": 9,
+                "body": format!("coalesced-{i}"),
+                "retentionDate": ret_str,
+            })
+        );
+        wal.append_sync(&WalRecord {
+            table: "LogItemV3".to_string(),
+            payload: log_line.into_bytes(),
+        })?;
+    }
+    let flush_report = client.flush_wal_detailed(&wal).await?;
+    assert_eq!(flush_report.flushed_records, 5);
+    assert_eq!(
+        flush_report.merged_inserts, 1,
+        "5 small records for the same table should coalesce into 1 ClickHouse INSERT"
+    );
+    #[derive(Deserialize)]
+    struct Cnt {
+        c: u64,
+    }
+    let landed: Vec<Cnt> = client
+        .query_readonly_json_rows(
+            "SELECT count() AS c FROM LogItemV3 WHERE projectId = 'proj-wal-merge'",
+            10,
+        )
+        .await?;
+    assert_eq!(landed.first().map(|r| r.c), Some(5));
     Ok(())
 }

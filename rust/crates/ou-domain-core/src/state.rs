@@ -7170,8 +7170,18 @@ impl CoreDomainState {
             Arc<dyn CloudConnectionClient>,
         ) = if let Some(pool) = store.pg_pool() {
             (
-                Arc::new(LiveControllerProber::new(pool.clone())),
-                Arc::new(LiveCloudConnectionClient::new(pool.clone())),
+                Arc::new(
+                    LiveControllerProber::new(pool.clone()).with_encryption_secrets(
+                        config.encryption_secret.clone(),
+                        config.previous_encryption_secret.clone(),
+                    ),
+                ),
+                Arc::new(
+                    LiveCloudConnectionClient::new(pool.clone()).with_encryption_secrets(
+                        config.encryption_secret.clone(),
+                        config.previous_encryption_secret.clone(),
+                    ),
+                ),
             )
         } else {
             (not_served.clone(), not_served.clone())

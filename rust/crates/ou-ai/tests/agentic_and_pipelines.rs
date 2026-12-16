@@ -715,13 +715,31 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         StatusCode::OK
     );
 
-    // 5. Auto-Remediation & GitOpsInspector
+    // 5. Auto-Remediation & GitOpsInspector (requires existing suggestionId, #14463 #2)
+    let mut rem_sug = AutoRemediationSuggestionRecord::new("sug-1", "proj-1", "Suggested");
+    rem_sug.suggestion_type = "CommandPlan".to_string();
+    rem_sug.command_plan = Some(json!({ "command": "kubectl rollout restart deploy/api" }));
+    state
+        .pipeline_store
+        .create_remediation_suggestion(rem_sug)
+        .await?;
     assert_eq!(
         send_json(
             &app,
             Method::POST,
             "/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1", "command": "kubectl rollout restart deploy/api"}))
+            Some(json!({"projectId": "proj-1"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &app,
+            Method::POST,
+            "/auto-remediation/approve",
+            Some(json!({"projectId": "proj-1", "suggestionId": "sug-1", "command": "kubectl rollout restart deploy/api"}))
         )
         .await?
         .0,

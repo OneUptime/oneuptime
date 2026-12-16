@@ -23,7 +23,7 @@ use ou_ingest::secondary_stores::{
 use ou_ingest::source_maps::{
     self, source_map_blob_key, SourceMapState, DEFAULT_MAX_MAPS_PER_RELEASE,
 };
-use ou_ingest::wire::ProtoWriter;
+use ou_ingest::wire::{ProtoReader, ProtoWriter};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use sqlx::{PgPool, Row};
@@ -958,11 +958,110 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
         .await?;
     assert_eq!(r_opamp.status(), StatusCode::OK);
     let opamp_resp_bytes = to_bytes(r_opamp.into_body(), 1024 * 1024).await?;
+
+    // Verify real OpAMP `ServerToAgent` wire tags:
+    //   field 1 (wt=2): instance_uid
+    //   field 3 (wt=2): remote_config (field 1: AgentConfigMap, field 2: 32-byte raw SHA-256 config_hash)
+    //   field 7 (wt=0): capabilities (0x23)
+    let mut pr = ProtoReader::new(&opamp_resp_bytes);
+    let mut got_uid: Option<Vec<u8>> = None;
+    let mut got_remote_cfg: Option<Vec<u8>> = None;
+    let mut got_caps: Option<u64> = None;
+    while pr.has_remaining() {
+        let (field, wt) = pr.read_tag()?;
+        match (field, wt) {
+            (1, 2) => got_uid = Some(pr.read_bytes()?.to_vec()),
+            (3, 2) => got_remote_cfg = Some(pr.read_bytes()?.to_vec()),
+            (7, 0) => got_caps = Some(pr.read_varint()?),
+            _ => {
+                return Err(format!(
+                    "unexpected ServerToAgent protobuf tag (field={field}, wt={wt})"
+                )
+                .into());
+            }
+        }
+    }
+    assert_eq!(got_uid.as_deref(), Some(uid_uuid.as_bytes().as_slice()));
+    assert_eq!(got_caps, Some(0x23));
+    let remote_cfg_bytes = got_remote_cfg.ok_or("expected field 3 remote_config")?;
+    let mut rc_reader = ProtoReader::new(&remote_cfg_bytes);
+    let mut got_cfg_map: Option<Vec<u8>> = None;
+    let mut got_hash: Option<Vec<u8>> = None;
+    while rc_reader.has_remaining() {
+        let (field, wt) = rc_reader.read_tag()?;
+        match (field, wt) {
+            (1, 2) => got_cfg_map = Some(rc_reader.read_bytes()?.to_vec()),
+            (2, 2) => got_hash = Some(rc_reader.read_bytes()?.to_vec()),
+            _ => rc_reader.skip_field(wt)?,
+        }
+    }
+    let cfg_map_bytes = got_cfg_map.ok_or("expected AgentConfigMap in field 1")?;
     assert!(
-        opamp_resp_bytes
-            .windows(b"hash-linux-v1".len())
-            .any(|w| w == b"hash-linux-v1"),
-        "expected ServerToAgent protobuf to carry remote config hash"
+        cfg_map_bytes
+            .windows(b"hostmetrics: {}".len())
+            .any(|w| w == b"hostmetrics: {}"),
+        "expected seeded HostCollectorConfig YAML inside AgentConfigMap"
+    );
+    let hash_bytes = got_hash.ok_or("expected config_hash in field 2")?;
+    assert_eq!(
+        hash_bytes.len(),
+        32,
+        "AgentRemoteConfig.config_hash must be 32 raw SHA-256 bytes"
+    );
+
+    // Also verify fresh-install default config delivery when NO HostCollectorConfig exists for darwin.
+    let fresh_uid = Uuid::new_v4();
+    let mut kv_mac_host = ProtoWriter::new();
+    kv_mac_host.write_bytes_field(1, b"host.name");
+    let mut any_mac_host = ProtoWriter::new();
+    any_mac_host.write_bytes_field(1, b"dev-mac-01");
+    kv_mac_host.write_bytes_field(2, &any_mac_host.into_bytes());
+    let mut kv_mac_os = ProtoWriter::new();
+    kv_mac_os.write_bytes_field(1, b"os.type");
+    let mut any_mac_os = ProtoWriter::new();
+    any_mac_os.write_bytes_field(1, b"darwin");
+    kv_mac_os.write_bytes_field(2, &any_mac_os.into_bytes());
+    let mut mac_desc = ProtoWriter::new();
+    mac_desc.write_bytes_field(1, &kv_mac_host.into_bytes());
+    mac_desc.write_bytes_field(1, &kv_mac_os.into_bytes());
+    let mut mac_req = ProtoWriter::new();
+    mac_req.write_bytes_field(1, fresh_uid.as_bytes());
+    mac_req.write_varint_field(2, 0);
+    mac_req.write_bytes_field(3, &mac_desc.into_bytes());
+    let r_mac = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/opamp/v1")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/x-protobuf")
+                .body(Body::from(mac_req.into_bytes()))?,
+        )
+        .await?;
+    assert_eq!(r_mac.status(), StatusCode::OK);
+    let mac_resp = to_bytes(r_mac.into_body(), 1024 * 1024).await?;
+    let mut mac_pr = ProtoReader::new(&mac_resp);
+    let mut mac_rc: Option<Vec<u8>> = None;
+    let mut mac_caps: Option<u64> = None;
+    while mac_pr.has_remaining() {
+        let (field, wt) = mac_pr.read_tag()?;
+        match (field, wt) {
+            (1, 2) => {
+                assert_eq!(mac_pr.read_bytes()?, fresh_uid.as_bytes().as_slice());
+            }
+            (3, 2) => mac_rc = Some(mac_pr.read_bytes()?.to_vec()),
+            (7, 0) => mac_caps = Some(mac_pr.read_varint()?),
+            _ => mac_pr.skip_field(wt)?,
+        }
+    }
+    assert_eq!(mac_caps, Some(0x23));
+    let mac_rc_bytes = mac_rc.ok_or("expected default remote_config on fresh darwin install")?;
+    assert!(
+        mac_rc_bytes
+            .windows(b"default config for macOS hosts".len())
+            .any(|w| w == b"default config for macOS hosts"),
+        "expected default macOS HostCollectorConfig YAML on install"
     );
 
     let host_row = sqlx::query(
@@ -990,7 +1089,8 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
         Some("linux")
     );
 
-    // 6. Android Agent Log Sessions: seed Android Host + Requested HostLogSession -> report Active -> returns Active session!
+    // 6. Android Agent Log Sessions: seed Android Host + Requested HostLogSession ->
+    //    walk Requested -> AwaitingApproval -> Starting -> Collecting -> Ended (#14407)
     let android_host_id = Uuid::new_v4();
     let session_id = Uuid::new_v4();
     sqlx::query(
@@ -1014,39 +1114,91 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     .execute(&pool)
     .await?;
 
-    let android_req = json!({
+    // Invalid legacy 'Active' must be ignored (session stays Requested)
+    let bad_req = json!({
         "hostName": "pixel-9-pro",
         "reports": [{ "id": session_id.to_string(), "status": "Active" }]
     });
-    let r_android = app
+    let r_bad = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/telemetry/android-agent/v1/log-sessions")
                 .header("x-oneuptime-token", secret)
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(android_req.to_string()))?,
+                .body(Body::from(bad_req.to_string()))?,
         )
         .await?;
-    assert_eq!(r_android.status(), StatusCode::OK);
-    let android_json = response_json(r_android).await?;
-    assert_eq!(android_json["hostName"], "pixel-9-pro");
-    let sessions = android_json["sessions"]
-        .as_array()
-        .ok_or("missing sessions array")?;
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0]["id"], session_id.to_string());
-    assert_eq!(sessions[0]["status"], "Active");
-    assert_eq!(sessions[0]["durationMinutes"], 15);
-    assert_eq!(sessions[0]["minimumLevel"], "debug");
-    assert_eq!(sessions[0]["note"], "Investigate crash");
+    assert_eq!(r_bad.status(), StatusCode::OK);
+    let bad_json = response_json(r_bad).await?;
+    assert_eq!(bad_json["sessions"][0]["status"], "Requested");
+
+    // Walk canonical Node/Android transitions: AwaitingApproval -> Starting -> Collecting
+    for next_status in ["AwaitingApproval", "Starting", "Collecting"] {
+        let req_body = json!({
+            "hostName": "pixel-9-pro",
+            "reports": [{ "id": session_id.to_string(), "status": next_status }]
+        });
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/telemetry/android-agent/v1/log-sessions")
+                    .header("x-oneuptime-token", secret)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(req_body.to_string()))?,
+            )
+            .await?;
+        assert_eq!(r.status(), StatusCode::OK);
+        let j = response_json(r).await?;
+        assert_eq!(j["hostName"], "pixel-9-pro");
+        let sessions = j["sessions"].as_array().ok_or("missing sessions array")?;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["id"], session_id.to_string());
+        assert_eq!(sessions[0]["status"], next_status);
+        assert_eq!(sessions[0]["durationMinutes"], 15);
+        assert_eq!(sessions[0]["minimumLevel"], "debug");
+        assert_eq!(sessions[0]["note"], "Investigate crash");
+        if next_status == "Collecting" {
+            assert!(sessions[0].get("startedAt").is_some());
+            assert!(sessions[0].get("endsAt").is_some());
+        }
+    }
 
     let db_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "HostLogSession" WHERE "_id" = $1"#)
             .bind(session_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(db_status, "Active");
+    assert_eq!(db_status, "Collecting");
+
+    // Finish the session cleanly with Ended
+    let end_req = json!({
+        "hostName": "pixel-9-pro",
+        "reports": [{ "id": session_id.to_string(), "status": "Ended", "statusMessage": "Collected 15m" }]
+    });
+    let r_end = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/android-agent/v1/log-sessions")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(end_req.to_string()))?,
+        )
+        .await?;
+    assert_eq!(r_end.status(), StatusCode::OK);
+    let end_json = response_json(r_end).await?;
+    assert_eq!(end_json["sessions"].as_array().map(Vec::len), Some(0));
+
+    let final_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "HostLogSession" WHERE "_id" = $1"#)
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(final_status, "Ended");
 
     Ok(())
 }

@@ -8,12 +8,14 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
-use ou_crypto::{encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
 use ou_i18n::to_reader_language;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::messaging_push::ExpoPushClient;
+use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
+use ou_notifications::sending_health::run_real_server_credentials_checks;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -27,7 +29,6 @@ const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const WEEK_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-const EXPO_PUSH_PENDING_KEY: &str = "expo-push-pending-tickets";
 const TELEGRAM_OFFSET_KEY: &str = "telegram-poll-updates-offset";
 const SERVER_ALERT_STATE_KEY: &str = "server-alert-active-findings";
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
@@ -301,9 +302,194 @@ pub fn extract_shown_image_file_ids(markdown: &str) -> Vec<Uuid> {
     out
 }
 
+/// Extracts `/file/image/access-token/<hex-token>` image access tokens referenced
+/// inside markdown or JSON text (`SHOWN_IMAGE_TOKEN_PATTERN` / `MarkdownEditor.tsx:1425`).
+pub fn extract_shown_image_access_tokens(markdown: &str) -> Vec<String> {
+    const PREFIX: &str = "/file/image/access-token/";
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = markdown;
+    while let Some(idx) = rest.find(PREFIX) {
+        let after = &rest[idx + PREFIX.len()..];
+        let token: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if !token.is_empty() && seen.insert(token.clone()) {
+            out.push(token);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// Tables and columns whose markdown/JSON fields can reference inline images
+/// (`SHOWN_IMAGE_SOURCES` from `1809187821479-BackfillShownImages.ts`).
+const SHOWN_IMAGE_SOURCES: &[(&str, &[&str], &str)] = &[
+    (
+        "Alert",
+        &[
+            "description",
+            "rootCause",
+            "remediationNotes",
+            "customFields",
+        ],
+        "projectId",
+    ),
+    (
+        "AlertEpisode",
+        &["description", "rootCause", "remediationNotes"],
+        "projectId",
+    ),
+    ("AlertEpisodeInternalNote", &["note"], "projectId"),
+    ("AlertInternalNote", &["note"], "projectId"),
+    ("AlertNoteTemplate", &["note"], "projectId"),
+    ("AutoRemediationRule", &["aiContext"], "projectId"),
+    ("DataAsset", &["description"], "projectId"),
+    ("DataPipeline", &["description"], "projectId"),
+    (
+        "DataSecurityAiProposal",
+        &[
+            "changeMarkdown",
+            "reasonMarkdown",
+            "proofMarkdown",
+            "undoMarkdown",
+        ],
+        "projectId",
+    ),
+    ("Form", &["description", "successMessage"], "projectId"),
+    (
+        "Incident",
+        &[
+            "description",
+            "rootCause",
+            "postmortemNote",
+            "remediationNotes",
+            "customFields",
+        ],
+        "projectId",
+    ),
+    (
+        "IncidentEpisode",
+        &[
+            "description",
+            "rootCause",
+            "remediationNotes",
+            "postmortemNote",
+        ],
+        "projectId",
+    ),
+    ("IncidentEpisodeInternalNote", &["note"], "projectId"),
+    (
+        "IncidentEpisodePublicNote",
+        &["note", "pendingNote"],
+        "projectId",
+    ),
+    ("IncidentInternalNote", &["note"], "projectId"),
+    ("IncidentNoteTemplate", &["note"], "projectId"),
+    (
+        "IncidentPostmortemActionItem",
+        &["description"],
+        "projectId",
+    ),
+    (
+        "IncidentPostmortemTemplate",
+        &["postmortemNote"],
+        "projectId",
+    ),
+    ("IncidentPublicNote", &["note", "pendingNote"], "projectId"),
+    (
+        "IncidentSlaRule",
+        &["internalNoteReminderTemplate", "publicNoteReminderTemplate"],
+        "projectId",
+    ),
+    (
+        "IncidentTemplate",
+        &["description", "customFields"],
+        "projectId",
+    ),
+    ("InventoryItem", &["customFields"], "projectId"),
+    ("Monitor", &["monitorSteps", "customFields"], "projectId"),
+    (
+        "MonitorTemplate",
+        &["monitorSteps", "customFields"],
+        "projectId",
+    ),
+    ("OnCallDutyPolicy", &["customFields"], "projectId"),
+    ("Project", &["aiContext"], "_id"),
+    ("ProjectUserProfile", &["customFields"], "projectId"),
+    (
+        "ScheduledMaintenance",
+        &["description", "customFields"],
+        "projectId",
+    ),
+    ("ScheduledMaintenanceInternalNote", &["note"], "projectId"),
+    ("ScheduledMaintenanceNoteTemplate", &["note"], "projectId"),
+    (
+        "ScheduledMaintenancePublicNote",
+        &["note", "pendingNote"],
+        "projectId",
+    ),
+    (
+        "ScheduledMaintenanceTemplate",
+        &["description", "customFields"],
+        "projectId",
+    ),
+    (
+        "SecurityCase",
+        &[
+            "description",
+            "closingNote",
+            "aiTriageReport",
+            "customFields",
+        ],
+        "projectId",
+    ),
+    ("SecurityCaseNote", &["note"], "projectId"),
+    ("SecurityCaseNoteTemplate", &["note"], "projectId"),
+    ("SecurityDetection", &["description"], "projectId"),
+    ("SecurityPlaybook", &["steps"], "projectId"),
+    (
+        "ServiceLevelObjectiveBurnRateRule",
+        &[
+            "alertDescriptionTemplate",
+            "alertRemediationNotes",
+            "incidentDescriptionTemplate",
+            "incidentRemediationNotes",
+        ],
+        "projectId",
+    ),
+    (
+        "ServiceLevelObjectiveErrorBudgetPolicyTier",
+        &[
+            "whatWeDo",
+            "alertDescriptionTemplate",
+            "alertRemediationNotes",
+            "incidentDescriptionTemplate",
+            "incidentRemediationNotes",
+        ],
+        "projectId",
+    ),
+    (
+        "StatusPage",
+        &["overviewPageDescription", "customFields"],
+        "projectId",
+    ),
+    ("StatusPageAnnouncement", &["description"], "projectId"),
+    (
+        "StatusPageAnnouncementTemplate",
+        &["description"],
+        "projectId",
+    ),
+    ("StatusPageGroup", &["description"], "projectId"),
+    ("StatusPageResource", &["displayDescription"], "projectId"),
+    ("StatusPageSubscriber", &["internalNote"], "projectId"),
+    ("Team", &["customFields"], "projectId"),
+];
+
 /// `ShownImages:RecordMissedDuringUpgrade` (`run_on_startup: true`): scans
-/// markdown content tables for `/file/<uuid>` links and inserts missing
-/// `"ShownImage"` rows idempotently.
+/// markdown/JSON content tables for `/file/image/access-token/<token>` and
+/// legacy `/file/<uuid>` links and inserts missing `"ShownImage"` rows idempotently.
 pub async fn record_missed_shown_images(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -326,25 +512,20 @@ pub async fn record_missed_shown_images(
         return Ok(0);
     }
 
-    const SOURCES: [(&str, &str); 4] = [
-        ("Incident", "description"),
-        ("IncidentPublicNote", "note"),
-        ("ScheduledMaintenance", "description"),
-        ("StatusPageAnnouncement", "description"),
-    ];
-
     let mut recorded = 0u64;
     let mut had_errors = false;
-    for (table, col) in SOURCES {
+    for (table, cols, tenant_col) in SHOWN_IMAGE_SOURCES {
         if deadline.has_passed() {
             break;
         }
+        let col_exprs: Vec<String> = cols.iter().map(|c| format!(r#""{c}"::text"#)).collect();
+        let combined = format!("concat_ws(' ', {})", col_exprs.join(", "));
         let sql = format!(
-            r#"SELECT "_id", "projectId", "{col}" AS body
+            r#"SELECT "_id", "{tenant_col}" AS "projectId", {combined} AS body
                FROM "{table}"
                WHERE "deletedAt" IS NULL
-                 AND "{col}" IS NOT NULL
-                 AND "{col}" LIKE '%/file/%'
+                 AND "{tenant_col}" IS NOT NULL
+                 AND ({combined} LIKE '%/file/image/access-token/%' OR {combined} LIKE '%/file/%')
                ORDER BY "_id" ASC
                LIMIT $1"#
         );
@@ -358,7 +539,6 @@ pub async fn record_missed_shown_images(
                 had_errors = true;
                 tracing::error!(
                     table,
-                    column = col,
                     error = %err,
                     "ShownImages:RecordMissedDuringUpgrade failed to read markdown source rows"
                 );
@@ -375,45 +555,84 @@ pub async fn record_missed_shown_images(
             let Ok(Some(body)) = row.try_get::<Option<String>, _>("body") else {
                 continue;
             };
-            for file_id in extract_shown_image_file_ids(&body) {
-                let exists: bool = match sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1 FROM "ShownImage"
-                           WHERE "projectId" = $1
-                             AND "fileId" = $2
-                             AND "recordId" = $3
-                             AND "recordTableName" = $4
-                             AND "deletedAt" IS NULL
-                       )"#,
+
+            let mut resolved_file_ids: Vec<Uuid> = Vec::new();
+            let mut seen_file_ids: HashSet<Uuid> = HashSet::new();
+
+            // 1. Resolve `/file/image/access-token/<token>` links via File.imageAccessToken
+            //    scoped to the record's own project (never cross-project or deleted files).
+            let tokens = extract_shown_image_access_tokens(&body);
+            if !tokens.is_empty() {
+                match sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "_id" FROM "File"
+                       WHERE "projectId" = $1
+                         AND "imageAccessToken" = ANY($2)
+                         AND "deletedAt" IS NULL"#,
                 )
                 .bind(project_id)
-                .bind(file_id)
-                .bind(record_id)
-                .bind(table)
-                .fetch_one(&deps.pool)
+                .bind(&tokens)
+                .fetch_all(&deps.pool)
                 .await
                 {
-                    Ok(v) => v,
+                    Ok(ids) => {
+                        for fid in ids {
+                            if seen_file_ids.insert(fid) {
+                                resolved_file_ids.push(fid);
+                            }
+                        }
+                    }
                     Err(err) => {
                         had_errors = true;
                         tracing::error!(
                             table,
                             record_id = %record_id,
-                            file_id = %file_id,
                             error = %err,
-                            "ShownImages:RecordMissedDuringUpgrade failed to check existing ShownImage"
+                            "ShownImages:RecordMissedDuringUpgrade failed to resolve imageAccessToken files"
                         );
-                        continue;
                     }
-                };
-                if exists {
-                    continue;
                 }
+            }
+
+            // 2. Also handle legacy `/file/<uuid>` links scoped to the record's own project.
+            let direct_ids = extract_shown_image_file_ids(&body);
+            if !direct_ids.is_empty() {
+                match sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "_id" FROM "File"
+                       WHERE "projectId" = $1
+                         AND "_id" = ANY($2)
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .bind(&direct_ids)
+                .fetch_all(&deps.pool)
+                .await
+                {
+                    Ok(ids) => {
+                        for fid in ids {
+                            if seen_file_ids.insert(fid) {
+                                resolved_file_ids.push(fid);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        had_errors = true;
+                        tracing::error!(
+                            table,
+                            record_id = %record_id,
+                            error = %err,
+                            "ShownImages:RecordMissedDuringUpgrade failed to verify direct file IDs"
+                        );
+                    }
+                }
+            }
+
+            for file_id in resolved_file_ids {
                 match sqlx::query(
                     r#"INSERT INTO "ShownImage"
                        ("_id", "createdAt", "updatedAt", "version", "projectId",
                         "fileId", "recordId", "recordTableName")
-                       VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5)"#,
+                       VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5)
+                       ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING"#,
                 )
                 .bind(Uuid::new_v4())
                 .bind(project_id)
@@ -423,8 +642,9 @@ pub async fn record_missed_shown_images(
                 .execute(&deps.pool)
                 .await
                 {
-                    Ok(_) => recorded += 1,
+                    Ok(res) => recorded = recorded.saturating_add(res.rows_affected()),
                     Err(err) => {
+                        had_errors = true;
                         tracing::warn!(
                             table,
                             record_id = %record_id,
@@ -464,9 +684,9 @@ pub async fn record_missed_shown_images(
     Ok(recorded)
 }
 
-/// `ServerSending:CheckServerCredentials`: checks configured server-level email,
-/// SMS/call, WhatsApp, and Telegram configuration and updates
-/// `"GlobalConfig"."serverSendingHealth"`.
+/// `ServerSending:CheckServerCredentials`: performs real read-only provider
+/// credential checks (Twilio, Telegram, Meta WhatsApp) and merges genuine
+/// outcomes into `"GlobalConfig"."serverSendingHealth"` (`#14455` Finding 2).
 pub async fn check_server_sending_credentials(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -474,95 +694,47 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let row = sqlx::query(
-        r#"SELECT "emailServerType", "smtpHost", "sendgridApiKey", "amazonSesAccessKeyId",
-                  "postmarkServerToken", "twilioAccountSID", "twilioAuthToken",
-                  "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken"
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
+    let encryption_secret = deps
+        .env
+        .get_non_empty("ENCRYPTION_SECRET")
+        .unwrap_or_default();
+    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let cfg = load_server_telephony_config_with_pool(
+        &deps.pool,
+        &|k| deps.env.get(k).map(str::to_owned),
+        |raw| {
+            let v = raw?;
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !encryption_secret.is_empty() {
+                decrypt_with_rotation(trimmed, &encryption_secret, previous_secret.as_deref()).ok()
+            } else {
+                Some(trimmed.to_owned())
+            }
+        },
     )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
+    .await;
 
-    let non_empty = |r: &sqlx::postgres::PgRow, col: &str| -> bool {
-        r.try_get::<Option<String>, _>(col)
-            .ok()
-            .flatten()
-            .is_some_and(|s| !s.trim().is_empty())
+    let twilio = cfg
+        .twilio
+        .as_ref()
+        .map(|tw| (tw.account_sid.as_str(), tw.auth_token.as_str(), None));
+    let telegram_bot_token = cfg.telegram.bot_token.as_deref();
+    let whatsapp = match (
+        cfg.whatsapp.access_token.as_deref(),
+        cfg.whatsapp.phone_number_id.as_deref(),
+    ) {
+        (Some(tok), Some(phone_id)) => Some((tok, phone_id, None)),
+        _ => None,
     };
 
-    let now = Utc::now();
-    let (email_ok, twilio_ok, whatsapp_ok, telegram_ok) = match row {
-        Some(ref r) => {
-            let email = non_empty(r, "smtpHost")
-                || non_empty(r, "sendgridApiKey")
-                || non_empty(r, "amazonSesAccessKeyId")
-                || non_empty(r, "postmarkServerToken")
-                || deps
-                    .env
-                    .get_non_empty("NOTIFICATION_EMAIL_SENDGRID_API_KEY")
-                    .is_some()
-                || deps
-                    .env
-                    .get_non_empty("NOTIFICATION_EMAIL_SMTP_HOST")
-                    .is_some();
-            let twilio = (non_empty(r, "twilioAccountSID") && non_empty(r, "twilioAuthToken"))
-                || (deps
-                    .env
-                    .get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID")
-                    .is_some()
-                    && deps.env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_some());
-            let wa = non_empty(r, "metaWhatsAppAccessToken")
-                && non_empty(r, "metaWhatsAppPhoneNumberId");
-            let tg = non_empty(r, "telegramBotToken");
-            (email, twilio, wa, tg)
-        }
-        None => {
-            let email = deps
-                .env
-                .get_non_empty("NOTIFICATION_EMAIL_SENDGRID_API_KEY")
-                .is_some()
-                || deps
-                    .env
-                    .get_non_empty("NOTIFICATION_EMAIL_SMTP_HOST")
-                    .is_some();
-            let twilio = deps
-                .env
-                .get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID")
-                .is_some()
-                && deps.env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_some();
-            (email, twilio, false, false)
-        }
-    };
+    let outcomes =
+        run_real_server_credentials_checks(&deps.pool, twilio, telegram_bot_token, None, whatsapp)
+            .await;
 
-    let health = json!({
-        "checkedAt": now.to_rfc3339(),
-        "email": { "configured": email_ok, "status": if email_ok { "ok" } else { "unconfigured" } },
-        "smsAndCall": { "configured": twilio_ok, "status": if twilio_ok { "ok" } else { "unconfigured" } },
-        "whatsapp": { "configured": whatsapp_ok, "status": if whatsapp_ok { "ok" } else { "unconfigured" } },
-        "telegram": { "configured": telegram_ok, "status": if telegram_ok { "ok" } else { "unconfigured" } },
-    });
-
-    if row.is_some() {
-        let _ = sqlx::query(
-            r#"UPDATE "GlobalConfig"
-               SET "serverSendingHealth" = $2, "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .bind(&health)
-        .execute(&deps.pool)
-        .await;
-        return Ok(1);
-    }
-    let _ = deps
-        .cache
-        .set("server-sending-health", health.to_string(), DAY_TTL)
-        .await;
-    Ok(0)
+    Ok(outcomes.len() as u64)
 }
 
 /// `SignInSettingsCleared:SendEmail`: reads the user's current email & language
@@ -2808,9 +2980,10 @@ pub async fn sync_microsoft_teams_reaction_notes(
     Ok(0)
 }
 
-/// `PushNotification:CheckExpoPushReceipts`: reads pending Expo push receipt
-/// ticket IDs from cache, fetches receipts via `ExpoPushClient::fetch_receipts`,
-/// deactivates `DeviceNotRegistered` `UserPush` rows, and logs delivery failures.
+/// `PushNotification:CheckExpoPushReceipts`: polls Expo or OneUptime's Push
+/// Relay `/receipts` for due pending push tickets, updates `PushNotificationLog`
+/// and `UserOnCallLogTimeline`, deactivates `DeviceNotRegistered` devices by
+/// exact `deviceToken`, and records server push health (`#14453` Findings 3 & 5).
 pub async fn check_expo_push_receipts(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -2818,78 +2991,19 @@ pub async fn check_expo_push_receipts(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(raw) = deps.cache.get(EXPO_PUSH_PENDING_KEY).await.ok().flatten() else {
-        return Ok(0);
-    };
-    let tickets: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
-    if tickets.is_empty() {
-        return Ok(0);
-    }
-
-    let token = deps.env.get_non_empty("EXPO_ACCESS_TOKEN");
-    let client = ExpoPushClient::new(
-        "https://exp.host/--/api/v2/push/send",
-        "https://exp.host/--/api/v2/push/getReceipts",
-        token,
-    );
-    let batch: Vec<String> = tickets.iter().take(300).cloned().collect();
-    let Ok(receipts) = client.fetch_receipts(&batch).await else {
-        return Ok(0);
-    };
-
-    let mut processed = 0u64;
-    for (ticket_id, receipt) in &receipts {
-        if deadline.has_passed() {
-            break;
-        }
-        if receipt.get("status").and_then(Value::as_str) == Some("error") {
-            let err_msg = receipt
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Push delivery error")
-                .to_string();
-            let _ = sqlx::query(
-                r#"UPDATE "PushNotificationLog"
-                   SET "status" = 'Error', "statusMessage" = $2, "updatedAt" = NOW()
-                   WHERE "statusMessage" LIKE $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(format!("%{ticket_id}%"))
-            .bind(&err_msg)
-            .execute(&deps.pool)
-            .await;
-
-            let is_unregistered = receipt
-                .get("details")
-                .and_then(|d| d.get("error"))
-                .and_then(Value::as_str)
-                .is_some_and(|e| e == "DeviceNotRegistered");
-            if is_unregistered {
-                let _ = sqlx::query(
-                    r#"UPDATE "UserPush"
-                       SET "isVerified" = FALSE, "updatedAt" = NOW()
-                       WHERE "deviceToken" IN (
-                           SELECT "deviceToken" FROM "PushNotificationLog"
-                           WHERE "statusMessage" LIKE $1 AND "deletedAt" IS NULL
-                       )"#,
-                )
-                .bind(format!("%{ticket_id}%"))
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-        processed += 1;
-    }
-
-    let remaining: Vec<String> = tickets
-        .into_iter()
-        .filter(|t| !receipts.contains_key(t))
-        .collect();
-    if remaining.is_empty() {
-        let _ = deps.cache.delete(EXPO_PUSH_PENDING_KEY).await;
-    } else if let Ok(s) = serde_json::to_string(&remaining) {
-        let _ = deps.cache.set(EXPO_PUSH_PENDING_KEY, s, DAY_TTL).await;
-    }
-    Ok(processed)
+    let expo_access_token = deps.env.get_non_empty("EXPO_ACCESS_TOKEN");
+    let default_relay_url = deps.env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
+    let summary = process_pending_expo_push_receipts(
+        &deps.pool,
+        &deps.cache,
+        expo_access_token.as_deref(),
+        default_relay_url.as_deref(),
+        Utc::now(),
+        EXPO_RECEIPT_MIN_AGE_MS,
+    )
+    .await
+    .map_err(HandlerError::Failed)?;
+    Ok(summary.checked as u64)
 }
 
 /// `Telegram:PollUpdates`: when `GlobalConfig.telegramPollForUpdates` is true
@@ -3150,5 +3264,19 @@ mod tests {
         );
         let ids = extract_shown_image_file_ids(&md);
         assert_eq!(ids, vec![u1, u2]);
+    }
+
+    #[test]
+    fn extract_shown_image_access_tokens_matches_markdown_editor_urls() {
+        let tok1 = "a1b2c3d4e5f60123456789abcdef0123";
+        let tok2 = "DEADBEEF00112233445566778899aabb";
+        let md = format!(
+            "![shot](https://oneuptime.com/file/image/access-token/{tok1}) \
+             and again /file/image/access-token/{tok1} \
+             and ![clip](/file/image/access-token/{tok2}#video) \
+             and empty /file/image/access-token/!invalid"
+        );
+        let tokens = extract_shown_image_access_tokens(&md);
+        assert_eq!(tokens, vec![tok1.to_string(), tok2.to_string()]);
     }
 }

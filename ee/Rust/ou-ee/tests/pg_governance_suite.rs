@@ -340,13 +340,15 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
     // Test AuditLog:EndSessionsThatRanOut:
     // - refresh-expired within 24h -> revoked
     // - max-length-expired within 24h -> revoked
-    // - idle-expired WITH reportsActivityWhileInUse=true (> idle + 5m) -> revoked
+    // - idle-expired WITH reportsActivityWhileInUse=true (> idle + 30m) -> revoked
+    // - idle within 30m sweep margin (15m idle, 25m ago) -> KEPT (#14489 #10)
     // - idle-expired WITHOUT reportsActivityWhileInUse (mobile app!) -> KEPT
     // - refresh-expired > 24h ago (pre-upgrade old session!) -> KEPT
     // - active session -> KEPT
     let s_refresh = Uuid::new_v4();
     let s_length = Uuid::new_v4();
     let s_idle = Uuid::new_v4();
+    let s_within_margin = Uuid::new_v4();
     let s_mobile_idle = Uuid::new_v4();
     let s_old_expired = Uuid::new_v4();
     let s_active = Uuid::new_v4();
@@ -367,6 +369,13 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         ),
         (
             s_idle,
+            now - ChronoDuration::minutes(55),
+            now + ChronoDuration::hours(2),
+            Some(now - ChronoDuration::minutes(50)),
+            Some(json!({"reportsActivityWhileInUse": true})),
+        ),
+        (
+            s_within_margin,
             now - ChronoDuration::minutes(30),
             now + ChronoDuration::hours(2),
             Some(now - ChronoDuration::minutes(25)),
@@ -374,9 +383,9 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         ),
         (
             s_mobile_idle,
-            now - ChronoDuration::minutes(30),
+            now - ChronoDuration::minutes(55),
             now + ChronoDuration::hours(2),
-            Some(now - ChronoDuration::minutes(25)),
+            Some(now - ChronoDuration::minutes(50)),
             None,
         ),
         (

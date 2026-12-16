@@ -43,6 +43,46 @@ pub struct CollectorHealth {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Cost engine identity surfaced on `/healthz` for `troubleshoot.sh`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostEngineHealth {
+    /// Engine kind (`"Kubecost"` or `"OpenCost"`).
+    pub engine: String,
+    /// Discovered Kubernetes service (`"<namespace>/<service>"` or `""`).
+    pub service: String,
+    /// Whether the bundled OpenCost is unused because an existing engine was selected.
+    pub bundled_engine_unused: bool,
+    /// Pricing source label.
+    pub pricing_source: String,
+    /// Pricing provider label.
+    pub pricing_provider: String,
+}
+
+/// Prometheus origin surfaced on `/healthz` (`origin` MUST stay first for `troubleshoot.sh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostPrometheusHealth {
+    /// `"bundled"`, `"engine"`, or `"configured"`.
+    pub origin: String,
+    /// Optional operator note explaining how memory peaks are collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Kubecost billing-reconciliation state (`windowsToReadAgain` then `windowsCorrected` for `troubleshoot.sh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostCorrectionsHealth {
+    /// Number of previously shipped windows scheduled for later billing reconciliation reads.
+    pub windows_to_read_again: usize,
+    /// Total windows re-shipped after billing reconciliation changed their cost.
+    pub windows_corrected: u64,
+    /// Most recent correction read/ship error, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_correction_error: Option<String>,
+}
+
 /// Snapshot serialized by `/status` and `/healthz`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +97,30 @@ pub struct HealthSnapshot {
     pub ready: bool,
     /// Lifecycle phase (`"starting"`, `"registering"`, `"running"`, `"stopping"`).
     pub phase: String,
+    /// Resolved cost engine base URL (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_engine_url: Option<String>,
+    /// Resolved cost engine details (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_engine: Option<CostEngineHealth>,
+    /// Resolved cost engine price metrics URL (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_engine_metrics_url: Option<String>,
+    /// Diagnostic error when engine price metrics could not be located (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_engine_metrics_error: Option<String>,
+    /// Resolved Prometheus URL for memory peaks (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_prometheus_url: Option<String>,
+    /// Prometheus origin metadata (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_prometheus: Option<CostPrometheusHealth>,
+    /// Diagnostic error when Prometheus could not be located (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_prometheus_error: Option<String>,
+    /// Billing reconciliation tracking (`k8s-cost`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_corrections: Option<CostCorrectionsHealth>,
     /// Registered AI agent ID (never the secret key).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -92,6 +156,14 @@ struct InnerHealth {
     ready: bool,
     healthy: bool,
     phase: String,
+    cost_engine_url: Option<String>,
+    cost_engine: Option<CostEngineHealth>,
+    cost_engine_metrics_url: Option<String>,
+    cost_engine_metrics_error: Option<String>,
+    cost_prometheus_url: Option<String>,
+    cost_prometheus: Option<CostPrometheusHealth>,
+    cost_prometheus_error: Option<String>,
+    cost_corrections: Option<CostCorrectionsHealth>,
     agent_id: Option<String>,
     active_streams: usize,
     last_export_error: Option<String>,
@@ -122,6 +194,14 @@ impl HealthState {
                 ready: false,
                 healthy: true,
                 phase: "starting".to_string(),
+                cost_engine_url: None,
+                cost_engine: None,
+                cost_engine_metrics_url: None,
+                cost_engine_metrics_error: None,
+                cost_prometheus_url: None,
+                cost_prometheus: None,
+                cost_prometheus_error: None,
+                cost_corrections: None,
                 agent_id: None,
                 active_streams: 0,
                 last_export_error: None,
@@ -192,6 +272,38 @@ impl HealthState {
         guard.windows_completed = windows_completed;
     }
 
+    /// Updates discovered/active cost engine URL and metadata for `/healthz`.
+    pub fn set_cost_engine(&self, url: Option<String>, engine: Option<CostEngineHealth>) {
+        let mut guard = self.inner.write();
+        guard.cost_engine_url = url;
+        guard.cost_engine = engine;
+    }
+
+    /// Updates discovered cost engine price-metrics URL or error for `/healthz`.
+    pub fn set_cost_engine_metrics(&self, url: Option<String>, error: Option<String>) {
+        let mut guard = self.inner.write();
+        guard.cost_engine_metrics_url = url;
+        guard.cost_engine_metrics_error = error;
+    }
+
+    /// Updates Prometheus URL/origin/error used for per-container memory peaks.
+    pub fn set_cost_prometheus(
+        &self,
+        url: Option<String>,
+        info: Option<CostPrometheusHealth>,
+        error: Option<String>,
+    ) {
+        let mut guard = self.inner.write();
+        guard.cost_prometheus_url = url;
+        guard.cost_prometheus = info;
+        guard.cost_prometheus_error = error;
+    }
+
+    /// Updates Kubecost billing-reconciliation summary for `/healthz`.
+    pub fn set_cost_corrections(&self, corrections: Option<CostCorrectionsHealth>) {
+        self.inner.write().cost_corrections = corrections;
+    }
+
     /// Updates AI job execution counters.
     pub fn set_running_job(&self, job_id: Option<String>) {
         let mut guard = self.inner.write();
@@ -249,6 +361,14 @@ impl HealthState {
             status: if guard.healthy { "ok" } else { "degraded" }.to_string(),
             ready: guard.ready,
             phase: guard.phase.clone(),
+            cost_engine_url: guard.cost_engine_url.clone(),
+            cost_engine: guard.cost_engine.clone(),
+            cost_engine_metrics_url: guard.cost_engine_metrics_url.clone(),
+            cost_engine_metrics_error: guard.cost_engine_metrics_error.clone(),
+            cost_prometheus_url: guard.cost_prometheus_url.clone(),
+            cost_prometheus: guard.cost_prometheus.clone(),
+            cost_prometheus_error: guard.cost_prometheus_error.clone(),
+            cost_corrections: guard.cost_corrections.clone(),
             agent_id: guard.agent_id.clone(),
             active_streams: guard.active_streams,
             last_export_error: guard.last_export_error.clone(),
@@ -265,8 +385,7 @@ impl HealthState {
     }
 }
 
-fn json_response(status: StatusCode, body: &Value, head_only: bool) -> Response {
-    let serialized = body.to_string();
+fn raw_json_response(status: StatusCode, serialized: String, head_only: bool) -> Response {
     let mut resp = if head_only {
         (status, "").into_response()
     } else {
@@ -279,6 +398,10 @@ fn json_response(status: StatusCode, body: &Value, head_only: bool) -> Response 
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
+}
+
+fn json_response(status: StatusCode, body: &Value, head_only: bool) -> Response {
+    raw_json_response(status, body.to_string(), head_only)
 }
 
 fn check_get_or_head(method: &Method) -> Result<bool, Response> {
@@ -331,8 +454,8 @@ async fn handle_healthz(method: Method, State(state): State<Arc<HealthState>>) -
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    let value = serde_json::to_value(&snap).unwrap_or_default();
-    json_response(status, &value, head_only)
+    let serialized = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
+    raw_json_response(status, serialized, head_only)
 }
 
 async fn handle_status(method: Method, State(state): State<Arc<HealthState>>) -> Response {
@@ -341,8 +464,8 @@ async fn handle_status(method: Method, State(state): State<Arc<HealthState>>) ->
         Err(resp) => return resp,
     };
     let snap = state.snapshot();
-    let value = serde_json::to_value(&snap).unwrap_or_default();
-    json_response(StatusCode::OK, &value, head_only)
+    let serialized = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
+    raw_json_response(StatusCode::OK, serialized, head_only)
 }
 
 async fn handle_scrape_targets(method: Method, State(state): State<Arc<HealthState>>) -> Response {
@@ -551,6 +674,59 @@ mod tests {
         );
         let bytes = resp.into_body().collect().await?.to_bytes();
         assert_eq!(&bytes[..], br#"{"a":[1,2],"b":"x"}"#);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn healthz_preserves_cost_field_order_for_troubleshoot_sh(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = Arc::new(HealthState::new("oneuptime-agent"));
+        state.set_cost_engine(
+            Some("http://kubecost.kubecost.svc.cluster.local:9090".to_string()),
+            Some(CostEngineHealth {
+                engine: "Kubecost".to_string(),
+                service: "kubecost/kubecost-cost-analyzer".to_string(),
+                bundled_engine_unused: true,
+                pricing_source: "cloud".to_string(),
+                pricing_provider: "aws".to_string(),
+            }),
+        );
+        state.set_cost_engine_metrics(
+            Some("http://kubecost.kubecost.svc.cluster.local:9003/metrics".to_string()),
+            None,
+        );
+        state.set_cost_prometheus(
+            Some("http://prometheus.oneuptime.svc.cluster.local:9090".to_string()),
+            Some(CostPrometheusHealth {
+                origin: "bundled".to_string(),
+                note: Some("reading memory peaks from bundled Prometheus".to_string()),
+            }),
+            None,
+        );
+        state.set_cost_corrections(Some(CostCorrectionsHealth {
+            windows_to_read_again: 3,
+            windows_corrected: 1,
+            last_correction_error: None,
+        }));
+        let app = health_router(state);
+        let (st, body) = call_route(&app, Method::GET, "/healthz").await?;
+        assert_eq!(st, StatusCode::OK);
+        // Exact prefix order required by troubleshoot.sh sed expressions
+        assert!(
+            body.contains(r#""costPrometheus":{"origin":"bundled""#),
+            "costPrometheus must place origin first: {body}"
+        );
+        assert!(
+            body.contains(r#""costCorrections":{"windowsToReadAgain":3,"windowsCorrected":1}"#),
+            "costCorrections must place windowsToReadAgain before windowsCorrected: {body}"
+        );
+        assert!(
+            body.contains(r#""costEngineUrl":"http://kubecost.kubecost.svc.cluster.local:9090""#)
+        );
+        assert!(body.contains(r#""service":"kubecost/kubecost-cost-analyzer""#));
+        assert!(body.contains(
+            r#""costEngineMetricsUrl":"http://kubecost.kubecost.svc.cluster.local:9003/metrics""#
+        ));
         Ok(())
     }
 }

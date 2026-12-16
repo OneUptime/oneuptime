@@ -22,7 +22,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_ai::{
+    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ClickHouseQueryClient, LLMClient,
+    LlmCompletionBackend,
+};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
@@ -38,13 +42,18 @@ use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_p
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
 use ou_frontend_host::spa::ProductBrandingProvider;
+use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::incoming_jobs::{CheckHeartbeat, IncomingRequestJob};
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
+use ou_monitor::network_device_stale::run_stale_poll_sweep;
+use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::MonitorRecords;
+use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::telemetry_monitor::{
     register_probe_status_monitor_executor, register_server_monitor_executor,
     register_telemetry_monitor_evaluation, register_telemetry_monitor_executor,
@@ -55,6 +64,10 @@ use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, Serve
 use ou_runtime::{GateState, StartupGate};
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::consumers::ai_investigation::{
+    hand_back_ai_run, is_hand_back_allowed, AI_INVESTIGATION_HANDLER_NAME,
+    RUN_AI_INVESTIGATION_JOB_NAME,
+};
 use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
     InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore,
@@ -67,12 +80,13 @@ use ou_workers::queues::QueueName;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
-    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerRunReport,
-    WorkerRuntime,
+    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -195,9 +209,10 @@ pub async fn start_with_auth(
         Some(valkey) => Arc::new(ValkeyRunRecorder::new(valkey.client().clone())),
         None => Arc::new(InMemoryRunRecorder::default()),
     };
+    let queue = Arc::new(queue);
     let runtime = Arc::new(WorkerRuntime::new(
         config,
-        Arc::new(queue),
+        Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
         Arc::new(PgCronLeaseStore::new(pool.clone())),
         Arc::clone(&cache),
         Arc::new(PgProcessRegistry::new(pool.clone())),
@@ -251,6 +266,8 @@ pub async fn start_with_auth(
     let network_device_stale_executor = Arc::new(NetworkDeviceStalePollsExecutor {
         pool: pool.clone(),
         evaluator: evaluator.clone(),
+        receiving_coverage: ReceivingCoverage::new(pool.clone()),
+        cache: Some(Arc::clone(&cache)),
     });
     let db_config = composition.database.config();
     let key_secrets = KeySecrets::new(
@@ -322,6 +339,14 @@ pub async fn start_with_auth(
     ou_domain_incidents::register_executors(&mut executors, &deps);
     ou_domain_core::register_executors(&mut executors, &deps);
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
+    ou_domain_platform::register_executors(&mut executors, &deps);
+    executors.register_job(
+        ADAPTIVE_AUTONOMY_JOB_NAME,
+        Arc::new(AdaptiveAutonomyExecutor {
+            pool: pool.clone(),
+            cache: Arc::clone(&cache),
+        }),
+    );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
     register_probe_status_monitor_executor(&mut executors, probe_status_evaluator);
@@ -366,6 +391,7 @@ pub async fn start_with_auth(
     register_monitor_raw_ingest_consumers(
         &runtime,
         pool.clone(),
+        composition.datastores.clickhouse.clone(),
         evaluator,
         monitor_keys,
         key_secrets,
@@ -376,6 +402,17 @@ pub async fn start_with_auth(
     workflow_executor.register_on(&runtime);
     runbook_executor.register_on(&runtime);
     register_queue_consumers(&runtime, &deps);
+    register_live_ai_investigation_consumer(
+        &runtime,
+        pool.clone(),
+        crate::features::ai_clickhouse_query_client(
+            env,
+            composition.datastores.clickhouse.database(),
+        ),
+        Arc::new(LLMClient::new()),
+        crate::keys::encryption_secret(env),
+        env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+    );
 
     // Start the local 1-minute `ServerAlerts:Standby` failover timer outside
     // the queue subsystem (Node's `startServerAlertsStandby`). Hold only the
@@ -406,6 +443,11 @@ pub async fn start_with_auth(
         .boot(true, clickhouse, &NoopBootMigrationHooks, &[])
         .await
         .map_err(not_started)?;
+    // Recover any sleeping (`Waiting`) workflows persisted in PostgreSQL whose delayed
+    // continuation was in legacy BullMQ or lost before cutover (#14396 Finding 2).
+    if let Err(err) = requeue_waiting_workflows_on_boot(&pool, queue.as_ref()).await {
+        tracing::warn!(error = %err, "failed to recover Waiting workflows on worker boot");
+    }
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
         composition.config.graceful_shutdown_timeout_ms,
     ));
@@ -674,12 +716,479 @@ fn register_data_observability_executors(
 }
 
 // ============================================================================
-// #14141 & #14020: Real ou-monitor sweep executors & raw monitor-ingest consumers
+// #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
+// ============================================================================
+
+/// Catalog job name for Adaptive Autonomy evaluation (`#14463` Finding 7).
+pub const ADAPTIVE_AUTONOMY_JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
+
+const ADAPTIVE_AUTONOMY_LOOKBACK_DAYS: i64 = 30;
+const ADAPTIVE_AUTONOMY_COOLDOWN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn adaptive_autonomy_cooldown_key(rule_id: Uuid) -> String {
+    format!("adaptive-autonomy:last-demoted:{rule_id}")
+}
+
+/// Evaluates all enabled `FullAuto` `AutoRemediationRule` rows against Node's
+/// `AdaptiveAutonomyPolicy` (`>= 5` settled runs in the last 30 days, `< 60%`
+/// verified, and 24-hour demotion cooldown) via
+/// [`ou_ai::evaluate_adaptive_autonomy_policy`] (`#14463` Finding 7).
+pub async fn run_adaptive_autonomy_evaluation(
+    pool: &PgPool,
+    cache: &dyn CacheBackend,
+    deadline: &JobDeadline,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    if deadline.has_passed() {
+        return Ok(0);
+    }
+    let cutoff = now - ChronoDuration::days(ADAPTIVE_AUTONOMY_LOOKBACK_DAYS);
+    let rows = sqlx::query(
+        r#"SELECT r."_id",
+                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Verified')::bigint AS "verifiedCount",
+                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')::bigint AS "failedCount"
+           FROM "AutoRemediationRule" AS r
+           INNER JOIN "AutoRemediationSuggestion" AS s
+             ON s."autoRemediationRuleId" = r."_id"
+            AND s."deletedAt" IS NULL
+            AND s."createdAt" >= $1
+            AND s."verificationStatus" IN ('Verified', 'Failed')
+           WHERE r."deletedAt" IS NULL
+             AND COALESCE(r."isEnabled", TRUE) = TRUE
+             AND r."executionMode" = 'FullAuto'
+           GROUP BY r."_id""#,
+    )
+    .bind(cutoff)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+    let mut demoted = 0u64;
+    for row in rows {
+        if deadline.has_passed() {
+            break;
+        }
+        let rule_id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+        let verified_raw: i64 = row.try_get("verifiedCount").unwrap_or(0);
+        let failed_raw: i64 = row.try_get("failedCount").unwrap_or(0);
+        let verified = u64::try_from(verified_raw.max(0)).unwrap_or(0);
+        let failed = u64::try_from(failed_raw.max(0)).unwrap_or(0);
+
+        let cooldown_key = adaptive_autonomy_cooldown_key(rule_id);
+        let last_demoted_at = cache
+            .get(&cooldown_key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+
+        let eval = evaluate_adaptive_autonomy_policy(verified, failed, last_demoted_at, now);
+        if !eval.should_demote {
+            continue;
+        }
+
+        let updated = sqlx::query(
+            r#"UPDATE "AutoRemediationRule"
+               SET "executionMode" = 'Suggest',
+                   "updatedAt" = $2,
+                   "version" = "version" + 1
+               WHERE "_id" = $1
+                 AND "executionMode" = 'FullAuto'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(rule_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+        if updated.rows_affected() > 0 {
+            let _ = cache
+                .set(
+                    &cooldown_key,
+                    now.to_rfc3339(),
+                    ADAPTIVE_AUTONOMY_COOLDOWN_TTL,
+                )
+                .await;
+            tracing::info!(
+                %rule_id,
+                settled = eval.settled_count,
+                verified = eval.verified_count,
+                reason = %eval.reason,
+                "Adaptive autonomy demoted FullAuto rule to Suggest"
+            );
+            demoted = demoted.saturating_add(1);
+        }
+    }
+
+    Ok(demoted)
+}
+
+#[derive(Clone)]
+struct AdaptiveAutonomyExecutor {
+    pool: PgPool,
+    cache: Arc<dyn CacheBackend>,
+}
+
+impl std::fmt::Debug for AdaptiveAutonomyExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdaptiveAutonomyExecutor")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for AdaptiveAutonomyExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let demoted = run_adaptive_autonomy_evaluation(
+            &self.pool,
+            self.cache.as_ref(),
+            &ctx.deadline,
+            Utc::now(),
+        )
+        .await?;
+        Ok(JobExecutionResult {
+            records_processed: demoted,
+            summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
+        })
+    }
+}
+
+/// Registers the live `ou-ai`-backed `AIInvestigation` / `RunAIInvestigation`
+/// queue consumer on `runtime.dictionary()`, overriding `ou-workers`'s
+/// placeholder stub while preserving atomic claim, subject-lane exclusion,
+/// graceful shutdown hand-back, and `securityCaseId` dispatch (`#14463` Finding 1).
+pub fn register_live_ai_investigation_consumer(
+    runtime: &WorkerRuntime,
+    pool: PgPool,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    llm: Arc<dyn LlmCompletionBackend>,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+) {
+    let ai_timeout = u64::try_from(
+        QueueName::AIInvestigation
+            .policy()
+            .lock_duration
+            .as_millis(),
+    )
+    .ok();
+    let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
+        pool,
+        clickhouse,
+        llm,
+        encryption_secret,
+        previous_encryption_secret,
+        shutdown_begun: runtime.shutdown_begun(),
+    });
+    let dict = runtime.dictionary();
+    dict.register_handler(
+        AI_INVESTIGATION_HANDLER_NAME,
+        ai_timeout,
+        Arc::clone(&consumer),
+    );
+    dict.register_handler(RUN_AI_INVESTIGATION_JOB_NAME, ai_timeout, consumer);
+    runtime.also_work(QueueName::AIInvestigation);
+}
+
+struct LiveAiInvestigationConsumer {
+    pool: PgPool,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    llm: Arc<dyn LlmCompletionBackend>,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+    shutdown_begun: watch::Receiver<bool>,
+}
+
+impl std::fmt::Debug for LiveAiInvestigationConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveAiInvestigationConsumer")
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn unwrap_ai_job_data(payload: &Value) -> &Value {
+    if payload.get("jobName").is_some() {
+        if let Some(inner) = payload.get("data").filter(|v| v.is_object()) {
+            return inner;
+        }
+    }
+    payload
+}
+
+async fn has_active_ai_subject_lane_run(
+    pool: &PgPool,
+    exclude_run_id: Uuid,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    security_case_id: Option<Uuid>,
+    insight_id: Option<Uuid>,
+) -> Result<bool, HandlerError> {
+    if incident_id.is_none()
+        && alert_id.is_none()
+        && security_case_id.is_none()
+        && insight_id.is_none()
+    {
+        return Ok(false);
+    }
+
+    let active: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM "AIRun"
+               WHERE "deletedAt" IS NULL
+                 AND "_id" <> $1
+                 AND "status" = 'Running'
+                 AND (
+                     ($2::uuid IS NOT NULL AND "triggeredByIncidentId" = $2)
+                     OR ($3::uuid IS NOT NULL AND "triggeredByAlertId" = $3)
+                     OR ($4::uuid IS NOT NULL AND "triggeredBySecurityCaseId" = $4)
+                     OR ($5::uuid IS NOT NULL AND "triggeredByAiInsightId" = $5)
+                 )
+           )"#,
+    )
+    .bind(exclude_run_id)
+    .bind(incident_id)
+    .bind(alert_id)
+    .bind(security_case_id)
+    .bind(insight_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+    Ok(active)
+}
+
+#[async_trait]
+impl WorkerJobHandler for LiveAiInvestigationConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let data = unwrap_ai_job_data(&ctx.payload);
+        let run_id = data
+            .get("runId")
+            .or_else(|| data.get("aiRunId"))
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let security_case_id = data
+            .get("securityCaseId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let project_id_hint = data
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+
+        if run_id.is_none() && security_case_id.is_none() {
+            tracing::error!(
+                "AI: dropping an AIInvestigation job that names neither runId nor securityCaseId."
+            );
+            return Ok(());
+        }
+
+        // A worker already shutting down claims nothing so another replica takes it.
+        if *self.shutdown_begun.borrow() {
+            return Ok(());
+        }
+
+        if let Some(rid) = run_id {
+            let subject_row = sqlx::query(
+                r#"SELECT "projectId", "runType",
+                          "triggeredByIncidentId", "triggeredByAlertId",
+                          "triggeredBySecurityCaseId", "triggeredByAiInsightId"
+                   FROM "AIRun"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+            let Some(subject) = subject_row else {
+                return Ok(());
+            };
+            let incident_id: Option<Uuid> = subject
+                .try_get("triggeredByIncidentId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let alert_id: Option<Uuid> = subject
+                .try_get("triggeredByAlertId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let row_security_case_id: Option<Uuid> =
+                subject
+                    .try_get("triggeredBySecurityCaseId")
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let insight_id: Option<Uuid> = subject
+                .try_get("triggeredByAiInsightId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+            if has_active_ai_subject_lane_run(
+                &self.pool,
+                rid,
+                incident_id,
+                alert_id,
+                row_security_case_id.or(security_case_id),
+                insight_id,
+            )
+            .await?
+            {
+                tracing::debug!(
+                    %rid,
+                    "AI: leaving run Queued because another run is already Running on its subject lane"
+                );
+                return Ok(());
+            }
+
+            // Atomic conditional claim: Queued -> Running.
+            let now = Utc::now();
+            let claimed = sqlx::query(
+                r#"UPDATE "AIRun"
+                   SET "status" = 'Running',
+                       "startedAt" = COALESCE("startedAt", $2),
+                       "lastHeartbeatAt" = $2,
+                       "attemptCount" = COALESCE("attemptCount", 0) + 1,
+                       "updatedAt" = $2
+                   WHERE "_id" = $1
+                     AND "status" = 'Queued'
+                     AND "deletedAt" IS NULL
+                   RETURNING "attemptCount", "runType", "projectId""#,
+            )
+            .bind(rid)
+            .bind(now)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+            let Some(claimed) = claimed else {
+                return Ok(());
+            };
+            let attempt: i32 = claimed
+                .try_get("attemptCount")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let run_type: String = claimed
+                .try_get("runType")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let project_id: Uuid = claimed
+                .try_get("projectId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+            if *self.shutdown_begun.borrow() {
+                let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+                return Ok(());
+            }
+
+            // Preserve cooperative pause point for graceful shutdown hand-back tests.
+            if data
+                .get("holdUntilShutdown")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let _ = sqlx::query(
+                    r#"INSERT INTO "AIRunEvent"
+                       ("_id", "version", "projectId", "aiRunId", "eventType")
+                       VALUES ($1, 1, $2, $3, 'RunStarted')"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(rid)
+                .execute(&self.pool)
+                .await;
+                let mut rx = self.shutdown_begun.clone();
+                let _ = rx.wait_for(|shutting_down| *shutting_down).await;
+                let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+                return Ok(());
+            }
+
+            if is_hand_back_allowed(&run_type) {
+                let mut shutdown_rx = self.shutdown_begun.clone();
+                let wait_shutdown = async move {
+                    let _ = shutdown_rx.wait_for(|shutting_down| *shutting_down).await;
+                };
+                let interrupted_by_shutdown = tokio::select! {
+                    res = execute_queued_ai_run(
+                        &self.pool,
+                        self.clickhouse.clone(),
+                        Arc::clone(&self.llm),
+                        Some(self.encryption_secret.as_str()),
+                        self.previous_encryption_secret.as_deref(),
+                        Some(rid),
+                        security_case_id,
+                        project_id_hint,
+                    ) => {
+                        if let Err(err) = res {
+                            tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
+                        }
+                        false
+                    }
+                    () = wait_shutdown => true,
+                };
+                if interrupted_by_shutdown {
+                    let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+                }
+            } else if let Err(err) = execute_queued_ai_run(
+                &self.pool,
+                self.clickhouse.clone(),
+                Arc::clone(&self.llm),
+                Some(self.encryption_secret.as_str()),
+                self.previous_encryption_secret.as_deref(),
+                Some(rid),
+                security_case_id,
+                project_id_hint,
+            )
+            .await
+            {
+                tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
+            }
+            return Ok(());
+        }
+
+        // SecurityCaseResponse path (`securityCaseId` without a pre-existing `AIRun`).
+        if let Some(sc_id) = security_case_id {
+            if has_active_ai_subject_lane_run(
+                &self.pool,
+                Uuid::nil(),
+                None,
+                None,
+                Some(sc_id),
+                None,
+            )
+            .await?
+            {
+                tracing::debug!(
+                    %sc_id,
+                    "AI: skipping SecurityCaseResponse because another run is already Running for this security case"
+                );
+                return Ok(());
+            }
+            if let Err(err) = execute_queued_ai_run(
+                &self.pool,
+                self.clickhouse.clone(),
+                Arc::clone(&self.llm),
+                Some(self.encryption_secret.as_str()),
+                self.previous_encryption_secret.as_deref(),
+                None,
+                Some(sc_id),
+                project_id_hint,
+            )
+            .await
+            {
+                tracing::warn!(%sc_id, error = %err, "SecurityCaseResponse AIInvestigation execution failed");
+            }
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// #14141, #14020 & #14428: Real ou-monitor sweep executors & raw monitor-ingest consumers
 // ============================================================================
 
 const MONITOR_SWEEP_BATCH: i64 = 500;
 const INCOMING_EMAIL_STALE_CHECK_STAMP_SECS: i64 = 300;
-const NETWORK_DEVICE_STALE_MULTIPLIER: i64 = 3;
 
 /// Real `IncomingEmailMonitor:CheckOnlineStatus` sweep backed by [`PgMonitorEvaluator`]
 /// (replacing the timestamp-only stub in `ou-workers`, `#14020`).
@@ -821,12 +1330,14 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
     }
 }
 
-/// Real `NetworkDeviceMonitor:CheckStalePolls` sweep backed by [`PgMonitorEvaluator`]
-/// (marks overdue devices unreachable and evaluates attached `Network Device` monitors, `#14020`).
+/// Real `NetworkDeviceMonitor:CheckStalePolls` sweep backed by
+/// [`ou_monitor::network_device_stale::run_stale_poll_sweep`] (`#14428`).
 #[derive(Clone)]
 struct NetworkDeviceStalePollsExecutor {
     pool: PgPool,
     evaluator: PgMonitorEvaluator,
+    receiving_coverage: ReceivingCoverage,
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 impl std::fmt::Debug for NetworkDeviceStalePollsExecutor {
@@ -850,78 +1361,31 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
             });
         }
         let now = Utc::now();
-        let stale_devices = sqlx::query(
-            r#"SELECT "_id", "projectId", "probeId", "name"
-               FROM "NetworkDevice"
-               WHERE "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE
-                 AND COALESCE("isPollingEnabled", TRUE) = TRUE
-                 AND COALESCE("isReachable", TRUE) = TRUE
-                 AND "lastPollReceivedAt" IS NOT NULL
-                 AND "lastPollReceivedAt" < NOW() - make_interval(mins => (GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1) * $1)::int)
-               LIMIT $2"#,
+        let remaining_secs = ctx
+            .deadline
+            .remaining_ms(now)
+            .map(|ms| (ms / 1000).max(1))
+            .unwrap_or(300);
+        let summary = run_stale_poll_sweep(
+            &self.pool,
+            &self.evaluator,
+            &self.receiving_coverage,
+            self.cache.as_deref(),
+            now,
+            remaining_secs,
         )
-        .bind(NETWORK_DEVICE_STALE_MULTIPLIER)
-        .bind(MONITOR_SWEEP_BATCH)
-        .fetch_all(&self.pool)
         .await
         .map_err(|e| HandlerError::Failed(e.to_string()))?;
 
-        let mut processed = 0u64;
-        for dev in stale_devices {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let device_id: Uuid = dev
-                .try_get("_id")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let project_id: Uuid = dev
-                .try_get("projectId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let probe_id: Option<Uuid> = dev.try_get("probeId").ok().flatten();
-
-            let _ = sqlx::query(
-                r#"UPDATE "NetworkDevice"
-                   SET "isReachable" = FALSE,
-                       "isSnmpReachable" = FALSE,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(device_id)
-            .execute(&self.pool)
-            .await;
-
-            let mut ping_payload = json!({
-                "isReachable": false,
-                "isOnline": false,
-                "packetLossPercent": 100.0,
-                "failureCause": "No poll received within the stale threshold."
-            });
-            if let Some(obj) = ping_payload.as_object_mut() {
-                obj.insert("monitoredAt".to_string(), json!(now.to_rfc3339()));
-            }
-            evaluate_network_device_monitors(
-                &self.pool,
-                &self.evaluator,
-                project_id,
-                device_id,
-                probe_id,
-                Some(&ping_payload),
-                None,
-                None,
-                "No poll received within the stale threshold.",
-                now,
-            )
-            .await;
-            processed = processed.saturating_add(1);
-        }
-
         Ok(JobExecutionResult {
-            records_processed: processed,
+            records_processed: u64::try_from(summary.monitors_evaluated).unwrap_or(u64::MAX),
             summary: format!(
-                "{}: evaluated {processed} stale network device(s)",
-                spec.name
+                "{}: checked {} device(s), waiting={}, deduplicated={}, evaluated {} monitor(s)",
+                spec.name,
+                summary.devices_checked,
+                summary.waiting_for_probe,
+                summary.deduplicated,
+                summary.monitors_evaluated,
             ),
         })
     }
@@ -929,10 +1393,12 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
 
 /// Registers all 6 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
 /// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap`,
-/// `probe-network-device-poll`, and `probe-network-device-poll-batch` (`#14020`).
+/// `probe-network-device-poll`, and `probe-network-device-poll-batch` (`#14020`, `#14428`).
+#[allow(clippy::too_many_arguments)]
 fn register_monitor_raw_ingest_consumers(
     runtime: &WorkerRuntime,
     pool: PgPool,
+    clickhouse: ClickHouseClient,
     evaluator: PgMonitorEvaluator,
     monitor_keys: MonitorKeys,
     key_secrets: KeySecrets,
@@ -974,6 +1440,7 @@ fn register_monitor_raw_ingest_consumers(
 
     let snmp_trap_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeSnmpTrapConsumer {
         pool: pool.clone(),
+        clickhouse: clickhouse.clone(),
         evaluator: evaluator.clone(),
     });
     dict.register_handler("probe-snmp-trap", timeout_ms, snmp_trap_handler);
@@ -985,6 +1452,7 @@ fn register_monitor_raw_ingest_consumers(
 
     let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
         pool: pool.clone(),
+        clickhouse: clickhouse.clone(),
         evaluator: evaluator.clone(),
         is_batch: false,
     });
@@ -998,6 +1466,7 @@ fn register_monitor_raw_ingest_consumers(
     let device_poll_batch_handler: Arc<dyn WorkerJobHandler> =
         Arc::new(ProbeNetworkDevicePollConsumer {
             pool,
+            clickhouse,
             evaluator,
             is_batch: true,
         });
@@ -1153,13 +1622,13 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
             key,
             secrets: &self.key_secrets,
         });
-        if let Err(err) = self
-            .evaluator
+        self.evaluator
             .evaluate_incoming_email(&payload, presented, now)
             .await
-        {
-            tracing::warn!(%monitor_id, error = %err, "raw incoming-email evaluation failed");
-        }
+            .map_err(|err| {
+                tracing::warn!(%monitor_id, error = %err, "raw incoming-email evaluation failed");
+                HandlerError::Failed(format!("raw incoming-email evaluation failed: {err}"))
+            })?;
         Ok(())
     }
 }
@@ -1227,6 +1696,7 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
 
 struct ProbeSnmpTrapConsumer {
     pool: PgPool,
+    clickhouse: ClickHouseClient,
     evaluator: PgMonitorEvaluator,
 }
 
@@ -1251,58 +1721,22 @@ impl WorkerJobHandler for ProbeSnmpTrapConsumer {
         let Some(trap) = body.get("snmpTrap").filter(|v| v.is_object()) else {
             return Ok(());
         };
-        let Some(source_ip) = trap
-            .get("sourceIpAddress")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(());
-        };
-        let context_name = trap
-            .get("contextName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        let devices: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "_id", "projectId"
-               FROM "NetworkDevice"
-               WHERE "probeId" = $1
-                 AND "hostname" = $2
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE
-                 AND ($3::text IS NULL OR "snmpV3ContextName" IS NULL OR "snmpV3ContextName" = $3)"#,
+        process_snmp_trap(
+            &self.pool,
+            Some(&self.clickhouse),
+            &self.evaluator,
+            probe_id,
+            trap.clone(),
         )
-        .bind(probe_id)
-        .bind(source_ip)
-        .bind(context_name)
-        .fetch_all(&self.pool)
         .await
         .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        let now = Utc::now();
-        for (device_id, project_id) in devices {
-            evaluate_network_device_monitors(
-                &self.pool,
-                &self.evaluator,
-                project_id,
-                device_id,
-                Some(probe_id),
-                None,
-                None,
-                Some(trap),
-                "",
-                now,
-            )
-            .await;
-        }
         Ok(())
     }
 }
 
 struct ProbeNetworkDevicePollConsumer {
     pool: PgPool,
+    clickhouse: ClickHouseClient,
     evaluator: PgMonitorEvaluator,
     is_batch: bool,
 }
@@ -1326,303 +1760,38 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
         else {
             return Ok(());
         };
+        let received_at = Utc::now();
         if self.is_batch {
             if let Some(items) = body.get("responses").and_then(Value::as_array) {
                 for item in items {
-                    self.process_one_poll(probe_id, item).await?;
+                    process_network_device_poll(
+                        &self.pool,
+                        Some(&self.clickhouse),
+                        &self.evaluator,
+                        probe_id,
+                        item.clone(),
+                        received_at,
+                        None,
+                    )
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
                 }
             }
             return Ok(());
         }
         let report = body.get("payload").unwrap_or(body);
-        self.process_one_poll(probe_id, report).await
-    }
-}
-
-impl ProbeNetworkDevicePollConsumer {
-    async fn process_one_poll(&self, probe_id: Uuid, report: &Value) -> Result<(), HandlerError> {
-        let Some(device_id) = report
-            .get("networkDeviceId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(());
-        };
-        let now = report
-            .get("monitoredAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
-
-        let is_online = report
-            .get("isOnline")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                report
-                    .get("pingResponse")
-                    .and_then(|p| p.get("isOnline").or_else(|| p.get("isReachable")))
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(false);
-
-        let snmp = report.get("snmpResponse").filter(|v| v.is_object());
-        let is_snmp_online = snmp.and_then(|s| s.get("isOnline").and_then(Value::as_bool));
-        let sys_descr = snmp.and_then(|s| s.get("sysDescr").and_then(Value::as_str));
-        let sys_name = snmp.and_then(|s| s.get("sysName").and_then(Value::as_str));
-        let sys_object_id = snmp.and_then(|s| s.get("sysObjectId").and_then(Value::as_str));
-        let sys_location = snmp.and_then(|s| s.get("sysLocation").and_then(Value::as_str));
-        let sys_contact = snmp.and_then(|s| s.get("sysContact").and_then(Value::as_str));
-
-        let interfaces = snmp.and_then(|s| s.get("interfaces").and_then(Value::as_array));
-        let (iface_total, iface_up, iface_down) = match interfaces {
-            Some(list) => {
-                let total = i32::try_from(list.len()).unwrap_or(i32::MAX);
-                let up = i32::try_from(
-                    list.iter()
-                        .filter(|i| {
-                            i.get("isOperationallyUp")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                        })
-                        .count(),
-                )
-                .unwrap_or(i32::MAX);
-                let down = total.saturating_sub(up);
-                (Some(total), Some(up), Some(down))
-            }
-            None => (None, None, None),
-        };
-
-        let project_id: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "NetworkDevice"
-               SET "lastPolledAt" = $3,
-                   "lastPollReceivedAt" = $3,
-                   "isReachable" = $4,
-                   "lastSeenAt" = CASE WHEN $4 THEN $3 ELSE "lastSeenAt" END,
-                   "isSnmpReachable" = COALESCE($5, "isSnmpReachable"),
-                   "lastSnmpSeenAt" = CASE WHEN COALESCE($5, FALSE) THEN $3 ELSE "lastSnmpSeenAt" END,
-                   "sysDescr" = COALESCE($6, "sysDescr"),
-                   "sysName" = COALESCE($7, "sysName"),
-                   "sysObjectId" = COALESCE($8, "sysObjectId"),
-                   "sysLocation" = COALESCE($9, "sysLocation"),
-                   "sysContact" = COALESCE($10, "sysContact"),
-                   "interfacesTotal" = COALESCE($11, "interfacesTotal"),
-                   "interfacesUp" = COALESCE($12, "interfacesUp"),
-                   "interfacesDown" = COALESCE($13, "interfacesDown"),
-                   "lastWalkLog" = COALESCE($14, "lastWalkLog"),
-                   "nextPollAt" = $3 + make_interval(mins => GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1)::int),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "probeId" = $2
-                 AND "deletedAt" IS NULL
-               RETURNING "projectId""#,
+        process_network_device_poll(
+            &self.pool,
+            Some(&self.clickhouse),
+            &self.evaluator,
+            probe_id,
+            report.clone(),
+            received_at,
+            None,
         )
-        .bind(device_id)
-        .bind(probe_id)
-        .bind(now)
-        .bind(is_online)
-        .bind(is_snmp_online)
-        .bind(sys_descr)
-        .bind(sys_name)
-        .bind(sys_object_id)
-        .bind(sys_location)
-        .bind(sys_contact)
-        .bind(iface_total)
-        .bind(iface_up)
-        .bind(iface_down)
-        .bind(snmp)
-        .fetch_optional(&self.pool)
         .await
         .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        let Some(project_id) = project_id else {
-            return Ok(());
-        };
-
-        if let Some(list) = interfaces {
-            for iface in list {
-                let Some(idx) = iface
-                    .get("interfaceIndex")
-                    .or_else(|| iface.get("index"))
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                else {
-                    continue;
-                };
-                let name = iface
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let admin_up = iface
-                    .get("isAdministrativelyUp")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let oper_up = iface
-                    .get("isOperationallyUp")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let existing_id: Option<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "NetworkInterface"
-                       WHERE "networkDeviceId" = $1 AND "interfaceIndex" = $2 AND "deletedAt" IS NULL
-                       LIMIT 1"#,
-                )
-                .bind(device_id)
-                .bind(idx)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-                if let Some(iid) = existing_id {
-                    let _ = sqlx::query(
-                        r#"UPDATE "NetworkInterface"
-                           SET "name" = $2,
-                               "isAdministrativelyUp" = $3,
-                               "isOperationallyUp" = $4,
-                               "lastSeenAt" = $5,
-                               "updatedAt" = NOW(),
-                               "version" = "version" + 1
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(iid)
-                    .bind(name)
-                    .bind(admin_up)
-                    .bind(oper_up)
-                    .bind(now)
-                    .execute(&self.pool)
-                    .await;
-                } else {
-                    let _ = sqlx::query(
-                        r#"INSERT INTO "NetworkInterface" (
-                               "_id", "projectId", "networkDeviceId", "interfaceIndex", "name",
-                               "isAdministrativelyUp", "isOperationallyUp", "isMonitored", "lastSeenAt",
-                               "version", "createdAt", "updatedAt"
-                           ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8, 1, NOW(), NOW())"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(device_id)
-                    .bind(idx)
-                    .bind(name)
-                    .bind(admin_up)
-                    .bind(oper_up)
-                    .bind(now)
-                    .execute(&self.pool)
-                    .await;
-                }
-            }
-        }
-
-        // Normalize probe's `pingResponse` field names (`isOnline` -> `isReachable`,
-        // `avgRttMs` -> `avgRoundTripTimeInMs`) so `ou-monitor`'s `judge_network_device_filter`
-        // evaluates criteria accurately (#14020).
-        let normalized_ping = report
-            .get("pingResponse")
-            .and_then(Value::as_object)
-            .map(|p| {
-                let mut m = p.clone();
-                if !m.contains_key("isReachable") {
-                    if let Some(v) = m.get("isOnline").cloned() {
-                        m.insert("isReachable".to_string(), v);
-                    }
-                }
-                if !m.contains_key("avgRoundTripTimeInMs") {
-                    if let Some(v) = m.get("avgRttMs").cloned() {
-                        m.insert("avgRoundTripTimeInMs".to_string(), v);
-                    }
-                }
-                Value::Object(m)
-            });
-        let failure_cause = report
-            .get("pingResponse")
-            .and_then(|p| p.get("failureCause").and_then(Value::as_str))
-            .unwrap_or_default();
-
-        evaluate_network_device_monitors(
-            &self.pool,
-            &self.evaluator,
-            project_id,
-            device_id,
-            Some(probe_id),
-            normalized_ping.as_ref(),
-            snmp,
-            None,
-            failure_cause,
-            now,
-        )
-        .await;
         Ok(())
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn evaluate_network_device_monitors(
-    pool: &PgPool,
-    evaluator: &PgMonitorEvaluator,
-    project_id: Uuid,
-    device_id: Uuid,
-    probe_id: Option<Uuid>,
-    ping_response: Option<&Value>,
-    snmp_response: Option<&Value>,
-    snmp_trap_response: Option<&Value>,
-    failure_cause: &str,
-    now: DateTime<Utc>,
-) {
-    let device_id_str = device_id.to_string();
-    let monitors = match sqlx::query(
-        r#"SELECT "_id", "monitorSteps"
-           FROM "Monitor"
-           WHERE "projectId" = $1
-             AND "monitorType" = 'Network Device'
-             AND "deletedAt" IS NULL
-             AND COALESCE("disableActiveMonitoring", FALSE) = FALSE
-             AND COALESCE("disableActiveMonitoringBecauseOfManualIncident", FALSE) = FALSE
-             AND COALESCE("disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE) = FALSE"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(%project_id, %device_id, error = %err, "failed to load Network Device monitors");
-            return;
-        }
-    };
-
-    for row in monitors {
-        let Ok(monitor_id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
-        let matching_steps = network_device_step_ids_for_device(steps.as_ref(), &device_id_str);
-        for step_id in matching_steps {
-            let mut resp = json!({
-                "projectId": project_id.to_string(),
-                "monitorId": monitor_id.to_string(),
-                "monitorStepId": step_id,
-                "failureCause": failure_cause,
-                "monitoredAt": now.to_rfc3339(),
-                "ingestedAt": now.to_rfc3339(),
-            });
-            if let Some(obj) = resp.as_object_mut() {
-                if let Some(pid) = probe_id {
-                    obj.insert("probeId".to_string(), json!(pid.to_string()));
-                }
-                if let Some(ping) = ping_response {
-                    obj.insert("pingResponse".to_string(), ping.clone());
-                }
-                if let Some(snmp) = snmp_response {
-                    obj.insert("snmpResponse".to_string(), snmp.clone());
-                }
-                if let Some(trap) = snmp_trap_response {
-                    obj.insert("snmpTrapResponse".to_string(), trap.clone());
-                }
-            }
-            if let Err(err) = evaluator.evaluate_network_device(&resp, now).await {
-                tracing::warn!(%monitor_id, %device_id, error = %err, "network device monitor evaluation failed");
-            }
-        }
     }
 }
 
@@ -1663,23 +1832,73 @@ fn steps_check_on(steps: Option<&Value>, target_check_on: &str) -> bool {
     false
 }
 
-fn network_device_step_ids_for_device(steps: Option<&Value>, device_id: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    for step in monitor_step_list(steps) {
-        let step_val = step.get("value").unwrap_or(step);
-        let step_device = step_val
-            .get("networkDeviceMonitor")
-            .and_then(|n| n.get("networkDeviceId"))
-            .and_then(|v| {
-                v.as_str()
-                    .or_else(|| v.get("value").and_then(Value::as_str))
-                    .or_else(|| v.get("_id").and_then(Value::as_str))
-            });
-        if step_device.is_some_and(|d| d.eq_ignore_ascii_case(device_id)) {
-            if let Some(sid) = step_val.get("id").and_then(Value::as_str) {
-                ids.push(sid.to_string());
+/// Scans PostgreSQL for sleeping `WorkflowLog` rows (`workflowStatus = 'Waiting'`)
+/// that carry persisted `resumeData` but have no active `Workflow:Run` job on
+/// `QueueName::Workflow` (for example after a Node BullMQ → Rust cutover or crash)
+/// and idempotently enqueues delayed continuation jobs at `resumeAt` (`#14396`).
+pub async fn requeue_waiting_workflows_on_boot(
+    pool: &PgPool,
+    queue: &PgQueueBackend,
+) -> Result<u64, String> {
+    let rows = sqlx::query(
+        r#"SELECT wl."_id", wl."workflowId", wl."resumeAt"
+           FROM "WorkflowLog" AS wl
+           WHERE wl."deletedAt" IS NULL
+             AND wl."workflowStatus" = 'Waiting'
+             AND wl."resumeData" IS NOT NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM ou_jobs AS j
+                 WHERE j.queue = 'Workflow'
+                   AND j.status IN ('queued', 'running')
+                   AND (
+                       j.payload->'data'->>'workflowLogId' = wl."_id"::text
+                       OR j.payload->>'workflowLogId' = wl."_id"::text
+                   )
+             )
+           ORDER BY wl."resumeAt" ASC NULLS FIRST
+           LIMIT 5000"#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|err| format!("querying Waiting workflows on boot: {err}"))?;
+
+    let now = Utc::now();
+    let mut enqueued = 0u64;
+    for row in rows {
+        let log_id: Uuid = row
+            .try_get("_id")
+            .map_err(|err| format!("reading WorkflowLog._id: {err}"))?;
+        let workflow_id: Uuid = row
+            .try_get("workflowId")
+            .map_err(|err| format!("reading WorkflowLog.workflowId: {err}"))?;
+        let resume_at: Option<DateTime<Utc>> = row.try_get("resumeAt").ok().flatten();
+        let delay = resume_at
+            .and_then(|at| (at - now).to_std().ok())
+            .unwrap_or(Duration::ZERO);
+        let payload = json!({
+            "jobName": "Workflow:Run",
+            "data": {
+                "workflowId": workflow_id.to_string(),
+                "workflowLogId": log_id.to_string(),
             }
+        });
+        let mut job = EnqueueJob::new(QueueName::Workflow.as_str(), payload);
+        job.idempotency_key = Some(format!("boot-resume-{log_id}"));
+        job.delay = delay;
+        if queue
+            .enqueue(&job)
+            .await
+            .map_err(|err| format!("enqueuing boot resume for WorkflowLog {log_id}: {err}"))?
+            .is_some()
+        {
+            enqueued += 1;
         }
     }
-    ids
+    if enqueued > 0 {
+        tracing::info!(
+            enqueued,
+            "recovered sleeping (Waiting) workflows into PostgreSQL Workflow queue on boot"
+        );
+    }
+    Ok(enqueued)
 }

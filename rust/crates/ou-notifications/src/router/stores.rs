@@ -4,18 +4,30 @@
 //! `/server-test/*` and `/subscriber-notification-preview/*`, and status-page subscriber
 //! preview queries.
 
-use async_trait::async_trait;
-use chrono::{DateTime, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::email_log::clip_text;
 use crate::email_settings::js_text;
+use crate::push_support::{
+    deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
+};
+use crate::router::EmailEventSecrets;
+use crate::sending_health::{
+    record_project_sending_outcome, record_server_sending_outcome, ProjectSendingOutcome,
+    ServerSendingChannel, ServerSendingOutcome,
+};
+use crate::telephony_config::{load_server_telephony_config_via_service, ServerTelephonyConfig};
 
 /// A project's saved `ProjectCallSMSConfig` row read as root for sending or webhook verification.
 #[derive(Debug, Clone)]
@@ -195,6 +207,40 @@ pub struct WorkspaceAuthTokenRecord {
     pub service_url: Option<String>,
 }
 
+/// Saved `GlobalConfig` Telegram settings read per-request.
+#[derive(Debug, Clone, Default)]
+pub struct GlobalTelegramConfig {
+    pub bot_token: Option<String>,
+    pub bot_username: Option<String>,
+    pub webhook_secret_token: Option<String>,
+    pub poll_for_updates: bool,
+}
+
+/// Saved `GlobalConfig` WhatsApp webhook/credentials read per-request.
+#[derive(Debug, Clone, Default)]
+pub struct GlobalWhatsAppConfig {
+    pub access_token: Option<String>,
+    pub phone_number_id: Option<String>,
+    pub app_secret: Option<String>,
+    pub webhook_verify_token: Option<String>,
+}
+
+/// Verified `UserTelegram` row claimed via `/start <code>`.
+#[derive(Debug, Clone)]
+pub struct ClaimedTelegramRow {
+    pub id: String,
+    pub project_id: String,
+    pub user_id: String,
+}
+
+/// Outcome of `record_email_delivery_event`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailDeliveryEventKind {
+    Delivered,
+    Bounced,
+    Spam,
+}
+
 /// Parameters for attaching a phone number row to an `IncomingCallPolicy`.
 #[derive(Debug, Clone)]
 pub struct AttachPolicyPhoneNumber<'a> {
@@ -358,6 +404,116 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         _provider_call_id: &str,
     ) -> Result<(), DbError> {
         Ok(())
+    }
+
+    /// Loads unified server telephony configuration (env overrides then `GlobalConfig`).
+    async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
+        Ok(ServerTelephonyConfig::default())
+    }
+
+    /// Loads `GlobalConfig` Telegram settings (decrypted) per request.
+    async fn load_global_telegram_config(&self) -> Result<GlobalTelegramConfig, DbError> {
+        Ok(GlobalTelegramConfig::default())
+    }
+
+    /// Updates `GlobalConfig` Telegram fields on the zero UUID row.
+    async fn save_global_telegram_config(
+        &self,
+        _bot_token: Option<&str>,
+        _bot_username: Option<&str>,
+        _webhook_secret_token: Option<&str>,
+        _poll_for_updates: Option<bool>,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Loads `GlobalConfig` Meta WhatsApp secrets & credentials per request.
+    async fn load_global_whatsapp_config(&self) -> Result<GlobalWhatsAppConfig, DbError> {
+        Ok(GlobalWhatsAppConfig::default())
+    }
+
+    /// Loads `GlobalConfig` email event webhook secrets per request.
+    async fn load_global_email_event_secrets(&self) -> Result<EmailEventSecrets, DbError> {
+        Ok(EmailEventSecrets::default())
+    }
+
+    /// Claims a Telegram `/start <code>` verification code for `chat_id`, checking active
+    /// project membership and adding default notification rules on success.
+    async fn claim_telegram_verification_code(
+        &self,
+        _code: &str,
+        _chat_id: &str,
+    ) -> Result<Option<ClaimedTelegramRow>, DbError> {
+        Ok(None)
+    }
+
+    /// Updates a `UserOnCallLogTimeline` row from a telephony/email delivery report
+    /// (guarded so only `'Sending'` / `'Sent'` rows transition and acknowledged rows are preserved).
+    async fn record_on_call_timeline_provider_report(
+        &self,
+        _timeline_id: &str,
+        _status: &str,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Returns whether a `UserOnCallLogTimeline` row is already acknowledged.
+    async fn is_on_call_timeline_acknowledged(&self, _timeline_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) directly to
+    /// `UserOnCallLogTimeline` / `UserOnCallLog` / `OnCallDutyPolicyExecutionLog`
+    /// (used by Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
+    async fn apply_on_call_keypad_digit(
+        &self,
+        _timeline_id: &str,
+        _digit: &str,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Records a verified provider email delivery/bounce/spam event on `EmailLog`,
+    /// `UserOnCallLogTimeline` (for bounces), and `GlobalConfig.serverSendingHealth`.
+    async fn record_email_delivery_event(
+        &self,
+        _provider: &str,
+        _kind: EmailDeliveryEventKind,
+        _message_ids: &[String],
+        _recipient: Option<&str>,
+        _detail: Option<&str>,
+        _code: Option<&str>,
+    ) -> Result<u64, DbError> {
+        Ok(0)
+    }
+
+    /// Records a real server sending outcome on `GlobalConfig.serverSendingHealth`.
+    async fn record_server_sending_health(
+        &self,
+        _outcome: &ServerSendingOutcome,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Records a project telephony provider outcome on `ProjectCallSMSConfig.sendingHealth`.
+    async fn record_project_call_sms_sending_health(
+        &self,
+        _project_id: &str,
+        _config_id: &str,
+        _outcome: &ProjectSendingOutcome,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Marks a dead push device unverified by exact `"deviceToken"` (`DeviceNotRegistered` / 404 / 410).
+    async fn deactivate_push_device(&self, _device_token: &str) -> Result<u64, DbError> {
+        Ok(0)
+    }
+
+    /// Loads or generates and persists the instance VAPID key pair (`InstanceVapidKey`).
+    async fn load_or_create_vapid_keys(&self) -> Result<Option<VapidKeyPair>, DbError> {
+        Ok(None)
     }
 }
 
@@ -1451,5 +1607,599 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
+        Ok(
+            load_server_telephony_config_via_service(&self.service, &|k| std::env::var(k).ok())
+                .await,
+        )
+    }
+
+    async fn load_global_telegram_config(&self) -> Result<GlobalTelegramConfig, DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Ok(GlobalTelegramConfig::default());
+        };
+        let Some(row) = self
+            .service
+            .find_one_by_id(table, Uuid::nil(), None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(GlobalTelegramConfig::default());
+        };
+        Ok(GlobalTelegramConfig {
+            bot_token: pg_string_field(&row, "telegramBotToken"),
+            bot_username: pg_string_field(&row, "telegramBotUsername"),
+            webhook_secret_token: pg_string_field(&row, "telegramWebhookSecretToken"),
+            poll_for_updates: row
+                .get("telegramPollForUpdates")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    async fn save_global_telegram_config(
+        &self,
+        bot_token: Option<&str>,
+        bot_username: Option<&str>,
+        webhook_secret_token: Option<&str>,
+        poll_for_updates: Option<bool>,
+    ) -> Result<(), DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Err(DbError::Database("GlobalConfig table missing".to_owned()));
+        };
+        let mut data = Map::new();
+        if let Some(tok) = bot_token {
+            data.insert("telegramBotToken".to_owned(), Value::String(tok.to_owned()));
+        }
+        if let Some(user) = bot_username {
+            data.insert(
+                "telegramBotUsername".to_owned(),
+                Value::String(user.to_owned()),
+            );
+        }
+        if let Some(sec) = webhook_secret_token {
+            data.insert(
+                "telegramWebhookSecretToken".to_owned(),
+                Value::String(sec.to_owned()),
+            );
+        }
+        if let Some(poll) = poll_for_updates {
+            data.insert("telegramPollForUpdates".to_owned(), Value::Bool(poll));
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        let mut query = Map::new();
+        query.insert("_id".to_owned(), Value::String(Uuid::nil().to_string()));
+        self.service
+            .update_by(table, UpdateBy::new(query, data, InteractionProps::root()))
+            .await?;
+        Ok(())
+    }
+
+    async fn load_global_whatsapp_config(&self) -> Result<GlobalWhatsAppConfig, DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Ok(GlobalWhatsAppConfig::default());
+        };
+        let Some(row) = self
+            .service
+            .find_one_by_id(table, Uuid::nil(), None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(GlobalWhatsAppConfig::default());
+        };
+        Ok(GlobalWhatsAppConfig {
+            access_token: pg_string_field(&row, "metaWhatsAppAccessToken"),
+            phone_number_id: pg_string_field(&row, "metaWhatsAppPhoneNumberId"),
+            app_secret: pg_string_field(&row, "metaWhatsAppAppSecret"),
+            webhook_verify_token: pg_string_field(&row, "metaWhatsAppWebhookVerifyToken"),
+        })
+    }
+
+    async fn load_global_email_event_secrets(&self) -> Result<EmailEventSecrets, DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Ok(EmailEventSecrets::default());
+        };
+        let Some(row) = self
+            .service
+            .find_one_by_id(table, Uuid::nil(), None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(EmailEventSecrets::default());
+        };
+        let sns_allowed_topic_arns = pg_string_field(&row, "amazonSesEventTopicArns")
+            .map(|raw| {
+                raw.split([',', '\n', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(EmailEventSecrets {
+            sendgrid_verification_key: pg_string_field(&row, "sendgridEventWebhookVerificationKey"),
+            mailgun_signing_key: pg_string_field(&row, "mailgunWebhookSigningKey"),
+            postmark_basic_username: pg_string_field(&row, "postmarkWebhookUsername"),
+            postmark_basic_password: pg_string_field(&row, "postmarkWebhookPassword"),
+            resend_webhook_secret: pg_string_field(&row, "resendWebhookSigningSecret"),
+            sns_allowed_topic_arns,
+            sns_cert_pem_by_url: std::collections::HashMap::new(),
+        })
+    }
+
+    async fn claim_telegram_verification_code(
+        &self,
+        code: &str,
+        chat_id: &str,
+    ) -> Result<Option<ClaimedTelegramRow>, DbError> {
+        let trimmed_code = code.trim();
+        let trimmed_chat = chat_id.trim();
+        if trimmed_code.is_empty() || trimmed_chat.is_empty() {
+            return Ok(None);
+        }
+        let code_hash_hex = hex::encode(Sha256::digest(trimmed_code.as_bytes()));
+        let code_hash_prefixed = format!("sha256:{code_hash_hex}");
+        // Look up unverified UserTelegram matching either stored hash or plaintext token.
+        let matched = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "userId"
+            FROM "UserTelegram"
+            WHERE "deletedAt" IS NULL
+              AND COALESCE("isVerified", FALSE) = FALSE
+              AND "verificationCode" IN ($1, $2, $3)
+            ORDER BY "updatedAt" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(trimmed_code)
+        .bind(&code_hash_hex)
+        .bind(&code_hash_prefixed)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        let Some(row) = matched else {
+            return Ok(None);
+        };
+        let id: Uuid = row.get("_id");
+        let Some(project_id): Option<Uuid> = row.get("projectId") else {
+            return Ok(None);
+        };
+        let Some(user_id): Option<Uuid> = row.get("userId") else {
+            return Ok(None);
+        };
+
+        // Check active project membership (`TeamMember` with accepted invitation).
+        let member_exists: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "TeamMember"
+                WHERE "projectId" = $1
+                  AND "userId" = $2
+                  AND "deletedAt" IS NULL
+                  AND COALESCE("hasAcceptedInvitation", FALSE) = TRUE
+            )
+            "#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        if !member_exists {
+            return Ok(None);
+        }
+
+        let updated = sqlx::query(
+            r#"
+            UPDATE "UserTelegram"
+            SET "isVerified" = TRUE,
+                "telegramChatId" = $2,
+                "updatedAt" = NOW()
+            WHERE "_id" = $1
+              AND "deletedAt" IS NULL
+              AND COALESCE("isVerified", FALSE) = FALSE
+            "#,
+        )
+        .bind(id)
+        .bind(trimmed_chat)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        if updated.rows_affected() == 0 {
+            return Ok(None);
+        }
+
+        // Add default notification rules for the newly verified Telegram method if absent.
+        let has_rule: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "UserNotificationRule"
+                WHERE "projectId" = $1
+                  AND "userId" = $2
+                  AND "userTelegramId" = $3
+                  AND "deletedAt" IS NULL
+            )
+            "#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(true);
+
+        if !has_rule {
+            for rule_type in ["When Incident Created", "When Alert Created"] {
+                let _ = sqlx::query(
+                    r#"
+                    INSERT INTO "UserNotificationRule" (
+                        "_id", "projectId", "userId", "userTelegramId",
+                        "ruleType", "startAfterMinutes", "createdAt", "updatedAt", "version"
+                    ) VALUES ($1, $2, $3, $4, $5, 0, NOW(), NOW(), 1)
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(user_id)
+                .bind(id)
+                .bind(rule_type)
+                .execute(&self.pool)
+                .await;
+            }
+        }
+
+        Ok(Some(ClaimedTelegramRow {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            user_id: user_id.to_string(),
+        }))
+    }
+
+    async fn record_on_call_timeline_provider_report(
+        &self,
+        timeline_id: &str,
+        status: &str,
+        status_message: &str,
+    ) -> Result<bool, DbError> {
+        let Ok(uuid) = parse_uuid(timeline_id) else {
+            return Ok(false);
+        };
+        let res = sqlx::query(
+            r#"
+            UPDATE "UserOnCallLogTimeline"
+            SET "status" = $2,
+                "statusMessage" = $3,
+                "updatedAt" = NOW()
+            WHERE "_id" = $1
+              AND "deletedAt" IS NULL
+              AND COALESCE("isAcknowledged", FALSE) = FALSE
+              AND COALESCE("status", '') IN ('Sending', 'Sent', 'Calling')
+            "#,
+        )
+        .bind(uuid)
+        .bind(status)
+        .bind(clip_text(status_message, 500))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn is_on_call_timeline_acknowledged(&self, timeline_id: &str) -> Result<bool, DbError> {
+        let Ok(uuid) = parse_uuid(timeline_id) else {
+            return Ok(false);
+        };
+        let acked: Option<bool> = sqlx::query_scalar(
+            r#"
+            SELECT (COALESCE("isAcknowledged", FALSE) OR "status" = 'Acknowledged')
+            FROM "UserOnCallLogTimeline"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(acked.unwrap_or(false))
+    }
+
+    async fn apply_on_call_keypad_digit(
+        &self,
+        timeline_id: &str,
+        digit: &str,
+    ) -> Result<bool, DbError> {
+        let Ok(uuid) = parse_uuid(timeline_id) else {
+            return Ok(false);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "status"
+            FROM "UserOnCallLogTimeline"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let user_log_id: Option<Uuid> = row.get("userNotificationLogId");
+        let exec_log_id: Option<Uuid> = row.get("onCallDutyPolicyExecutionLogId");
+        let trimmed = digit.trim();
+        if trimmed == "1" {
+            let res = sqlx::query(
+                r#"
+                UPDATE "UserOnCallLogTimeline"
+                SET "status" = 'Acknowledged',
+                    "isAcknowledged" = TRUE,
+                    "acknowledgedAt" = COALESCE("acknowledgedAt", NOW()),
+                    "statusMessage" = 'Acknowledged via phone keypad.',
+                    "updatedAt" = NOW()
+                WHERE "_id" = $1
+                  AND "deletedAt" IS NULL
+                  AND COALESCE("status", '') IN (
+                    'Sending',
+                    'Sent',
+                    'Error',
+                    'Not Answered',
+                    'Passed On',
+                    'Delivered',
+                    'Calling',
+                    'Scheduled'
+                  )
+                "#,
+            )
+            .bind(uuid)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            if res.rows_affected() == 0 {
+                return Ok(false);
+            }
+            if let Some(uid) = user_log_id {
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE "UserOnCallLog"
+                    SET "status" = 'Completed',
+                        "statusMessage" = 'Acknowledged via phone keypad.',
+                        "updatedAt" = NOW()
+                    WHERE "_id" = $1 AND "deletedAt" IS NULL
+                    "#,
+                )
+                .bind(uid)
+                .execute(&self.pool)
+                .await;
+            }
+            if let Some(eid) = exec_log_id {
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE "OnCallDutyPolicyExecutionLog"
+                    SET "status" = 'Execution Completed',
+                        "acknowledgedAt" = COALESCE("acknowledgedAt", NOW()),
+                        "statusMessage" = 'Acknowledged via phone keypad.',
+                        "updatedAt" = NOW()
+                    WHERE "_id" = $1
+                      AND "deletedAt" IS NULL
+                      AND COALESCE("status", '') NOT IN (
+                        'Execution Completed',
+                        'Execution Completed - No One Notified'
+                      )
+                    "#,
+                )
+                .bind(eid)
+                .execute(&self.pool)
+                .await;
+            }
+            return Ok(true);
+        }
+        if trimmed == "2" || trimmed == "3" {
+            let msg = "User passed the page on via phone keypad.";
+            let res = sqlx::query(
+                r#"
+                UPDATE "UserOnCallLogTimeline"
+                SET "status" = 'Passed On',
+                    "statusMessage" = $2,
+                    "updatedAt" = NOW()
+                WHERE "_id" = $1
+                  AND "deletedAt" IS NULL
+                  AND COALESCE("isAcknowledged", FALSE) = FALSE
+                  AND COALESCE("status", '') <> 'Acknowledged'
+                "#,
+            )
+            .bind(uuid)
+            .bind(msg)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            if res.rows_affected() == 0 {
+                return Ok(false);
+            }
+            if let Some(uid) = user_log_id {
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE "UserOnCallLog"
+                    SET "status" = 'Passed On',
+                        "statusMessage" = $2,
+                        "updatedAt" = NOW()
+                    WHERE "_id" = $1 AND "deletedAt" IS NULL
+                    "#,
+                )
+                .bind(uid)
+                .bind(msg)
+                .execute(&self.pool)
+                .await;
+            }
+            if let Some(eid) = exec_log_id {
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE "OnCallDutyPolicyExecutionLog"
+                    SET "status" = 'Executing',
+                        "statusMessage" = $2,
+                        "updatedAt" = NOW()
+                    WHERE "_id" = $1
+                      AND "deletedAt" IS NULL
+                      AND COALESCE("status", '') NOT IN (
+                        'Execution Completed',
+                        'Execution Completed - No One Notified'
+                      )
+                    "#,
+                )
+                .bind(eid)
+                .bind(msg)
+                .execute(&self.pool)
+                .await;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn record_email_delivery_event(
+        &self,
+        provider: &str,
+        kind: EmailDeliveryEventKind,
+        message_ids: &[String],
+        recipient: Option<&str>,
+        detail: Option<&str>,
+        code: Option<&str>,
+    ) -> Result<u64, DbError> {
+        let mut normalized_ids: Vec<String> = Vec::new();
+        for raw in message_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            normalized_ids.push(trimmed.to_owned());
+            let bare = trimmed.trim_start_matches('<').trim_end_matches('>');
+            if !bare.is_empty() && bare != trimmed {
+                normalized_ids.push(bare.to_owned());
+            }
+            if let Some((prefix, _)) = bare.split_once('.') {
+                if !prefix.is_empty() && !normalized_ids.iter().any(|x| x == prefix) {
+                    normalized_ids.push(prefix.to_owned());
+                }
+            }
+        }
+        if normalized_ids.is_empty() {
+            return Ok(0);
+        }
+        let target_status = match kind {
+            EmailDeliveryEventKind::Delivered => "Delivered",
+            EmailDeliveryEventKind::Bounced => "Bounced",
+            EmailDeliveryEventKind::Spam => "Marked as Spam",
+        };
+        let allowed_prev: &[&str] = match kind {
+            EmailDeliveryEventKind::Delivered => &["Success"],
+            EmailDeliveryEventKind::Bounced | EmailDeliveryEventKind::Spam => {
+                &["Success", "Delivered"]
+            }
+        };
+        let status_msg = match (detail, code) {
+            (Some(d), Some(c)) if !d.is_empty() && !c.is_empty() => {
+                format!("{provider}: {d} ({c})")
+            }
+            (Some(d), _) if !d.is_empty() => format!("{provider}: {d}"),
+            (_, Some(c)) if !c.is_empty() => format!("{provider}: {target_status} ({c})"),
+            _ => format!("{provider}: {target_status}"),
+        };
+        let clipped_msg = clip_text(&status_msg, 500);
+        let recip = recipient.map(str::trim).filter(|s| !s.is_empty());
+
+        let updated_rows = sqlx::query(
+            r#"
+            UPDATE "EmailLog"
+            SET "status" = $2,
+                "statusMessage" = $3,
+                "updatedAt" = NOW()
+            WHERE "deletedAt" IS NULL
+              AND "providerMessageId" = ANY($1)
+              AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
+              AND COALESCE("status", '') = ANY($5)
+            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId"
+            "#,
+        )
+        .bind(&normalized_ids)
+        .bind(target_status)
+        .bind(&clipped_msg)
+        .bind(recip)
+        .bind(allowed_prev)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        let count = updated_rows.len() as u64;
+        for row in &updated_rows {
+            if kind == EmailDeliveryEventKind::Bounced {
+                if let Some(tid) = row.get::<Option<Uuid>, _>("userOnCallLogTimelineId") {
+                    let _ = self
+                        .record_on_call_timeline_provider_report(
+                            &tid.to_string(),
+                            "Error",
+                            &clipped_msg,
+                        )
+                        .await;
+                }
+            }
+            let is_server_email = row.get::<Option<Uuid>, _>("projectSmtpConfigId").is_none();
+            if is_server_email {
+                let outcome = match kind {
+                    EmailDeliveryEventKind::Delivered => {
+                        ServerSendingOutcome::success(ServerSendingChannel::Email)
+                    }
+                    EmailDeliveryEventKind::Bounced | EmailDeliveryEventKind::Spam => {
+                        ServerSendingOutcome::recipient_refusal(
+                            ServerSendingChannel::Email,
+                            recip.unwrap_or(""),
+                            &clipped_msg,
+                            code.map(str::to_owned),
+                        )
+                    }
+                };
+                let _ = record_server_sending_outcome(&self.pool, &outcome).await;
+            }
+        }
+        Ok(count)
+    }
+
+    async fn record_server_sending_health(
+        &self,
+        outcome: &ServerSendingOutcome,
+    ) -> Result<(), DbError> {
+        record_server_sending_outcome(&self.pool, outcome)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))
+    }
+
+    async fn record_project_call_sms_sending_health(
+        &self,
+        _project_id: &str,
+        _config_id: &str,
+        outcome: &ProjectSendingOutcome,
+    ) -> Result<(), DbError> {
+        record_project_sending_outcome(&self.pool, outcome, None)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))
+    }
+
+    async fn deactivate_push_device(&self, device_token: &str) -> Result<u64, DbError> {
+        deactivate_gone_push_device(&self.pool, device_token, None)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))
+    }
+
+    async fn load_or_create_vapid_keys(&self) -> Result<Option<VapidKeyPair>, DbError> {
+        load_or_create_vapid_keys_via_service(
+            &self.service,
+            std::env::var("VAPID_PUBLIC_KEY").ok().as_deref(),
+            std::env::var("VAPID_PRIVATE_KEY").ok().as_deref(),
+        )
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))
     }
 }
