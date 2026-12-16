@@ -9,8 +9,10 @@
 //! Without `OU_TEST_PG_URL` [`RealServer::start`] returns `None` and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
+use axum::extract::Request;
 use ou_base_api::router::{BaseApiConfig, BaseApiRouter};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::EnvSource;
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
@@ -21,6 +23,7 @@ use std::error::Error;
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
+use tower::ServiceExt as _;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -124,6 +127,22 @@ INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slu
     )
 }
 
+/// `request` with the slashes at the end of its path taken off, as the app takes them off.
+fn without_trailing_slash(mut request: Request) -> Request {
+    let path = request.uri().path();
+    if path.len() > 1 && path.ends_with('/') {
+        let trimmed = path.trim_end_matches('/');
+        let path_and_query = match request.uri().query() {
+            Some(query) => format!("{trimmed}?{query}"),
+            None => trimmed.to_string(),
+        };
+        if let Ok(uri) = path_and_query.parse::<axum::http::Uri>() {
+            *request.uri_mut() = uri;
+        }
+    }
+    request
+}
+
 /// The server's CRUD API over a database of the test's own, on a local port.
 pub struct RealServer {
     /// The database the server reads and writes, for the test to look into.
@@ -169,10 +188,21 @@ impl RealServer {
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });
+        // The app trims a trailing slash before it routes (`ou_app::features::
+        // normalize_trailing_slash`), so `DELETE /api/incident/<id>/` reaches the delete route.
+        let app = axum::Router::new().fallback(move |request: Request| {
+            let router = router.clone();
+            async move {
+                match router.oneshot(without_trailing_slash(request)).await {
+                    Ok(response) => response,
+                    Err(never) => match never {},
+                }
+            }
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            let _ = axum::serve(listener, app).await;
         });
         Ok(Some(Self {
             pool,
@@ -195,6 +225,24 @@ impl RealServer {
             API_KEY.to_string(),
         ]);
         run_cli(&line, &self.runtime()).await
+    }
+
+    /// Runs `oneuptime <args>` as given, with `runtime`: no URL or key added.
+    pub async fn cli_with(&self, args: &[&str], runtime: &CliRuntime) -> CliOutput {
+        let mut line: Vec<String> = vec!["oneuptime".to_string()];
+        line.extend(args.iter().map(|arg| (*arg).to_string()));
+        run_cli(&line, runtime).await
+    }
+
+    /// The runtime of a person at a terminal, who answers each question with `answers`,
+    /// and the prompter that keeps the questions asked.
+    pub fn at_terminal(&self, answers: &[&str]) -> (CliRuntime, Arc<ScriptedPrompter>) {
+        let mut runtime = self.runtime();
+        runtime.stdin_is_tty = true;
+        runtime.stdout_is_tty = true;
+        let prompter = ScriptedPrompter::new(answers);
+        runtime.prompter = SharedPrompter(prompter.clone());
+        (runtime, prompter)
     }
 
     /// The CLI's runtime: its config under the test's home folder, nothing else set.

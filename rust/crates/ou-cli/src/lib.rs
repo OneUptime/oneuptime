@@ -14,6 +14,7 @@ pub mod dsym;
 pub mod error;
 pub mod log_follow;
 pub mod output;
+pub mod prompt;
 pub mod resources;
 pub mod telemetry;
 pub mod v8_json;

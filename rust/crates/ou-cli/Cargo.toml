@@ -24,6 +24,10 @@ tokio.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Raw mode for `oneuptime login`'s hidden API key prompt (`tcgetattr`/`tcsetattr`).
+rustix = { workspace = true, features = ["termios"] }
+
 [dev-dependencies]
 axum.workspace = true
 ou-base-api.workspace = true
@@ -31,3 +35,4 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
+tower.workspace = true

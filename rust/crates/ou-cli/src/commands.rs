@@ -23,6 +23,7 @@ use crate::log_follow::{
     parse_server_date, LogFollowDeduper, FOLLOW_MAX_IDLE_INTERVAL_SECONDS, FOLLOW_SEEN_LIMIT,
 };
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
+use crate::prompt::SharedPrompter;
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
     default_select_for, describe_fields, field_flag_options_for, find_person_id_by_email,
@@ -147,8 +148,13 @@ pub struct CliRuntime {
     pub stdout_is_tty: bool,
     /// Whether stderr is an interactive TTY (`process.stderr.isTTY`).
     pub stderr_is_tty: bool,
-    /// Optional piped stdin text (for `--api-key-stdin` or interactive confirmations).
+    /// Whether stdin is an interactive TTY: a command asks a question only when stdin and
+    /// stdout both are (`isInteractiveTerminal`).
+    pub stdin_is_tty: bool,
+    /// Optional piped stdin text (for `--api-key-stdin`).
     pub stdin_data: Option<String>,
+    /// Who answers a question the command asks: the person at the terminal.
+    pub prompter: SharedPrompter,
     /// CLI version string (defaults to workspace package version).
     pub cli_version: String,
     /// How long one second of a retry wait lasts: one second, except in tests.
@@ -166,6 +172,11 @@ pub struct CliRuntime {
 }
 
 impl CliRuntime {
+    /// `isInteractiveTerminal`: whether a command may ask the person at the terminal.
+    pub fn is_interactive(&self) -> bool {
+        self.stdin_is_tty && self.stdout_is_tty
+    }
+
     /// Constructs a runtime backed by the real process environment.
     pub fn from_process(env: EnvSource, stdout_is_tty: bool) -> Self {
         let config = ConfigManager::from_env(&env);
@@ -174,7 +185,9 @@ impl CliRuntime {
             config,
             stdout_is_tty,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: None,
+            prompter: SharedPrompter::default(),
             cli_version: option_env!("ONEUPTIME_CLI_VERSION")
                 .filter(|v| !v.is_empty())
                 .unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -1192,10 +1205,14 @@ async fn dispatch(
     }
 }
 
-/// `oneuptime login`, as `ConfigCommands.ts` runs it without a terminal to prompt on: the
-/// instance URL from the argument, `--url` or `ONEUPTIME_URL`; the key from standard input,
-/// the argument, `--api-key` or `ONEUPTIME_API_KEY`, the first one given, trimmed; checked
-/// against the instance unless `--skip-verify`; saved and made current.
+/// The instance `oneuptime login` offers when it asks for one (`DEFAULT_INSTANCE_URL`).
+pub const DEFAULT_INSTANCE_URL: &str = "https://oneuptime.com";
+
+/// `oneuptime login`, as `ConfigCommands.ts` runs it: the instance URL from the argument,
+/// `--url` or `ONEUPTIME_URL`, else asked for at a terminal; the key from standard input, the
+/// argument, `--api-key` or `ONEUPTIME_API_KEY`, the first one given, trimmed, else asked for,
+/// hidden, at a terminal; checked against the instance unless `--skip-verify`; saved and made
+/// current.
 async fn cmd_login(
     args: LoginArgs,
     cred_flags: &CredentialFlags,
@@ -1214,13 +1231,28 @@ async fn cmd_login(
     .flatten()
     .find(|url| !url.is_empty())
     .map(ou_config::js::trim)
-    .unwrap_or_default();
+    .unwrap_or_default()
+    .to_string();
+    // At a terminal, a URL given nowhere is asked for, with oneuptime.com as the default.
+    let mut used_interactive_prompt = false;
+    let resolved_url = if resolved_url.is_empty() && runtime.is_interactive() {
+        used_interactive_prompt = true;
+        ou_config::js::trim(
+            &runtime
+                .prompter
+                .0
+                .text("OneUptime instance URL", Some(DEFAULT_INSTANCE_URL)),
+        )
+        .to_string()
+    } else {
+        resolved_url
+    };
     if resolved_url.is_empty() {
         return Err(CliError::new(
             "Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
         ));
     }
-    let api_url = validate_instance_url(resolved_url).map_err(CliError::new)?;
+    let api_url = validate_instance_url(&resolved_url).map_err(CliError::new)?;
 
     // The first key given is taken, trimmed, even when nothing is left of it.
     let (api_key, passed_key_in_argv) = if args.api_key_stdin {
@@ -1235,9 +1267,23 @@ async fn cmd_login(
     .find(|key| !key.is_empty())
     {
         (ou_config::js::trim(key).to_string(), true)
-    } else {
-        let key = runtime.env.get("ONEUPTIME_API_KEY").unwrap_or_default();
+    } else if let Some(key) = runtime
+        .env
+        .get("ONEUPTIME_API_KEY")
+        .filter(|key| !key.is_empty())
+    {
         (ou_config::js::trim(key).to_string(), false)
+    } else if runtime.is_interactive() {
+        // Asked for hidden, each character shown as `*`.
+        used_interactive_prompt = true;
+        let key = runtime
+            .prompter
+            .0
+            .secret("API key")
+            .map_err(CliError::new)?;
+        (ou_config::js::trim(&key).to_string(), false)
+    } else {
+        (String::new(), false)
     };
     if api_key.is_empty() {
         return Err(CliError::new(
@@ -1295,14 +1341,14 @@ async fn cmd_login(
         ),
         display.use_color,
     )];
-    // Without a terminal to prompt on, the details follow only a project the key read.
-    if let (true, Some((id, name))) = (verified, &project) {
+    // The details follow a key that was checked: one that read its project, or one asked for.
+    if verified && (project.is_some() || used_interactive_prompt) {
         lines.push(format!("Context: {}", args.context_name));
         lines.push(format!("Host:    {api_url}"));
-        lines.push(if name.is_empty() {
-            format!("Project: {id}")
-        } else {
-            format!("Project: {name} ({id})")
+        lines.push(match &project {
+            Some((id, name)) if name.is_empty() => format!("Project: {id}"),
+            Some((id, name)) => format!("Project: {name} ({id})"),
+            None => "Project: API key accepted (limited project read scope)".to_string(),
         });
     }
     Ok((lines.join("\n"), CliExitCode::Success))
@@ -3199,18 +3245,23 @@ async fn cmd_resource_delete(
         None
     };
 
+    // Node resolves the credentials before it asks: without them nothing is asked.
+    let creds = runtime
+        .config
+        .resolve_credentials(cred_flags, &runtime.env)
+        .map_err(CliError::new)?;
+
     if !force {
-        if !runtime.stdout_is_tty {
+        if !runtime.is_interactive() {
             return Err(CliError::new(format!(
-                "Refusing to delete {} {record_id} without --force or --yes in non-interactive mode.",
+                "Refusing to delete {} {record_id} in non-interactive mode without --force (or --yes).",
                 resource.singular_name
             )));
         }
-        let confirmed = runtime
-            .stdin_data
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "y" | "yes"));
+        let confirmed = runtime.prompter.0.confirm(&format!(
+            "Delete {} {record_id}? This cannot be undone.",
+            resource.singular_name
+        ));
         if !confirmed {
             if display.is_structured_requested() {
                 return Ok((
@@ -3221,14 +3272,13 @@ async fn cmd_resource_delete(
                     CliExitCode::Success,
                 ));
             }
-            return Ok(("Deletion cancelled.".to_string(), CliExitCode::Success));
+            return Ok((
+                crate::color::info("Deletion cancelled.", display.use_color),
+                CliExitCode::Success,
+            ));
         }
     }
 
-    let creds = runtime
-        .config
-        .resolve_credentials(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     client
         .delete(&resource.api_path, &record_id, misc.clone())
@@ -3262,9 +3312,12 @@ async fn cmd_resource_delete(
         ));
     }
     Ok((
-        format!(
-            "{} {record_id} deleted successfully.",
-            resource.singular_name
+        crate::color::success(
+            &format!(
+                "{} {record_id} deleted successfully.",
+                resource.singular_name
+            ),
+            display.use_color,
         ),
         CliExitCode::Success,
     ))
@@ -4057,7 +4110,9 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: Some("live-api-key-123456\n".into()),
+            prompter: SharedPrompter::default(),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
@@ -4374,7 +4429,8 @@ mod tests {
 
         // Context delete + TTY delete cancel path
         rt.stdout_is_tty = true;
-        rt.stdin_data = Some("n\n".into());
+        rt.stdin_is_tty = true;
+        rt.prompter = SharedPrompter(crate::prompt::ScriptedPrompter::new(&["n"]));
         let cancel = run_cli(
             &args(&[
                 "oneuptime",
@@ -4407,7 +4463,9 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: true,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: Some("y\n".into()),
+            prompter: SharedPrompter::default(),
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
@@ -4973,6 +5031,10 @@ mod tests {
         .contains("\"hasMore\": true"));
 
         // TTY confirmed delete with "y"
+        let mut tty = rt.clone();
+        tty.stdin_is_tty = true;
+        let asker = crate::prompt::ScriptedPrompter::new(&["y"]);
+        tty.prompter = SharedPrompter(asker.clone());
         let del_tty = run_cli(
             &args(&[
                 "oneuptime",
@@ -4981,10 +5043,14 @@ mod tests {
                 "11111111-1111-4111-8111-111111111111",
                 "--json",
             ]),
-            &rt,
+            &tty,
         )
         .await;
         assert!(del_tty.stdout.contains("\"deleted\": true"));
+        assert_eq!(
+            asker.asked(),
+            ["Delete Custom Role 11111111-1111-4111-8111-111111111111? This cannot be undone. [y/N] "]
+        );
 
         // Alert add-note rejects --public
         let alert_pub = run_cli(
@@ -5149,7 +5215,9 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: None,
+            prompter: SharedPrompter::default(),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
             live_stderr,
@@ -5450,7 +5518,9 @@ mod tests {
             config: ConfigManager::from_home(home),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdin_is_tty: false,
             stdin_data: None,
+            prompter: SharedPrompter::default(),
             cli_version: "18.7.0".to_string(),
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
@@ -6274,7 +6344,9 @@ mod tests {
             assert_fails(&rt, tokens, *exit_code, stderr).await;
         }
         let blank_stdin = CliRuntime {
+            stdin_is_tty: false,
             stdin_data: Some(" \n".into()),
+            prompter: SharedPrompter::default(),
             ..rt.clone()
         };
         assert_fails(
@@ -8308,7 +8380,8 @@ mod tests {
         let dir = tempdir()?;
         let mut rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
         rt.stdout_is_tty = true;
-        rt.stdin_data = Some("n\n".to_string());
+        rt.stdin_is_tty = true;
+        rt.prompter = SharedPrompter(crate::prompt::ScriptedPrompter::new(&["n"]));
 
         let out = run_cli(
             &args(&["oneuptime", "incident", "delete", "i1", "--json"]),
