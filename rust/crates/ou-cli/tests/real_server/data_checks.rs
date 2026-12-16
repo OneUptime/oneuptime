@@ -1,9 +1,12 @@
 //! Data checks against the real server (#14553): `oneuptime dbt upload` records each test of
 //! a watched table as a check of type dbt Test, with its result, its health and the rows it
-//! found failing as the check's metric.
+//! found failing as the check's metric; `oneuptime data-checks apply` makes the project's checks
+//! match a file - judged whole before anything is written, `--dry-run` writing nothing and
+//! `--prune` deleting what an earlier file made and this one no longer names.
 
-use crate::support::{RealIngest, RealServer, TestResult, INGESTION_KEY, PROJECT_ID};
+use crate::support::{RealIngest, RealServer, TestResult, API_KEY, INGESTION_KEY, PROJECT_ID};
 use chrono::{SecondsFormat, Utc};
+use ou_cli::commands::LiveStdout;
 use ou_cli::{CliExitCode, CliRuntime};
 use ou_config::EnvSource;
 use serde_json::{json, Value};
@@ -15,14 +18,20 @@ use uuid::Uuid;
 const STORE_ID: &str = "d1000000-0000-4000-8000-000000000001";
 const ORDERS_ID: &str = "d2000000-0000-4000-8000-000000000001";
 
-/// The warehouse, a PostgreSQL database, and the table of it the project watches.
+/// The project's monitor statuses: what a check's alert starts its monitor in.
+const OPERATIONAL_ID: &str = "a9000000-0000-4000-8000-000000000001";
+const OFFLINE_ID: &str = "a9000000-0000-4000-8000-000000000002";
+
+/// The warehouse, a PostgreSQL database, and the table of it the project watches, with the
+/// columns the collection saw.
 async fn watch_orders(server: &RealServer) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"
 INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind") VALUES
   ('{STORE_ID}', 1, '{PROJECT_ID}', 'warehouse', 'postgres://warehouse/analytics', 'PostgreSQL');
-INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName", "name") VALUES
-  ('{ORDERS_ID}', 1, '{PROJECT_ID}', '{STORE_ID}', 'public.orders', 'public', 'orders');
+INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName", "name", "columns") VALUES
+  ('{ORDERS_ID}', 1, '{PROJECT_ID}', '{STORE_ID}', 'public.orders', 'public', 'orders',
+   '[{{"name": "id", "type": "integer"}}, {{"name": "status", "type": "text"}}, {{"name": "email", "type": "text"}}]');
 "#
     )))
     .execute(&server.pool)
@@ -353,5 +362,307 @@ async fn a_dbt_upload_records_each_test_of_a_watched_table_as_a_check() -> TestR
     // One more row for the failed test; none for the test turned off.
     let rows = check_metric_rows(&ingest, 3).await?;
     assert_eq!(rows.len(), 3, "{rows:#?}");
+    Ok(())
+}
+
+/// The project's operational and offline monitor statuses, as a new project has them.
+async fn add_monitor_statuses(server: &RealServer) -> TestResult {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"
+INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState") VALUES
+  ('{OPERATIONAL_ID}', 1, '{PROJECT_ID}', 'Operational', 'operational', '#00ff00', 1, true, false),
+  ('{OFFLINE_ID}', 1, '{PROJECT_ID}', 'Offline', 'offline', '#ff0000', 2, false, true);
+"#
+    )))
+    .execute(&server.pool)
+    .await?;
+    Ok(())
+}
+
+/// The project's live checks, by name: what a file can say of them, and what the server keeps.
+async fn live_checks(server: &RealServer) -> TestResult<Vec<Value>> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "checkType", "columnName", "pattern", "intervalInMinutes",
+                  "alertCondition", "alertThreshold"::float8 AS "alertThreshold",
+                  "isManagedByFile", "dataStoreId", "health", "nextRunAt" IS NOT NULL AS "isDue",
+                  "monitorId"
+           FROM "DataCheck"
+           WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "name""#,
+    )
+    .bind(PROJECT_ID)
+    .fetch_all(&server.pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(json!({
+                "id": row.try_get::<Uuid, _>("_id")?.to_string(),
+                "name": row.try_get::<String, _>("name")?,
+                "checkType": row.try_get::<String, _>("checkType")?,
+                "columnName": row.try_get::<Option<String>, _>("columnName")?,
+                "pattern": row.try_get::<Option<String>, _>("pattern")?,
+                "intervalInMinutes": row.try_get::<i32, _>("intervalInMinutes")?,
+                "alertCondition": row.try_get::<Option<String>, _>("alertCondition")?,
+                "alertThreshold": row.try_get::<Option<f64>, _>("alertThreshold")?,
+                "isManagedByFile": row.try_get::<Option<bool>, _>("isManagedByFile")?,
+                "dataStoreId": row.try_get::<Option<Uuid>, _>("dataStoreId")?.map(|id| id.to_string()),
+                "health": row.try_get::<Option<String>, _>("health")?,
+                "isDue": row.try_get::<bool, _>("isDue")?,
+                "monitorId": row.try_get::<Option<Uuid>, _>("monitorId")?.map(|id| id.to_string()),
+            }))
+        })
+        .collect::<Result<Vec<Value>, sqlx::Error>>()
+        .map_err(Into::into)
+}
+
+/// The live monitor `id` names: its name, type, description and rolling window.
+async fn live_monitor(server: &RealServer, id: &str) -> TestResult<Option<Value>> {
+    let row = sqlx::query(
+        r#"SELECT "name", "monitorType", "description", "currentMonitorStatusId",
+                  "monitorSteps" #>> '{value,monitorStepsInstanceArray,0,value,metricMonitor,rollingTime}' AS "rollingTime"
+           FROM "Monitor"
+           WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(&server.pool)
+    .await?;
+    row.map(|row| {
+        Ok(json!({
+            "name": row.try_get::<String, _>("name")?,
+            "monitorType": row.try_get::<String, _>("monitorType")?,
+            "description": row.try_get::<Option<String>, _>("description")?,
+            "currentMonitorStatusId": row.try_get::<Uuid, _>("currentMonitorStatusId")?.to_string(),
+            "rollingTime": row.try_get::<Option<String>, _>("rollingTime")?,
+        }))
+    })
+    .transpose()
+    .map_err(|error: sqlx::Error| error.into())
+}
+
+/// The first file of checks: a row count that alerts when the table empties, checked every
+/// quarter hour, and an email format check.
+const FIRST_FILE: &str = "\
+checks:
+  - name: Orders arrive
+    table: public.orders
+    type: Row Count
+    every: 15
+    alert:
+      when: Below
+      threshold: 1
+  - name: Emails look like emails
+    table: public.orders
+    type: Format Mismatch Percent
+    column: email
+    format: Email
+";
+
+/// The next: the row count checked hourly without an alert, and the email check gone.
+const SECOND_FILE: &str = "\
+checks:
+  - name: Orders arrive
+    table: public.orders
+    type: Row Count
+";
+
+#[tokio::test]
+async fn data_checks_apply_makes_the_projects_checks_match_the_file() -> TestResult {
+    let Some(server) = RealServer::start_with_data_observability().await? else {
+        return Ok(());
+    };
+    watch_orders(&server).await?;
+    add_monitor_statuses(&server).await?;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("checks.yaml");
+    std::fs::write(&file, FIRST_FILE)?;
+    let file = file.display().to_string();
+
+    // A dry run says what would change, and writes nothing.
+    let planned = server
+        .cli(&["data-checks", "apply", &file, "--dry-run", "--json"])
+        .await;
+    assert_eq!(planned.exit_code, CliExitCode::Success, "{planned:?}");
+    let planned: Value = serde_json::from_str(&planned.stdout)?;
+    assert_eq!(
+        planned,
+        json!({
+            "isDryRun": true,
+            "created": ["public.orders: Orders arrive", "public.orders: Emails look like emails"],
+            "updated": [],
+            "unchanged": [],
+            "removed": [],
+            "errors": [],
+            "warnings": [],
+        })
+    );
+    let dry = server
+        .cli(&["data-checks", "apply", &file, "--dry-run"])
+        .await;
+    assert_eq!(
+        dry.stdout, "Would apply: 2 to create, 0 to update, 0 to remove, 0 unchanged.",
+        "{dry:?}"
+    );
+    assert_eq!(live_checks(&server).await?, Vec::<Value>::new());
+
+    // Applied: each check saved through the checks' own service - on the table's store, due at
+    // its next collection, waiting for its first run - and the alert set up as a monitor.
+    let applied = server.cli(&["data-checks", "apply", &file]).await;
+    assert_eq!(applied.exit_code, CliExitCode::Success, "{applied:?}");
+    assert_eq!(
+        applied.stdout,
+        "Applied: 2 to create, 0 to update, 0 to remove, 0 unchanged."
+    );
+    let checks = live_checks(&server).await?;
+    assert_eq!(checks.len(), 2, "{checks:#?}");
+    let (emails, orders) = (&checks[0], &checks[1]);
+    assert_eq!(emails["name"], "Emails look like emails");
+    assert_eq!(emails["checkType"], "Format Mismatch Percent");
+    assert_eq!(emails["columnName"], "email");
+    assert_eq!(emails["pattern"], "^[^@ ]+@[^@ ]+[.][^@ ]+$");
+    assert_eq!(emails["intervalInMinutes"], 60);
+    assert_eq!(emails["monitorId"], Value::Null);
+    assert_eq!(orders["name"], "Orders arrive");
+    assert_eq!(orders["intervalInMinutes"], 15);
+    assert_eq!(orders["alertCondition"], "Below");
+    assert_eq!(orders["alertThreshold"], 1.0);
+    for check in &checks {
+        assert_eq!(check["isManagedByFile"], true);
+        assert_eq!(check["dataStoreId"], STORE_ID);
+        assert_eq!(check["health"], "Waiting");
+        assert_eq!(check["isDue"], true);
+    }
+    let orders_id = orders["id"].clone();
+    let monitor_id = orders["monitorId"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        live_monitor(&server, &monitor_id).await?,
+        Some(json!({
+            "name": "Orders arrive - public.orders",
+            "monitorType": "Metrics",
+            "description": "Alerts on the data check \"Orders arrive\" of public.orders, from Data Observability.",
+            "currentMonitorStatusId": OPERATIONAL_ID,
+            "rollingTime": "Past 30 Minutes",
+        }))
+    );
+
+    // The same file again changes nothing.
+    let again = server.cli(&["data-checks", "apply", &file]).await;
+    assert_eq!(
+        again.stdout, "Applied: 0 to create, 0 to update, 0 to remove, 2 unchanged.",
+        "{again:?}"
+    );
+
+    // A check a person added by hand is never pruned.
+    sqlx::query(
+        r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataAssetId", "name", "checkType")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Added by hand', 'Row Count')"#,
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(PROJECT_ID)
+    .bind(ORDERS_ID)
+    .execute(&server.pool)
+    .await?;
+
+    // The next file: what changed is updated, its alert taken down; with --prune, the check
+    // the file no longer names is deleted.
+    std::fs::write(dir.path().join("checks.yaml"), SECOND_FILE)?;
+    let pruned = server
+        .cli(&["data-checks", "apply", &file, "--prune"])
+        .await;
+    assert_eq!(pruned.exit_code, CliExitCode::Success, "{pruned:?}");
+    assert_eq!(
+        pruned.stdout,
+        "Applied: 0 to create, 1 to update, 1 to remove, 0 unchanged."
+    );
+    let checks = live_checks(&server).await?;
+    let names: Vec<&str> = checks
+        .iter()
+        .filter_map(|check| check["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["Added by hand", "Orders arrive"]);
+    // The same check, changed: not deleted and made again.
+    let orders = &checks[1];
+    assert_eq!(orders["id"], orders_id);
+    assert_eq!(orders["intervalInMinutes"], 60);
+    assert_eq!(orders["alertCondition"], Value::Null);
+    assert_eq!(orders["alertThreshold"], Value::Null);
+    assert_eq!(orders["monitorId"], Value::Null);
+    assert_eq!(live_monitor(&server, &monitor_id).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_with_a_mistake_applies_nothing() -> TestResult {
+    let Some(server) = RealServer::start_with_data_observability().await? else {
+        return Ok(());
+    };
+    watch_orders(&server).await?;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("checks.yaml");
+    std::fs::write(
+        &file,
+        "\
+checks:
+  - name: Orders arrive
+    table: public.orders
+    type: Row Count
+  - name: Somewhere else
+    table: public.nowhere
+    type: Row Count
+  - name: Mail is there
+    table: public.orders
+    type: Null Percent
+    column: mail
+",
+    )?;
+    let file = file.display().to_string();
+
+    let out = server.cli(&["data-checks", "apply", &file]).await;
+    assert_ne!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert!(
+        out.stderr.contains(
+            "Nothing was applied:\n  \
+             public.nowhere: Somewhere else: no watched table is called public.nowhere.\n  \
+             public.orders: Mail is there: The table has no column \"mail\"."
+        ),
+        "{out:?}"
+    );
+    assert_eq!(live_checks(&server).await?, Vec::<Value>::new());
+
+    // Not YAML at all: said so, the answer printed whole with --json, and nothing written.
+    std::fs::write(dir.path().join("checks.yaml"), "checks: [")?;
+    let (live_stdout, printed) = LiveStdout::kept();
+    let mut runtime = server.runtime();
+    runtime.live_stdout = live_stdout;
+    let out = server
+        .cli_with(
+            &[
+                "data-checks",
+                "apply",
+                &file,
+                "--json",
+                "--url",
+                &server.url,
+                "--api-key",
+                API_KEY,
+            ],
+            &runtime,
+        )
+        .await;
+    assert_ne!(out.exit_code, CliExitCode::Success, "{out:?}");
+    let printed = printed
+        .lock()
+        .map(|lines| lines.join("\n"))
+        .unwrap_or_default();
+    let answer: Value = serde_json::from_str(&printed)?;
+    assert_eq!(answer["isDryRun"], false);
+    let errors = answer["errors"].as_array().cloned().unwrap_or_default();
+    assert_eq!(errors.len(), 1, "{answer}");
+    assert!(
+        errors[0]
+            .as_str()
+            .is_some_and(|error| error.starts_with("The file is not YAML: ")),
+        "{answer}"
+    );
+    assert_eq!(live_checks(&server).await?, Vec::<Value>::new());
     Ok(())
 }
