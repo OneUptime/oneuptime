@@ -10,18 +10,26 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
+const https = require("https");
+const net = require("net");
 const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
 const {
+  MIN_GLIBC_VERSION,
   SUPPORTED_TARGETS,
   archiveFileName,
   binaryFileName,
+  detectLibc,
   downloadUrl,
   resolvePlatform,
 } = require("../../rust/bins/oneuptime-cli/npm/lib/platform.cjs");
+const {
+  bypassesProxy,
+  proxyFor,
+} = require("../../rust/bins/oneuptime-cli/npm/lib/proxy.cjs");
 const {
   installBinary,
   parseChecksums,
@@ -104,6 +112,55 @@ describe("@oneuptime/cli platform mapping", () => {
     expect(() => {
       return resolvePlatform("freebsd", "x64");
     }).toThrow(/Unsupported platform.*ONEUPTIME_CLI_BINARY_PATH/);
+    expect(() => {
+      return resolvePlatform("win32", "arm64");
+    }).toThrow(
+      /Unsupported platform for @oneuptime\/cli: win32\/arm64\. The CLI is built for Linux x64 and arm64 with glibc 2\.38 or newer, macOS x64 and arm64, and Windows x64\./,
+    );
+  });
+
+  // #14472: the Linux builds were installed where they cannot start.
+  test("refuses a Linux without glibc, or with a glibc older than the builds need", () => {
+    expect(MIN_GLIBC_VERSION).toBe("2.38");
+    expect(() => {
+      return resolvePlatform("linux", "x64", { family: "musl", version: null });
+    }).toThrow(
+      /linux\/x64 without glibc \(such as Alpine Linux, which uses musl\).*ONEUPTIME_CLI_BINARY_PATH/,
+    );
+    expect(() => {
+      return resolvePlatform("linux", "arm64", {
+        family: "glibc",
+        version: "2.36",
+      });
+    }).toThrow(/linux\/arm64 with glibc 2\.36\. .*glibc 2\.38 or newer/);
+    for (const version of ["2.38", "2.39", "2.41", "3.0"]) {
+      expect(
+        resolvePlatform("linux", "x64", { family: "glibc", version }).target,
+      ).toBe("x86_64-unknown-linux-gnu");
+    }
+    // The C library is Linux's question only.
+    expect(
+      resolvePlatform("darwin", "arm64", { family: "musl", version: null })
+        .target,
+    ).toBe("aarch64-apple-darwin");
+  });
+
+  test("reads the C library from Node's report", () => {
+    expect(detectLibc({ header: { glibcVersionRuntime: "2.39" } })).toEqual({
+      family: "glibc",
+      version: "2.39",
+    });
+    expect(detectLibc({ header: {} })).toEqual({
+      family: "musl",
+      version: null,
+    });
+    if (process.platform === "linux") {
+      const here = detectLibc();
+      expect(here).not.toBeNull();
+      expect(["glibc", "musl"]).toContain(here.family);
+    } else {
+      expect(detectLibc()).toBeNull();
+    }
   });
 
   test("builds default GitHub Release URL and honors base URL overrides", () => {
@@ -205,6 +262,7 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
       "bin/oneuptime.cjs",
       "lib/platform.cjs",
       "lib/install.cjs",
+      "lib/proxy.cjs",
     ]) {
       expect(fs.existsSync(path.join(outDir, rel))).toBe(true);
     }
@@ -370,6 +428,652 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
   });
 });
 
+describe("@oneuptime/cli finds its proxy as npm and curl do", () => {
+  const https_ = "https://github.com/OneUptime/oneuptime/releases/download/x";
+  const http_ = "http://mirror.internal/oneuptime-cli.tar.gz";
+
+  test.each([
+    [{}, https_, null],
+    [{ HTTPS_PROXY: "http://upper:3128" }, https_, "http://upper:3128/"],
+    [
+      { https_proxy: "http://lower:3128", HTTPS_PROXY: "http://upper:3128" },
+      https_,
+      "http://lower:3128/",
+    ],
+    [
+      {
+        npm_config_https_proxy: "http://npm-https:3128",
+        HTTPS_PROXY: "http://env:3128",
+      },
+      https_,
+      "http://npm-https:3128/",
+    ],
+    // An https download falls back on the proxy for http, as npm's does.
+    [
+      { npm_config_proxy: "http://npm-http:3128" },
+      https_,
+      "http://npm-http:3128/",
+    ],
+    [{ HTTP_PROXY: "http://only-http:3128" }, https_, "http://only-http:3128/"],
+    // An http download does not go through the https proxy.
+    [{ HTTPS_PROXY: "http://env:3128" }, http_, null],
+    [{ http_proxy: "http://plain:8080" }, http_, "http://plain:8080/"],
+    // A proxy named without a scheme is an http one.
+    [{ HTTPS_PROXY: "proxy.corp:3128" }, https_, "http://proxy.corp:3128/"],
+    // npm's proxy=false turns it off.
+    [{ npm_config_proxy: "false", HTTP_PROXY: "http://env:3128" }, http_, null],
+  ])("%j for %s goes through %s", (env, url, expected) => {
+    const proxy = proxyFor(new URL(url), env);
+    expect(proxy ? proxy.url.href : null).toBe(expected);
+  });
+
+  test("says which setting named the proxy, and refuses a proxy it cannot use", () => {
+    expect(
+      proxyFor(new URL(https_), { npm_config_https_proxy: "http://p:1" })
+        .source,
+    ).toBe("npm_config_https_proxy");
+    expect(() => {
+      return proxyFor(new URL(https_), { HTTPS_PROXY: "socks5://p:1080" });
+    }).toThrow(/HTTPS_PROXY names a socks5 proxy/);
+  });
+
+  test.each([
+    ["https://github.com/x", "github.com", true],
+    ["https://objects.githubusercontent.com/x", "githubusercontent.com", true],
+    ["https://objects.githubusercontent.com/x", ".githubusercontent.com", true],
+    [
+      "https://objects.githubusercontent.com/x",
+      "*.githubusercontent.com",
+      true,
+    ],
+    ["https://notgithub.com/x", "github.com", false],
+    ["https://github.com/x", "*", true],
+    ["https://mirror.internal:8443/x", "mirror.internal:8443", true],
+    ["https://mirror.internal/x", "mirror.internal:8443", false],
+    ["https://mirror.internal/x", "mirror.internal:443", true],
+    ["http://127.0.0.1:9000/x", "localhost, 127.0.0.1", true],
+    ["http://[::1]:9000/x", "::1", true],
+    ["http://[::1]:9000/x", "[::1]:9000", true],
+    ["https://GitHub.COM/x", "github.com", true],
+    ["https://github.com/x", "", false],
+  ])(
+    "NO_PROXY: %s with %j bypasses the proxy: %s",
+    (url, noProxy, expected) => {
+      expect(bypassesProxy(new URL(url), noProxy)).toBe(expected);
+    },
+  );
+
+  test("NO_PROXY and npm's noproxy both send a host direct", () => {
+    const env = { HTTPS_PROXY: "http://proxy:3128", NO_PROXY: "github.com" };
+    expect(proxyFor(new URL("https://github.com/x"), env)).toBeNull();
+    expect(
+      proxyFor(new URL("https://mirror.internal/x"), {
+        ...env,
+        npm_config_noproxy: "mirror.internal",
+      }),
+    ).toBeNull();
+    expect(
+      proxyFor(new URL("https://objects.githubusercontent.com/x"), env).url
+        .host,
+    ).toBe("proxy:3128");
+  });
+});
+
+/*
+ * A forward proxy at 127.0.0.1: CONNECT tunnels for https, absolute-form
+ * requests for http. `seen` holds what it was asked; `refuseWith` makes it
+ * answer every request with that status instead.
+ */
+function startProxy({ refuseWith = null } = {}) {
+  const seen = [];
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    seen.push({
+      method: req.method,
+      url: req.url,
+      authorization: req.headers["proxy-authorization"] || null,
+    });
+    if (refuseWith) {
+      res.writeHead(refuseWith);
+      res.end();
+      return;
+    }
+    const target = new URL(req.url);
+    const upstream = http.request(
+      {
+        host: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: req.method,
+        headers: { ...req.headers, host: target.host },
+      },
+      (answer) => {
+        res.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(res);
+      },
+    );
+    upstream.on("error", () => {
+      res.writeHead(502);
+      res.end();
+    });
+    req.pipe(upstream);
+  });
+  server.on("connect", (req, client, head) => {
+    seen.push({
+      method: "CONNECT",
+      url: req.url,
+      authorization: req.headers["proxy-authorization"] || null,
+    });
+    if (refuseWith) {
+      client.end(`HTTP/1.1 ${refuseWith} Refused\r\n\r\n`);
+      return;
+    }
+    const at = req.url.lastIndexOf(":");
+    const upstream = net.connect(
+      Number(req.url.slice(at + 1)),
+      req.url.slice(0, at),
+      () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head && head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(client);
+        client.pipe(upstream);
+      },
+    );
+    // A tunnel ends when either side of it does.
+    upstream.on("error", () => {
+      client.destroy();
+    });
+    upstream.on("close", () => {
+      client.destroy();
+    });
+    client.on("error", () => {
+      upstream.destroy();
+    });
+    client.on("close", () => {
+      upstream.destroy();
+    });
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => {
+      sockets.delete(socket);
+    });
+  });
+  // What closeAll calls: a tunnel is no HTTP connection, so close() alone would wait for it.
+  server.destroySockets = () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+  };
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve({ server, port: server.address().port, seen });
+    });
+  });
+}
+
+// Serves `archivePath` as `archiveName`, behind a redirect as GitHub does.
+function serveArchive(createServer, archiveName, archivePath) {
+  const served = [];
+  const server = createServer((req, res) => {
+    served.push(req.url);
+    if (req.url === `/${archiveName}`) {
+      res.writeHead(302, { Location: `/cdn/${archiveName}` });
+      res.end();
+      return;
+    }
+    if (req.url === `/cdn/${archiveName}`) {
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(fs.readFileSync(archivePath));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve({ server, port: server.address().port, served });
+    });
+  });
+}
+
+// Runs `node <args>` with only the environment given, and how it ended.
+function runNode(args, env, timeoutMs = 60000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(
+        new Error(`node ${args.join(" ")} timed out:\n${stdout}\n${stderr}`),
+      );
+    }, timeoutMs);
+    child.on("error", reject);
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      resolve({ status, signal, stdout, stderr });
+    });
+  });
+}
+
+function closeAll(servers) {
+  return Promise.all(
+    servers.map((server) => {
+      return new Promise((resolve) => {
+        server.destroySockets?.();
+        server.closeAllConnections?.();
+        server.close(() => {
+          resolve();
+        });
+      });
+    }),
+  );
+}
+
+// #14472: postinstall ignored HTTPS_PROXY and npm's proxy settings.
+describe("@oneuptime/cli postinstall downloads through a proxy", () => {
+  const version = "18.8.0";
+  const current = resolvePlatform(process.platform, process.arch);
+  const hasOpenssl =
+    spawnSync("openssl", ["version"], { encoding: "utf8" }).status === 0;
+  const runs = current.archiveExt === "tar.gz" && hasOpenssl;
+  const maybe = runs ? test : test.skip;
+
+  let tmpDir = "";
+  let pkgDir = "";
+  let archiveName = "";
+  let archivePath = "";
+  let tls = null;
+
+  beforeAll(() => {
+    if (!runs) {
+      return;
+    }
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-proxy-"));
+    const binStage = path.join(tmpDir, "bin-stage");
+    fs.mkdirSync(binStage, { recursive: true });
+    makeFakeExecutable(binStage, current.binaryName, version);
+    archiveName = archiveFileName(version, current.target);
+    archivePath = path.join(tmpDir, archiveName);
+    packTarGz(binStage, current.binaryName, archivePath);
+    const checksumsPath = path.join(tmpDir, "oneuptime-cli-checksums.txt");
+    fs.writeFileSync(
+      checksumsPath,
+      `${sha256File(archivePath)}  ${archiveName}\n`,
+    );
+    pkgDir = path.join(tmpDir, "pkg");
+    buildNpmPackage({
+      version,
+      checksumsPath,
+      outDir: pkgDir,
+      allowPartialChecksums: true,
+    });
+
+    // The mirror's certificate, which the installer trusts through NODE_EXTRA_CA_CERTS.
+    const keyPath = path.join(tmpDir, "key.pem");
+    const certPath = path.join(tmpDir, "cert.pem");
+    const made = spawnSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        keyPath,
+        "-out",
+        certPath,
+        "-days",
+        "2",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { encoding: "utf8" },
+    );
+    if (made.status !== 0) {
+      throw new Error(`openssl failed: ${made.stderr}`);
+    }
+    tls = {
+      key: fs.readFileSync(keyPath),
+      cert: fs.readFileSync(certPath),
+      certPath,
+    };
+  });
+
+  afterAll(() => {
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  beforeEach(() => {
+    if (pkgDir) {
+      fs.rmSync(path.join(pkgDir, "vendor"), { recursive: true, force: true });
+    }
+  });
+
+  function installEnv(extra) {
+    return {
+      PATH: process.env.PATH,
+      HOME: tmpDir,
+      NODE_EXTRA_CA_CERTS: tls.certPath,
+      ONEUPTIME_CLI_RETRY_DELAY_MS: "0",
+      ...extra,
+    };
+  }
+
+  function install(extra) {
+    return runNode(
+      [path.join(pkgDir, "lib", "install.cjs")],
+      installEnv(extra),
+    );
+  }
+
+  function startMirror() {
+    return serveArchive(
+      (handler) => {
+        return https.createServer({ key: tls.key, cert: tls.cert }, handler);
+      },
+      archiveName,
+      archivePath,
+    );
+  }
+
+  maybe(
+    "HTTPS_PROXY: each hop of the download goes through a CONNECT tunnel",
+    async () => {
+      const mirror = await startMirror();
+      const proxy = await startProxy();
+      try {
+        const result = await install({
+          ONEUPTIME_CLI_DOWNLOAD_BASE_URL: `https://127.0.0.1:${mirror.port}`,
+          HTTPS_PROXY: `http://127.0.0.1:${proxy.port}`,
+        });
+        expect(result).toMatchObject({ status: 0, stderr: "" });
+        // The request and its redirect, each through a tunnel to the mirror.
+        expect(proxy.seen).toEqual([
+          {
+            method: "CONNECT",
+            url: `127.0.0.1:${mirror.port}`,
+            authorization: null,
+          },
+          {
+            method: "CONNECT",
+            url: `127.0.0.1:${mirror.port}`,
+            authorization: null,
+          },
+        ]);
+        expect(mirror.served).toEqual([
+          `/${archiveName}`,
+          `/cdn/${archiveName}`,
+        ]);
+        const ran = spawnSync(
+          path.join(pkgDir, "vendor", current.binaryName),
+          ["--version"],
+          { encoding: "utf8" },
+        );
+        expect(ran.stdout.trim()).toBe(version);
+      } finally {
+        await closeAll([mirror.server, proxy.server]);
+      }
+    },
+  );
+
+  maybe(
+    "npm's https-proxy setting wins over HTTPS_PROXY, and sends its credentials",
+    async () => {
+      const mirror = await startMirror();
+      const proxy = await startProxy();
+      const unused = await startProxy();
+      try {
+        const result = await install({
+          ONEUPTIME_CLI_DOWNLOAD_BASE_URL: `https://127.0.0.1:${mirror.port}`,
+          npm_config_https_proxy: `http://ci-user:p%40ss@127.0.0.1:${proxy.port}`,
+          HTTPS_PROXY: `http://127.0.0.1:${unused.port}`,
+        });
+        expect(result).toMatchObject({ status: 0, stderr: "" });
+        expect(unused.seen).toEqual([]);
+        expect(proxy.seen.length).toBe(2);
+        for (const asked of proxy.seen) {
+          expect(asked.authorization).toBe(
+            `Basic ${Buffer.from("ci-user:p@ss").toString("base64")}`,
+          );
+        }
+      } finally {
+        await closeAll([mirror.server, proxy.server, unused.server]);
+      }
+    },
+  );
+
+  maybe("NO_PROXY reaches the mirror directly", async () => {
+    const mirror = await startMirror();
+    const proxy = await startProxy();
+    try {
+      const result = await install({
+        ONEUPTIME_CLI_DOWNLOAD_BASE_URL: `https://127.0.0.1:${mirror.port}`,
+        HTTPS_PROXY: `http://127.0.0.1:${proxy.port}`,
+        NO_PROXY: "localhost,127.0.0.1",
+      });
+      expect(result).toMatchObject({ status: 0, stderr: "" });
+      expect(proxy.seen).toEqual([]);
+      expect(mirror.served).toEqual([`/${archiveName}`, `/cdn/${archiveName}`]);
+    } finally {
+      await closeAll([mirror.server, proxy.server]);
+    }
+  });
+
+  maybe(
+    "an http mirror goes through HTTP_PROXY as absolute-form requests",
+    async () => {
+      const mirror = await serveArchive(
+        http.createServer,
+        archiveName,
+        archivePath,
+      );
+      const proxy = await startProxy();
+      try {
+        const base = `http://127.0.0.1:${mirror.port}`;
+        const result = await install({
+          ONEUPTIME_CLI_DOWNLOAD_BASE_URL: base,
+          http_proxy: `http://127.0.0.1:${proxy.port}`,
+        });
+        expect(result).toMatchObject({ status: 0, stderr: "" });
+        expect(
+          proxy.seen.map((asked) => {
+            return `${asked.method} ${asked.url}`;
+          }),
+        ).toEqual([
+          `GET ${base}/${archiveName}`,
+          `GET ${base}/cdn/${archiveName}`,
+        ]);
+      } finally {
+        await closeAll([mirror.server, proxy.server]);
+      }
+    },
+  );
+
+  maybe(
+    "a proxy that refuses the tunnel fails the install with its answer, not its password",
+    async () => {
+      const mirror = await startMirror();
+      const proxy = await startProxy({ refuseWith: 407 });
+      try {
+        const result = await install({
+          ONEUPTIME_CLI_DOWNLOAD_BASE_URL: `https://127.0.0.1:${mirror.port}`,
+          HTTPS_PROXY: `http://ci-user:secret-password@127.0.0.1:${proxy.port}`,
+        });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          `@oneuptime/cli postinstall failed: The proxy http://127.0.0.1:${proxy.port} (from HTTPS_PROXY) refused a tunnel to 127.0.0.1:${mirror.port}: HTTP 407`,
+        );
+        expect(result.stderr).not.toContain("secret-password");
+        // A refusal is the proxy's answer: asked once, not again.
+        expect(proxy.seen.length).toBe(1);
+        expect(mirror.served).toEqual([]);
+      } finally {
+        await closeAll([mirror.server, proxy.server]);
+      }
+    },
+  );
+
+  maybe("a mirror that cannot be reached says what to set", async () => {
+    const closed = await startMirror();
+    const port = closed.port;
+    await closeAll([closed.server]);
+    const result = await install({
+      ONEUPTIME_CLI_DOWNLOAD_BASE_URL: `https://127.0.0.1:${port}`,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("ECONNREFUSED");
+    expect(result.stderr).toContain(
+      "If this computer reaches the internet through a proxy, set HTTPS_PROXY (or npm's https-proxy setting) to it.",
+    );
+  });
+});
+
+// #14472: SIGTERM to `oneuptime logs --follow` killed the launcher and left the CLI running.
+describe("the oneuptime launcher passes signals on to the CLI", () => {
+  const maybe = process.platform === "win32" ? test.skip : test;
+  let tmpDir = "";
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-signals-"));
+  });
+
+  afterEach(() => {
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // A stand-in for the CLI that says when it is ready, and waits.
+  function fakeCli(onTerm) {
+    const file = path.join(tmpDir, "oneuptime-cli");
+    fs.writeFileSync(
+      file,
+      [
+        "#!/usr/bin/env node",
+        'const fs = require("fs");',
+        onTerm,
+        'process.stdout.write("ready\\n");',
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return file;
+  }
+
+  function launch(binaryPath) {
+    const launcher = spawn(
+      process.execPath,
+      [
+        path.join(REPO_ROOT, "rust/bins/oneuptime-cli/npm/bin/oneuptime.cjs"),
+        "logs",
+        "--follow",
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          ONEUPTIME_CLI_BINARY_PATH: binaryPath,
+          FAKE_CLI_MARKER: path.join(tmpDir, "marker"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stderr = "";
+    launcher.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const ready = new Promise((resolve) => {
+      launcher.stdout.on("data", (chunk) => {
+        if (String(chunk).includes("ready")) {
+          resolve();
+        }
+      });
+    });
+    const ended = new Promise((resolve) => {
+      launcher.on("close", (code, signal) => {
+        resolve({ code, signal, stderr });
+      });
+    });
+    return { launcher, ready, ended };
+  }
+
+  maybe(
+    "SIGTERM reaches the CLI, and the launcher exits with the CLI's code",
+    async () => {
+      const cli = fakeCli(
+        'process.on("SIGTERM", () => { fs.writeFileSync(process.env.FAKE_CLI_MARKER, "SIGTERM"); process.exit(42); });',
+      );
+      const { launcher, ready, ended } = launch(cli);
+      await ready;
+      launcher.kill("SIGTERM");
+      const result = await ended;
+      expect(result).toEqual({ code: 42, signal: null, stderr: "" });
+      expect(fs.readFileSync(path.join(tmpDir, "marker"), "utf8")).toBe(
+        "SIGTERM",
+      );
+    },
+  );
+
+  maybe(
+    "a CLI the signal ends ends the launcher by the same signal",
+    async () => {
+      const cli = fakeCli("");
+      const { launcher, ready, ended } = launch(cli);
+      await ready;
+      launcher.kill("SIGHUP");
+      const result = await ended;
+      expect(result).toEqual({ code: null, signal: "SIGHUP", stderr: "" });
+    },
+  );
+
+  maybe("SIGINT is passed on too", async () => {
+    const cli = fakeCli(
+      'process.on("SIGINT", () => { fs.writeFileSync(process.env.FAKE_CLI_MARKER, "SIGINT"); process.exit(0); });',
+    );
+    const { launcher, ready, ended } = launch(cli);
+    await ready;
+    launcher.kill("SIGINT");
+    const result = await ended;
+    expect(result.code).toBe(0);
+    expect(fs.readFileSync(path.join(tmpDir, "marker"), "utf8")).toBe("SIGINT");
+  });
+
+  (process.platform === "linux" ? test : test.skip)(
+    "a binary this Linux cannot start says why",
+    async () => {
+      const file = path.join(tmpDir, "oneuptime-cli");
+      // An interpreter that is not there, as a glibc binary's loader is not there on Alpine.
+      fs.writeFileSync(file, "#!/nonexistent/ld-linux-x86-64.so.2\n", {
+        mode: 0o755,
+      });
+      const { ended } = launch(file);
+      const result = await ended;
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `The binary is there, but this Linux cannot start it: the CLI is built for Linux x64 and arm64 with glibc ${MIN_GLIBC_VERSION} or newer`,
+      );
+    },
+  );
+});
+
 describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
   const release = yaml.load(read(".github/workflows/release.yml"));
   const jobs = release.jobs;
@@ -391,6 +1095,121 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
         return t.target;
       }).sort(),
     );
+  });
+
+  // #14472: the glibc the Linux builds need was not known, nor checked.
+  test("the Linux builds run on Ubuntu 24.04, and the release checks the glibc they need", () => {
+    const buildJob = jobs["oneuptime-cli-build"];
+    const runners = Object.fromEntries(
+      buildJob.strategy.matrix.include.map((item) => {
+        return [item.target, item.runner];
+      }),
+    );
+    expect(runners["x86_64-unknown-linux-gnu"]).toBe("ubuntu-24.04");
+    expect(runners["aarch64-unknown-linux-gnu"]).toBe("ubuntu-24.04-arm");
+
+    const names = buildJob.steps.map((step) => {
+      return step.name;
+    });
+    const at = names.indexOf("Check the glibc the Linux binary needs");
+    expect(buildJob.steps[at].if).toBe("runner.os == 'Linux'");
+    // After the build, before the archive is packed.
+    expect(at).toBeGreaterThan(
+      names.indexOf("Build native oneuptime-cli binary"),
+    );
+    expect(at).toBeLessThan(names.indexOf("Package release archive (Unix)"));
+  });
+
+  test.each([
+    [
+      "needs glibc 2.38 and looks 2.39 up weakly",
+      [
+        ["GLIBC_2.4", "none"],
+        ["GLIBC_2.34", "none"],
+        ["GLIBC_2.38", "none"],
+        ["GLIBC_2.39", "WEAK"],
+        ["GLIBC_PRIVATE", "none"],
+      ],
+      0,
+      "needs glibc 2.38; the npm package says 2.38 or newer.",
+    ],
+    [
+      "needs glibc 2.39",
+      [
+        ["GLIBC_2.34", "none"],
+        ["GLIBC_2.39", "none"],
+      ],
+      1,
+      "::error::rust/target/x86_64-unknown-linux-gnu/release/oneuptime-cli needs glibc 2.39, newer than MIN_GLIBC_VERSION (2.38)",
+    ],
+    ["names no glibc", [], 1, "::error::readelf found no glibc version"],
+  ])(
+    "the glibc check of a binary that %s exits %s",
+    (_, versions, status, said) => {
+      if (process.platform === "win32") {
+        return;
+      }
+      const step = jobs["oneuptime-cli-build"].steps.find((item) => {
+        return item.name === "Check the glibc the Linux binary needs";
+      });
+      const script = step.run
+        .replace(/\$\{\{ matrix\.target \}\}/g, "x86_64-unknown-linux-gnu")
+        .replace(/\$\{\{ matrix\.bin_name \}\}/g, "oneuptime-cli");
+      expect(script).not.toContain("${{");
+
+      // readelf's own layout, as binutils prints the version needs.
+      const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), "fake-readelf-"));
+      try {
+        const lines = [
+          "Version needs section '.gnu.version_r' contains 2 entries:",
+          " Addr: 0x0000000000000000  Offset: 0x000000  Link: 7 (.dynstr)",
+          "  000000: Version: 1  File: libgcc_s.so.1  Cnt: 1",
+          "  0x0010:   Name: GCC_3.0  Flags: none  Version: 3",
+          `  0x0020: Version: 1  File: libc.so.6  Cnt: ${versions.length}`,
+          ...versions.map(([name, flags], index) => {
+            return `  0x00${30 + index * 10}:   Name: ${name}  Flags: ${flags}  Version: ${index + 4}`;
+          }),
+        ];
+        fs.writeFileSync(
+          path.join(fakeBin, "readelf.out"),
+          `${lines.join("\n")}\n`,
+        );
+        fs.writeFileSync(
+          path.join(fakeBin, "readelf"),
+          `#!/usr/bin/env bash\ncat "${path.join(fakeBin, "readelf.out")}"\n`,
+          { mode: 0o755 },
+        );
+        const ran = spawnSync("bash", ["-c", script], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
+          },
+          encoding: "utf8",
+        });
+        expect(ran.status).toBe(status);
+        expect(`${ran.stdout}${ran.stderr}`).toContain(said);
+      } finally {
+        fs.rmSync(fakeBin, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("the package README and the CLI docs name the platforms the release builds", () => {
+    const readme = read("rust/bins/oneuptime-cli/npm/README.md");
+    for (const entry of SUPPORTED_TARGETS) {
+      expect(readme).toContain(`(\`${entry.target}\`)`);
+    }
+    expect(readme).toContain(`glibc ${MIN_GLIBC_VERSION} or newer`);
+    expect(readme).toContain("HTTPS_PROXY");
+    expect(readme).toContain("NO_PROXY");
+
+    const docs = read("packages/App/FeatureSet/Docs/Content/en/cli/index.md");
+    expect(docs).toContain(
+      `Linux on x64 or arm64 with glibc ${MIN_GLIBC_VERSION} or newer`,
+    );
+    expect(docs).toContain("`HTTPS_PROXY`");
+    expect(docs).toContain("`ONEUPTIME_CLI_DOWNLOAD_BASE_URL`");
   });
 
   test("publish-cli-npm runs after finalize-github-release with OIDC id-token: write", () => {

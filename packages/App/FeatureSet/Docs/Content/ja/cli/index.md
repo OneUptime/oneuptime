@@ -27,6 +27,7 @@ OneUptime の API のリソースはすべてコマンドになっており、�
 ## はじめる前に
 
 - **Node.js と npm**: CLI をインストールするための、現在の LTS リリース。
+- **CLI がビルドされているコンピューター**: glibc 2.38 以降の x64 または arm64 の Linux(Ubuntu 24.04、Debian 13、Fedora 39、RHEL 10 以降など)、Intel または Apple シリコンの macOS、x64 の Windows。Alpine Linux など glibc のない Linux はまだサポートされていません。
 - **プロジェクトの API キー。** **プロジェクト設定 → 詳細 → API キー** で **API キーを作成** から作成します。[API キーを作成する](/docs/api-reference/api-reference#api-キーを作成する)を参照してください。
 - **OneUptime Cloud では Growth プラン以上。** プロジェクトの API キーはこのプランでのみ動作します。[プラン未満の API キーと SCIM](/docs/api-reference/api-reference#プラン未満の-api-キーと-scim)を参照してください。
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+インストール時に、パッケージはお使いのコンピューター向けにビルドされた CLI を GitHub 上の OneUptime のリリースからダウンロードし、パッケージが持つチェックサムで検証します。プロキシの内側では、`HTTPS_PROXY` または npm の `https-proxy` 設定が示すプロキシを経由し、`NO_PROXY` に挙げたホストには直接接続します。GitHub にアクセスできない場合は、`ONEUPTIME_CLI_DOWNLOAD_BASE_URL` にリリースの `oneuptime-cli-*` ファイルを置いたミラーを、または `ONEUPTIME_CLI_BINARY_PATH` に自分でビルドした CLI を設定してください。
 
 CLI は OneUptime と一緒にリリースされ、同じバージョン番号を持ちます。セルフホストの OneUptime では、コマンドがサーバーのレコードと一致するように、お使いの OneUptime と同じバージョンの CLI をインストールしてください。
 
