@@ -8,10 +8,11 @@
  * permanent UTC-7 in tzdata 2026b, and OneUptime still carried 2024b seven
  * months later):
  *
- *   - chrono-tz's bundled data (rust/Cargo.lock, ee/Rust/Cargo.lock), with
- *     which the server works out every rotation, handoff, restriction,
- *     maintenance window, report, summary and status page day, and writes
- *     dates in the reader's zone (issue #14528);
+ *   - jiff-tzdb's bundled data (rust/Cargo.lock, ee/Rust/Cargo.lock), which
+ *     the server reads through rust/crates/ou-tz to work out every rotation,
+ *     handoff, restriction, maintenance window, report, summary and status
+ *     page day, and to write dates in the reader's zone (issue #14528: it
+ *     was chrono-tz's, stuck at 2025b);
  *   - moment-timezone's bundled data (packages/Common), with which the
  *     browser bundles show and take times in the reader's zone;
  *   - ClickHouse's built-in data, which cuts charts' days in the reader's
@@ -23,12 +24,12 @@
  * gateway, compute and show no times, and the others build with it only.
  *
  * Postgres's zoneinfo is no copy OneUptime reads either: the server cuts a
- * status page's uptime days with chrono-tz's data and hands them to it as
+ * status page's uptime days with jiff-tzdb's data and hands them to it as
  * instants (issue #10039), so no zone reaches the database, whichever
  * Postgres - a node's old image, a managed one - runs it.
  *
  * It reads IANA's latest release (data.iana.org), the release each copy
- * carries (chrono-tz's from the crate the Cargo lockfiles pin, moment's from
+ * carries (jiff-tzdb's from the crate the Cargo lockfiles pin, moment's from
  * the npm package the lockfile pins, ClickHouse's by running the image), and
  * writes check.json and issue.md to --output
  * (default output/time-zone-data). It exits 1 when a copy has been behind
@@ -147,10 +148,10 @@ function momentTimezoneVersionFromLockfile(lockfileText) {
 const CARGO_LOCKFILES = ["rust/Cargo.lock", "ee/Rust/Cargo.lock"];
 
 /*
- * The chrono-tz versions a Cargo.lock builds from crates.io: one, unless two
+ * The jiff-tzdb versions a Cargo.lock builds from crates.io: one, unless two
  * crates ask for versions that cannot be one.
  */
-function chronoTzVersionsFromCargoLock(lockfileText) {
+function jiffTzdbVersionsFromCargoLock(lockfileText) {
   const versions = new Set();
 
   for (const block of String(lockfileText).split(/^\[\[package\]\]$/m)) {
@@ -160,7 +161,7 @@ function chronoTzVersionsFromCargoLock(lockfileText) {
 
     if (
       name &&
-      name[1] === "chrono-tz" &&
+      name[1] === "jiff-tzdb" &&
       version &&
       source &&
       source[1].startsWith("registry+")
@@ -173,19 +174,16 @@ function chronoTzVersionsFromCargoLock(lockfileText) {
 }
 
 /*
- * The tz release a chrono-tz crate bundles: the IANA_TZDB_VERSION of its
- * prebuilt zones (src/prebuilt/directory.rs), which is chrono_tz's own
- * IANA_TZDB_VERSION.
+ * The tz release a jiff-tzdb crate bundles: the VERSION of its tzname.rs,
+ * which is jiff_tzdb::VERSION (and ou_tz::tzdb_version()).
  */
-function chronoTzReleaseFromDirectory(directoryText) {
-  const match = /pub const IANA_TZDB_VERSION: &str = "([^"]+)";/.exec(
-    String(directoryText || ""),
+function jiffTzdbReleaseFromTzname(tznameText) {
+  const match = /static VERSION: &str = "([^"]+)";/.exec(
+    String(tznameText || ""),
   );
 
   if (!match) {
-    throw new Error(
-      "chrono-tz's src/prebuilt/directory.rs names no IANA_TZDB_VERSION.",
-    );
+    throw new Error("jiff-tzdb's tzname.rs names no VERSION.");
   }
 
   return match[1];
@@ -336,7 +334,7 @@ function issueBody(check) {
 
   lines.push("");
   lines.push(
-    "The test that pins British Columbia's 2026b change (issue #9999): `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone). The server's copy, chrono-tz, is followed in issue #14528.",
+    "The tests that pin British Columbia's 2026b change (issue #9999): `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone) and `rust/crates/ou-tz/tests/british_columbia.rs` (the server's, jiff-tzdb).",
   );
 
   return `${lines.join("\n")}\n`;
@@ -409,11 +407,11 @@ function momentDataRelease(version) {
   }
 }
 
-// The tz release a chrono-tz version bundles, from its crate on crates.io.
-function chronoTzDataRelease(version) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "chrono-tz-"));
-  const crate = path.join(directory, `chrono-tz-${version}.crate`);
-  const member = `chrono-tz-${version}/src/prebuilt/directory.rs`;
+// The tz release a jiff-tzdb version bundles, from its crate on crates.io.
+function jiffTzdbDataRelease(version) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "jiff-tzdb-"));
+  const crate = path.join(directory, `jiff-tzdb-${version}.crate`);
+  const member = `jiff-tzdb-${version}/tzname.rs`;
 
   try {
     run("curl", [
@@ -425,11 +423,11 @@ function chronoTzDataRelease(version) {
       "3",
       "--output",
       crate,
-      `https://static.crates.io/crates/chrono-tz/chrono-tz-${version}.crate`,
+      `https://static.crates.io/crates/jiff-tzdb/jiff-tzdb-${version}.crate`,
     ]);
     run("tar", ["-xzf", crate, "-C", directory, member]);
 
-    return chronoTzReleaseFromDirectory(
+    return jiffTzdbReleaseFromTzname(
       fs.readFileSync(path.join(directory, member), "utf8"),
     );
   } finally {
@@ -463,36 +461,36 @@ function sourcesToRead() {
   const momentVersion = momentTimezoneVersionFromLockfile(lockfile);
   const clickhouseImage = composeImage(compose, "clickhouse");
 
-  // Each chrono-tz version, and the lockfiles that pin it.
-  const chronoTzLockfiles = new Map();
+  // Each jiff-tzdb version, and the lockfiles that pin it.
+  const jiffTzdbLockfiles = new Map();
 
   for (const lockfilePath of CARGO_LOCKFILES) {
-    const versions = chronoTzVersionsFromCargoLock(
+    const versions = jiffTzdbVersionsFromCargoLock(
       fs.readFileSync(path.join(REPOSITORY, lockfilePath), "utf8"),
     );
 
     if (versions.length === 0) {
-      throw new Error(`${lockfilePath} has no chrono-tz.`);
+      throw new Error(`${lockfilePath} has no jiff-tzdb.`);
     }
 
     for (const version of versions) {
-      chronoTzLockfiles.set(version, [
-        ...(chronoTzLockfiles.get(version) || []),
+      jiffTzdbLockfiles.set(version, [
+        ...(jiffTzdbLockfiles.get(version) || []),
         lockfilePath,
       ]);
     }
   }
 
   return [
-    ...[...chronoTzLockfiles].map(([version, lockfiles]) => {
+    ...[...jiffTzdbLockfiles].map(([version, lockfiles]) => {
       return {
-        name: `chrono-tz ${version}`,
+        name: `jiff-tzdb ${version}`,
         role: "The server's rotations, handoffs, restrictions, maintenance windows, reports, summaries and status page days, and the dates it writes in the reader's zone",
         where: lockfiles.join(", "),
         update:
-          "move chrono-tz to the first release whose IANA_TZDB_VERSION is the new release (https://github.com/chronotope/chrono-tz/releases), with `cargo update -p chrono-tz` in rust/ and ee/Rust/; while none has it, see issue #14528.",
+          "move jiff-tzdb to the first release whose VERSION is the new release (https://crates.io/crates/jiff-tzdb/versions: one comes out for every IANA release), with `cargo update -p jiff-tzdb` in rust/ and ee/Rust/, which rust/crates/ou-tz reads.",
         read: () => {
-          return chronoTzDataRelease(version);
+          return jiffTzdbDataRelease(version);
         },
       };
     }),
@@ -591,11 +589,11 @@ module.exports = {
   CARGO_LOCKFILES,
   GRACE_DAYS,
   assess,
-  chronoTzReleaseFromDirectory,
-  chronoTzVersionsFromCargoLock,
   compareReleases,
   composeImage,
   issueBody,
+  jiffTzdbReleaseFromTzname,
+  jiffTzdbVersionsFromCargoLock,
   mirrorImage,
   momentTimezoneVersionFromLockfile,
   parseRelease,

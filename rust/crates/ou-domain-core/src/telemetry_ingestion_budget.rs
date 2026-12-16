@@ -25,7 +25,6 @@ use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
-use chrono_tz::Tz;
 use fred::interfaces::ClientLike;
 use fred::prelude::Error as FredError;
 use fred::types::{ClusterHash, CustomCommand};
@@ -35,6 +34,7 @@ use ou_config::js;
 use ou_telemetry::{
     budget_day_key, compute_budget_day, BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
 };
+use ou_tz::Tz;
 use ou_wire::pagination::LIMIT_MAX;
 use serde_json::{Map, Value};
 use sqlx::Row as _;

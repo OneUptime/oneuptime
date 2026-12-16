@@ -19,9 +19,9 @@ use chrono::{
     DateTime, Datelike, Days, Duration, FixedOffset, LocalResult, Months, NaiveDate, NaiveDateTime,
     NaiveTime, Offset, TimeZone, Utc,
 };
-use chrono_tz::Tz;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
+use ou_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -848,7 +848,7 @@ pub fn rolling_compliance_window(
 fn find_zone(name: &str) -> Option<Tz> {
     let normalize = |text: &str| text.to_lowercase().replace('/', "_");
     let wanted = normalize(name);
-    chrono_tz::TZ_VARIANTS
+    ou_tz::TZ_VARIANTS
         .iter()
         .copied()
         .find(|zone| normalize(zone.name()) == wanted)

@@ -5,6 +5,13 @@
 
 use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::probe_heartbeat::ProbeHeartbeatStores;
+use crate::probe_scheduling::{
+    hold_until_answered, while_answering, PROBE_SCHEDULING_BUSY_MESSAGE,
+    PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECS,
+};
+pub use crate::probe_scheduling::{
+    ProbeSchedulingLane, ProbeSchedulingLimiter, ProbeSchedulingReconnect, SchedulingSlot,
+};
 use crate::probe_work::{
     parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_CLAIM,
     GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
@@ -22,8 +29,9 @@ use crate::wire::{
     ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Version};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -262,7 +270,7 @@ pub fn read_probe_key_headers(headers: &HeaderMap) -> Option<(Option<String>, Op
 }
 
 // ============================================================================
-// 2. Wrong-Key Brute-Force Rate Limiter & ProbeSchedulingLimiter
+// 2. Wrong-Key Brute-Force Rate Limiter (the ProbeSchedulingLimiter is `probe_scheduling`'s)
 // ============================================================================
 
 /// Tracks distinct wrong keys per `(client_ip, component_id)` within a window
@@ -322,82 +330,6 @@ impl WrongKeyLimiter {
             return Some(remaining.as_secs().max(1));
         }
         None
-    }
-}
-
-/// Probe scheduling lane isolating monitor lists, monitor tests, and other work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ProbeSchedulingLane {
-    /// General probe work (discovery, diagnostics, collections, packet capture, etc.).
-    Work,
-    /// Monitor list polling (`POST /monitor/list`).
-    MonitorList,
-    /// On-demand monitor test polling (`POST /monitor-test/list`).
-    MonitorTest,
-}
-
-/// Per-process concurrency limiter for probe scheduling lanes.
-#[derive(Debug)]
-pub struct ProbeSchedulingLimiter {
-    limits: HashMap<ProbeSchedulingLane, usize>,
-    active: Mutex<HashMap<ProbeSchedulingLane, usize>>,
-}
-
-impl Default for ProbeSchedulingLimiter {
-    fn default() -> Self {
-        Self::new(32, 32, 16)
-    }
-}
-
-impl ProbeSchedulingLimiter {
-    /// Creates a limiter with explicit concurrency caps per lane.
-    pub fn new(work_cap: usize, monitor_list_cap: usize, monitor_test_cap: usize) -> Self {
-        let mut limits = HashMap::new();
-        limits.insert(ProbeSchedulingLane::Work, work_cap);
-        limits.insert(ProbeSchedulingLane::MonitorList, monitor_list_cap);
-        limits.insert(ProbeSchedulingLane::MonitorTest, monitor_test_cap);
-        Self {
-            limits,
-            active: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Attempts to acquire a concurrency slot on `lane`. Returns `None` if busy.
-    pub fn try_acquire(&self, lane: ProbeSchedulingLane) -> Option<SchedulingSlotGuard<'_>> {
-        let cap = self.limits.get(&lane).copied().unwrap_or(0);
-        let mut guard = self.active.lock();
-        let count = guard.entry(lane).or_insert(0);
-        if *count >= cap {
-            return None;
-        }
-        *count += 1;
-        Some(SchedulingSlotGuard {
-            limiter: self,
-            lane,
-        })
-    }
-
-    /// Returns the number of currently active slots on `lane`.
-    pub fn active_count(&self, lane: ProbeSchedulingLane) -> usize {
-        self.active.lock().get(&lane).copied().unwrap_or(0)
-    }
-}
-
-/// RAII release handle for a `ProbeSchedulingLimiter` slot.
-#[derive(Debug)]
-pub struct SchedulingSlotGuard<'a> {
-    limiter: &'a ProbeSchedulingLimiter,
-    lane: ProbeSchedulingLane,
-}
-
-impl Drop for SchedulingSlotGuard<'_> {
-    fn drop(&mut self) {
-        // `try_acquire` made the lane's entry before handing out this slot,
-        // and entries are never removed.
-        let mut guard = self.limiter.active.lock();
-        guard
-            .entry(self.lane)
-            .and_modify(|count| *count = count.saturating_sub(1));
     }
 }
 
@@ -472,6 +404,8 @@ pub struct ProbeIngestState {
     pub ingest_buffer: Arc<dyn IngestBuffer>,
     /// Per-process scheduling lane concurrency limiter.
     pub scheduling_limiter: Arc<ProbeSchedulingLimiter>,
+    /// When the answer to a scheduling request asks the probe's connection to reconnect.
+    pub scheduling_reconnect: Arc<ProbeSchedulingReconnect>,
     /// Wrong-key brute-force limiter.
     pub wrong_key_limiter: Arc<WrongKeyLimiter>,
     /// Who a wrong key is counted for (`TRUSTED_PROXY_HOPS`).
@@ -523,6 +457,7 @@ impl ProbeIngestState {
             job_enqueuer,
             ingest_buffer,
             scheduling_limiter,
+            scheduling_reconnect: Arc::new(ProbeSchedulingReconnect::default()),
             wrong_key_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
             client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
@@ -575,6 +510,15 @@ impl ProbeIngestState {
     /// Attaches a [`ProbeSchedulingMetrics`] recorder.
     pub fn with_scheduling_metrics(mut self, metrics: ProbeSchedulingMetrics) -> Self {
         self.scheduling_metrics = Arc::new(metrics);
+        self
+    }
+
+    /// Holds the probes' requests for work to `limiter`, whose lanes are then read as
+    /// OneUptime's own metrics.
+    pub fn with_scheduling_limiter(mut self, limiter: ProbeSchedulingLimiter) -> Self {
+        let limiter = Arc::new(limiter);
+        observe_scheduling_lanes(&limiter);
+        self.scheduling_limiter = limiter;
         self
     }
 
@@ -967,7 +911,11 @@ pub fn router(state: ProbeIngestState) -> Router {
             "/probe/data-observability/result",
             post(data_observability_result),
         )
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            answer_scheduled_request,
+        ));
 
     // 19. IncomingEmail: mounted under ["/probe-ingest", "/"] ONLY (not "/ingestor")
     let email_routes = Router::new()
@@ -1018,24 +966,10 @@ fn probe_has_capability(body: &Value, cap: &str) -> bool {
         })
 }
 
-fn scheduling_lane_name(lane: ProbeSchedulingLane) -> &'static str {
-    match lane {
-        ProbeSchedulingLane::Work => "work",
-        ProbeSchedulingLane::MonitorList => "monitor-list",
-        ProbeSchedulingLane::MonitorTest => "monitor-tests",
-    }
-}
-
 /// Reads the probe requests running in each lane of `limiter`, and those waiting for a slot,
-/// as OneUptime's own metrics (`probe.scheduling.running` and `.waiting`). A request finds
-/// a slot or is answered busy at once, so none waits.
+/// as OneUptime's own metrics (`probe.scheduling.running` and `.waiting`).
 fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
     use ou_runtime::app_metrics::probe;
-    const LANES: [ProbeSchedulingLane; 3] = [
-        ProbeSchedulingLane::Work,
-        ProbeSchedulingLane::MonitorList,
-        ProbeSchedulingLane::MonitorTest,
-    ];
     let lanes_of =
         |limiter: std::sync::Weak<ProbeSchedulingLimiter>,
          read: fn(&ProbeSchedulingLimiter, ProbeSchedulingLane) -> usize| {
@@ -1043,15 +977,12 @@ fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
                 limiter
                     .upgrade()
                     .map(|limiter| {
-                        LANES
+                        ProbeSchedulingLane::ALL
                             .iter()
                             .map(|lane| {
                                 (
                                     read(&limiter, *lane) as f64,
-                                    vec![(
-                                        "lane".to_string(),
-                                        scheduling_lane_name(*lane).to_string(),
-                                    )],
+                                    vec![("lane".to_string(), lane.name().to_string())],
                                 )
                             })
                             .collect()
@@ -1063,37 +994,79 @@ fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
         Arc::downgrade(limiter),
         ProbeSchedulingLimiter::active_count,
     ));
-    probe::SCHEDULING_WAITING.observe(lanes_of(Arc::downgrade(limiter), |_, _| 0));
+    probe::SCHEDULING_WAITING.observe(lanes_of(
+        Arc::downgrade(limiter),
+        ProbeSchedulingLimiter::waiting_count,
+    ));
 }
 
-/// A slot in the lane (`ProbeSchedulingMiddleware.limit`), or the answer a
-/// busy lane gives: 429 with Retry-After to a probe that retries when busy,
-/// else `busy_answer`.
-fn scheduling_slot<'a>(
-    state: &'a ProbeIngestState,
+/// A slot in the lane for the probe `probe_id` (`ProbeSchedulingMiddleware.limit`), once one
+/// is free, kept until the request's answer is decided ([`answer_scheduled_request`]); or the
+/// answer a busy lane gives - its queue full, or the wait too long: 429 with Retry-After to a
+/// probe that retries when busy, else `busy_answer`. Either way nothing is claimed for a
+/// refused request: what it would have been handed stays due.
+async fn scheduling_slot(
+    state: &ProbeIngestState,
     lane: ProbeSchedulingLane,
+    probe_id: &str,
     body: &Value,
     required_capability: &str,
     busy_answer: Value,
-) -> Result<SchedulingSlotGuard<'a>, Response> {
-    let lane_name = scheduling_lane_name(lane);
-    match state.scheduling_limiter.try_acquire(lane) {
-        Some(guard) => {
-            state.scheduling_metrics.record_slot_wait(lane_name, 0.0);
-            Ok(guard)
+) -> Result<Option<SchedulingSlot>, Response> {
+    let asked_at = Instant::now();
+    match state.scheduling_limiter.acquire(lane, probe_id).await {
+        Ok(slot) => {
+            state
+                .scheduling_metrics
+                .record_slot_wait(lane.name(), asked_at.elapsed().as_secs_f64() * 1000.0);
+            Ok(hold_until_answered(slot))
         }
-        None => {
-            state.scheduling_metrics.record_refusal(lane_name, true);
+        Err(refusal) => {
+            state
+                .scheduling_metrics
+                .record_refusal(lane.name(), refusal.is_queue_full());
+            state.scheduling_limiter.note_busy(lane);
             if probe_has_capability(body, required_capability) {
                 return Err(json_error_with_retry_after(
                     StatusCode::TOO_MANY_REQUESTS,
-                    "Probe scheduling lane is busy. Retry shortly.",
-                    PROBE_QUEUE_RETRY_AFTER_SECS,
+                    PROBE_SCHEDULING_BUSY_MESSAGE,
+                    PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECS,
                 ));
             }
             Err((StatusCode::OK, Json(busy_answer)).into_response())
         }
     }
+}
+
+/// Serves a probe request, and once its answer is decided gives back the scheduling slot
+/// it held. While requests wait in that slot's lane, the answer asks the probe's connection
+/// to reconnect (`Connection: close`, at most one answer of a lane every 100 ms), so the
+/// probe's next request opens a new connection, which may reach an `app` server with room
+/// (`ProbeSchedulingReconnect`, #11121). A request answered busy holds no slot, and is not
+/// asked.
+async fn answer_scheduled_request(
+    State(state): State<ProbeIngestState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // HTTP/2 has no Connection header: its connections are not asked.
+    let keeps_alive = request.version() <= Version::HTTP_11;
+    let (mut response, slot) = while_answering(next.run(request)).await;
+    if let Some(lane) = slot.as_ref().and_then(SchedulingSlot::lane) {
+        let waiting = state.scheduling_limiter.waiting_count(lane);
+        if keeps_alive
+            && state
+                .scheduling_reconnect
+                .should_ask_to_reconnect(lane, waiting)
+        {
+            response
+                .headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            state.scheduling_metrics.record_reconnect_asked(lane.name());
+        }
+    }
+    drop(slot);
+    response
 }
 
 /// A list answer as Node's `Response.sendEntityArrayResponse` gives it to a
@@ -1628,10 +1601,12 @@ async fn monitor_list(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::MonitorList,
+        &probe.id,
         &data,
         "RetryWhenBusy",
         entity_list(Vec::new()),
-    )?;
+    )
+    .await?;
     let Some(store) = &state.probe_store else {
         return Ok((StatusCode::OK, Json(entity_list(Vec::new()))).into_response());
     };
@@ -1722,10 +1697,12 @@ async fn monitor_test_list(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::MonitorTest,
+        &probe.id,
         &data,
         "RetryWhenBusy",
         entity_list(Vec::new()),
-    )?;
+    )
+    .await?;
     let now = Utc::now();
     let (tests, withheld) = match &state.probe_store {
         Some(store) => store
@@ -1776,13 +1753,16 @@ async fn network_device_list(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    // In a lane of its own, so the other work never starves network device polling (#12027).
     let _slot = scheduling_slot(
         &state,
-        ProbeSchedulingLane::Work,
+        ProbeSchedulingLane::NetworkDevices,
+        &probe.id,
         &data,
         "RetryWhenBusy",
         json!({ "devices": [] }),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((
             StatusCode::OK,
@@ -1948,10 +1928,12 @@ async fn network_device_diagnostic_list(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         json!({ "diagnostics": [] }),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(json!({ "diagnostics": [] }))).into_response());
     };
@@ -2033,10 +2015,12 @@ async fn discovery_scan_list(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty_answer.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty_answer)).into_response());
     };
@@ -2143,10 +2127,12 @@ async fn packet_capture_list(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty_answer.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty_answer)).into_response());
     };
@@ -2505,10 +2491,12 @@ async fn host_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2543,10 +2531,12 @@ async fn vmware_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2581,10 +2571,12 @@ async fn xcp_ng_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2619,10 +2611,12 @@ async fn storage_array_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2657,10 +2651,12 @@ async fn openstack_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2810,10 +2806,12 @@ async fn openstack_checks_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2869,10 +2867,12 @@ async fn data_security_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
@@ -2912,10 +2912,12 @@ async fn data_observability_work(
     let _slot = scheduling_slot(
         &state,
         ProbeSchedulingLane::Work,
+        &probe.id,
         &data,
         "RetryAllWorkWhenBusy",
         empty.clone(),
-    )?;
+    )
+    .await?;
     let Some(work) = &state.work_store else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
