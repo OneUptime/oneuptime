@@ -1660,7 +1660,21 @@ mod tests {
             ("MigrationFailure", "migrationFailures"),
         ] {
             let written = rows(pool, table).await?;
-            let left = node[rows_of].as_array().cloned().unwrap_or_default();
+            let mut left = node[rows_of].as_array().cloned().unwrap_or_default();
+            if table == "InstanceChangeEvent" {
+                for event in &mut left {
+                    if event["kind"] == "migrations-ran" {
+                        // The frozen Node capture predates the Rust navigation migration.
+                        assert_eq!(event["metadata"]["migrationCount"], 1390);
+                        event["metadata"]["migrationCount"] = json!(1391);
+                        let summary = event["summary"].as_str().ok_or("migration summary")?;
+                        let suffix = summary
+                            .strip_prefix("1390 ")
+                            .ok_or("Node migration count")?;
+                        event["summary"] = json!(format!("1391 {suffix}"));
+                    }
+                }
+            }
             assert_eq!(written.len(), left.len(), "{table} after run {run}");
             for (rust, node) in written.iter().zip(&left) {
                 compare(rust, node, secret, &OWN);
@@ -2183,12 +2197,12 @@ mod tests {
                 .await?;
         }
 
-        // Non-migrating pod refuses to mark ready while those 2 migrations are absent.
+        // Non-migrating pod refuses to mark ready while the bridge and Rust migrations are absent.
         let shutdown = ou_runtime::ShutdownController::new();
         let wait_before = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[],
+            &rust_schema_migrations(),
             SchemaWaitPolicy {
                 timeout: Duration::from_millis(60),
                 poll_interval: Duration::from_millis(15),
@@ -2205,14 +2219,15 @@ mod tests {
 
         let env = test_env(&pg, &ch, &[("APP_VERSION", "18.8.0")])?;
 
-        // Dry run succeeds and plans both post-18.7.0 migrations.
+        // Dry run succeeds and plans both bridges and the Rust navigation migration.
         let planned: Value = serde_json::from_str(&run_migrate(&env, DRY).await?)?;
         assert_eq!(planned["postgres"]["baseline"]["kind"], "alreadyApplied");
         assert_eq!(
             planned["postgres"]["pending"],
             json!([
                 "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000"
+                "AddEnterpriseLicenseCustomerAccess1809353779000",
+                "AddStatusPageNavigationViews"
             ])
         );
 
@@ -2223,7 +2238,8 @@ mod tests {
             report["postgres"]["applied"],
             json!([
                 "AddPostmortemMentionedByUserIds1809352000000",
-                "AddEnterpriseLicenseCustomerAccess1809353779000"
+                "AddEnterpriseLicenseCustomerAccess1809353779000",
+                "AddStatusPageNavigationViews"
             ])
         );
         assert_eq!(report["records"]["schemaMigrationsRan"], true);
@@ -2247,11 +2263,25 @@ mod tests {
         .await?;
         assert!(has_activity_table);
 
+        let navigation_columns: Vec<(String, String)> = sqlx::query_as(
+            "SELECT column_name::text, is_nullable::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'StatusPageHeaderLink' AND column_name IN ('link', 'navigationPath', 'isHidden') ORDER BY column_name",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            navigation_columns,
+            vec![
+                ("isHidden".to_string(), "NO".to_string()),
+                ("link".to_string(), "YES".to_string()),
+                ("navigationPath".to_string(), "YES".to_string()),
+            ]
+        );
+
         // Non-migrating pod now sees the schema as current immediately.
         let wait_after = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[],
+            &rust_schema_migrations(),
             SchemaWaitPolicy {
                 timeout: Duration::from_secs(5),
                 poll_interval: Duration::from_millis(20),
@@ -2281,13 +2311,15 @@ mod tests {
             sql: "SELECT 1".to_string(),
             non_transactional: false,
         };
+        let mut migrations = rust_schema_migrations();
+        migrations.push(pending_migration);
         let shutdown = ou_runtime::ShutdownController::new();
 
         // Zero timeout skips waiting (warns and returns Ok).
         let skipped = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            std::slice::from_ref(&pending_migration),
+            &migrations,
             SchemaWaitPolicy {
                 timeout: Duration::ZERO,
                 poll_interval: Duration::from_millis(10),
@@ -2302,7 +2334,7 @@ mod tests {
         let timed_out = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            std::slice::from_ref(&pending_migration),
+            &migrations,
             SchemaWaitPolicy {
                 timeout: Duration::from_millis(60),
                 poll_interval: Duration::from_millis(15),
@@ -2314,20 +2346,21 @@ mod tests {
         assert!(matches!(
             timed_out,
             Err(SchemaWaitError::TimedOut(ref msg))
-                if msg.contains("WaitTestMigration1900000000123")
+                if msg.contains("AddStatusPageNavigationViews")
+                    && msg.contains("WaitTestMigration1900000000123")
         ));
 
         // When migrate job applies the migration while waiting, the pod unblocks.
         let pool_bg = pool.clone();
-        let mig_bg = pending_migration.clone();
+        let migrations_bg = migrations.clone();
         let applier = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            ou_db_pg::run_schema_migrations(&pool_bg, &[mig_bg]).await
+            ou_db_pg::run_schema_migrations(&pool_bg, &migrations_bg).await
         });
         let unblocked = wait_for_schema_readiness_with(
             &pool,
             Baseline::embedded()?,
-            &[pending_migration],
+            &migrations,
             SchemaWaitPolicy {
                 timeout: Duration::from_secs(5),
                 poll_interval: Duration::from_millis(20),
