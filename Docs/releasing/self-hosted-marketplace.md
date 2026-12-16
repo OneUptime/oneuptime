@@ -1499,9 +1499,15 @@ marketplace suite checks each rule:
 
 - **Every image from the add-on product's repositories**, linux/amd64 and
   linux/arm64 only: the collector, eBPF instrumentation, kube-state-metrics,
-  OpenCost, Prometheus, and OneUptime's log tailer, cost poller and AI agent
-  (`aws-eks-addon/images.json`). Third-party images keep the chart's pins;
-  OneUptime's are tagged with the release, not `release`.
+  OpenCost, Prometheus, and OneUptime's agent (`oneuptime/agent`), which runs
+  the log tailer, the cost poller and the AI agent, as one image in the
+  repository `agent` (`aws-eks-addon/images.json`). Third-party images keep
+  the chart's pins; OneUptime's are tagged with the release, not `release`,
+  and keep their own names: the agent chart refuses to run the removed Node
+  images (`kubernetes-log-tailer`, `kubernetes-cost-agent`,
+  `kubernetes-ai-agent`) as the agent, by name. A release from before the
+  agent (18.7.0 and earlier) still ships those Node images, to the
+  repositories of the same names.
 - **No secret in the configuration.** EKS refuses a configuration schema that
   takes keys, and shows configuration values in plain text: the agent reads
   the ingestion key from the Secret `oneuptime.existingSecretName` names
@@ -1571,7 +1577,15 @@ approves it, adds the version (`AddDeliveryOptions`, Visibility Limited) and
 writes the testing steps to the run's summary. **The weekly run adds no new
 add-on version while AWS is still applying one, or one is Limited**: each
 version costs AWS's ingestion and our testing, so they never pile up. A run
-by hand (**marketplaces**: `aws-eks-addon`) ships whatever. By hand:
+by hand (**marketplaces**: `aws-eks-addon`) ships whatever.
+
+**Before the first release whose agent chart runs `oneuptime/agent`** (the
+first after 18.7.0), the product needs the repository `agent` (maintainer,
+once): **Request changes > Add repositories**, name `agent`. Until it has it,
+the workflow's "Copy the images" step fails for that release, as crane finds
+no repository to copy the agent to.
+
+By hand:
 
 ```bash
 VERSION=X.Y.Z
@@ -1910,6 +1924,7 @@ rejection, go-live and price change.
 | 2026-12-03 | AWS         | $0 test private offer (c5icae9jjbusia4910t849pf2) to ours and AWS's five accounts, go-ahead         | Agent      |
 | 2026-12-03 | AWS         | `users` at USD 0.10 on offer-nazez256wqin4 (5p1j511ntb46p8sw9k2ckk224), with the go-ahead           | Agent      |
 | 2026-12-03 | AWS         | Published for review, with the go-ahead (bhvndj72wxlf5insgyav9tt9k): 3 to 5 business days           | Agent      |
+| 2026-12-16 | AWS         | EKS add-on: the agent (`oneuptime/agent`) is one image, in a repository `agent` not yet added       | Agent      |
 
 ## Notes for agents driving the browser
 

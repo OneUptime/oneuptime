@@ -7,6 +7,7 @@ use crate::catalog::{
     parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
     McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
     ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
+    CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
 };
 use crate::closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, parse_mcp_event_filter_query,
@@ -2045,8 +2046,37 @@ async fn call_tool(
                 Some(suggestion),
             ));
         }
+        // One of OneUptime's tools this server does not offer yet: in-band, so the agent reads
+        // that nothing was done rather than a protocol error it may not show (#14465).
+        Err(refusal @ ToolCallRefusal::NotOfferedYet { .. }) => {
+            return Ok(tool_error_result(
+                name,
+                &refusal.message(),
+                Some(NOT_OFFERED_YET_SUGGESTION),
+            ));
+        }
         Err(refusal) => return Err(refusal.message()),
     };
+    // `oneuptime_call_read_tool` runs the read-only tool it names, as that tool is run.
+    let mut target_arguments: Option<Map<String, Value>> = None;
+    let tool = if tool.name == CALL_READ_TOOL_NAME {
+        match resolve_read_tool_call(state, arguments, explicit_toolsets) {
+            Ok((target, target_args)) => {
+                target_arguments = Some(target_args);
+                target
+            }
+            Err((error, suggestion)) => {
+                return Ok(tool_error_result(
+                    CALL_READ_TOOL_NAME,
+                    &error,
+                    Some(&suggestion),
+                ));
+            }
+        }
+    } else {
+        tool
+    };
+    let arguments = target_arguments.as_ref().unwrap_or(arguments);
     if matches!(cred, McpCredential::None) && tool.access != McpToolAccess::Public {
         // Node's generated tools say where to learn more; its workflow tools do not.
         let message = match tool.table_name {
@@ -2081,6 +2111,99 @@ async fn call_tool(
             tool_error_result(name, &message, suggestion)
         }
     })
+}
+
+/// Why `oneuptime_call_read_tool` runs nothing, and what to do next.
+type ReadToolCallRefusal = (String, String);
+
+/// What `oneuptime_call_read_tool` runs (`resolveReadToolCall`): the read-only tool its `tool`
+/// names, among those the request may call, with its `arguments` - or what it is told instead,
+/// and what to do next.
+fn resolve_read_tool_call<'a>(
+    state: &'a McpState,
+    arguments: &Map<String, Value>,
+    explicit_toolsets: Option<&[&str]>,
+) -> Result<(&'a McpToolDescriptor, Map<String, Value>), ReadToolCallRefusal> {
+    let Some(target_name) = arguments
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return Err((
+            "Missing required string parameter 'tool'.".to_owned(),
+            "Pass the name of a read-only tool (such as 'list_security_events', 'get_runbook', or 'list_incidents'). Use 'oneuptime_list_resources' to discover tool names.".to_owned(),
+        ));
+    };
+    let target_args = match arguments.get("arguments") {
+        None => Map::new(),
+        Some(Value::Object(args)) => args.clone(),
+        Some(_) => {
+            return Err((
+                "Parameter 'arguments' must be a JSON object.".to_owned(),
+                "Pass an object matching the target tool's parameters, or omit 'arguments' if the tool takes none.".to_owned(),
+            ));
+        }
+    };
+    if target_name == CALL_READ_TOOL_NAME {
+        return Err((
+            format!("Cannot invoke '{CALL_READ_TOOL_NAME}' recursively."),
+            "Pass the name of the read-only resource or workflow tool directly in 'tool'."
+                .to_owned(),
+        ));
+    }
+    let modifies = |target_name: &str, reconnect: String| {
+        (
+            format!("Tool '{target_name}' modifies data and cannot be invoked through '{CALL_READ_TOOL_NAME}', which is strictly read-only."),
+            format!("Do not retry write tools through '{CALL_READ_TOOL_NAME}'. {reconnect}"),
+        )
+    };
+    let target = match state.catalog.resolve_callable_tool(
+        target_name,
+        explicit_toolsets,
+        state.write_policy,
+    ) {
+        Ok(target) => target,
+        Err(refusal @ ToolCallRefusal::NotOfferedYet { .. }) => {
+            return Err((refusal.message(), NOT_OFFERED_YET_SUGGESTION.to_owned()));
+        }
+        Err(_) if crate::workflow_tools::is_workflow_tool(target_name) => {
+            return Err(modifies(
+                target_name,
+                format!("Connect with ?toolsets=all (when write tools are enabled on this server) to call '{target_name}' directly."),
+            ));
+        }
+        Err(_) => {
+            return Err((
+                format!("Tool '{target_name}' is not available in the active toolsets (or does not exist)."),
+                "Use 'oneuptime_list_resources' to see available resources and their read-only tools, or connect with ?toolsets=all.".to_owned(),
+            ));
+        }
+    };
+    let direct =
+        || format!("Call '{target_name}' directly instead of through '{CALL_READ_TOOL_NAME}'.");
+    if target.access == McpToolAccess::Public {
+        return Err((
+            format!("Tool '{target_name}' is a public tool already listed directly on this server and does not run through '{CALL_READ_TOOL_NAME}'."),
+            direct(),
+        ));
+    }
+    if target.access != McpToolAccess::Read || !target.annotations.read_only_hint {
+        let reconnect = match state.catalog.domain_toolsets_of(target).first() {
+            Some(toolset) => format!(
+                "Reconnect with ?toolsets=core,{toolset} or ?toolsets=all to call '{target_name}' directly."
+            ),
+            None => format!("Reconnect with ?toolsets=all to call '{target_name}' directly."),
+        };
+        return Err(modifies(target_name, reconnect));
+    }
+    if target.annotations.open_world_hint {
+        return Err((
+            format!("Tool '{target_name}' reaches outside the project and cannot be invoked through '{CALL_READ_TOOL_NAME}'."),
+            direct(),
+        ));
+    }
+    Ok((target, target_args))
 }
 
 /// A tool's result as Node answers it (`toToolResult`, `textToToolResult`): its JSON as text for

@@ -755,25 +755,53 @@ pub struct AiInsightRecord {
     pub classification: Option<String>,
 }
 
+/// One open `"AIInsight"` as the AI Insights highlights read it (`InsightHighlights.read`'s
+/// select).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiInsightHighlightRow {
+    /// Insight UUID.
+    pub id: String,
+    /// Title.
+    pub title: String,
+    /// Insight type.
+    pub insight_type: String,
+    /// Severity.
+    pub severity: String,
+    /// Service name, when the insight names one.
+    pub service_name: Option<String>,
+    /// Telemetry service UUID, when the insight is attributed to one.
+    pub telemetry_service_id: Option<String>,
+    /// How many scans saw it.
+    pub occurrence_count: Option<i64>,
+    /// First seen timestamp.
+    pub first_seen_at: Option<DateTime<Utc>>,
+    /// Last seen timestamp.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// The triage report, as written.
+    pub triage_summary_markdown: Option<String>,
+}
+
 /// State transition action applied to an `"AIInsight"` row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AiInsightAction {
-    /// Record an operator verdict (`humanVerdict`, `humanVerdictAt`, optional `humanVerdictByUserId`).
+    /// Record an operator verdict (`humanVerdict`, `humanVerdictAt`, optional
+    /// `humanVerdictByUserId`): `"Dismissed"` closes the insight, `"Confirmed"` reopens one
+    /// closed as `"Dismissed"` and otherwise leaves its status alone.
     Verdict {
         /// Verdict string (e.g. `"Confirmed"`, `"Dismissed"`).
         verdict: String,
         /// Optional deciding user UUID.
         user_id: Option<String>,
     },
-    /// Mark the insight as `"Resolved"`.
-    Resolve,
-    /// Reopen a terminal insight back to `"ActionRequired"`.
-    Reopen,
-    /// Record a deploy-regression revert action on the insight.
-    DeployRegressionRevert {
-        /// Action metadata payload.
-        payload: Value,
+    /// Mark an open insight `"Resolved"`, stamping `"Confirmed"` (at, by) when it has no
+    /// verdict yet; a closed (`"Resolved"`, `"Dismissed"`) insight is left as it is.
+    Resolve {
+        /// Optional resolving user UUID, stamped with the `"Confirmed"` verdict.
+        user_id: Option<String>,
     },
+    /// Reopen a closed insight to `"FixOpened"` (when it has a fix run) or
+    /// `"ActionRequired"`, clearing its verdict; an open insight is left as it is.
+    Reopen,
     /// Record AI triage output on the insight.
     RecordTriage {
         /// Optional triage `AIRun` UUID.
@@ -1439,12 +1467,24 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     /// Fetches an `"AIInsight"` by ID.
     async fn get_insight(&self, insight_id: &str) -> Result<Option<AiInsightRecord>, DbError>;
 
-    /// Applies a verdict, resolve, reopen, revert, or triage update to an `"AIInsight"`.
+    /// Applies a verdict, resolve, reopen, or triage update to an `"AIInsight"`.
     async fn apply_insight_action(
         &self,
         insight_id: &str,
         action: AiInsightAction,
     ) -> Result<Option<AiInsightRecord>, DbError>;
+
+    /// The project's open (`Detected`, `ActionRequired`, `FixOpened`) insights, newest seen
+    /// first (`lastSeenAt` descending, then `_id`), at most `limit` of them
+    /// (`InsightHighlights.read`). With `caller`, they are read under the caller's own
+    /// permissions where the store can apply them, so a caller whose grants reach only the
+    /// services they own hears only about those (`AIInsight` is owned through its service).
+    async fn list_open_insights(
+        &self,
+        project_id: &str,
+        caller: Option<&ou_db_pg::InteractionProps>,
+        limit: u32,
+    ) -> Result<Vec<AiInsightHighlightRow>, DbError>;
 
     // --- Security Cases ---
 

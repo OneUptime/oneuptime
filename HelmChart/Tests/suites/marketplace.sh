@@ -609,7 +609,12 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace aws-eks-addon --version "
 
     FARGATE="$(cat "${WORK_DIR}/aws-eks-addon-fargate.yaml")"
     assert_absent "aws-eks-addon: on Fargate, no DaemonSet" "$FARGATE" "kind: DaemonSet"
-    assert_present "aws-eks-addon: on Fargate, the log tailer reads pod logs" "$FARGATE" "image: \"${ADDON_REGISTRY}/kubernetes-log-tailer:${VERSION}\""
+    # The log tailer runs the image the plan gives logs.api.image: the agent (oneuptime/agent),
+    # or in a release from before it, the Node kubernetes-log-tailer.
+    LOG_TAILER_IMAGE="$(python3 -c 'import json,sys; print(next(i["target"] for i in json.load(open(sys.argv[1]))["images"] if "logs.api.image" in i["values"]))' "${ADDON_OUT}/images.json")"
+    assert_present "aws-eks-addon: on Fargate, the log tailer reads pod logs" "$FARGATE" "image: \"${LOG_TAILER_IMAGE}\""
+    assert_present "aws-eks-addon: the log tailer's image is the add-on's, at the release" "$LOG_TAILER_IMAGE" "${ADDON_REGISTRY}/"
+    assert_present "aws-eks-addon: the log tailer's image is tagged with the release" "$LOG_TAILER_IMAGE" ":${VERSION}"
 
     # nodes/proxy (#9928). A kubelet older than Kubernetes 1.33 lists its node's pods only for it,
     # and a kubelet may be three minor versions behind EKS's, so auto grants it on 1.34 and 1.35

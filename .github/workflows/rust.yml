@@ -103,9 +103,14 @@ jobs:
   check-and-test:
     name: Rust Tests, Coverage & Migrate
     runs-on: ubuntu-latest
-    # A build with a cold cache takes most of this: the workspace is built
-    # once, instrumented, and every test runs once.
-    timeout-minutes: 60
+    # Every run builds the workspace cold (the cache below keeps the tools,
+    # not the target): about 12 to 17 minutes, instrumented. Then every test
+    # runs once, about 9,400 of them in 40 to 45 minutes, and the generate,
+    # migrate and backup checks take a few more. 60 minutes stopped run
+    # 49775890758 with 350 tests left to run. A test that hangs is stopped by
+    # nextest after five minutes (rust/.config/nextest.toml), so this only
+    # bounds a job that is slow throughout.
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -374,11 +379,18 @@ jobs:
               -e RCLONE_CONFIG_MINIO_REGION=us-east-1 \
               "$@"
           }
-          rclone_minio rclone/rclone:1.68.2 --config=/dev/null mkdir minio:oneuptime-backups
-          # Reuse the already-pulled mirror.gcr.io/library/postgres:15 as postgres:15 so
-          # backup.sh/restore.sh can leave IMAGE_REGISTRY empty (mirror.gcr.io/library
-          # only mirrors Docker Hub library/* images, not rclone/rclone:1.68.2).
+          # backup.sh, restore.sh and oneuptime backup run postgres:15 and
+          # rclone/rclone:1.68.2 by those names: IMAGE_REGISTRY stays empty,
+          # since no one prefix names both on mirror.gcr.io (Docker Hub's own
+          # images are under library/ there, rclone's are not). Both are tagged
+          # here from mirror.gcr.io, so docker run finds them on the runner and
+          # never pulls from Docker Hub, whose anonymous pulls are capped per
+          # runner IP (#14398). Tests/Ops/DockerHubMirrorCoverage.test.js holds
+          # the tag to the one the scripts and ou-ops run.
           docker tag mirror.gcr.io/library/postgres:15 postgres:15
+          docker pull --quiet mirror.gcr.io/rclone/rclone:1.68.2
+          docker tag mirror.gcr.io/rclone/rclone:1.68.2 rclone/rclone:1.68.2
+          rclone_minio rclone/rclone:1.68.2 --config=/dev/null mkdir minio:oneuptime-backups
 
           # 1) backup.sh -> MinIO -> download -> oneuptime restore
           mkdir -p "$RUNNER_TEMP/offsite-sh-src" "$RUNNER_TEMP/offsite-sh-dl"
