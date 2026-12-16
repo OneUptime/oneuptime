@@ -1665,6 +1665,22 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
 
+/// Whether the GitLab, Forgejo, Gitea and Git servers this server reaches are reached with
+/// private addresses kept out: on OneUptime Cloud, and wherever
+/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so (`DataSourceEgressGuard`).
+pub(crate) fn code_hosts_block_private_addresses(
+    env: &EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> bool {
+    crate::billing_enabled(env)
+        || env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            warnings,
+        )
+}
+
 /// Whether global Runners stay out of repositories reached with their connection's own token:
 /// on OneUptime Cloud, and wherever `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so.
 fn keeps_connection_tokens_off_global_runners(context: &Context<'_>) -> bool {
@@ -1734,17 +1750,10 @@ fn ai(
         )),
     );
     // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
-    // guard: private addresses are kept out on OneUptime Cloud, and wherever
-    // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES says so (`DataSourceEgressGuard`).
+    // guard.
     let mut warnings = Vec::new();
     let billing_enabled = crate::billing_enabled(context.env);
-    let block_private = billing_enabled
-        || context.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            false,
-            false,
-            &mut warnings,
-        );
+    let block_private = code_hosts_block_private_addresses(context.env, &mut warnings);
     let products = ou_db_pg::server_products::ServerProducts::from_env(
         context.database.service(),
         context.env,
