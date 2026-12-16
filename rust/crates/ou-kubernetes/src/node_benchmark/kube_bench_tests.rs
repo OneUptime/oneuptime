@@ -499,6 +499,129 @@ fn check_numbers_sort_as_numbers_each_once() {
     );
 }
 
+// --- as Node's own module reads them: cases the check against it found ---
+
+/// A message of the chart's version and benchmark, with `extra`'s keys.
+fn message_with(extra: Value) -> String {
+    let mut message = json!({ "oneuptimeNodeBenchmark": 1, "benchmark": "cis-1.12" });
+    if let (Some(map), Some(extra)) = (message.as_object_mut(), extra.as_object()) {
+        map.extend(extra.clone());
+    }
+    message.to_string()
+}
+
+fn field(message: &str, finished_at: Option<&str>, key: &str) -> Option<Value> {
+    read_node_benchmark_message(message, finished_at).and_then(|block| block.get(key).cloned())
+}
+
+#[test]
+fn lists_split_on_javascripts_whitespace_u_feff_among_it_and_u_0085_not() {
+    assert_eq!(
+        field(
+            &message_with(json!({ "pass": "4.2.1\u{feff}4.2.2" })),
+            None,
+            "pass"
+        ),
+        Some(json!(["4.2.1", "4.2.2"]))
+    );
+    assert_eq!(
+        read_node_benchmark_message(&message_with(json!({ "pass": "4.2.1\u{85}4.2.2" })), None),
+        None
+    );
+    assert_eq!(
+        field(
+            &message_with(json!({ "pass": "4.2.1\u{85}4.2.2 4.2.3" })),
+            None,
+            "pass"
+        ),
+        Some(json!(["4.2.3"]))
+    );
+    assert_eq!(
+        field(
+            &message_with(json!({ "targets": "master\u{feff}node\u{85}etcd", "pass": "4.2.1" })),
+            None,
+            "targets"
+        ),
+        Some(json!(["master"]))
+    );
+}
+
+#[test]
+fn the_message_is_trimmed_as_javascript_trims() {
+    let message = message_with(json!({ "pass": "4.2.1" }));
+
+    assert_eq!(
+        field(&format!("\u{feff}{message}"), None, "pass"),
+        Some(json!(["4.2.1"]))
+    );
+    assert_eq!(
+        read_node_benchmark_message(&format!("\u{85}{message}"), None),
+        None
+    );
+}
+
+#[test]
+fn an_error_keeps_its_last_300_utf16_units_and_javascripts_whitespace_is_what_it_collapses(
+) -> Result<(), String> {
+    let error = |text: &str| -> Result<String, String> {
+        field(&message_with(json!({ "error": text })), None, "error")
+            .and_then(|error| error.as_str().map(str::to_string))
+            .ok_or_else(|| format!("no error from {text}"))
+    };
+
+    assert_eq!(error(&"\u{1f600}".repeat(200))?, "\u{1f600}".repeat(150));
+    // Node keeps the low half of the emoji the cut falls in, which no Rust string holds.
+    let halved = error(&format!("{}c", "\u{1f600}b".repeat(100)))?;
+    assert_eq!(halved, format!("b{}c", "\u{1f600}b".repeat(99)));
+    assert_eq!(utf16_len(&halved), NODE_BENCHMARK_ERROR_MAX_LENGTH - 1);
+    assert_eq!(error("a\u{85}b\u{feff}c\u{a0} d")?, "a\u{85}b c d");
+    Ok(())
+}
+
+#[test]
+fn a_time_is_read_as_new_date_reads_it_and_written_as_to_iso_string_writes_it() {
+    let message = message_with(json!({ "pass": "4.2.1" }));
+    for (time, read) in [
+        ("2026-11-19T22:41:07", Some("2026-11-19T22:41:07.000Z")),
+        ("2026-02-30", Some("2026-03-02T00:00:00.000Z")),
+        ("2016-12-31T23:59:60Z", None),
+        (" 2026-11-19T22:41:07Z", None),
+        (
+            "+275760-09-13T00:00:00.000Z",
+            Some("+275760-09-13T00:00:00.000Z"),
+        ),
+        ("2026", Some("2026-01-01T00:00:00.000Z")),
+        (
+            "Thu, 19 Nov 2026 22:41:07 GMT",
+            Some("2026-11-19T22:41:07.000Z"),
+        ),
+        ("2026-11-19T24:00:00Z", Some("2026-11-20T00:00:00.000Z")),
+        (
+            "-000001-01-01T00:00:00Z",
+            Some("-000001-01-01T00:00:00.000Z"),
+        ),
+        ("0000-01-01T00:00:00Z", Some("0000-01-01T00:00:00.000Z")),
+        (
+            "+010000-01-01T00:00:00Z",
+            Some("+010000-01-01T00:00:00.000Z"),
+        ),
+        (
+            "2026-11-19T22:41:07.123456Z",
+            Some("2026-11-19T22:41:07.123Z"),
+        ),
+        (
+            "2026-11-19T23:41:07+01:00",
+            Some("2026-11-19T22:41:07.000Z"),
+        ),
+    ] {
+        assert_eq!(
+            field(&message, Some(time), "finishedAt"),
+            read.map(|read| json!(read)),
+            "{time}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // A kube-bench pod read into the inventory (`KubernetesNodeBenchmarkPod.test.ts`)
 // ---------------------------------------------------------------------------

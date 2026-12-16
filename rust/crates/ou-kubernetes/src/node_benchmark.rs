@@ -2,7 +2,7 @@
 //! chart's kube-bench pods write it as their container's termination message, read
 //! into a block of the pod's stored spec (`spec.nodeBenchmark`).
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use crate::js_builtins::{date_parse, is_js_white_space, trim};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -92,10 +92,12 @@ pub fn sort_check_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String>
     unique
 }
 
+/// A message's list - `value.split(/\s+/)` of a text, JavaScript's whitespace (U+FEFF
+/// among it, U+0085 not) - or a stored block's.
 fn words_or_items(value: Option<&Value>) -> Vec<Value> {
     match value {
         Some(Value::String(text)) => text
-            .split(char::is_whitespace)
+            .split(is_js_white_space)
             .map(|word| Value::String(word.to_string()))
             .collect(),
         Some(Value::Array(items)) => items.clone(),
@@ -124,30 +126,83 @@ fn read_targets(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// `readError`: why a run could not finish, on one line (`value.replace(/\s+/g, " ")
+/// .trim()`, JavaScript's whitespace), and its end when it is longer than a block keeps,
+/// where a log says what stopped it: its last [`NODE_BENCHMARK_ERROR_MAX_LENGTH`] UTF-16
+/// units, as JavaScript's `slice` counts them. Where that cut falls inside a character
+/// beyond U+FFFF, JavaScript keeps half of it, which no Rust string holds (nor Postgres'
+/// jsonb, which refuses it): the half is left out.
 fn read_error(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = text
+        .split(is_js_white_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if collapsed.is_empty() {
         return None;
     }
-    let chars: Vec<char> = collapsed.chars().collect();
-    let start = chars.len().saturating_sub(NODE_BENCHMARK_ERROR_MAX_LENGTH);
-    Some(chars[start..].iter().collect())
+    let mut start = collapsed.len();
+    let mut units = 0;
+    for (index, c) in collapsed.char_indices().rev() {
+        units += c.len_utf16();
+        if units > NODE_BENCHMARK_ERROR_MAX_LENGTH {
+            break;
+        }
+        start = index;
+    }
+    Some(collapsed[start..].to_string())
 }
 
-/// `new Date(value).toISOString()` for the times the kubelet writes.
+/// `readTime`: `new Date(value).toISOString()`, of a time `new Date` reads (as
+/// [`date_parse`] reads one); `None` for an empty value or one that is no time.
 pub fn read_time(value: Option<&str>) -> Option<String> {
     let value = value.filter(|value| !value.is_empty())?;
-    let parsed: DateTime<Utc> = DateTime::parse_from_rfc3339(value.trim())
-        .map(|time| time.with_timezone(&Utc))
-        .ok()
-        .or_else(|| {
-            NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
-                .ok()
-                .and_then(|date| date.and_hms_opt(0, 0, 0))
-                .map(|time| time.and_utc())
-        })?;
-    Some(parsed.to_rfc3339_opts(SecondsFormat::Millis, true))
+    date_parse(value).map(to_iso_string)
+}
+
+const MS_PER_DAY: i64 = 86_400_000;
+
+/// `new Date(time).toISOString()`: "2026-11-19T22:41:07.000Z", a year before 0 or past
+/// 9999 with its sign and six digits ("+275760-09-13T00:00:00.000Z").
+fn to_iso_string(time: i64) -> String {
+    let (year, month, day) = civil_from_days(time.div_euclid(MS_PER_DAY));
+    let ms_of_day = time.rem_euclid(MS_PER_DAY);
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else if year < 0 {
+        format!("-{:06}", -year)
+    } else {
+        format!("+{year:06}")
+    };
+    format!(
+        "{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        ms_of_day / 3_600_000,
+        ms_of_day / 60_000 % 60,
+        ms_of_day / 1_000 % 60,
+        ms_of_day % 1_000
+    )
+}
+
+/// The year, month and day of a day counted from 1970-01-01 in the proleptic Gregorian
+/// calendar (Howard Hinnant's `civil_from_days`, the inverse of the days `date_parse`
+/// counts).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 fn read_block(plain: &Map<String, Value>, finished_at: Option<&str>) -> Option<Value> {
@@ -206,7 +261,8 @@ pub fn read_node_benchmark_message(message: &str, finished_at: Option<&str>) -> 
     if crate::js::utf16_len(message) > NODE_BENCHMARK_MESSAGE_MAX_LENGTH {
         return None;
     }
-    let parsed: Value = serde_json::from_str(message.trim()).ok()?;
+    // `JSON.parse(message.trim())`, trimmed as JavaScript trims.
+    let parsed: Value = serde_json::from_str(trim(message)).ok()?;
     let plain = parsed.as_object()?;
     let version = plain.get("oneuptimeNodeBenchmark").and_then(Value::as_f64);
     if version != Some(NODE_BENCHMARK_MESSAGE_VERSION as f64) {
