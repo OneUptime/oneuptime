@@ -468,6 +468,7 @@ impl AdminState {
             .with_self_heartbeat_host(self.self_heartbeat_host.clone())
             .with_install_kind(self.health_settings.install_kind)
             .with_enterprise_edition(self.health_settings.is_enterprise_edition)
+            .with_app_version(&self.app_version)
             .with_migration_fix_on(health_findings::migration_fix_on(
                 self.health_settings.install_kind,
                 self.health_settings.migrate_job.as_ref(),

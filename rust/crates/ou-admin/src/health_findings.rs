@@ -70,6 +70,7 @@ pub const CHECKS_MADE: &[&str] = &[
     "queue-job-failures",
     "self-heartbeat",
     "global-probes",
+    "version",
 ];
 
 /// Cached record of the latest `SelfHeartbeat:Send` attempt (`SelfHeartbeatHealth.ts`).
@@ -412,6 +413,7 @@ pub struct PgInstallationHealthFindings {
     install_kind: InstallKind,
     known_migrations: Option<Arc<BTreeSet<String>>>,
     migration_fix_on: MigrationFixOn,
+    app_version: String,
     is_enterprise_edition: Option<bool>,
 }
 
@@ -441,6 +443,7 @@ impl PgInstallationHealthFindings {
             install_kind: InstallKind::Unknown,
             known_migrations: baseline_migrations(),
             migration_fix_on: MigrationFixOn::default(),
+            app_version: ou_config::BUILD_VERSION.to_string(),
             is_enterprise_edition: None,
         }
     }
@@ -489,6 +492,12 @@ impl PgInstallationHealthFindings {
 
     /// The migrations this release's database holds (the baseline's TypeORM
     /// migrations): the migrations check compares the database's with them.
+    /// The release this server runs, which the latest release is compared with.
+    pub fn with_app_version(mut self, version: &str) -> Self {
+        self.app_version = version.to_string();
+        self
+    }
+
     /// The install whose steps a migration finding's fix names, and the
     /// values it fills them with (`getMigrationFixOn`).
     pub fn with_migration_fix_on(mut self, fix_on: MigrationFixOn) -> Self {
@@ -561,9 +570,11 @@ impl PgInstallationHealthFindings {
             let queues = self.check_queues(&mut checks).await;
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
+            self.check_version(&mut checks).await;
             (migrations, queues, workers, probes)
         } else {
             for check in [
+                "version",
                 "migrations",
                 "queues",
                 "queue-workers",
@@ -989,6 +1000,41 @@ impl PgInstallationHealthFindings {
                 .saturating_add(own_count),
             latest_migration: applied.last().map(|(name, _)| name.clone()),
             last_migrated_version,
+        }
+    }
+
+    /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
+    /// when it is newer than this server's (`updateFindings`, read without the
+    /// update's details: the catalogue's words, worth a look).
+    async fn check_version(&self, checks: &mut Checks) {
+        let latest = sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
+               WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await;
+        match latest {
+            Ok(latest) => {
+                let newer = latest
+                    .flatten()
+                    .map(|latest| latest.trim().to_string())
+                    .filter(|latest| {
+                        crate::admin_health::is_update_available(&self.app_version, latest)
+                    });
+                if let Some(latest) = newer {
+                    checks.push(
+                        finding(
+                            "update-available",
+                            InstallationHealthLevel::Warn,
+                            self.install_kind,
+                        )
+                        .value("current", self.app_version.clone())
+                        .value("latest", latest)
+                        .build(),
+                    );
+                }
+            }
+            Err(err) => checks.failed("version", err),
         }
     }
 

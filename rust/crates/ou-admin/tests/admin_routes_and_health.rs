@@ -664,6 +664,30 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         "{ahead}"
     );
 
+    // 6. The update check saw a newer release: the answer says so, worth a look.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "latestReleaseVersion" = '99.0.0'"#)
+        .execute(&pool)
+        .await?;
+    let (_, _, update_body) = send(
+        &make_router(Arc::clone(&clickhouse)),
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(update_body["version"]["latest"], "99.0.0");
+    assert_eq!(update_body["version"]["isUpdateAvailable"], true);
+    let update = update_body["findings"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|f| f["id"] == "update-available"))
+        .ok_or("expected update-available")?;
+    assert_eq!(update["level"], "warn");
+    assert_eq!(update["values"]["latest"], "99.0.0");
+    assert!(update_body["checked"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(|c| c == "version")));
+
     Ok(())
 }
 
