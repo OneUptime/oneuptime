@@ -256,6 +256,8 @@ struct CronRunReportInner {
     /// `None` until a part fails: a count of failures always has a first error.
     failures: Option<DirectFailures>,
     partials: Vec<PartialCount>,
+    /// What the run did, once its executor said so ([`CronRunReport::done`]).
+    done: Option<crate::catalog::JobExecutionResult>,
 }
 
 /// Aggregated error produced when a [`CronRunReport`] recorded one or more failures.
@@ -344,6 +346,17 @@ impl CronRunReport {
                 first_error: if failed > 0 { error } else { None },
             });
         }
+    }
+
+    /// Keeps what the run did, as its executor says it: how many records,
+    /// and its summary. The run's history records it with a success.
+    pub fn done(&self, done: crate::catalog::JobExecutionResult) {
+        self.inner.lock().done = Some(done);
+    }
+
+    /// What the run did, once its executor said so.
+    pub fn what_was_done(&self) -> Option<crate::catalog::JobExecutionResult> {
+        self.inner.lock().done.clone()
     }
 
     /// Returns `true` if any direct failure or non-zero partial failure was recorded.
@@ -850,6 +863,9 @@ pub struct ScheduledJobRunRecord {
     pub duration_ms: u64,
     /// Optional error message on `Failed` or `TimedOut`.
     pub error: Option<String>,
+    /// What a run that succeeded did, as its executor said: how many
+    /// records, and its summary. `None` when it did not say.
+    pub done: Option<crate::catalog::JobExecutionResult>,
 }
 
 /// Recorder sink for scheduled job run outcomes.
@@ -1005,6 +1021,7 @@ pub async fn execute_scheduled_job(
                         finished_at,
                         duration_ms,
                         error: None,
+                        done: None,
                     });
                 }
                 return Ok(ScheduledJobExecution {
@@ -1093,6 +1110,10 @@ pub async fn execute_scheduled_job(
     };
 
     if let Some(rec) = &recorder {
+        let done = match outcome {
+            ScheduledJobOutcome::Success => report.what_was_done(),
+            _ => None,
+        };
         rec.record(ScheduledJobRunRecord {
             job_name: params.job_name,
             outcome,
@@ -1100,6 +1121,7 @@ pub async fn execute_scheduled_job(
             finished_at,
             duration_ms,
             error: error_msg.clone(),
+            done,
         });
     }
 
