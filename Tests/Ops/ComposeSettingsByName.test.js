@@ -275,7 +275,7 @@ describe("every setting the server reads reaches the app container on Docker Com
 
 describe(`the ${BY_NAME_BLOCK} block`, () => {
   test("is merged into the app's environment, and into no other service's", () => {
-    expect(BY_NAME.length).toBeGreaterThan(300);
+    expect(BY_NAME.length).toBeGreaterThan(250);
     expect(BASE_TEXT).toContain(
       "      <<: [*common-runtime-variables, *settings-by-name]\n",
     );

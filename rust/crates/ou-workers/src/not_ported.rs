@@ -525,7 +525,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Creates cases, detections and risk only, ignoring the rule's flags and exceptions; Node also created alerts, incidents and findings and ran the case hooks.",
+        "Evaluates single Sigma rules as Node did, but not correlation rules, which fail saying so; its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
     ),
     not_run(
         "DetectionRules:EvaluateRealTime",
