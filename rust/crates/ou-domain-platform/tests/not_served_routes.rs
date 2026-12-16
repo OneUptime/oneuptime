@@ -900,6 +900,8 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         ("/api/data-observability/spend/summary", false),
         ("/api/data-observability/stores/connect", false),
         ("/api/data-observability/checks/suggest", false),
+        // Served where the server has its database and its hooked service
+        // (`data-checks apply`); this state has neither.
         ("/api/data-observability/checks/apply", true),
         ("/api/data-observability/tables/lineage/answer", true),
         ("/api/data-observability/pipelines/lineage", true),

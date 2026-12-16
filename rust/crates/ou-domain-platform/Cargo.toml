@@ -58,6 +58,7 @@ tower.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+yaml-rust2.workspace = true
 
 [dev-dependencies]
 ou-cache.workspace = true

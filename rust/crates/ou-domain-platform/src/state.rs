@@ -4434,6 +4434,12 @@ pub struct PlatformDomainState {
     /// Cache backend holding single-use `WorkspaceOAuthState` entries
     /// (`workspace-oauth-state-{sha256}`).
     pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
+    /// The server's database service, with every table's hooks: what a route
+    /// that saves records as its caller - through each table's own checks and
+    /// hooks, as Node's services do - writes with. `None` where no server
+    /// composed it; those routes then refuse as they did before they were
+    /// served.
+    pub hooked_service: Option<Arc<PgService>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4496,6 +4502,7 @@ impl PlatformDomainState {
             workflow_emitter: None,
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
+            hooked_service: None,
         }
     }
 
@@ -4566,6 +4573,13 @@ impl PlatformDomainState {
     /// Overrides the OAuth state cache backend (e.g. with Valkey in HA or tests).
     pub fn with_oauth_state_cache(mut self, cache: Arc<dyn AtomicCacheBackend>) -> Self {
         self.oauth_state_cache = cache;
+        self
+    }
+
+    /// Saves records through `service`, the server's database service with
+    /// every table's hooks.
+    pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
+        self.hooked_service = Some(service);
         self
     }
 
