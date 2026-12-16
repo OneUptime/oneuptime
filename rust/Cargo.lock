@@ -2647,6 +2647,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-ai",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-config",
@@ -2752,6 +2753,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_properties",
  "minijinja",
  "moka",
  "ou-admin",
@@ -3417,6 +3419,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "flate2",
  "fred",
  "hex",
@@ -3461,6 +3464,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

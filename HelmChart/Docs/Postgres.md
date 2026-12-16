@@ -842,14 +842,13 @@ held to the bound. A pending count the server cannot make in time is
 the last count made for that probe in the last 15 minutes, never 0, so KEDA
 does not scale probes down for a busy server. A queue job past its bound waits
 without a connection, in arrival order, and fails after
-`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` (30 seconds by default; set it
-through `extraEnv`) as a checkout from a full pool does. That is longer than
-a request waits for a connection (`DATABASE_CONNECTION_TIMEOUT_MS`, 5
-seconds): a pod runs far more jobs at once than it has connections for them,
-365 job slots for 28 connections by default, and a slow database makes them
-wait their turn rather than fail. Held to 5 seconds, 17% of a burst of 1,000
-jobs failed while queries took half a second, and 59% while they took a
-second.
+`DATABASE_CONNECTION_TIMEOUT_MS` as a checkout from a full pool does: a job
+waits for a connection as long as a request does. The Node.js releases let a
+job wait longer (`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing
+reads since 18.8.0): a pod runs far more jobs at once than it has
+connections for them, and a slow database makes them wait their turn. Raise
+`DATABASE_CONNECTION_TIMEOUT_MS` through `extraEnv` when jobs fail for want
+of a connection.
 
 How full the probe scheduling lanes are, on every `app` pod together - the
 requests waiting for a slot, how long they waited, how many were answered
