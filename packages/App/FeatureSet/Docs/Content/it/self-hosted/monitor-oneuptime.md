@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Interrogazioni dei dispositivi di rete in corso ora |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | Il numero massimo che può essere in corso contemporaneamente (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Interrogazioni in attesa ora di uno slot |
+| `probe.certificate_revocation.cache.lookup.count` | Contatore | `1` | `cache`, `result` | Ricerche nelle cache di revoca dei certificati, per `cache` (`ocsp` o `crl`) e `result` |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Elenchi di revoca dei certificati conservati ora |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | La memoria che occupano, limitata a `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Contatore | `1` | `outcome` | Batch di risultati dei controlli inviati a OneUptime, per `outcome` |
 | `probe.ingest.batch.duration` | Istogramma | `ms` | `outcome` | Quanto ha richiesto l'invio di ogni batch |
 | `probe.ingest.batch.size` | Istogramma | `1` | `outcome` | Risultati dei controlli in ogni batch |

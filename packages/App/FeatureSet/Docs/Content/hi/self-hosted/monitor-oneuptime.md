@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | गेज | `1` | — | अभी चल रहे नेटवर्क डिवाइस पोल |
 | `probe.network_device.poll.slots.capacity` | गेज | `1` | — | एक साथ अधिकतम कितने चल सकते हैं (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | गेज | `1` | — | किसी स्लॉट के लिए अभी प्रतीक्षा कर रहे पोल |
+| `probe.certificate_revocation.cache.lookup.count` | काउंटर | `1` | `cache`, `result` | सर्टिफ़िकेट रिवोकेशन कैश के लुकअप, `cache` (`ocsp` या `crl`) और `result` के हिसाब से |
+| `probe.certificate_revocation.crl_cache.size` | गेज | `1` | — | अभी रखी गई सर्टिफ़िकेट रिवोकेशन सूचियाँ |
+| `probe.certificate_revocation.crl_cache.bytes` | गेज | `By` | — | वे जितनी मेमोरी लेती हैं, `PROBE_CRL_CACHE_MAX_MB` तक सीमित |
 | `probe.ingest.batch.count` | काउंटर | `1` | `outcome` | OneUptime को भेजे गए जाँच नतीजों के बैच, `outcome` के हिसाब से |
 | `probe.ingest.batch.duration` | हिस्टोग्राम | `ms` | `outcome` | हर बैच को भेजने में कितना समय लगा |
 | `probe.ingest.batch.size` | हिस्टोग्राम | `1` | `outcome` | हर बैच में जाँच नतीजे |

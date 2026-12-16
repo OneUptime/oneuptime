@@ -607,6 +607,27 @@ pub mod probe {
     );
     /// `probe.network_device.poll.slots.waiting`.
     pub static NETWORK_DEVICE_POLL_SLOTS_WAITING: Metric = gauge("probe.network_device.poll.slots.waiting", "1", NONE, "Number of network device poll fetchers or polls waiting for a free concurrency slot on this probe.");
+    /// `probe.certificate_revocation.cache.lookup.count`.
+    pub static CERTIFICATE_REVOCATION_CACHE_LOOKUP_COUNT: Metric = counter(
+        "probe.certificate_revocation.cache.lookup.count",
+        "1",
+        &["cache", "result"],
+        "Lookups of the probe's certificate revocation caches, partitioned by cache (ocsp, crl) and result (hit, miss, not_modified, joined).",
+    );
+    /// `probe.certificate_revocation.crl_cache.size`.
+    pub static CERTIFICATE_REVOCATION_CRL_CACHE_SIZE: Metric = gauge(
+        "probe.certificate_revocation.crl_cache.size",
+        "1",
+        NONE,
+        "Number of certificate revocation lists the probe keeps now, current or past their time.",
+    );
+    /// `probe.certificate_revocation.crl_cache.bytes`.
+    pub static CERTIFICATE_REVOCATION_CRL_CACHE_BYTES: Metric = gauge(
+        "probe.certificate_revocation.crl_cache.bytes",
+        "By",
+        NONE,
+        "Memory the certificate revocation lists the probe keeps now take, counted against PROBE_CRL_CACHE_MAX_MB.",
+    );
     /// `probe.ingest.batch.count`.
     pub static INGEST_BATCH_COUNT: Metric = counter(
         "probe.ingest.batch.count",
@@ -733,7 +754,7 @@ pub mod probe {
     pub static MONITOR_TEST_WAIT: Metric = histogram("probe.monitor_test.wait", "ms", NONE, PROBE_LATENESS_BUCKETS_IN_MS, "How long each Test Monitor run waited, from the moment someone asked for it to the moment a probe was handed it.");
 
     /// Every probe metric the Monitor OneUptime page lists, in its order.
-    pub static ALL: [&Metric; 33] = [
+    pub static ALL: [&Metric; 36] = [
         &MONITOR_CHECK_COUNT,
         &MONITOR_CHECK_DURATION,
         &MONITOR_CHECK_OVERLAP_COUNT,
@@ -742,6 +763,9 @@ pub mod probe {
         &NETWORK_DEVICE_POLL_SLOTS_IN_USE,
         &NETWORK_DEVICE_POLL_SLOTS_CAPACITY,
         &NETWORK_DEVICE_POLL_SLOTS_WAITING,
+        &CERTIFICATE_REVOCATION_CACHE_LOOKUP_COUNT,
+        &CERTIFICATE_REVOCATION_CRL_CACHE_SIZE,
+        &CERTIFICATE_REVOCATION_CRL_CACHE_BYTES,
         &INGEST_BATCH_COUNT,
         &INGEST_BATCH_DURATION,
         &INGEST_BATCH_SIZE,
