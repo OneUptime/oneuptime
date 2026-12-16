@@ -486,7 +486,14 @@ pub async fn start_with_auth(
         .get_non_empty("DATABASE_MAX_QUEUE_JOB_CONNECTIONS")
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .filter(|&count| count > 0)
-        .unwrap_or(crate::datastores::POSTGRES_POOL_SIZE as usize);
+        .unwrap_or_else(|| {
+            // The jobs share the pool `DATABASE_MAX_OPEN_CONNECTIONS` sizes.
+            ou_config::postgres_pool_size(
+                env,
+                crate::datastores::POSTGRES_POOL_SIZE,
+                &mut Vec::new(),
+            ) as usize
+        });
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
         composition.config.graceful_shutdown_timeout_ms,
     ))
