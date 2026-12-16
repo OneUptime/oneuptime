@@ -784,60 +784,19 @@ describe("the picker's warnings", () => {
     });
   });
 
-  /*
-   * Under 'Notify Status Page Subscribers', the dashboard used to say "No
-   * status page subscribers will be notified: no monitors are attached" on
-   * every incident without one. That is gone; what still matters - pages
-   * picked for an incident on no monitor, which none of them will show - is
-   * said here, under the picker.
-   */
-  test("an incident on no monitor: every picked page is named, as the server says", async () => {
-    postMock.mockResolvedValue(
-      new HTTPResponse<JSONObject>(
-        200,
-        IncidentSubscriberAudience.toJSON({
-          hasMonitors: false,
-          isScoped: true,
-          isHiddenFromStatusPages: false,
-          statusPages: [],
-          hiddenStatusPageCount: 0,
-          excludedStatusPages: [],
-          selectedStatusPagesNotListingMonitors: [
-            { statusPageId: SITE_03, name: "Site 03" },
-            { statusPageId: SITE_05, name: "Site 05" },
-          ],
-        }),
-        {},
-      ) as never,
-    );
-
+  test("a standalone incident uses the picked pages without checking monitor listings", async () => {
     await renderSettings();
     await loadIncident({ monitorIds: [] });
 
-    await renderFooter([SITE_03, SITE_05]);
-
-    expect(
-      await screen.findByTestId("status-pages-not-listing-monitors"),
-    ).toHaveTextContent(
-      formatScopeText(IncidentStatusPageScopeCopy.notListingMonitorsWarning, {
-        names: "Site 03, Site 05",
-      }),
-    );
-
-    const body: JSONObject = (
-      postMock.mock.calls[0]![0] as { data: JSONObject }
-    ).data;
-    expect(body).toEqual({
-      monitorIds: [],
-      statusPageIds: [SITE_03, SITE_05],
+    const footer: HTMLElement = await renderFooter([SITE_03, SITE_05]);
+    await new Promise((r: (value: unknown) => void) => {
+      setTimeout(r, 450);
     });
+
+    expect(postMock).not.toHaveBeenCalled();
+    expect(footer).toBeEmptyDOMElement();
   });
 
-  /*
-   * Until the card has loaded the incident, its monitors are unknown, not
-   * none: asking then would name every picked page as one that lists none
-   * of them.
-   */
   test("before the incident loads, the picker checks nothing against the monitors", async () => {
     postMock.mockResolvedValue(
       audienceResponse([{ statusPageId: SITE_03, name: "Site 03" }]) as never,
