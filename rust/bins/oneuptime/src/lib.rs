@@ -231,6 +231,7 @@ async fn build_stateless_docs_server(
         otlp: None,
         mcp_broadcaster: None,
         email_event_secrets: Default::default(),
+        migrations: None,
     });
     for missing in &mounts.not_mounted {
         if missing
@@ -273,7 +274,24 @@ async fn build_app_server_with_context(
         return build_stateless_docs_server(config, env, state, enterprise).await;
     }
     let mut boot_steps = Vec::new();
+    // What OneUptime Health's "Run the migrations again" runs: the migrations
+    // as this server's start runs them, where it applies them as it starts.
+    let mut migrations = None;
     if config.run_database_migrations_on_boot {
+        let rerun_env = env.clone();
+        migrations = Some(ou_app::MigrationsRunner::new(move || {
+            let env = rerun_env.clone();
+            Box::pin(async move {
+                migrate::run_migrate(
+                    &env,
+                    migrate::MigrateOptions {
+                        dry_run: false,
+                        allow_major_skip: false,
+                    },
+                )
+                .await
+            })
+        }));
         let migrate_env = env.clone();
         let fatal = fatal_tx.clone();
         boot_steps.push(ou_app::BootStep::new(
@@ -371,6 +389,7 @@ async fn build_app_server_with_context(
         // into: it runs the Community Edition, and refuses to start where
         // Node's Community image does. The Enterprise build passes its module.
         enterprise,
+        migrations,
     })
     .await
     .map_err(|e| e.to_string())?;

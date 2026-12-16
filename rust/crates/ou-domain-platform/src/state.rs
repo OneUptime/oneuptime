@@ -25,7 +25,7 @@ use ou_db_pg::server_products::{
     SERVER_PRODUCTS_ENV_VAR,
 };
 use ou_db_pg::{
-    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, PgService,
+    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError, PgService,
     PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
     WorkflowTriggerEmitter,
 };
@@ -1308,6 +1308,22 @@ pub struct TeamUnsubscribeNotice {
     pub recipient_emails: Vec<String>,
     /// When the unsubscribe occurred.
     pub unsubscribed_at: DateTime<Utc>,
+}
+
+/// OneUptime AI's conversion of one query of a dashboard being imported to
+/// PromQL (Node's `ImportQueryConversion`), for `DashboardAPI`'s
+/// `/import/convert-query-with-ai`.
+#[async_trait]
+pub trait ImportQueryConverter: Send + Sync + fmt::Debug {
+    /// Converts the query the import's preview sent in `body` (its `language`,
+    /// `query` and `variableNames`) for a chart of `project_id`, asked by
+    /// `user_id`. Answers `{ promQL, explanation }`.
+    async fn convert_query(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        body: &Value,
+    ) -> Result<Value, DbError>;
 }
 
 /// Asynchronous dispatcher for subscriber confirmation, welcome, manage-link,
@@ -4450,6 +4466,9 @@ pub struct PlatformDomainState {
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
+    /// OneUptime AI's conversion of an imported dashboard's query; `None` on
+    /// a server without OneUptime AI, where the route refuses as not served.
+    pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4516,6 +4535,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
             hooked_service: None,
             receiving_coverage,
+            import_query_converter: None,
         }
     }
 
@@ -4654,6 +4674,12 @@ impl PlatformDomainState {
     /// Attaches a custom [`SubscriberNotifier`] (e.g. recording test spy or live mail/SMS sender).
     pub fn with_subscriber_notifier(mut self, notifier: Arc<dyn SubscriberNotifier>) -> Self {
         self.subscriber_notifier = notifier;
+        self
+    }
+
+    /// Attaches OneUptime AI's conversion of an imported dashboard's query.
+    pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
+        self.import_query_converter = Some(converter);
         self
     }
 

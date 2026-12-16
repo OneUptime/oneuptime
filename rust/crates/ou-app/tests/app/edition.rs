@@ -166,6 +166,7 @@ async fn a_server_that_would_run_as_an_edition_node_refuses_is_not_composed() ->
         datastore_wait: Duration::from_millis(10),
         health_interval: Duration::from_secs(5),
         enterprise: None,
+        migrations: None,
     };
     let refused = ou_app::compose(inputs).await;
     assert!(

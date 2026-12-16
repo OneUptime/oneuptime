@@ -202,10 +202,14 @@ pub async fn read_migration_failures(pool: &PgPool, migration_type: &str) -> Vec
                     .flatten()
                     .filter(|text| !text.is_empty())
             };
+            // Scrubbed again as it is read, though masked as it was written:
+            // a row an older release recorded was not (#13393).
             MigrationFailure {
                 migration_name: text("migrationName").unwrap_or_default(),
-                error_message: text("errorMessage").unwrap_or_default(),
-                error_stack: text("errorStack"),
+                error_message: text("errorMessage")
+                    .map(|message| scrub_failure_text(&message))
+                    .unwrap_or_default(),
+                error_stack: text("errorStack").map(|stack| scrub_failure_text(&stack)),
                 attempted_at: row
                     .try_get::<Option<DateTime<Utc>>, _>("attemptedAt")
                     .ok()
@@ -215,6 +219,13 @@ pub async fn read_migration_failures(pool: &PgPool, migration_type: &str) -> Vec
             }
         })
         .collect()
+}
+
+/// A failure's error, or its stack, with the credentials it may carry hidden,
+/// as a message that keeps its words (`scrubSecretsFromMessage`): a
+/// connection string's password, and a credential's value.
+pub fn scrub_failure_text(text: &str) -> String {
+    crate::text::scrub_message(&ou_setup::failure_log::scrub_migration_error_text(text))
 }
 
 fn failures_json(failures: &[MigrationFailure], applied: Option<&BTreeSet<String>>) -> Vec<Value> {
@@ -883,22 +894,23 @@ fn distinct(names: impl IntoIterator<Item = String>) -> Vec<String> {
 /// their time (`SchemaMigrationList.getNames`), and its data migrations, in
 /// the order they run; none when the baseline cannot be read.
 pub fn shipped_migrations() -> (Vec<String>, Vec<String>) {
-    match ou_db_pg::Baseline::embedded() {
-        Ok(baseline) => {
-            let mut schema: Vec<&ou_db_pg::TypeOrmMigration> =
-                baseline.typeorm_migrations().iter().collect();
-            // A stable sort, as TypeORM's: equal times keep their order.
-            schema.sort_by_key(|migration| migration.timestamp);
-            (
-                distinct(schema.into_iter().map(|migration| migration.name.clone())),
-                distinct(baseline.data_migrations().iter().cloned()),
-            )
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "OneUptime Health: the migrations this release ships could not be read");
-            (Vec::new(), Vec::new())
-        }
-    }
+    read_shipped_migrations().unwrap_or_else(|err| {
+        tracing::error!(error = %err, "OneUptime Health: the migrations this release ships could not be read");
+        (Vec::new(), Vec::new())
+    })
+}
+
+/// [`shipped_migrations`], or why its baseline could not be read.
+pub fn read_shipped_migrations() -> Result<(Vec<String>, Vec<String>), String> {
+    let baseline = ou_db_pg::Baseline::embedded().map_err(|err| err.to_string())?;
+    let mut schema: Vec<&ou_db_pg::TypeOrmMigration> =
+        baseline.typeorm_migrations().iter().collect();
+    // A stable sort, as TypeORM's: equal times keep their order.
+    schema.sort_by_key(|migration| migration.timestamp);
+    Ok((
+        distinct(schema.into_iter().map(|migration| migration.name.clone())),
+        distinct(baseline.data_migrations().iter().cloned()),
+    ))
 }
 
 /// What the database holds of the migrations, for [`migration_status`].
