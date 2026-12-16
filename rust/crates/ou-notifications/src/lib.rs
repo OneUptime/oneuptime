@@ -6,6 +6,7 @@ pub mod blocked_projects;
 pub mod custom_channel;
 pub mod email;
 pub mod email_address;
+pub mod email_color;
 pub mod email_log;
 pub mod email_mime;
 pub mod email_providers;
