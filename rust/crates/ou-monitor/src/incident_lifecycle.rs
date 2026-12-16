@@ -127,3 +127,126 @@ pub fn escalation_delay(action: &Map<String, Value>) -> Option<i64> {
         .filter(|minutes| *minutes > 0 && *minutes <= 9_007_199_254_740_991)
         .and_then(|minutes| minutes.checked_mul(60_000))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::{should_close, AutoResolveTemplates, RecordKind};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn criteria(id: &str, action: &str, linked: Option<&str>, auto: bool) -> Value {
+        json!({"value": {"id": id, "name": "Renamable", "createIncidents": true,
+            "incidents": [{"id": action, "linkedIncidentActionId": linked,
+                "incidentSeverityId": "55555555-0000-4000-8000-000000000001", "autoResolveIncident": auto}]}})
+    }
+
+    fn steps(criteria: Vec<Value>) -> Value {
+        json!({"value": {"monitorStepsInstanceArray": [{"value": {"monitorCriteria": {"value": {"monitorCriteriaInstanceArray": criteria}}}}]}})
+    }
+
+    fn record() -> OpenRecord {
+        OpenRecord {
+            id: Uuid::nil(),
+            created_criteria_id: Some("slow".to_string()),
+            created_template_id: Some("minor".to_string()),
+            series_fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn linked_actions_keep_the_opening_action_and_recovery_policy() {
+        let slow = criteria("slow", "minor", None, true);
+        let offline = criteria("offline", "major", Some("minor"), false);
+        let mut data = steps(vec![slow.clone(), offline.clone()]);
+        let templates = AutoResolveTemplates::of_steps(&data);
+        assert!(!should_close(
+            RecordKind::Incident,
+            &record(),
+            &templates,
+            Some("offline"),
+            false
+        ));
+        assert!(should_close(
+            RecordKind::Incident,
+            &record(),
+            &templates,
+            Some("healthy"),
+            false
+        ));
+        let mut opened_offline = record();
+        opened_offline.created_criteria_id = Some("offline".into());
+        opened_offline.created_template_id = Some("major".into());
+        assert!(!should_close(
+            RecordKind::Incident,
+            &opened_offline,
+            &templates,
+            Some("healthy"),
+            false
+        ));
+        let mut renamed = slow;
+        renamed["value"]["name"] = json!("A different name");
+        data = steps(vec![offline, renamed]);
+        let reordered = IncidentLifecycles::of_steps(&data);
+        assert_eq!(
+            reordered.key("offline", "major"),
+            reordered.key("slow", "minor")
+        );
+        assert!(reordered.key("slow", "minor").is_some());
+        let mut series = record();
+        series.series_fingerprint = Some("host-a".into());
+        assert!(!reordered.keeps_open(&series, "offline"));
+        assert!(!reordered.keeps_open(&record(), "unrelated"));
+    }
+
+    #[test]
+    fn invalid_links_never_merge_unrelated_actions() {
+        for criteria in [
+            vec![
+                criteria("slow", "minor", Some("major"), true),
+                criteria("offline", "major", Some("minor"), true),
+            ],
+            vec![
+                criteria("slow", "minor", None, true),
+                criteria("slow", "major", Some("minor"), true),
+            ],
+            vec![
+                criteria("slow", "minor", None, true),
+                criteria("other", "minor", None, true),
+                criteria("offline", "major", Some("minor"), true),
+            ],
+            vec![criteria("offline", "major", Some("missing"), true)],
+        ] {
+            assert_eq!(
+                IncidentLifecycles::of_steps(&steps(criteria)),
+                IncidentLifecycles::default()
+            );
+        }
+        let mut across_steps = steps(vec![criteria("slow", "minor", None, true)]);
+        let second = steps(vec![criteria("offline", "major", Some("minor"), true)]);
+        if let Some(steps) = across_steps["value"]["monitorStepsInstanceArray"].as_array_mut() {
+            steps.push(second["value"]["monitorStepsInstanceArray"][0].clone());
+        }
+        assert_eq!(
+            IncidentLifecycles::of_steps(&across_steps),
+            IncidentLifecycles::default()
+        );
+    }
+
+    #[test]
+    fn escalation_requires_a_safe_whole_minute_delay() {
+        for value in [json!(0), json!(-1), json!(0.5), json!("5"), json!(i64::MAX)] {
+            assert_eq!(
+                escalation_delay(&Map::from_iter([("escalationAfterMinutes".into(), value)])),
+                None
+            );
+        }
+        assert_eq!(
+            escalation_delay(&Map::from_iter([(
+                "escalationAfterMinutes".into(),
+                json!(5)
+            )])),
+            Some(300_000)
+        );
+    }
+}

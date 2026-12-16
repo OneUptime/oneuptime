@@ -64,6 +64,77 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[tokio::test]
+async fn incident_severity_updates_snapshot_only_actual_changes_even_with_other_fields(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    for statement in
+        include_str!("../../ou-db-pg/migrations/1809353779301-AddIncidentSeverityHistory.sql")
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await?;
+    }
+    ensure_ou_jobs_table(&pool).await?;
+    let (project_id, user, _) = seed_project_and_users(&pool).await?;
+    let states = seed_states(&pool, project_id).await?;
+    let minor = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived") VALUES ($1, 1, $2, 'Minor', 'minor', '#ff0000', 2, false)"#)
+        .bind(minor).bind(project_id).execute(&pool).await?;
+    let service = build_service(
+        &pool,
+        &IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let props = owner_props(user, project_id);
+    let initial_policy = Uuid::new_v4();
+    let escalated_policy = Uuid::new_v4();
+    for (severity, policy) in [(minor, initial_policy), (states.inc_sev, escalated_policy)] {
+        let rule = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, $3, $3)"#)
+            .bind(policy).bind(project_id).bind(policy.to_string()).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentOnCallRule" ("_id", "version", "projectId", "name", "isEnabled", "whenToPage", "pageAs") VALUES ($1, 1, $2, 'Severity rule', true, 'Right Away', 'Responders')"#)
+            .bind(rule).bind(project_id).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentOnCallRuleOnCallDutyPolicy" ("incidentOnCallRuleId", "onCallDutyPolicyId") VALUES ($1, $2)"#)
+            .bind(rule).bind(policy).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentOnCallRuleIncidentSeverity" ("incidentOnCallRuleId", "incidentSeverityId") VALUES ($1, $2)"#)
+            .bind(rule).bind(severity).execute(&pool).await?;
+    }
+    let created = service
+        .create_with(
+            table("Incident")?,
+            CreateBy::new(
+                row(json!({
+                    "projectId": project_id, "title": "Slow service", "incidentSeverityId": minor,
+                })),
+                props.clone(),
+            ),
+        )
+        .await?
+        .record;
+    let incident = created["_id"].as_str().ok_or("incident id")?;
+    let initially_scheduled: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "onCallDutyPolicyId" FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByIncidentId" = $1::uuid"#)
+        .bind(incident).fetch_all(&pool).await?;
+    assert_eq!(initially_scheduled, vec![initial_policy]);
+    for severity in [minor, states.inc_sev, states.inc_sev] {
+        service.update_one_by(table("Incident")?, obj(json!({"_id": incident, "projectId": project_id})), row(json!({
+            "incidentSeverityId": severity, "title": "Service affected", "rootCause": "Private diagnosis",
+        })), &props).await?;
+    }
+    let changes: Vec<(Option<String>, String)> = sqlx::query_as(r#"SELECT "incidentSeverityChangedFromName", "incidentSeverityChangedToName" FROM "IncidentFeed" WHERE "incidentId" = $1::uuid AND "incidentSeverityChangedToName" IS NOT NULL"#)
+        .bind(incident).fetch_all(&pool).await?;
+    assert_eq!(changes, vec![(Some("Minor".into()), "Critical".into())]);
+    let mut scheduled: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "onCallDutyPolicyId" FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByIncidentId" = $1::uuid"#)
+        .bind(incident).fetch_all(&pool).await?;
+    scheduled.sort();
+    let mut expected = vec![initial_policy, escalated_policy];
+    expected.sort();
+    assert_eq!(scheduled, expected);
+    Ok(())
+}
+
 fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
     find_table(name).ok_or_else(|| format!("missing table {name}").into())
 }
