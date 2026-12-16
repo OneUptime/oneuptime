@@ -23,6 +23,7 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
