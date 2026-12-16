@@ -274,7 +274,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
     // #14518: other routes that refuse (ou_app::not_ported).
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
-    ("POST", "/status-page-api/test-email-report", "#14518"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
     ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
