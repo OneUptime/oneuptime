@@ -352,8 +352,6 @@ const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
 /// before it could run them. None is listed; a call of one is answered with an error the agent
 /// can read - never a success, as nothing is done (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Setup health (WorkflowTools)
-    "get_setup_health",
     // Data Observability (WorkflowTools)
     "get_data_table_freshness",
     "get_data_table_lineage",
@@ -1603,6 +1601,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     ]
     .into_iter()
     .chain(crate::workflow_tools::workflow_tool_descriptors())
+    .chain(crate::setup_health_tool::setup_health_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
     .chain(crate::docs_tools::docs_tool_descriptors())
     .collect()

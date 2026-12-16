@@ -14,9 +14,12 @@ use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
+use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::finding_alerts::{self, ServerAlertSenders};
 use ou_workers::executors::health_record::{self, DigestSkipped};
+use ou_workers::executors::server_alert_destinations::ServerAlertDestinationSender;
+use ou_workers::executors::server_alert_subjects::SubjectSignals;
 use ou_workers::{ExecutorDeps, InstallationHealthSource};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -222,6 +225,24 @@ async fn each_check_opens_sees_and_closes_the_periods_of_what_it_finds() -> Test
     Ok(())
 }
 
+/// One look of `ServerAlerts:TellMasterAdmins`, its own subjects standing
+/// where the server's channels stand and nothing else read: what is told
+/// here is OneUptime Health's findings alone.
+async fn tell(
+    deps: &ExecutorDeps,
+    senders: &dyn ServerAlertSenders,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    finding_alerts::tell_master_admins_as(
+        deps,
+        senders,
+        &ServerAlertDestinationSender::new(deps),
+        Some(&SubjectSignals::of_sending),
+        now,
+    )
+    .await
+}
+
 #[tokio::test]
 async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -254,7 +275,7 @@ async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
         .title;
 
     let senders = KeptSenders::default();
-    let told = finding_alerts::tell_master_admins(&deps, &senders, now).await?;
+    let told = tell(&deps, &senders, now).await?;
     assert_eq!(told, 1);
     // A push first, which no device took; then each master admin's email.
     let pushes = std::mem::take(&mut senders.0.lock().await.pushes);
@@ -286,10 +307,7 @@ async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
     assert!(told_of["toldAt"].is_string());
 
     // Told once: the next look says nothing.
-    assert_eq!(
-        finding_alerts::tell_master_admins(&deps, &senders, now + Duration::minutes(1)).await?,
-        0
-    );
+    assert_eq!(tell(&deps, &senders, now + Duration::minutes(1)).await?, 0);
     assert!(senders.take_emails().await.is_empty());
 
     // Two checks that no longer find it close it: told on the next look,
@@ -299,10 +317,7 @@ async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
         record_check(&pool, &check(at, &[], &[])).await?;
     }
     let later = cleared_at + Duration::minutes(6);
-    assert_eq!(
-        finding_alerts::tell_master_admins(&deps, &senders, later).await?,
-        1
-    );
+    assert_eq!(tell(&deps, &senders, later).await?, 1);
     let emails = senders.take_emails().await;
     let (_, subject, body) = emails.first().cloned().ok_or("an all-clear")?;
     assert_eq!(
@@ -339,10 +354,7 @@ async fn a_server_that_bills_tells_nothing_until_its_operator_chooses() -> TestR
         record_check(&pool, &check(at, &[("self-heartbeat-not-taken", FIX)], &[])).await?;
     }
     let senders = KeptSenders::default();
-    assert_eq!(
-        finding_alerts::tell_master_admins(&deps, &senders, now).await?,
-        0
-    );
+    assert_eq!(tell(&deps, &senders, now).await?, 0);
     assert!(senders.take_emails().await.is_empty());
     Ok(())
 }

@@ -4,4 +4,5 @@
 mod common;
 mod registry;
 mod telemetry_usage;
+mod telemetry_usage_meter;
 mod wave4d_jobs_live;
