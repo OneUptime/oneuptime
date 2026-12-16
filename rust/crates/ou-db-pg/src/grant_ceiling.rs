@@ -554,7 +554,12 @@ pub fn assert_can_grant_team_permission(
 
 /// A scope as a row stores it: `All`, `Owned`, `Labels`, or none.
 pub fn scope_of(value: Option<&Value>) -> Option<PermissionScope> {
-    match value.and_then(Value::as_str) {
+    scope_named(value.and_then(Value::as_str))
+}
+
+/// A scope by its name: `All`, `Owned`, `Labels`, or none.
+pub fn scope_named(name: Option<&str>) -> Option<PermissionScope> {
+    match name {
         Some("Owned") => Some(PermissionScope::Owned),
         Some("Labels") => Some(PermissionScope::Labels),
         Some("All") => Some(PermissionScope::All),
@@ -992,7 +997,7 @@ pub async fn assert_can_give_role_to_team(
         .unwrap_or("this role")
         .to_string();
     for row in role_permissions(service, role_id, project_id).await? {
-        let scope = scope_of(row.scope.as_ref().map(|scope| Value::String(scope.clone())).as_ref());
+        let scope = scope_named(row.scope.as_deref());
         if !may_give_team_permission(props, &row.permission, scope, &row.label_ids, None) {
             return Err(DbError::NotAuthorized(custom_role_grant_refused_message(
                 &role_name,
