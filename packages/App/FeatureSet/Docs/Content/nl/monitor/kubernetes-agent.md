@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 De log-tailer draait dan naast de node-collectors, alleen voor de pods op Windows-nodes. Linux-pods houden het goedkopere volgen van bestanden, en de twee verdelen de pods op het besturingssysteem van de node, zodat geen logregel twee keer wordt verstuurd.
 
-- **Versie van de tailer-image.** De verdeling die alleen voor Windows geldt, zit ingebouwd in de image `kubernetes-log-tailer`. Een oudere image negeert haar en volgt *elke* pod, waardoor de logs van elke Linux-pod twee keer worden verstuurd. Pin `logs.api.image.tag` niet op een versie die ouder is dan de release van de chart, en als een node een oude `release`-image in de cache kan hebben, voeg dan `--set logs.api.image.pullPolicy=Always` aan de upgrade toe.
+- **Versie van de tailer-image.** De verdeling die alleen voor Windows geldt, zit ingebouwd in de log-tailer, die draait vanuit de image `oneuptime/agent`. De chart weigert waarden die nog de image `kubernetes-log-tailer` noemen, die hij heeft vervangen: zet `logs.api.image.repository` op `oneuptime/agent` of op een mirror ervan. Pin `logs.api.image.tag` niet op een versie die ouder is dan de release van de chart, en als een node een oude `release`-image in de cache kan hebben, voeg dan `--set logs.api.image.pullPolicy=Always` aan de upgrade toe.
 - **Filteren op severity.** Met `filters.logs.minSeverity` ingesteld, wordt een regel zonder herkenbare severity op het pad van de node-collector verwijderd maar op dat van de log-tailer bewaard - zie [Filteren op log-severity](/docs/telemetry/kubernetes-agent#filteren-op-log-severity). Windows-pods kunnen dan meer regels zonder niveau sturen dan Linux-pods.
 
 ## Applicatietraces met eBPF

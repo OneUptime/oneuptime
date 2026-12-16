@@ -93,20 +93,45 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
     if auth.is_billing_enabled {
         return None;
     }
-    let configured = env
-        .get("ONEUPTIME_SETUP_TOKEN")
+    Some(setup_token(env, &auth.token_signing_key))
+}
+
+/// `ONEUPTIME_SETUP_TOKEN` without the whitespace around it, when it is set
+/// to a value of the server's own (Node's `FirstAdminSetupToken.getConfiguredToken`):
+/// none when it is unset, blank, a value the repository ships, or longer than
+/// any sign-up could send.
+pub fn configured_setup_token(env: &EnvSource) -> Option<String> {
+    env.get("ONEUPTIME_SETUP_TOKEN")
         .filter(|value| !ou_config::setup::is_shipped_secret_value(Some(value)))
         .map(|value| value.trim().to_string())
-        .filter(|token| {
-            !token.is_empty() && token.encode_utf16().count() <= SETUP_TOKEN_MAX_LENGTH
-        });
-    Some(configured.unwrap_or_else(|| {
-        let key = auth.token_signing_key.derive_key(SETUP_TOKEN_LABEL);
+        .filter(|token| !token.is_empty() && token.encode_utf16().count() <= SETUP_TOKEN_MAX_LENGTH)
+}
+
+/// The server's setup token, as a server signing with `signing_key` takes it
+/// (Node's `FirstAdminSetupToken.getToken`): the configured one, or the one
+/// derived from the key.
+pub fn setup_token(env: &EnvSource, signing_key: &TokenSigningKey) -> String {
+    configured_setup_token(env).unwrap_or_else(|| {
+        let key = signing_key.derive_key(SETUP_TOKEN_LABEL);
         key.iter()
             .take(SETUP_TOKEN_BYTES)
             .map(|byte| format!("{byte:02x}"))
             .collect()
-    }))
+    })
+}
+
+/// The setup token a process knows from its environment alone, without the
+/// installation's key in the database (Node's `FirstAdminSetupToken.isKnown`
+/// in a migrate job): ONEUPTIME_SETUP_TOKEN, or the one derived from
+/// ENCRYPTION_SECRET when it is the operator's own. None when the server
+/// signs with the installation's own key instead.
+pub fn setup_token_from_env(env: &EnvSource) -> Option<String> {
+    if let Some(token) = configured_setup_token(env) {
+        return Some(token);
+    }
+    let key = TokenSigningKey::from_encryption_secret(Some(&encryption_secret(env)));
+    key.is_encryption_secret_used()
+        .then(|| setup_token(env, &key))
 }
 
 /// The identity routers on `context`'s PostgreSQL and `valkey`, signing with

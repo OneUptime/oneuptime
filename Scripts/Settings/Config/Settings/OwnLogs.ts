@@ -356,15 +356,6 @@ const OwnLogsSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "ENABLE_PROFILING_FOR_TEST_SERVER",
-      type: SettingType.Boolean,
-      isExact: true,
-      helm: "testServer.enableProfiling",
-      template: {
-        value: "false",
-      },
-    },
-    {
       name: "ENABLE_PROFILING_FOR_PROBE",
       type: SettingType.Boolean,
       isExact: true,
@@ -413,23 +404,7 @@ const OwnLogsSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
-      name: "ERROR_STACK_TRACE_LIMIT",
-      type: SettingType.String,
-    },
-    {
-      name: "EXIT_ON_UNCAUGHT_EXCEPTION",
-      type: SettingType.String,
-    },
-    {
-      name: "EXIT_ON_UNHANDLED_REJECTION",
-      type: SettingType.String,
-    },
-    {
       name: "GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS",
-      type: SettingType.String,
-    },
-    {
-      name: "OPENTELEMETRY_TRACE_PROPAGATION_HOSTS",
       type: SettingType.String,
     },
   ] as Array<SettingDefinition>,
