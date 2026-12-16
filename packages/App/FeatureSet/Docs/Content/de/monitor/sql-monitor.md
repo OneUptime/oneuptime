@@ -157,16 +157,7 @@ Ein Wert über dem Maximum wird auf das Maximum gesenkt.
 
 ### Integrierte Windows-Authentifizierung
 
-Für Microsoft SQL Server wählen Sie unter **Authentifizierung** die Option **Integrierte Windows-Authentifizierung**, um eine vertrauenswürdige Verbindung mit der Identität des Sondenprozesses zu öffnen. Das Formular blendet dann **Benutzername** und **Passwort** aus, und keines von beiden wird an den Treiber übergeben. Weil die Sonde eine Identität braucht, der Ihre Domäne vertraut, verwenden Sie für diesen Authentifizierungsmodus eine selbst gehostete Sonde.
-
-| Die Sonde läuft auf | Was einzurichten ist |
-|---|---|
-| **Windows** | Den Sondendienst unter einem Domänenkonto ausführen, das eine schreibgeschützte SQL-Server-Anmeldung hat. |
-| **Linux oder macOS** | Kerberos für die SQL-Server-Domäne einrichten und dem Sondenprozess ein gültiges Ticket geben (zum Beispiel über eine Keytab). Das offizielle Linux-Image der Sonde enthält Microsoft ODBC Driver 18, unixODBC und den Kerberos-Client. Binden Sie die Kerberos-Konfiguration und den Ticket-Cache in den Container ein, machen Sie sie für den Sondenprozess lesbar und setzen Sie `KRB5_CONFIG` oder `KRB5CCNAME`, wenn sie nicht am Standardort liegen. |
-
-Die Sonde braucht einen Microsoft ODBC Driver for SQL Server auf dem Host, auf dem sie läuft. Das offizielle Sonden-Image enthält **ODBC Driver 18**. Betreiben Sie eine selbst gehostete oder benutzerdefinierte Sonde, erkennt und verwendet sie automatisch den neuesten auf dem Host registrierten `ODBC Driver N for SQL Server` (zum Beispiel Driver 17, wenn dieser installiert ist) — Sie brauchen nicht genau Driver 18. Um einen bestimmten Treiber festzulegen, setzen Sie die Umgebungsvariable `SQL_SERVER_ODBC_DRIVER` der Sonde auf den genauen Treibernamen (zum Beispiel `ODBC Driver 17 for SQL Server`).
-
-SQL Server braucht einen passenden Service Principal Name `MSSQLSvc`, die Uhren von Sonde und Domänencontroller müssen synchron laufen, und die Sonde muss den SQL Server unter dem Hostnamen auflösen und erreichen, den dieser Service Principal abdeckt. Geben Sie der vertrauenswürdigen Identität nur die Datenbankrechte, die die Überwachungsabfrage braucht.
+Für Microsoft SQL Server bietet **Authentifizierung** die Option **Integrierte Windows-Authentifizierung**, die eine vertrauenswürdige Verbindung mit der Identität des Sondenprozesses statt mit Benutzername und Passwort öffnet. Die Sonde dieses Releases kann sich so noch nicht anmelden: Eine Prüfung schlägt mit `Windows Integrated Authentication is not available in this probe build` fehl, oder, wenn die Sonde kein Kerberos-Ticket hat, mit `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Bis sie es kann, geben Sie dem Monitor eine schreibgeschützte SQL-Server-Anmeldung unter **Benutzername und Passwort**.
 
 ## Die Abfrage schreiben
 
@@ -274,7 +265,7 @@ Das Zertifikat der Datenbank ist selbstsigniert, oder die Sonde vertraut ihm nic
 :::
 
 :::details Die integrierte Windows-Authentifizierung schlägt fehl
-Die Sonde braucht einen Microsoft ODBC Driver for SQL Server und eine Identität, der Ihre Domäne vertraut. Verwenden Sie das offizielle Sonden-Image oder installieren Sie den Treiber, und prüfen Sie dann die Einrichtung unter [Integrierte Windows-Authentifizierung](#integrierte-windows-authentifizierung).
+Die Sonde dieses Releases kann sich noch nicht mit einem Windows-Konto bei SQL Server anmelden: siehe [Integrierte Windows-Authentifizierung](#integrierte-windows-authentifizierung). Geben Sie dem Monitor eine schreibgeschützte SQL-Server-Anmeldung unter **Benutzername und Passwort**.
 :::
 
 ## Nächste Schritte

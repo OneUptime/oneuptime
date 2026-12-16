@@ -130,6 +130,10 @@ function buildNpmPackage({
     path.join(__dirname, "lib", "install.cjs"),
     path.join(outDir, "lib", "install.cjs"),
   );
+  fs.copyFileSync(
+    path.join(__dirname, "lib", "proxy.cjs"),
+    path.join(outDir, "lib", "proxy.cjs"),
+  );
 
   return {
     outDir,
