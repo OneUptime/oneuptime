@@ -7,6 +7,7 @@ pub mod cloud_budgets;
 pub mod cloud_cost_reports;
 pub mod cloud_parity;
 pub mod cloud_savings;
+pub mod cloud_tags;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
@@ -738,8 +739,8 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 }
 
 /// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
-/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`) and
-/// the cost reports' (`cloud_cost_reports`).
+/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`),
+/// the cost reports' (`cloud_cost_reports`) and the required tags' (`cloud_tags`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -748,4 +749,5 @@ pub fn register_executors(
     cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
     cloud_cost_reports::register_executors(registry, deps);
+    cloud_tags::register_executors(registry, deps);
 }
