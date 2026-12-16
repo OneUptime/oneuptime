@@ -311,13 +311,22 @@ async fn record_row(
     record_id: Uuid,
     project_id: Uuid,
 ) -> Option<sqlx::postgres::PgRow> {
-    sqlx::query(sqlx::AssertSqlSafe(sql))
+    match sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(record_id)
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .ok()
-        .flatten()
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(
+                record_id = %record_id,
+                error = %error,
+                "the record an owner was added to could not be read; its owner is not told"
+            );
+            None
+        }
+    }
 }
 
 /// What `user_id` is told on being added as an owner of `record_id` (with `team_id` when by a
