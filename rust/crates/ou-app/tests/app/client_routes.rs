@@ -87,9 +87,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("ANY", "/api/setup-health/summary", "#14411"),
     ("GET", "/api/telemetry-ingestion-budget/admin/projects/{}", "#14411"),
     ("GET", "/api/telemetry-ingestion-budget/project", "#14411"),
-    ("ANY", "/api/telemetry-usage/admin/projects", "#14411"),
-    ("ANY", "/api/telemetry-usage/admin/projects/{}", "#14411"),
-    ("GET", "/api/telemetry-usage/project", "#14411"),
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
@@ -315,8 +312,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/telemetry/service-dependency-timeseries", "#14518"),
     ("POST", "/api/telemetry/service-operational-status", "#14518"),
     ("POST", "/status-page-api/test-email-report", "#14518"),
-    // #14399: OneUptime Health.
-    ("GET", "/api/global-config/update-status", "#14399"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
     ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
