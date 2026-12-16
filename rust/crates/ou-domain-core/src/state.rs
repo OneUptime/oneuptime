@@ -5829,6 +5829,7 @@ impl SettingsStore for InMemoryCoreStore {
         conversation_number: u64,
         instruction: &str,
     ) -> Result<String, DomainError> {
+        crate::github::github_task_type_for(command_type, surface)?;
         let run_id = uuid::Uuid::new_v4().to_string();
         self.inner.write().github_ai_runs.push((
             run_id.clone(),

@@ -6,8 +6,9 @@ use crate::files_settings::{
     assert_may_finish_github_connect_for_ids, assert_may_start_github_connect, PLAN_UNKNOWN_MESSAGE,
 };
 use crate::state::{
-    CoreDomainState, GitHubAppConfig, GitHubClient, GitHubConnectStateRecord,
-    GitHubInstallationRepository, GitHubPullRequestTrackUpdate, GitHubUserInstallation,
+    CoreDomainState, GitHubAppConfig, GitHubClient, GitHubCodeRepositoryRecord,
+    GitHubConnectStateRecord, GitHubInstallationRepository, GitHubPullRequestTrackUpdate,
+    GitHubUserInstallation,
 };
 use crate::{authenticate, DomainError};
 use async_trait::async_trait;
@@ -847,6 +848,74 @@ impl GitHubCommandType {
     }
 }
 
+/// The recipe a run started from a GitHub conversation carries out, for `command_type` asked
+/// on `surface` (`"Issue"` or `"PullRequest"`) - Node's `getTaskTypeForCommand` with its
+/// `assertTaskTypeMatchesContext`. A refusal is said in the thread, in these words.
+pub fn github_task_type_for(command_type: &str, surface: &str) -> Result<&'static str, DomainError> {
+    let on_pull_request = surface == "PullRequest";
+    match command_type {
+        "Implement" if on_pull_request => Err(DomainError::BadData(
+            "A GitHub issue task needs an issue to work on.".into(),
+        )),
+        "Implement" => Ok("GitHubIssueFix"),
+        "Review" if !on_pull_request => Err(DomainError::BadData(
+            "A GitHub pull request task needs a pull request to work on.".into(),
+        )),
+        "Review" => Ok("GitHubPullRequestReview"),
+        // A revision pushes to the pull request's own branch, which this server does not read
+        // from GitHub yet; started without it, the run would open another pull request.
+        "Revise" => Err(DomainError::BadData(
+            "This OneUptime server cannot revise a pull request yet, so it started nothing for this one.".into(),
+        )),
+        other => Err(DomainError::BadData(format!(
+            "This OneUptime server cannot answer `{}` yet, so it started nothing.",
+            other.to_lowercase()
+        ))),
+    }
+}
+
+/// Starts the run a GitHub conversation asked for, or says in the thread why it did not
+/// (Node's webhook handler turns a refusal into a plain-English reply rather than a silent
+/// drop).
+#[allow(clippy::too_many_arguments)]
+async fn start_github_run(
+    state: &CoreDomainState,
+    installation_id: &str,
+    org: &str,
+    repo: &str,
+    code_repo: &GitHubCodeRepositoryRecord,
+    command_type: GitHubCommandType,
+    surface: &str,
+    conversation_number: u64,
+    instruction: &str,
+) -> Result<GitHubWebhookHandlingResult, DomainError> {
+    match state
+        .store
+        .enqueue_github_ai_run(
+            &code_repo.project_id,
+            &code_repo.id,
+            command_type.as_str(),
+            surface,
+            conversation_number,
+            instruction,
+        )
+        .await
+    {
+        Ok(run_id) => Ok(GitHubWebhookHandlingResult::handled(
+            "run-started",
+            Some(run_id),
+        )),
+        Err(DomainError::BadData(refusal)) => {
+            let _ = state
+                .github_client
+                .create_issue_comment(installation_id, org, repo, conversation_number, &refusal)
+                .await;
+            Ok(GitHubWebhookHandlingResult::handled("run-refused", None))
+        }
+        Err(other) => Err(other),
+    }
+}
+
 /// Parsed command directed at the OneUptime GitHub App.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedGitHubCommand {
@@ -1436,21 +1505,18 @@ async fn handle_mention_event(
         GitHubCommandSurface::Issue => "Issue",
         GitHubCommandSurface::PullRequest => "PullRequest",
     };
-    let run_id = state
-        .store
-        .enqueue_github_ai_run(
-            &code_repo.project_id,
-            &code_repo.id,
-            cmd.command_type.as_str(),
-            surface_name,
-            conv_num,
-            &cmd.instruction,
-        )
-        .await?;
-    Ok(GitHubWebhookHandlingResult::handled(
-        "run-started",
-        Some(run_id),
-    ))
+    start_github_run(
+        state,
+        &installation_id,
+        &org,
+        &repo,
+        &code_repo,
+        cmd.command_type,
+        surface_name,
+        conv_num,
+        &cmd.instruction,
+    )
+    .await
 }
 
 async fn handle_issues_event(
@@ -1568,21 +1634,18 @@ async fn handle_issues_event(
         ));
     }
 
-    let run_id = state
-        .store
-        .enqueue_github_ai_run(
-            &code_repo.project_id,
-            &code_repo.id,
-            GitHubCommandType::Implement.as_str(),
-            "Issue",
-            issue_num,
-            "",
-        )
-        .await?;
-    Ok(GitHubWebhookHandlingResult::handled(
-        "run-started",
-        Some(run_id),
-    ))
+    start_github_run(
+        state,
+        &installation_id,
+        &org,
+        &repo,
+        &code_repo,
+        GitHubCommandType::Implement,
+        "Issue",
+        issue_num,
+        "",
+    )
+    .await
 }
 
 async fn handle_pull_request_event(
@@ -1664,21 +1727,18 @@ async fn handle_pull_request_event(
                 None,
             ));
         }
-        let run_id = state
-            .store
-            .enqueue_github_ai_run(
-                &code_repo.project_id,
-                &code_repo.id,
-                GitHubCommandType::Review.as_str(),
-                "PullRequest",
-                pr_num,
-                "",
-            )
-            .await?;
-        return Ok(GitHubWebhookHandlingResult::handled(
-            "run-started",
-            Some(run_id),
-        ));
+        return start_github_run(
+            state,
+            &installation_id,
+            &org,
+            &repo,
+            &code_repo,
+            GitHubCommandType::Review,
+            "PullRequest",
+            pr_num,
+            "",
+        )
+        .await;
     }
 
     if action != "closed" && action != "synchronize" {
