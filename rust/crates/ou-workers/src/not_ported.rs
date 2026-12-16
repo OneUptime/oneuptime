@@ -598,11 +598,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14515,
         "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
     ),
-    not_run(
-        "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
-        14513,
-        "Gave responders rules for severities created in the last hour; the job here copied rules onto every severity a person had none for, re-adding rules people removed.",
-    ),
     partial(
         "OnCallDutyPolicy:WeeklyReadinessDigest",
         14513,
