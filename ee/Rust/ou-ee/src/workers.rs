@@ -9,8 +9,7 @@
 use crate::billing::{BillingProvider, BillingService};
 use crate::license::LicenseProvider;
 use crate::marketplace::{
-    run_self_hosted_usage_job_for_marketplace, SelfHostedMarketplaceConfig,
-    SelfHostedReportOutcome, SelfHostedUsageTransport,
+    run_self_hosted_usage_job, SelfHostedMarketplaceConfig, SelfHostedUsageTransport,
 };
 use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
@@ -20,9 +19,10 @@ use crate::pg_billing::{
 use crate::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
+use crate::server::is_billing_enabled;
 use crate::session_length::SessionLengthProvider;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use ou_auth::session_length::SessionLengthSource;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
@@ -32,26 +32,11 @@ use ou_workers::catalog::{
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::queues::QueueName;
+use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Default self-hosted marketplace transport used when no cloud metering SDK
-/// transport is attached to the worker context.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct UnconfiguredSelfHostedTransport;
-
-#[async_trait]
-impl SelfHostedUsageTransport for UnconfiguredSelfHostedTransport {
-    async fn report_usage(
-        &self,
-        _hour: DateTime<Utc>,
-        _user_count: u64,
-    ) -> SelfHostedReportOutcome {
-        SelfHostedReportOutcome::TransientError
-    }
-}
 
 /// Shared dependencies for all 21 Enterprise worker job executors.
 pub struct EnterpriseJobContext {
@@ -74,6 +59,15 @@ pub struct EnterpriseJobContext {
     /// Optional self-hosted Kubernetes marketplace metering transport override
     /// (defaults to live [`HttpSelfHostedUsageTransport`] built from env).
     pub self_hosted_transport: Option<Arc<dyn SelfHostedUsageTransport>>,
+    /// The live self-hosted reporter, one per process and settings, as Node keeps
+    /// it: it caches its STS session, its managed identity's token or its Google
+    /// access token.
+    self_hosted_reporter: Mutex<
+        Option<(
+            SelfHostedMarketplaceConfig,
+            Arc<HttpSelfHostedUsageTransport>,
+        )>,
+    >,
     /// Optional shared cache backend (Valkey or local) for pass cursors and PAYG cache.
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Semaphore mutex backend for distributed billing locks.
@@ -116,6 +110,7 @@ impl EnterpriseJobContext {
             governance_store,
             billing_provider,
             self_hosted_transport: None,
+            self_hosted_reporter: Mutex::new(None),
             cache: None,
             semaphore: Arc::new(Semaphore::in_process()),
             billing_mailer: None,
@@ -130,6 +125,30 @@ impl EnterpriseJobContext {
     ) -> Self {
         self.self_hosted_transport = Some(transport);
         self
+    }
+
+    /// The reporter for complete self-hosted marketplace settings
+    /// (`getCachedReporter`): the override, or the live one for `config`, made once
+    /// per settings.
+    fn self_hosted_transport_for(
+        &self,
+        config: &SelfHostedMarketplaceConfig,
+    ) -> Arc<dyn SelfHostedUsageTransport> {
+        if let Some(transport) = &self.self_hosted_transport {
+            return Arc::clone(transport);
+        }
+        let mut cached = self.self_hosted_reporter.lock();
+        if let Some((settings, reporter)) = cached.as_ref() {
+            if settings == config {
+                return Arc::clone(reporter) as Arc<dyn SelfHostedUsageTransport>;
+            }
+        }
+        let reporter = Arc::new(HttpSelfHostedUsageTransport::from_env(
+            config.clone(),
+            &self.env,
+        ));
+        *cached = Some((config.clone(), Arc::clone(&reporter)));
+        reporter
     }
 
     /// Attaches a shared cache backend (Valkey or local).
@@ -308,42 +327,25 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "EnterpriseMarketplace:ReportUsage" => {
-                let configured =
-                    SelfHostedMarketplaceConfig::from_env(&self.ctx.env).map_err(job_err)?;
-                if let Some(cfg) = configured {
-                    let (hashes, _) = license_store
-                        .collect_user_report_data()
-                        .await
-                        .map_err(job_err)?;
-                    let live_transport: Arc<dyn SelfHostedUsageTransport> =
-                        match &self.ctx.self_hosted_transport {
-                            Some(custom) => Arc::clone(custom),
-                            None => Arc::new(HttpSelfHostedUsageTransport::from_env(
-                                cfg.clone(),
-                                &self.ctx.env,
-                            )),
-                        };
-                    let changed = run_self_hosted_usage_job_for_marketplace(
-                        self.ctx.lock.as_ref(),
-                        &marketplace_store,
-                        live_transport.as_ref(),
-                        Some(cfg.marketplace_name()),
-                        hashes.len() as u64,
-                        now,
-                    )
-                    .await
-                    .map_err(job_err)?;
-                    if changed {
-                        self.ctx.license.invalidate();
-                        let _ = self.ctx.license.get_snapshot(now).await;
-                    }
-                    (
-                        u64::from(changed),
-                        format!("self-hosted marketplace usage job: changed={changed}"),
-                    )
-                } else {
-                    (0, "self-hosted marketplace not configured".to_string())
+                let run = run_self_hosted_usage_job(
+                    &SelfHostedMarketplaceConfig::read(&self.ctx.env),
+                    is_billing_enabled(&self.ctx.env),
+                    &|config: &SelfHostedMarketplaceConfig| {
+                        self.ctx.self_hosted_transport_for(config)
+                    },
+                    self.ctx.lock.as_ref(),
+                    &marketplace_store,
+                    now,
+                )
+                .await
+                .map_err(job_err)?;
+                if run.license_changed() {
+                    // The marketplace confirmed or refused the subscription: this
+                    // process reads its license again at once.
+                    self.ctx.license.invalidate();
+                    let _ = self.ctx.license.get_snapshot(Utc::now()).await;
                 }
+                (run.reports_sent(), run.summary())
             }
             "InstanceHealth:EvaluatePostgresHealth" | "InstanceHealth:EvaluateRedisHealth" => {
                 crate::instance_health::run_instance_health_job(&self.ctx, spec.name, now)

@@ -65,14 +65,11 @@ use ou_ee::billing_hooks::{
     MONITOR_TABLE, TEAM_MEMBER_SEAT_SYNC_JOB, TEAM_MEMBER_TABLE,
 };
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
-use ou_ee::marketplace::SelfHostedUsageTransport;
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::enterprise_job_catalog;
-use ou_ee::workers::{
-    EnterpriseJobContext, EnterpriseJobExecutor, UnconfiguredSelfHostedTransport,
-};
+use ou_ee::workers::{EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
@@ -3439,12 +3436,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let semaphore = Arc::new(Semaphore::in_process());
     let store = Arc::new(PgBillingStore::new(pool.clone()));
 
-    // 1. Workers coverage: UnconfiguredSelfHostedTransport, Debug, with_self_hosted_transport, unknown job name,
-    //    no-provider billing fallbacks!
-    assert_eq!(
-        UnconfiguredSelfHostedTransport.report_usage(now, 5).await,
-        ou_ee::marketplace::SelfHostedReportOutcome::TransientError
-    );
+    // 1. Workers coverage: Debug, unknown job name, no-provider billing fallbacks!
     let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let license = Arc::new(LicenseProvider::new(
         Arc::new(PgLicenseStore::new(pool.clone())),
@@ -3460,19 +3452,16 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         false,
     ));
     let gov = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
-    let job_ctx = Arc::new(
-        EnterpriseJobContext::new(
-            pool.clone(),
-            None,
-            EnvSource::new(),
-            license,
-            session_lengths,
-            audit,
-            gov,
-            None,
-        )
-        .with_self_hosted_transport(Arc::new(UnconfiguredSelfHostedTransport)),
-    );
+    let job_ctx = Arc::new(EnterpriseJobContext::new(
+        pool.clone(),
+        None,
+        EnvSource::new(),
+        license,
+        session_lengths,
+        audit,
+        gov,
+        None,
+    ));
     assert!(format!("{job_ctx:?}").contains("EnterpriseJobContext"));
     let exec = EnterpriseJobExecutor::new(job_ctx);
     static UNKNOWN_SPEC: JobSpec = JobSpec {
