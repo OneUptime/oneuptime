@@ -1951,6 +1951,7 @@ dependencies = [
  "axum",
  "bytes",
  "chrono",
+ "chrono-tz",
  "futures",
  "hex",
  "http",
@@ -2471,6 +2472,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -3213,6 +3215,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.12.1",
+ "ou-admin",
  "ou-cache",
  "ou-config",
  "ou-crypto",

@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Опросы сетевых устройств, которые выполняются сейчас |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | Наибольшее число опросов, которые могут выполняться одновременно (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Опросы, которые сейчас ждут свободного слота |
+| `probe.certificate_revocation.cache.lookup.count` | Счётчик | `1` | `cache`, `result` | Обращения к кэшам отзыва сертификатов по `cache` (`ocsp` или `crl`) и `result` |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Списки отзыва сертификатов, которые хранятся сейчас |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | Память, которую они занимают, в пределах `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Счётчик | `1` | `outcome` | Пакеты результатов проверок, отправленные в OneUptime, по `outcome` |
 | `probe.ingest.batch.duration` | Гистограмма | `ms` | `outcome` | Сколько длилась отправка каждого пакета |
 | `probe.ingest.batch.size` | Гистограмма | `1` | `outcome` | Результаты проверок в каждом пакете |
