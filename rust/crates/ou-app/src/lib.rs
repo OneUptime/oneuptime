@@ -41,6 +41,7 @@ pub mod ingest;
 pub mod keys;
 pub mod licensing;
 pub mod mail;
+pub mod mcp_docs;
 pub mod not_ported;
 pub mod not_served;
 pub mod platform;

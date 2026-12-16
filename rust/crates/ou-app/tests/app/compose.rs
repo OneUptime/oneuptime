@@ -688,6 +688,27 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     )
     .await?;
     assert_eq!(mcp_unauth.status, 401, "{}", mcp_unauth.body);
+    // The docs tools read the image's docs, which /docs serves, without credentials (#14465).
+    let search_docs = post_json(
+        router,
+        "/mcp",
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "search_docs",
+            "arguments": {"query": "getting started"},
+        }}),
+        &[("accept", "application/json")],
+    )
+    .await?;
+    assert_eq!(search_docs.status, 200, "{}", search_docs.body);
+    let search_docs = search_docs.json()?;
+    let found = &search_docs["result"]["structuredContent"];
+    assert_eq!(found["success"], true, "{search_docs}");
+    assert_eq!(
+        found["results"][0]["page"],
+        json!("introduction/getting-started"),
+        "{search_docs}"
+    );
+    assert_eq!(found["results"][0]["title"], json!("Getting started"));
 
     // Workflow routes (ou-workflow) on PgWorkflowStore, Valkey & PgAuthResolver.
     let wf_schema = get(router, "/workflow/model-schema/Incident", &own).await?;
