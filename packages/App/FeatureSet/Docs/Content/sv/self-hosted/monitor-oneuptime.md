@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Pollningar av nätverksenheter som pågår just nu |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | Det högsta antal som får köras samtidigt (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Pollningar som just nu väntar på en ledig plats |
+| `probe.certificate_revocation.cache.lookup.count` | Räknare | `1` | `cache`, `result` | Uppslag i cacherna för certifikatåterkallelse, efter `cache` (`ocsp` eller `crl`) och `result` |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Listor över återkallade certifikat som hålls just nu |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | Minnet de tar, begränsat till `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Räknare | `1` | `outcome` | Batcher med kontrollresultat som skickats till OneUptime, efter `outcome` |
 | `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hur lång tid varje batch tog att skicka |
 | `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Kontrollresultat i varje batch |

@@ -11,6 +11,7 @@ pub mod network;
 pub(crate) mod online_check;
 pub(crate) mod ping;
 pub(crate) mod probe_egress;
+pub(crate) mod revocation_cache;
 pub mod snmp;
 pub(crate) mod snmp_des;
 pub(crate) mod sql;
@@ -125,6 +126,7 @@ pub struct MonitorExecutor {
 impl MonitorExecutor {
     /// Constructs a `MonitorExecutor` configured from `ProbeConfig`.
     pub fn from_config(config: &ProbeConfig) -> Self {
+        revocation_cache::caches().set_max_mb(config.crl_cache_max_mb);
         let ssrf_policy = SsrfPolicy {
             allow_private_networks: config.allow_private_network_monitors,
             opaque_errors: !config.allow_private_network_monitors,
@@ -1858,6 +1860,15 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     type TestResult = Result<(), crate::test_support::BoxError>;
+
+    /// #14534: the CRLs the probe keeps are held to `PROBE_CRL_CACHE_MAX_MB`.
+    #[tokio::test]
+    async fn the_crls_kept_are_held_to_the_megabytes_the_probe_is_set_to(
+    ) -> Result<(), crate::test_support::BoxError> {
+        executor_with(&[("PROBE_CRL_CACHE_MAX_MB", "256")])?;
+        assert_eq!(revocation_cache::caches().max_mb(), 256);
+        Ok(())
+    }
 
     /// An executor with fast, retry-free checks that may reach loopback fakes.
     fn executor_with(

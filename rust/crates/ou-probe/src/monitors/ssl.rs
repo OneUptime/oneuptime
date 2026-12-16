@@ -10,6 +10,9 @@ use crate::monitors::network::{
     connect_host, describe_attempts, strip_ipv6_brackets, HostConnectError, HostResolver,
     SystemResolver,
 };
+use crate::monitors::revocation_cache::{
+    self, CrlDownload, KeptCrl, OcspAnswer, RevocationCaches, Validators,
+};
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, open_tunnel, Tunnel};
@@ -37,7 +40,6 @@ use tokio_rustls::TlsConnector;
 use url::Url;
 use x509_parser::extensions::{DistributionPointName, GeneralName, ParsedExtension};
 use x509_parser::prelude::{FromDer, X509Certificate};
-use x509_parser::revocation_list::CertificateRevocationList;
 
 /// Errors returned by ASN.1 DER / X.509 parsing.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -634,7 +636,7 @@ fn strip_leading_zero_bytes(bytes: &[u8]) -> &[u8] {
     &bytes[first_nonzero..]
 }
 
-fn crl_reason_label(code: u8) -> Option<&'static str> {
+pub(crate) fn crl_reason_label(code: u8) -> Option<&'static str> {
     match code {
         0 => Some("Unspecified"),
         1 => Some("Key Compromise"),
@@ -733,6 +735,26 @@ fn parse_ocsp_response_status(
     der: &[u8],
     expected_serial: &[u8],
 ) -> Result<ParsedOcspCertStatus, String> {
+    parse_ocsp_response(der, expected_serial).map(|(status, _)| status)
+}
+
+/// A `SingleResponse`'s `nextUpdate`, read after its `certStatus`: `thisUpdate
+/// GeneralizedTime, nextUpdate [0] EXPLICIT GeneralizedTime OPTIONAL`.
+fn ocsp_next_update(after_status: &[u8]) -> Option<DateTime<Utc>> {
+    let this_update = read_tlv(after_status).ok()?;
+    let next_update = read_tlv(this_update.rest).ok()?;
+    if next_update.tag != 0xa0 {
+        return None;
+    }
+    parse_x509_time(&read_tlv(next_update.value).ok()?).ok()
+}
+
+/// Parses an RFC 6960 DER `OCSPResponse` and extracts the `CertStatus` for `expected_serial`,
+/// with when the issuer publishes its next answer.
+fn parse_ocsp_response(
+    der: &[u8],
+    expected_serial: &[u8],
+) -> Result<(ParsedOcspCertStatus, Option<DateTime<Utc>>), String> {
     let root = read_tlv(der).map_err(|e| format!("invalid OCSP response DER: {e}"))?;
     if root.tag != 0x30 {
         return Err("OCSPResponse is not a SEQUENCE".to_string());
@@ -821,8 +843,9 @@ fn parse_ocsp_response_status(
         let Ok(cert_status) = read_tlv(cert_id.rest) else {
             continue;
         };
+        let next_update = ocsp_next_update(cert_status.rest);
         match cert_status.tag {
-            0x80 => return Ok(ParsedOcspCertStatus::Good),
+            0x80 => return Ok((ParsedOcspCertStatus::Good, next_update)),
             0xa1 => {
                 // RevokedInfo ::= SEQUENCE { revocationTime GeneralizedTime, revocationReason [0] EXPLICIT CRLReason OPT }
                 let mut revoked_at = None;
@@ -842,9 +865,12 @@ fn parse_ocsp_response_status(
                         }
                     }
                 }
-                return Ok(ParsedOcspCertStatus::Revoked { revoked_at, reason });
+                return Ok((
+                    ParsedOcspCertStatus::Revoked { revoked_at, reason },
+                    next_update,
+                ));
             }
-            0x82 => return Ok(ParsedOcspCertStatus::Unknown),
+            0x82 => return Ok((ParsedOcspCertStatus::Unknown, next_update)),
             _ => {}
         }
     }
@@ -890,7 +916,7 @@ fn extract_revocation_urls(leaf_der: &[u8]) -> (Vec<String>, Vec<String>, Vec<u8
     (ocsp_urls, crl_urls, cert.raw_serial().to_vec())
 }
 
-fn decode_crl_bytes(body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode_crl_bytes(body: &[u8]) -> Option<Vec<u8>> {
     if let Ok(text) = std::str::from_utf8(body) {
         if let Some(start) = text.find("-----BEGIN X509 CRL-----") {
             let after = &text[start + "-----BEGIN X509 CRL-----".len()..];
@@ -908,44 +934,165 @@ fn decode_crl_bytes(body: &[u8]) -> Option<Vec<u8>> {
     Some(body.to_vec())
 }
 
-fn check_crl_der_for_serial(
-    crl_der: &[u8],
-    expected_serial: &[u8],
-) -> Result<RevocationCheckOutcome, String> {
-    let (_, crl) = CertificateRevocationList::from_der(crl_der)
-        .map_err(|e| format!("failed to parse CRL: {e}"))?;
-    let target = strip_leading_zero_bytes(expected_serial);
-    for entry in crl.iter_revoked_certificates() {
-        if strip_leading_zero_bytes(entry.raw_serial()) == target {
-            let revoked_at = DateTime::<Utc>::from_timestamp(entry.revocation_date.timestamp(), 0);
-            let reason = entry.extensions().iter().find_map(|ext| {
-                if let ParsedExtension::ReasonCode(rc) = ext.parsed_extension() {
-                    crl_reason_label(rc.0).map(ToString::to_string)
-                } else {
-                    None
-                }
-            });
-            return Ok(RevocationCheckOutcome {
-                status: "Revoked".to_string(),
-                method: Some("CRL".to_string()),
-                revoked_at,
-                reason,
-                error: None,
-            });
+/// How long an OCSP request may take (`OCSP_REQUEST_TIMEOUT_IN_MS`). One its check stops
+/// waiting for runs on, and fills the cache for the next check.
+const OCSP_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a CRL download may take (`CRL_DOWNLOAD_TIMEOUT_IN_MS`).
+const CRL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many of the OCSP responders, and of the CRLs, a certificate names are asked
+/// (`MAX_SOURCES_PER_KIND`).
+const MAX_SOURCES_PER_KIND: usize = 2;
+
+/// A revocation answer, by `method`.
+fn revocation_answer(
+    status: &str,
+    method: &str,
+    revoked_at: Option<DateTime<Utc>>,
+    reason: Option<String>,
+) -> RevocationCheckOutcome {
+    RevocationCheckOutcome {
+        status: status.to_string(),
+        method: Some(method.to_string()),
+        revoked_at,
+        reason,
+        error: None,
+    }
+}
+
+/// Asks the OCSP responder at `url` about the certificate of `serial`, with the issuer's next
+/// update.
+async fn ask_ocsp_responder(
+    client: Client,
+    url: String,
+    request: Vec<u8>,
+    serial: Vec<u8>,
+) -> (OcspAnswer, Option<DateTime<Utc>>) {
+    let response = match client
+        .post(&url)
+        .timeout(OCSP_REQUEST_TIMEOUT)
+        .header(http::header::CONTENT_TYPE, "application/ocsp-request")
+        .header(http::header::ACCEPT, "application/ocsp-response")
+        .body(request)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(e) => {
+            return (
+                OcspAnswer::NoAnswer(format!("OCSP request failed: {e}")),
+                None,
+            )
+        }
+    };
+    if !response.status().is_success() {
+        return (
+            OcspAnswer::NoAnswer(format!(
+                "OCSP responder returned HTTP {}",
+                response.status().as_u16()
+            )),
+            None,
+        );
+    }
+    let body = match response.bytes().await {
+        Ok(body) if body.len() <= MAX_OCSP_RESPONSE_BYTES => body,
+        Ok(_) => {
+            return (
+                OcspAnswer::NoAnswer(format!(
+                    "OCSP response is larger than {MAX_OCSP_RESPONSE_BYTES} bytes"
+                )),
+                None,
+            )
+        }
+        Err(e) => {
+            return (
+                OcspAnswer::NoAnswer(format!("OCSP request failed: {e}")),
+                None,
+            )
+        }
+    };
+    match parse_ocsp_response(&body, &serial) {
+        Ok((ParsedOcspCertStatus::Good, next_update)) => (OcspAnswer::Good, next_update),
+        Ok((ParsedOcspCertStatus::Revoked { revoked_at, reason }, next_update)) => {
+            (OcspAnswer::Revoked { revoked_at, reason }, next_update)
+        }
+        Ok((ParsedOcspCertStatus::Unknown, _)) => (OcspAnswer::Unknown, None),
+        Err(e) => (OcspAnswer::NoAnswer(e), None),
+    }
+}
+
+/// Downloads the CRL at `url`. Given what its server named the copy kept, asks only whether
+/// it has changed (`If-None-Match`, `If-Modified-Since`).
+async fn download_crl(client: Client, url: String, kept: Option<Validators>) -> CrlDownload {
+    let mut request = client.get(&url).timeout(CRL_DOWNLOAD_TIMEOUT).header(
+        http::header::ACCEPT,
+        "application/pkix-crl, application/x-pkcs7-crl, */*",
+    );
+    let kept = kept.filter(|named| !named.is_empty());
+    if let Some(named) = &kept {
+        if let Some(etag) = &named.etag {
+            request = request.header(http::header::IF_NONE_MATCH, etag);
+        }
+        if let Some(last_modified) = &named.last_modified {
+            request = request.header(http::header::IF_MODIFIED_SINCE, last_modified);
         }
     }
-    Ok(RevocationCheckOutcome {
-        status: "Not Revoked".to_string(),
-        method: Some("CRL".to_string()),
-        revoked_at: None,
-        reason: None,
-        error: None,
-    })
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(e) => return CrlDownload::Failed(format!("CRL download failed: {e}")),
+    };
+    if response.status() == http::StatusCode::NOT_MODIFIED && kept.is_some() {
+        return CrlDownload::NotModified;
+    }
+    if !response.status().is_success() {
+        return CrlDownload::Failed(format!(
+            "CRL server returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let named = |header: http::header::HeaderName| {
+        response
+            .headers()
+            .get(header)
+            .and_then(|value| value.to_str().ok())
+            .map(ToString::to_string)
+    };
+    let validators = Validators {
+        etag: named(http::header::ETAG),
+        last_modified: named(http::header::LAST_MODIFIED),
+    };
+    match response.bytes().await {
+        Ok(body) if body.len() <= MAX_CRL_RESPONSE_BYTES => {
+            CrlDownload::Body(body.to_vec(), validators)
+        }
+        Ok(_) => CrlDownload::Failed(format!(
+            "CRL is larger than {} MB",
+            MAX_CRL_RESPONSE_BYTES / (1024 * 1024)
+        )),
+        Err(e) => CrlDownload::Failed(format!("CRL download failed: {e}")),
+    }
+}
+
+/// What an OCSP answer is kept by besides its responder: the SHA-256 of the issuer's key.
+fn issuer_key_sha256(issuer_der: &[u8]) -> String {
+    X509Certificate::from_der(issuer_der).map_or_else(
+        |_| hex::encode(Sha256::digest(issuer_der)),
+        |(_, issuer)| {
+            hex::encode(Sha256::digest(
+                issuer
+                    .tbs_certificate
+                    .subject_pki
+                    .subject_public_key
+                    .data
+                    .as_ref(),
+            ))
+        },
+    )
 }
 
 /// Checks certificate revocation via stapled OCSP, AIA OCSP HTTP responder, and CRL DP HTTP
-/// fallback (`CertificateRevocationChecker.check`). Never fails the check on transport/parse
-/// error (reports `Unknown` like a browser and Node).
+/// fallback (`CertificateRevocationChecker.check`), with the answers and CRLs the probe keeps
+/// between checks (`revocation_cache`). Never fails the check on transport/parse error
+/// (reports `Unknown` like a browser and Node).
 pub(crate) async fn check_certificate_revocation(
     leaf_der: &[u8],
     intermediates_der: &[Vec<u8>],
@@ -954,6 +1101,31 @@ pub(crate) async fn check_certificate_revocation(
     proxy: &ProbeProxy,
     timeout: Duration,
 ) -> RevocationCheckOutcome {
+    check_certificate_revocation_with(
+        revocation_cache::caches(),
+        leaf_der,
+        intermediates_der,
+        extra_roots,
+        stapled_ocsp,
+        proxy,
+        timeout,
+    )
+    .await
+}
+
+/// [`check_certificate_revocation`] with the answers and CRLs kept in `caches`. Each lookup
+/// is waited for until `timeout` is up; one still under way then finishes on its own, and
+/// fills the cache for the next check.
+pub(crate) async fn check_certificate_revocation_with(
+    caches: &Arc<RevocationCaches>,
+    leaf_der: &[u8],
+    intermediates_der: &[Vec<u8>],
+    extra_roots: &[CertificateDer<'static>],
+    stapled_ocsp: &[u8],
+    proxy: &ProbeProxy,
+    timeout: Duration,
+) -> RevocationCheckOutcome {
+    caches.observe_gauges();
     let (ocsp_urls, crl_urls, serial_bytes) = extract_revocation_urls(leaf_der);
     if serial_bytes.is_empty() {
         return RevocationCheckOutcome {
@@ -1003,7 +1175,11 @@ pub(crate) async fn check_certificate_revocation(
     }
 
     let deadline = Instant::now() + timeout;
-    let client = match proxy.for_checks(Client::builder()).timeout(timeout).build() {
+    let client = match proxy
+        .for_checks(Client::builder())
+        .timeout(CRL_DOWNLOAD_TIMEOUT)
+        .build()
+    {
         Ok(c) => c,
         Err(e) => {
             return RevocationCheckOutcome {
@@ -1035,63 +1211,31 @@ pub(crate) async fn check_certificate_revocation(
         if let Some(issuer_bytes) = issuer_der {
             match build_ocsp_request_der(issuer_bytes, &serial_bytes) {
                 Ok(req_der) => {
-                    for url in &ocsp_urls {
+                    let issuer_key = issuer_key_sha256(issuer_bytes);
+                    let serial_hex = hex::encode(strip_leading_zero_bytes(&serial_bytes));
+                    for url in ocsp_urls.iter().take(MAX_SOURCES_PER_KIND) {
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         if remaining.is_zero() {
                             last_error = Some("OCSP lookup timed out.".to_string());
                             break;
                         }
-                        match client
-                            .post(url)
-                            .timeout(remaining)
-                            .header(http::header::CONTENT_TYPE, "application/ocsp-request")
-                            .header(http::header::ACCEPT, "application/ocsp-response")
-                            .body(req_der.clone())
-                            .send()
-                            .await
-                        {
-                            Ok(resp) if resp.status().is_success() => {
-                                if let Ok(bytes) = resp.bytes().await {
-                                    if bytes.len() <= MAX_OCSP_RESPONSE_BYTES {
-                                        match parse_ocsp_response_status(&bytes, &serial_bytes) {
-                                            Ok(ParsedOcspCertStatus::Good) => {
-                                                return RevocationCheckOutcome {
-                                                    status: "Not Revoked".to_string(),
-                                                    method: Some("OCSP".to_string()),
-                                                    revoked_at: None,
-                                                    reason: None,
-                                                    error: None,
-                                                };
-                                            }
-                                            Ok(ParsedOcspCertStatus::Revoked {
-                                                revoked_at,
-                                                reason,
-                                            }) => {
-                                                return RevocationCheckOutcome {
-                                                    status: "Revoked".to_string(),
-                                                    method: Some("OCSP".to_string()),
-                                                    revoked_at,
-                                                    reason,
-                                                    error: None,
-                                                };
-                                            }
-                                            Ok(ParsedOcspCertStatus::Unknown) => {
-                                                last_error = Some(
-                                                    "OCSP responder answered unknown.".to_string(),
-                                                );
-                                            }
-                                            Err(e) => last_error = Some(e),
-                                        }
-                                    }
-                                }
+                        let ask = {
+                            let (client, url) = (client.clone(), url.clone());
+                            let (request, serial) = (req_der.clone(), serial_bytes.clone());
+                            move || ask_ocsp_responder(client, url, request, serial)
+                        };
+                        let key = format!("{url} {issuer_key} {serial_hex}");
+                        match caches.ocsp_answer(key, ask, remaining).await {
+                            OcspAnswer::Good => {
+                                return revocation_answer("Not Revoked", "OCSP", None, None);
                             }
-                            Ok(resp) => {
-                                last_error = Some(format!(
-                                    "OCSP responder returned HTTP {}",
-                                    resp.status().as_u16()
-                                ));
+                            OcspAnswer::Revoked { revoked_at, reason } => {
+                                return revocation_answer("Revoked", "OCSP", revoked_at, reason);
                             }
-                            Err(e) => last_error = Some(format!("OCSP request failed: {e}")),
+                            OcspAnswer::Unknown => {
+                                last_error = Some("OCSP responder answered unknown.".to_string());
+                            }
+                            OcspAnswer::NoAnswer(problem) => last_error = Some(problem),
                         }
                     }
                 }
@@ -1101,32 +1245,30 @@ pub(crate) async fn check_certificate_revocation(
     }
 
     // 3. CRL Distribution Points fallback.
-    for url in &crl_urls {
+    let issuer_fingerprint = issuer_der
+        .map(|der| hex::encode(Sha256::digest(der)))
+        .unwrap_or_default();
+    for url in crl_urls.iter().take(MAX_SOURCES_PER_KIND) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             last_error = Some("CRL download timed out.".to_string());
             break;
         }
-        match client.get(url).timeout(remaining).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(bytes) = resp.bytes().await {
-                    if bytes.len() <= MAX_CRL_RESPONSE_BYTES {
-                        if let Some(der) = decode_crl_bytes(&bytes) {
-                            match check_crl_der_for_serial(&der, &serial_bytes) {
-                                Ok(outcome) => return outcome,
-                                Err(e) => last_error = Some(e),
-                            }
-                        }
+        let download = {
+            let (client, url) = (client.clone(), url.clone());
+            move |kept| download_crl(client, url, kept)
+        };
+        let key = format!("{url} {issuer_fingerprint}");
+        match caches.crl(key, download, remaining).await {
+            KeptCrl::Read { crl, .. } => {
+                return match crl.revocation_of(&serial_bytes) {
+                    Some((revoked_at, reason)) => {
+                        revocation_answer("Revoked", "CRL", revoked_at, reason)
                     }
-                }
+                    None => revocation_answer("Not Revoked", "CRL", None, None),
+                };
             }
-            Ok(resp) => {
-                last_error = Some(format!(
-                    "CRL server returned HTTP {}",
-                    resp.status().as_u16()
-                ));
-            }
-            Err(e) => last_error = Some(format!("CRL download failed: {e}")),
+            KeptCrl::Unusable(problem) => last_error = Some(problem),
         }
     }
 
@@ -3022,6 +3164,16 @@ mod tests {
     }
 
     fn build_mock_ocsp_response(serial: &[u8], revoked: bool) -> Vec<u8> {
+        build_mock_ocsp_response_until(serial, revoked, None)
+    }
+
+    /// An OCSP response whose issuer publishes its next answer at `next_update`
+    /// (GeneralizedTime), if given.
+    fn build_mock_ocsp_response_until(
+        serial: &[u8],
+        revoked: bool,
+        next_update: Option<&[u8]>,
+    ) -> Vec<u8> {
         let sha1_oid = der_tlv(0x06, &[0x2b, 0x0e, 0x03, 0x02, 0x1a]);
         let sha1_alg = der_tlv(0x30, &[sha1_oid, vec![0x05, 0x00]].concat());
         let cert_id = der_tlv(
@@ -3042,7 +3194,13 @@ mod tests {
             vec![0x80, 0x00] // [0] IMPLICIT NULL (good)
         };
         let this_update = der_tlv(0x18, b"20261215000000Z");
-        let single_resp = der_tlv(0x30, &[cert_id, cert_status, this_update].concat());
+        let next_update = next_update
+            .map(|at| der_tlv(0xa0, &der_tlv(0x18, at)))
+            .unwrap_or_default();
+        let single_resp = der_tlv(
+            0x30,
+            &[cert_id, cert_status, this_update, next_update].concat(),
+        );
         let responses = der_tlv(0x30, &single_resp);
         let responder_id = der_tlv(0xa2, &der_tlv(0x04, &[0x33; 20]));
         let produced_at = der_tlv(0x18, b"20261215000000Z");
@@ -3064,10 +3222,15 @@ mod tests {
     }
 
     fn build_mock_crl_der(revoked_serial: Option<&[u8]>) -> Vec<u8> {
+        build_mock_crl_der_until(revoked_serial, b"271201000000Z")
+    }
+
+    /// A CRL whose issuer publishes the next one at `next_update` (UTCTime).
+    fn build_mock_crl_der_until(revoked_serial: Option<&[u8]>, next_update: &[u8]) -> Vec<u8> {
         let sig_alg = der_tlv(0x30, &der_tlv(0x06, ED25519_OID));
         let issuer = der_name(&[(CN_OID, "Test CA")]);
         let this_update = der_tlv(0x17, b"261201000000Z");
-        let next_update = der_tlv(0x17, b"271201000000Z");
+        let next_update = der_tlv(0x17, next_update);
         let mut tbs_parts = vec![
             der_tlv(0x02, &[1]),
             sig_alg.clone(),
@@ -3302,6 +3465,331 @@ mod tests {
         .await;
         assert_eq!(crl_good.status, "Not Revoked");
         assert_eq!(crl_good.method.as_deref(), Some("CRL"));
+        Ok(())
+    }
+
+    /// The certificate the cache tests check: serial 01234567.
+    const CACHED_SERIAL: [u8; 4] = [0x01, 0x23, 0x45, 0x67];
+
+    /// A CRL server whose CRL a test changes. It names each CRL by an `ETag`, answers `304`
+    /// to a request that names the one it serves, and keeps the `If-None-Match` each request
+    /// was sent with.
+    #[derive(Debug, Default)]
+    struct ChangingCrl {
+        crl: Mutex<(Vec<u8>, String)>,
+        asked_with: Mutex<Vec<Option<String>>>,
+        delay: Mutex<Duration>,
+        failing_with: Mutex<Option<http::StatusCode>>,
+    }
+
+    type CrlAnswer = (
+        http::StatusCode,
+        [(http::header::HeaderName, String); 1],
+        Vec<u8>,
+    );
+
+    impl ChangingCrl {
+        fn serving(crl: Vec<u8>, etag: &str) -> Arc<Self> {
+            let server = Self::default();
+            server.change_to(crl, etag);
+            Arc::new(server)
+        }
+
+        fn change_to(&self, crl: Vec<u8>, etag: &str) {
+            *self.crl.lock() = (crl, etag.to_string());
+        }
+
+        fn asked_with(&self) -> Vec<Option<String>> {
+            self.asked_with.lock().clone()
+        }
+
+        /// Serves it, and answers the address of its CRL.
+        async fn listen(self: &Arc<Self>) -> TestResult<String> {
+            let server = Arc::clone(self);
+            let app = Router::new().route(
+                "/crl",
+                get(move |headers: http::HeaderMap| {
+                    let server = Arc::clone(&server);
+                    async move { server.answer(&headers).await }
+                }),
+            );
+            Ok(format!("http://{}/crl", serve(app).await?))
+        }
+
+        async fn answer(&self, headers: &http::HeaderMap) -> CrlAnswer {
+            let named = headers
+                .get(http::header::IF_NONE_MATCH)
+                .and_then(|value| value.to_str().ok())
+                .map(ToString::to_string);
+            self.asked_with.lock().push(named.clone());
+            let delay = *self.delay.lock();
+            tokio::time::sleep(delay).await;
+            let (crl, etag) = self.crl.lock().clone();
+            if let Some(status) = *self.failing_with.lock() {
+                return (status, [(http::header::ETAG, etag)], Vec::new());
+            }
+            if named.as_deref() == Some(etag.as_str()) {
+                return (
+                    http::StatusCode::NOT_MODIFIED,
+                    [(http::header::ETAG, etag)],
+                    Vec::new(),
+                );
+            }
+            (http::StatusCode::OK, [(http::header::ETAG, etag)], crl)
+        }
+    }
+
+    /// Checks the certificate that names `crl_url` its CRL, waiting at most `wait`.
+    async fn checked_with_crl(
+        caches: &Arc<RevocationCaches>,
+        crl_url: &str,
+        wait: Duration,
+    ) -> RevocationCheckOutcome {
+        let leaf = synthetic_cert_with_revocation_urls(&CACHED_SERIAL, None, Some(crl_url));
+        check_certificate_revocation_with(
+            caches,
+            &leaf,
+            &[],
+            &[],
+            &[],
+            &ProbeProxy::default(),
+            wait,
+        )
+        .await
+    }
+
+    fn lookups(cache: &str, result: &str) -> f64 {
+        ou_runtime::app_metrics::probe::CERTIFICATE_REVOCATION_CACHE_LOOKUP_COUNT
+            .sum_of(&[("cache", cache), ("result", result)])
+    }
+
+    /// #14534: a CRL is kept until it is due, an hour at most; then it is asked for by what
+    /// its server named it, downloaded again only if it changed, and kept for another while
+    /// if it did not. The cache is read as the probe's own metrics.
+    #[tokio::test]
+    async fn a_crl_is_kept_until_it_is_due_then_downloaded_again_only_if_it_changed() -> TestResult
+    {
+        let server = ChangingCrl::serving(build_mock_crl_der(None), "\"v1\"");
+        let url = server.listen().await?;
+        let caches = RevocationCaches::new(64);
+        let wait = Duration::from_secs(5);
+
+        // Downloaded once, then read from the cache.
+        let first = checked_with_crl(&caches, &url, wait).await;
+        assert_eq!(first.status, "Not Revoked", "{first:?}");
+        assert_eq!(first.method.as_deref(), Some("CRL"));
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Not Revoked"
+        );
+        assert_eq!(server.asked_with(), vec![None]);
+        assert_eq!((lookups("crl", "miss"), lookups("crl", "hit")), (1.0, 1.0));
+
+        // The issuer revokes the certificate. The probe goes on with the CRL it keeps until
+        // that is due: the issuer's next update is a year away, so an hour.
+        server.change_to(build_mock_crl_der(Some(&CACHED_SERIAL)), "\"v2\"");
+        caches.skip(Duration::from_secs(59 * 60));
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Not Revoked"
+        );
+        assert_eq!(server.asked_with().len(), 1);
+
+        // Past its time, it is asked for by its ETag, and as it changed, downloaded again.
+        caches.skip(Duration::from_secs(2 * 60));
+        let revoked = checked_with_crl(&caches, &url, wait).await;
+        assert_eq!(revoked.status, "Revoked", "{revoked:?}");
+        assert_eq!(revoked.method.as_deref(), Some("CRL"));
+        assert_eq!(revoked.reason.as_deref(), Some("Key Compromise"));
+        assert_eq!(server.asked_with(), vec![None, Some("\"v1\"".to_string())]);
+        assert_eq!(lookups("crl", "miss"), 2.0);
+
+        // Unchanged, it is kept for another while, and not downloaded again.
+        caches.skip(Duration::from_secs(61 * 60));
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Revoked"
+        );
+        assert_eq!(
+            server.asked_with().last().cloned(),
+            Some(Some("\"v2\"".to_string()))
+        );
+        assert_eq!(lookups("crl", "not_modified"), 1.0);
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Revoked"
+        );
+        assert_eq!(server.asked_with().len(), 3);
+        assert_eq!(lookups("crl", "hit"), 3.0);
+
+        let (kept, bytes) = caches.crl_cache_use();
+        assert_eq!(kept, 1);
+        assert_eq!(
+            ou_runtime::app_metrics::probe::CERTIFICATE_REVOCATION_CRL_CACHE_SIZE.read_now(),
+            vec![(1.0, Vec::new())]
+        );
+        assert_eq!(
+            ou_runtime::app_metrics::probe::CERTIFICATE_REVOCATION_CRL_CACHE_BYTES.read_now(),
+            vec![(bytes as f64, Vec::new())]
+        );
+        Ok(())
+    }
+
+    /// #14534: a CRL whose issuer publishes the next one sooner than in an hour is asked for
+    /// again when that one is due.
+    #[tokio::test]
+    async fn a_crl_due_within_the_hour_is_asked_for_again_when_it_is_due() -> TestResult {
+        let due = (Utc::now() + chrono::Duration::minutes(10))
+            .format("%y%m%d%H%M%SZ")
+            .to_string();
+        let server = ChangingCrl::serving(build_mock_crl_der_until(None, due.as_bytes()), "\"v1\"");
+        let url = server.listen().await?;
+        let caches = RevocationCaches::new(64);
+        let wait = Duration::from_secs(5);
+
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Not Revoked"
+        );
+        caches.skip(Duration::from_secs(8 * 60));
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Not Revoked"
+        );
+        assert_eq!(server.asked_with().len(), 1);
+        caches.skip(Duration::from_secs(3 * 60));
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Not Revoked"
+        );
+        assert_eq!(server.asked_with(), vec![None, Some("\"v1\"".to_string())]);
+        Ok(())
+    }
+
+    /// #14534: a CRL download the check stops waiting for runs on, and the next check reads
+    /// the CRL it kept.
+    #[tokio::test]
+    async fn a_crl_the_check_stopped_waiting_for_is_kept_for_the_next_check() -> TestResult {
+        let server = ChangingCrl::serving(build_mock_crl_der(Some(&CACHED_SERIAL)), "\"v1\"");
+        *server.delay.lock() = Duration::from_millis(500);
+        let url = server.listen().await?;
+        let caches = RevocationCaches::new(64);
+
+        let first = checked_with_crl(&caches, &url, Duration::from_millis(100)).await;
+        assert_eq!(first.status, "Unknown");
+        assert_eq!(first.error.as_deref(), Some("CRL download timed out."));
+        let kept = tokio::time::timeout(Duration::from_secs(10), async {
+            while caches.crl_cache_use().0 == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(kept.is_ok(), "the download did not finish");
+
+        let second = checked_with_crl(&caches, &url, Duration::from_secs(5)).await;
+        assert_eq!(second.status, "Revoked", "{second:?}");
+        assert_eq!(server.asked_with().len(), 1);
+        assert_eq!(lookups("crl", "hit"), 1.0);
+        Ok(())
+    }
+
+    /// #14534: a CRL that could not be downloaded is asked for again after 5 minutes, not by
+    /// every check before then.
+    #[tokio::test]
+    async fn a_crl_that_could_not_be_downloaded_is_asked_for_again_after_five_minutes() -> TestResult
+    {
+        let server = ChangingCrl::serving(Vec::new(), "\"v1\"");
+        *server.failing_with.lock() = Some(http::StatusCode::SERVICE_UNAVAILABLE);
+        let url = server.listen().await?;
+        let caches = RevocationCaches::new(64);
+        let wait = Duration::from_secs(5);
+
+        let failed = checked_with_crl(&caches, &url, wait).await;
+        assert_eq!(failed.status, "Unknown");
+        assert_eq!(
+            failed.error.as_deref(),
+            Some("CRL server returned HTTP 503")
+        );
+        caches.skip(Duration::from_secs(4 * 60));
+        let still = checked_with_crl(&caches, &url, wait).await;
+        assert_eq!(still.error.as_deref(), Some("CRL server returned HTTP 503"));
+        assert_eq!(server.asked_with().len(), 1);
+
+        *server.failing_with.lock() = None;
+        server.change_to(build_mock_crl_der(None), "\"v1\"");
+        caches.skip(Duration::from_secs(2 * 60));
+        assert_eq!(
+            checked_with_crl(&caches, &url, wait).await.status,
+            "Not Revoked"
+        );
+        // A CRL that could not be used is not asked for by name.
+        assert_eq!(server.asked_with(), vec![None, None]);
+        Ok(())
+    }
+
+    /// #14534: an OCSP answer is kept until the issuer's next update, and checks that need
+    /// one at once share a single request to the responder.
+    #[tokio::test]
+    async fn an_ocsp_answer_is_kept_until_it_is_due_and_shared_by_checks_asking_at_once(
+    ) -> TestResult {
+        let due = (Utc::now() + chrono::Duration::minutes(2))
+            .format("%Y%m%d%H%M%SZ")
+            .to_string();
+        let response = build_mock_ocsp_response_until(&CACHED_SERIAL, false, Some(due.as_bytes()));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/ocsp",
+            post({
+                let asked = Arc::clone(&asked);
+                move || {
+                    let (asked, response) = (Arc::clone(&asked), response.clone());
+                    async move {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        response
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let issuer_der = synthetic_certificate(&der_name(&[(CN_OID, "Test CA")]), &[]);
+        let leaf = synthetic_cert_with_revocation_urls(
+            &CACHED_SERIAL,
+            Some(&format!("http://{addr}/ocsp")),
+            None,
+        );
+        let caches = RevocationCaches::new(64);
+        let proxy = ProbeProxy::default();
+        let check = || {
+            check_certificate_revocation_with(
+                &caches,
+                &leaf,
+                std::slice::from_ref(&issuer_der),
+                &[],
+                &[],
+                &proxy,
+                Duration::from_secs(5),
+            )
+        };
+
+        let (first, second) = tokio::join!(check(), check());
+        assert_eq!(first.status, "Not Revoked", "{first:?}");
+        assert_eq!(second.status, "Not Revoked", "{second:?}");
+        assert_eq!(first.method.as_deref(), Some("OCSP"));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            (lookups("ocsp", "miss"), lookups("ocsp", "joined")),
+            (1.0, 1.0)
+        );
+
+        caches.skip(Duration::from_secs(60));
+        assert_eq!(check().await.status, "Not Revoked");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(lookups("ocsp", "hit"), 1.0);
+
+        caches.skip(Duration::from_secs(2 * 60));
+        assert_eq!(check().await.status, "Not Revoked");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
         Ok(())
     }
 

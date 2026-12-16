@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Consultas a dispositivos de rede rodando agora |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | O máximo que pode rodar ao mesmo tempo (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Consultas esperando agora por uma vaga |
+| `probe.certificate_revocation.cache.lookup.count` | Contador | `1` | `cache`, `result` | Consultas aos caches de revogação de certificados, por `cache` (`ocsp` ou `crl`) e `result` |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Listas de revogação de certificados guardadas agora |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | A memória que elas ocupam, limitada por `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Contador | `1` | `outcome` | Lotes de resultados de verificações enviados ao OneUptime, por `outcome` |
 | `probe.ingest.batch.duration` | Histograma | `ms` | `outcome` | Quanto tempo cada lote levou para ser enviado |
 | `probe.ingest.batch.size` | Histograma | `1` | `outcome` | Resultados de verificações em cada lote |
