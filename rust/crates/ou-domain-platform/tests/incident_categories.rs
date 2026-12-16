@@ -39,6 +39,11 @@ async fn categories_filter_standalone_advisories_and_keep_subscriber_choices_on_
         sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1::uuid, $2::uuid)"#)
             .bind(&advisory).bind(&label).execute(pool).await?;
         let router = common::router(state);
+        let master = send(&router, Method::GET, &format!("/api/status-page/master-page/{page_id}"), &[], None).await?;
+        assert_eq!(master.status, StatusCode::OK);
+        assert_eq!(master.json()?["incidentCategories"][0]["publicName"], "Security advisories");
+        assert_eq!(master.json()?["statusPage"]["allowSubscribersToChooseIncidentCategories"], true);
+        assert!(!String::from_utf8_lossy(&master.body).contains("Private label wording"));
         let all = send(&router, Method::GET, &format!("/api/status-page/incidents/{page_id}"), &[], None).await?;
         assert_eq!(all.status, StatusCode::OK);
         assert_eq!(all.json()?["incidents"].as_array().map(Vec::len), Some(2));
