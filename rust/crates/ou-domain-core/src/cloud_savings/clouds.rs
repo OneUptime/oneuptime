@@ -17,12 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Stops an instance: kept on, started again by its undo.
-pub const KIND_STOP_INSTANCE: &str = "StopInstance";
-/// Stops an RDS database.
-pub const KIND_STOP_DATABASE: &str = "StopDatabase";
-
-/// The tracking issue named when a change of a kind this server does not make yet is met.
+/// The tracking issue named where this server does less than Node did for a saving.
 pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
 
 /// How long the AWS identity read from STS is kept (Node's `IDENTITY_CACHE_MS`).
@@ -33,22 +28,45 @@ pub const AWS_IDENTITY_FAILURE_KEPT: Duration = Duration::from_secs(5 * 60);
 /// The variable the log names when it says where OneUptime's key would be.
 const CLOUD_CONNECT_AWS_ACCESS_KEY_ID: &str = "CLOUD_CONNECT_AWS_ACCESS_KEY_ID";
 
-/// A change of a kind this server does not make yet: failed as such, nothing changed.
-pub fn not_ported(kind: &str) -> CloudError {
+/// What taking back a change that deleted or released something answers: it is gone.
+pub const CANNOT_BE_UNDONE: &str =
+    "This change cannot be undone: what it deleted or released is gone.";
+
+/// A change of a kind a cloud's steps do not make (Node's `notMade`): failed as such,
+/// nothing changed. No saving's plan asks for one.
+pub fn not_made(provider_title: &str, kind: &str) -> CloudError {
     CloudError::settings(format!(
-        "This OneUptime does not make a change of this kind yet ({kind}), so nothing was changed. Make it in your cloud's console; {NOT_PORTED_ISSUE} tracks it."
+        "OneUptime does not make a change of this kind in {provider_title}: {kind}."
     ))
 }
 
-/// One step of a change: what it is, where, and where it got to.
+/// What a change that does not say what it needs fails with (Node's `needs`): `what` is
+/// "which size to resize to", "what the instance's size was", ...
+pub fn needs<'a>(value: Option<&'a str>, what: &str) -> Result<&'a str, CloudError> {
+    value
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CloudError::settings(format!("The change does not say {what}.")))
+}
+
+/// One step of a change: what it is, where, and where it got to (Node's `CloudSavingsRun`,
+/// and `CloudSavingsUndoRun` when it is taken back).
 #[derive(Debug, Clone, Copy)]
 pub struct Run<'a> {
+    /// The change's id: what OneUptime tags the snapshot and the disk it makes with.
+    pub action_id: &'a str,
     /// `StopInstance`, `StopDatabase`, ...
     pub kind: &'a str,
     /// The resource, as its cloud names it.
     pub target: &'a Target,
+    /// What it becomes: a size, a database class, a volume type.
+    pub to: Option<&'a str>,
+    /// A disk: whether a final snapshot is taken before it is deleted.
+    pub final_snapshot: bool,
     /// Where this change (or its undo) is.
     pub progress: &'a Map<String, Value>,
+    /// Taking it back: where the change itself got to, as its steps kept it - the size it
+    /// was, the final snapshot it took - which is what its undo puts back.
+    pub applied: &'a Map<String, Value>,
 }
 
 /// Where the AWS keys OneUptime signs in to customers' roles with come from.

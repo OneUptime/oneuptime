@@ -1,20 +1,59 @@
-//! Azure: a VM deallocated, the one stop Azure stops billing for, and started again (Node's
-//! `Cloud/AzureSavingsActions.ts`), through Resource Manager with the connection's app.
+//! Azure (Node's `Cloud/AzureSavingsActions.ts`), through Resource Manager with the
+//! connection's app, as its Savings actions role lets it:
+//!
+//! - StopInstance: the VM deallocated - the one stop Azure stops billing a VM's compute
+//!   for - and started again.
+//! - DeleteVolume: an unattached managed disk deleted, after a final snapshot (incremental,
+//!   which costs what the disk holds, not its size) has succeeded; made again from it, with
+//!   its name, location, zones, SKU and tags.
+//! - DeleteSnapshot, ReleaseAddress: a snapshot deleted, a public IP associated with
+//!   nothing deleted. Never undone.
+//! - ResizeInstance: the VM's `hardwareProfile.vmSize` PATCHed (Azure restarts it to
+//!   resize it), and back.
+//!
+//! Every step reads before it writes, so run twice it does no more than once; a PATCH names
+//! the one setting it changes, never the VM whole. A refusal says which permission the role
+//! lacks and which setting grants it; a lock says so, in Azure's words; a connection that
+//! names its subscriptions changes nothing outside them.
 
 use super::cloud::{
-    capitalized, scrub, split_list, CloudError, ConnectionSettings, Endpoints, FailureKind,
-    StepOutcome,
+    capitalized, final_snapshot_name, js_number, js_string, kept_text, number_json, scrub,
+    split_list, text_at, CloudError, ConnectionSettings, Endpoints, FailureKind, StepOutcome,
+    ACTION_TAG_KEY,
 };
-use super::clouds::{not_ported, Clouds, Run, KIND_STOP_INSTANCE};
+use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
+use super::plan::{
+    DELETE_SNAPSHOT, DELETE_VOLUME, RELEASE_ADDRESS, RESIZE_INSTANCE, STOP_INSTANCE,
+};
 use super::target::{AZURE, TYPE_ADDRESS, TYPE_INSTANCE, TYPE_SNAPSHOT, TYPE_VOLUME};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use serde_json::Value;
+use reqwest::Method;
+use serde_json::{json, Map, Value};
 
 const PROVIDER_TITLE: &str = "Azure";
 const COMPUTE_API_VERSION: &str = "2024-03-01";
+const DISK_API_VERSION: &str = "2023-04-02";
+const NETWORK_API_VERSION: &str = "2023-09-01";
+
+/// The SKU a final snapshot is kept on: standard HDD, the cheapest.
+const SNAPSHOT_SKU: &str = "Standard_LRS";
+
+// The permission each call needs, named in a refusal - each one Savings actions grants.
 const VM_READ: &str = "Microsoft.Compute/virtualMachines/read";
 const VM_DEALLOCATE: &str = "Microsoft.Compute/virtualMachines/deallocate/action";
 const VM_START: &str = "Microsoft.Compute/virtualMachines/start/action";
+const VM_WRITE: &str = "Microsoft.Compute/virtualMachines/write";
+const DISK_READ: &str = "Microsoft.Compute/disks/read";
+const DISK_WRITE: &str = "Microsoft.Compute/disks/write";
+const DISK_DELETE: &str = "Microsoft.Compute/disks/delete";
+const SNAPSHOT_READ: &str = "Microsoft.Compute/snapshots/read";
+const SNAPSHOT_WRITE: &str = "Microsoft.Compute/snapshots/write";
+const SNAPSHOT_DELETE: &str = "Microsoft.Compute/snapshots/delete";
+const PUBLIC_IP_READ: &str = "Microsoft.Network/publicIPAddresses/read";
+const PUBLIC_IP_DELETE: &str = "Microsoft.Network/publicIPAddresses/delete";
+
+/// The one permission only the resize choice grants.
+const RESIZE_PERMISSIONS: [&str; 1] = [VM_WRITE];
 
 /// How a connection reaches Resource Manager, and the resource it changes.
 struct AzureCall {
@@ -238,18 +277,38 @@ fn arm_message(error: &CloudError) -> String {
             body.get("error")
                 .and_then(|e| e.get("message"))
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(|m| m.trim().to_string())
         })
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| error.message.clone())
 }
 
+/// Whether Azure refused because a lock holds the resource (`ScopeLocked`), read from its
+/// words - "...because following scope(s) are locked" - as well as its code (`isLocked`).
+fn is_locked(error: &CloudError) -> bool {
+    if error.status != Some(409) {
+        return false;
+    }
+    let text = format!("{} {}", error.body, error.message).to_lowercase();
+    ["scopelocked", "scope(s) are locked", "is locked"]
+        .iter()
+        .any(|words| text.contains(words))
+}
+
+/// A refusal, said with the permission the role lacks and the setting that grants it; an
+/// expired secret, a resource that is gone and a lock, as what they are; anything else as
+/// Azure said it.
 fn explain(error: CloudError, what: &str, permission: &str) -> CloudError {
     match (error.kind, error.status) {
         (FailureKind::Authentication, _) => explain_expired_secret(error),
         (FailureKind::Permission, _) => CloudError {
             message: format!(
-                "Azure refused {permission} on {what}: the app may not do it. Set the connection's Savings actions to on, and run its setup command again."
+                "Azure refused {permission} on {what}: the app may not do it. Set the connection's Savings actions to {}, and run its setup command again.",
+                if RESIZE_PERMISSIONS.contains(&permission) {
+                    "\"Stop, start, clean up and resize\""
+                } else {
+                    "on"
+                }
             ),
             ..error
         },
@@ -273,28 +332,32 @@ fn explain(error: CloudError, what: &str, permission: &str) -> CloudError {
     }
 }
 
-/// One Resource Manager request, sent again after a failure for now.
+/// One Resource Manager request - a JSON body for a PUT or a PATCH - sent again after a
+/// failure for now: each sets what it sets once, deleting what is gone deletes nothing more.
 async fn request(
     clouds: &Clouds,
     call: &AzureCall,
-    post: bool,
+    method: Method,
     url: &str,
+    body: Option<&Value>,
     step: &str,
 ) -> Result<Value, CloudError> {
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        let builder = if post {
-            clouds.http.post(url).body(Vec::<u8>::new())
-        } else {
-            clouds.http.get(url)
-        };
-        let sent = builder
+        let mut builder = clouds
+            .http
+            .request(method.clone(), url)
             .bearer_auth(&call.token)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await;
-        let response = match sent {
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(body) = body {
+            builder = builder
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        } else if method == Method::POST {
+            builder = builder.body(Vec::<u8>::new());
+        }
+        let response = match builder.send().await {
             Ok(response) => response,
             Err(error) => {
                 if attempt < clouds.attempts {
@@ -305,16 +368,16 @@ async fn request(
             }
         };
         let status = response.status().as_u16();
-        let body = response.text().await.unwrap_or_default();
+        let text = response.text().await.unwrap_or_default();
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
+            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
         }
         if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
             continue;
         }
         let secrets = [call.secret.as_str(), call.token.as_str()];
-        let error = CloudError::from_status(String::new(), status, scrub(&body, &secrets));
+        let error = CloudError::from_status(String::new(), status, scrub(&text, &secrets));
         let message = arm_message(&error);
         return Err(CloudError {
             message: scrub(
@@ -326,46 +389,66 @@ async fn request(
     }
 }
 
-fn url_of(call: &AzureCall, path: &str) -> String {
-    format!(
-        "{}{path}?api-version={COMPUTE_API_VERSION}",
-        call.management
-    )
+/// A resource, or an action of it, under the management host, with its api-version.
+fn url_of(call: &AzureCall, path: &str, api_version: &str) -> String {
+    format!("{}{path}?api-version={api_version}", call.management)
 }
 
-/// A VM's power state ("running", "deallocated", ...), or `None` when it is gone.
-async fn read_vm(clouds: &Clouds, call: &AzureCall) -> Result<Option<String>, CloudError> {
-    let url = format!("{}&$expand=instanceView", url_of(call, &call.arm_id));
-    let vm = match request(clouds, call, false, &url, "VM request").await {
+/// The name at the end of an ARM id.
+fn name_of(arm_id: &str) -> &str {
+    arm_id.rsplit('/').next().unwrap_or(arm_id)
+}
+
+/// A VM, as a step reads it.
+#[derive(Debug)]
+struct AzureVm {
+    /// Its power state, as its instance view's `PowerState/...` code says: "running",
+    /// "deallocated", ...
+    power_state: String,
+    /// `Standard_D2s_v5`, ...
+    vm_size: String,
+}
+
+/// A VM, or `None` when it is gone.
+async fn read_vm(clouds: &Clouds, call: &AzureCall) -> Result<Option<AzureVm>, CloudError> {
+    // The instance view holds the power state, as Azure's docs write it.
+    let url = format!(
+        "{}&$expand=instanceView",
+        url_of(call, &call.arm_id, COMPUTE_API_VERSION)
+    );
+    let vm = match request(clouds, call, Method::GET, &url, None, "VM request").await {
         Ok(vm) => vm,
         Err(error) if error.status == Some(404) => return Ok(None),
         Err(error) => return Err(explain(error, &call.what, VM_READ)),
     };
-    let statuses = vm
-        .get("properties")
-        .and_then(|p| p.get("instanceView"))
-        .and_then(|v| v.get("statuses"))
+    let power_state = vm
+        .pointer("/properties/instanceView/statuses")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|status| text_at(status.get("code")).to_lowercase())
+        .find_map(|code| code.strip_prefix("powerstate/").map(str::to_string))
         .unwrap_or_default();
-    for status in statuses {
-        let code = status.get("code").and_then(Value::as_str).unwrap_or("");
-        let lower = code.to_lowercase();
-        if let Some(state) = lower.strip_prefix("powerstate/") {
-            return Ok(Some(state.to_string()));
-        }
-    }
-    Ok(Some(String::new()))
+    Ok(Some(AzureVm {
+        power_state,
+        vm_size: text_at(vm.pointer("/properties/hardwareProfile/vmSize")),
+    }))
 }
 
 async fn vm_action(clouds: &Clouds, call: &AzureCall, deallocate: bool) -> Result<(), CloudError> {
     let action = if deallocate { "deallocate" } else { "start" };
-    let url = url_of(call, &format!("{}/{action}", call.arm_id));
+    let url = url_of(
+        call,
+        &format!("{}/{action}", call.arm_id),
+        COMPUTE_API_VERSION,
+    );
     request(
         clouds,
         call,
-        true,
+        Method::POST,
         &url,
+        None,
         if deallocate {
             "VM deallocate"
         } else {
@@ -390,8 +473,8 @@ fn vm_gone(call: &AzureCall) -> CloudError {
     ))
 }
 
-fn expect_instance(call: &AzureCall, run: &Run<'_>) -> Result<(), CloudError> {
-    if run.target.target_type == TYPE_INSTANCE {
+fn expect_type(call: &AzureCall, run: &Run<'_>, target_type: &str) -> Result<(), CloudError> {
+    if run.target.target_type == target_type {
         return Ok(());
     }
     Err(CloudError::settings(format!(
@@ -405,9 +488,10 @@ async fn stop_vm(
     call: &AzureCall,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    let Some(state) = read_vm(clouds, call).await? else {
+    let Some(vm) = read_vm(clouds, call).await? else {
         return Err(vm_gone(call));
     };
+    let state = vm.power_state;
     if state == "deallocated" || state == "deallocating" {
         return Ok(StepOutcome::done(
             run.progress,
@@ -441,9 +525,10 @@ async fn start_vm(
     call: &AzureCall,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    let Some(state) = read_vm(clouds, call).await? else {
+    let Some(vm) = read_vm(clouds, call).await? else {
         return Err(vm_gone(call));
     };
+    let state = vm.power_state;
     if state == "running" || state == "starting" {
         return Ok(StepOutcome::done(
             run.progress,
@@ -469,32 +554,512 @@ async fn start_vm(
     ))
 }
 
+/// A resize: the one setting, PATCHed. Azure restarts the VM to make it - or answers that
+/// the size cannot be had where the VM runs, which is said in Azure's words, the VM left
+/// as it was.
+async fn resize_vm(
+    clouds: &Clouds,
+    call: &AzureCall,
+    run: &Run<'_>,
+    to: &str,
+) -> Result<StepOutcome, CloudError> {
+    let Some(vm) = read_vm(clouds, call).await? else {
+        return Err(vm_gone(call));
+    };
+    if vm.vm_size.to_lowercase() == to.to_lowercase() {
+        return Ok(StepOutcome::done(
+            run.progress,
+            false,
+            format!(
+                "{} was already {to}; nothing changed.",
+                capitalized(&call.what)
+            ),
+        ));
+    }
+    let patched = request(
+        clouds,
+        call,
+        Method::PATCH,
+        &url_of(call, &call.arm_id, COMPUTE_API_VERSION),
+        Some(&json!({ "properties": { "hardwareProfile": { "vmSize": to } } })),
+        "VM size update",
+    )
+    .await;
+    if let Err(error) = patched {
+        if !matches!(
+            error.kind,
+            FailureKind::Permission | FailureKind::Authentication
+        ) && !is_locked(&error)
+            && matches!(error.status, Some(400 | 409))
+        {
+            return Err(CloudError::settings(format!(
+                "Azure would not make {} a {to}, so it was left {}. {}",
+                call.what,
+                if vm.vm_size.is_empty() {
+                    "the size it was".to_string()
+                } else {
+                    format!("a {}", vm.vm_size)
+                },
+                arm_message(&error)
+            )));
+        }
+        return Err(explain(error, &call.what, VM_WRITE));
+    }
+    let mut progress = run.progress.clone();
+    progress.insert("previous".into(), json!(vm.vm_size));
+    Ok(StepOutcome::done(
+        &progress,
+        true,
+        format!(
+            "Resized {} from {} to {to}. Azure restarts it to do so.",
+            call.what, vm.vm_size
+        ),
+    ))
+}
+
+/// The ARM id of a snapshot in the same resource group as the disk it is of.
+fn snapshot_id_of(run: &Run<'_>, name: &str) -> String {
+    format!(
+        "/subscriptions/{}/resourceGroups/{}/providers/Microsoft.Compute/snapshots/{name}",
+        run.target.account,
+        run.target.resource_group.as_deref().unwrap_or("")
+    )
+}
+
+/// The texts of a JSON array, as JavaScript's `String` writes each (`readArray(...).map(String)`).
+fn texts_of(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(js_string)
+        .collect()
+}
+
+/// An unattached disk deleted, in its steps: read it (still unattached), its final
+/// snapshot made and waited for, then the delete. What it was is kept, to make it again
+/// from the snapshot.
+async fn delete_disk(
+    clouds: &Clouds,
+    call: &AzureCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let what = capitalized(&call.what);
+    let deleted_already = |progress: &Map<String, Value>| {
+        StepOutcome::done(
+            progress,
+            false,
+            format!("{what} was already deleted; nothing changed."),
+        )
+    };
+    let mut progress = run.progress.clone();
+    loop {
+        let step = match kept_text(&progress, "step") {
+            "" => "start".to_string(),
+            step => step.to_string(),
+        };
+        let snapshot_id = kept_text(&progress, "snapshotId").to_string();
+        match step.as_str() {
+            "start" => {
+                let disk = match request(
+                    clouds,
+                    call,
+                    Method::GET,
+                    &url_of(call, &call.arm_id, DISK_API_VERSION),
+                    None,
+                    "disk request",
+                )
+                .await
+                {
+                    Ok(disk) => disk,
+                    Err(error) if error.status == Some(404) => {
+                        return Ok(deleted_already(&progress))
+                    }
+                    Err(error) => return Err(explain(error, &call.what, DISK_READ)),
+                };
+                let managed_by = text_at(disk.get("managedBy"));
+                let state = text_at(disk.pointer("/properties/diskState"));
+                if !managed_by.is_empty() {
+                    return Err(CloudError::settings(format!(
+                        "{what} is attached to {} now, so it was not deleted.",
+                        name_of(&managed_by)
+                    )));
+                }
+                if !state.is_empty() && state != "Unattached" {
+                    return Err(CloudError::settings(format!(
+                        "{what} is {state} now, so it was not deleted."
+                    )));
+                }
+                let tags = disk
+                    .get("tags")
+                    .filter(|tags| tags.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                progress.insert(
+                    "disk".into(),
+                    json!({
+                        "location": text_at(disk.get("location")),
+                        "skuName": text_at(disk.pointer("/sku/name")),
+                        "zones": texts_of(disk.get("zones")),
+                        "tags": tags,
+                        "diskSizeGB": number_json(js_number(disk.pointer("/properties/diskSizeGB"))),
+                    }),
+                );
+                let next = if run.final_snapshot {
+                    "snapshot"
+                } else {
+                    "delete"
+                };
+                progress.insert("step".into(), json!(next));
+            }
+            "snapshot" => {
+                let name = final_snapshot_name(&run.target.id, run.action_id);
+                let snapshot_id = snapshot_id_of(run, &name);
+                let location = text_at(progress.get("disk").and_then(|disk| disk.get("location")));
+                request(
+                    clouds,
+                    call,
+                    Method::PUT,
+                    &url_of(call, &snapshot_id, DISK_API_VERSION),
+                    Some(&json!({
+                        "location": location,
+                        "sku": { "name": SNAPSHOT_SKU },
+                        "tags": { ACTION_TAG_KEY: run.action_id },
+                        "properties": {
+                            "creationData": {
+                                "createOption": "Copy",
+                                "sourceResourceId": call.arm_id,
+                            },
+                            // The first incremental snapshot of a disk holds all of it, for
+                            // what it holds.
+                            "incremental": true,
+                        },
+                    })),
+                    "final snapshot",
+                )
+                .await
+                .map_err(|error| explain(error, &call.what, SNAPSHOT_WRITE))?;
+                progress.insert("snapshotId".into(), json!(snapshot_id));
+                progress.insert("step".into(), json!("wait-snapshot"));
+                return Ok(StepOutcome::waiting(
+                    &progress,
+                    format!(
+                        "Taking a final snapshot of {} ({name}) before deleting it.",
+                        call.what
+                    ),
+                ));
+            }
+            "wait-snapshot" => {
+                let state = match request(
+                    clouds,
+                    call,
+                    Method::GET,
+                    &url_of(call, &snapshot_id, DISK_API_VERSION),
+                    None,
+                    "final snapshot request",
+                )
+                .await
+                {
+                    Ok(snapshot) => text_at(snapshot.pointer("/properties/provisioningState")),
+                    Err(error) if error.status == Some(404) => "Failed".to_string(),
+                    Err(error) => {
+                        return Err(explain(
+                            error,
+                            &format!("snapshot {}", name_of(&snapshot_id)),
+                            SNAPSHOT_READ,
+                        ))
+                    }
+                };
+                if state == "Failed" || state == "Canceled" {
+                    return Err(CloudError::settings(format!(
+                        "The final snapshot of {} failed, so the disk was not deleted.",
+                        call.what
+                    )));
+                }
+                if state != "Succeeded" {
+                    return Ok(StepOutcome::waiting(
+                        &progress,
+                        format!(
+                            "Waiting for the final snapshot of {} ({}) to complete.",
+                            call.what,
+                            name_of(&snapshot_id)
+                        ),
+                    ));
+                }
+                progress.insert("step".into(), json!("delete"));
+            }
+            _ => {
+                let deleted = request(
+                    clouds,
+                    call,
+                    Method::DELETE,
+                    &url_of(call, &call.arm_id, DISK_API_VERSION),
+                    None,
+                    "disk delete",
+                )
+                .await;
+                match deleted {
+                    Ok(_) => {}
+                    Err(error) if error.status == Some(404) => {
+                        return Ok(deleted_already(&progress))
+                    }
+                    Err(error) if error.status == Some(409) && !is_locked(&error) => {
+                        return Err(CloudError::settings(format!(
+                            "{what} was attached before it could be deleted, so it was kept. {}",
+                            arm_message(&error)
+                        )))
+                    }
+                    Err(error) => return Err(explain(error, &call.what, DISK_DELETE)),
+                }
+                return Ok(StepOutcome::done(
+                    &progress,
+                    true,
+                    if snapshot_id.is_empty() {
+                        format!("Deleted {}. No final snapshot was taken.", call.what)
+                    } else {
+                        format!(
+                            "Deleted {}, after a final snapshot ({}) it can be made again from.",
+                            call.what,
+                            name_of(&snapshot_id)
+                        )
+                    },
+                ));
+            }
+        }
+    }
+}
+
+/// A deleted disk made again from its final snapshot, as it was.
+async fn restore_disk(
+    clouds: &Clouds,
+    call: &AzureCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let snapshot_id = kept_text(run.applied, "snapshotId");
+    let disk = run
+        .applied
+        .get("disk")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if snapshot_id.is_empty() {
+        return Err(CloudError::settings(
+            "No final snapshot was taken before this disk was deleted, so it cannot be made again.",
+        ));
+    }
+    if !kept_text(run.progress, "restoredId").is_empty() {
+        return Ok(StepOutcome::done(
+            run.progress,
+            false,
+            format!(
+                "{} was already made again from its final snapshot.",
+                capitalized(&call.what)
+            ),
+        ));
+    }
+    let location = text_at(disk.get("location"));
+    let zones = texts_of(disk.get("zones"));
+    let sku_name = text_at(disk.get("skuName"));
+    let mut tags = disk
+        .get("tags")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    tags.insert(ACTION_TAG_KEY.to_string(), json!(run.action_id));
+    let mut body = Map::new();
+    body.insert("location".into(), json!(location));
+    if !sku_name.is_empty() {
+        body.insert("sku".into(), json!({ "name": sku_name }));
+    }
+    if !zones.is_empty() {
+        body.insert("zones".into(), json!(zones));
+    }
+    body.insert("tags".into(), Value::Object(tags));
+    body.insert(
+        "properties".into(),
+        json!({ "creationData": { "createOption": "Copy", "sourceResourceId": snapshot_id } }),
+    );
+    // A PUT of the same disk sent again makes the same disk: its name is its key.
+    request(
+        clouds,
+        call,
+        Method::PUT,
+        &url_of(call, &call.arm_id, DISK_API_VERSION),
+        Some(&Value::Object(body)),
+        "disk restore",
+    )
+    .await
+    .map_err(|error| explain(error, &call.what, DISK_WRITE))?;
+    let mut progress = run.progress.clone();
+    progress.insert("restoredId".into(), json!(call.arm_id));
+    Ok(StepOutcome::done(
+        &progress,
+        true,
+        format!(
+            "Made {} again from its final snapshot {}, in {}. Attach it where it was used.",
+            call.what,
+            name_of(snapshot_id),
+            if location.is_empty() {
+                "its location"
+            } else {
+                location.as_str()
+            }
+        ),
+    ))
+}
+
+async fn delete_snapshot(
+    clouds: &Clouds,
+    call: &AzureCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let url = url_of(call, &call.arm_id, DISK_API_VERSION);
+    match request(clouds, call, Method::GET, &url, None, "snapshot request").await {
+        Ok(_) => {}
+        Err(error) if error.status == Some(404) => {
+            return Ok(StepOutcome::done(
+                run.progress,
+                false,
+                format!(
+                    "{} was already deleted; nothing changed.",
+                    capitalized(&call.what)
+                ),
+            ))
+        }
+        Err(error) => return Err(explain(error, &call.what, SNAPSHOT_READ)),
+    }
+    request(clouds, call, Method::DELETE, &url, None, "snapshot delete")
+        .await
+        .map_err(|error| explain(error, &call.what, SNAPSHOT_DELETE))?;
+    Ok(StepOutcome::done(
+        run.progress,
+        true,
+        format!("Deleted {}.", call.what),
+    ))
+}
+
+async fn release_public_ip(
+    clouds: &Clouds,
+    call: &AzureCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let url = url_of(call, &call.arm_id, NETWORK_API_VERSION);
+    let address = match request(clouds, call, Method::GET, &url, None, "public IP request").await {
+        Ok(address) => address,
+        Err(error) if error.status == Some(404) => {
+            return Ok(StepOutcome::done(
+                run.progress,
+                false,
+                format!(
+                    "{} was already deleted; nothing changed.",
+                    capitalized(&call.what)
+                ),
+            ))
+        }
+        Err(error) => return Err(explain(error, &call.what, PUBLIC_IP_READ)),
+    };
+    let ip = text_at(address.pointer("/properties/ipAddress"));
+    let named = if ip.is_empty() {
+        call.what.clone()
+    } else {
+        format!("{} ({ip})", call.what)
+    };
+    let user = [
+        text_at(address.pointer("/properties/ipConfiguration/id")),
+        text_at(address.pointer("/properties/natGateway/id")),
+    ]
+    .into_iter()
+    .find(|user| !user.is_empty());
+    if let Some(user) = user {
+        // ".../networkInterfaces/web-nic/ipConfigurations/ipconfig1": what holds it.
+        let parts: Vec<&str> = user.split('/').collect();
+        let holder = match parts.as_slice() {
+            [.., holder, "ipConfigurations", _] => *holder,
+            _ => name_of(&user),
+        };
+        return Err(CloudError::settings(format!(
+            "{} is associated with {holder} now, so it was not released.",
+            capitalized(&named)
+        )));
+    }
+    request(clouds, call, Method::DELETE, &url, None, "public IP delete")
+        .await
+        .map_err(|error| explain(error, &call.what, PUBLIC_IP_DELETE))?;
+    Ok(StepOutcome::done(
+        run.progress,
+        true,
+        format!("Released {named}: its address goes back to Azure and cannot be had again."),
+    ))
+}
+
 /// Makes one step of a change in Azure.
 pub async fn apply(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    if run.kind != KIND_STOP_INSTANCE {
-        return Err(not_ported(run.kind));
+    match run.kind {
+        STOP_INSTANCE => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_INSTANCE)?;
+            stop_vm(clouds, &call, run).await
+        }
+        DELETE_VOLUME => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_VOLUME)?;
+            delete_disk(clouds, &call, run).await
+        }
+        DELETE_SNAPSHOT => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_SNAPSHOT)?;
+            delete_snapshot(clouds, &call, run).await
+        }
+        RELEASE_ADDRESS => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_ADDRESS)?;
+            release_public_ip(clouds, &call, run).await
+        }
+        RESIZE_INSTANCE => {
+            let to = needs(run.to, "which size to resize to")?;
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_INSTANCE)?;
+            resize_vm(clouds, &call, run, to).await
+        }
+        other => Err(not_made(PROVIDER_TITLE, other)),
     }
-    let call = open(clouds, settings, run).await?;
-    expect_instance(&call, run)?;
-    stop_vm(clouds, &call, run).await
 }
 
-/// Takes one step of a change back in Azure.
+/// Takes one step of a change back in Azure: starts a VM that was deallocated, sizes back
+/// one that was resized, makes a deleted disk again from its final snapshot. What cannot
+/// be undone says why. Its steps are its own (`run.progress`); what the change did is
+/// `run.applied`.
 pub async fn undo(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    if run.kind != KIND_STOP_INSTANCE {
-        return Err(not_ported(run.kind));
+    match run.kind {
+        STOP_INSTANCE => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_INSTANCE)?;
+            start_vm(clouds, &call, run).await
+        }
+        DELETE_VOLUME => {
+            let call = open(clouds, settings, run).await?;
+            restore_disk(clouds, &call, run).await
+        }
+        RESIZE_INSTANCE => {
+            let previous = needs(
+                Some(kept_text(run.applied, "previous")),
+                "what the VM's size was",
+            )?;
+            let call = open(clouds, settings, run).await?;
+            resize_vm(clouds, &call, run, previous).await
+        }
+        DELETE_SNAPSHOT | RELEASE_ADDRESS => Err(CloudError::settings(CANNOT_BE_UNDONE)),
+        other => Err(not_made(PROVIDER_TITLE, other)),
     }
-    let call = open(clouds, settings, run).await?;
-    expect_instance(&call, run)?;
-    start_vm(clouds, &call, run).await
 }
 
 #[cfg(test)]
@@ -512,6 +1077,40 @@ mod tests {
         ));
         assert!(!is_resource_id("/subscriptions/x/../y"));
         assert!(!is_resource_id("https://evil.example/subscriptions/x"));
+    }
+
+    #[test]
+    fn a_lock_is_read_from_azures_words() {
+        let conflict = |body: &str| CloudError::from_status("", 409, body.to_string());
+        assert!(is_locked(&conflict(
+            r#"{"error":{"code":"ScopeLocked","message":"The scope cannot perform delete operation because following scope(s) are locked: '/subscriptions/x'."}}"#
+        )));
+        assert!(!is_locked(&conflict(
+            r#"{"error":{"code":"OperationNotAllowed","message":"Disk is attached to VM web-01."}}"#
+        )));
+        assert!(!is_locked(&CloudError::from_status(
+            "",
+            400,
+            "is locked".to_string()
+        )));
+    }
+
+    #[test]
+    fn a_refused_resize_names_the_setting_that_grants_it() {
+        let refused = CloudError::from_status("", 403, String::new());
+        assert_eq!(
+            explain(refused.clone(), "VM web-01", VM_WRITE).message,
+            "Azure refused Microsoft.Compute/virtualMachines/write on VM web-01: the app may not do it. Set the connection's Savings actions to \"Stop, start, clean up and resize\", and run its setup command again."
+        );
+        assert!(explain(refused, "disk old", DISK_DELETE).message.ends_with(
+            "Set the connection's Savings actions to on, and run its setup command again."
+        ));
+        assert_eq!(
+            name_of(
+                "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/snapshots/snap-1"
+            ),
+            "snap-1"
+        );
     }
 
     #[test]
