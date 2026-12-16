@@ -7,10 +7,11 @@
 
 use std::error::Error as StdError;
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use ou_http_kit::egress::{check_address, BlockedAddress};
 use ou_http_kit::{
     certificate_name_mismatch, certificate_problem, node_tls_config_with, AllowlistEntry,
     CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig, TrustRoots,
@@ -21,148 +22,6 @@ use crate::llm::{DnsLookup, SystemDnsLookup};
 
 /// What the egress check calls the server (`GuardedMcpHttpTransport`'s `targetLabel`).
 const TARGET_LABEL: &str = "MCP server";
-
-/// IPv4 ranges no request reaches, and why (`ALWAYS_BLOCKED_IPV4_RANGE_SPECS`).
-const ALWAYS_BLOCKED_IPV4: &[([u8; 4], u32, &str)] = &[
-    ([127, 0, 0, 0], 8, "loopback address"),
-    (
-        [169, 254, 0, 0],
-        16,
-        "link-local address (cloud metadata range)",
-    ),
-    ([100, 100, 100, 200], 32, "cloud metadata address"),
-    ([168, 63, 129, 16], 32, "cloud platform metadata address"),
-    ([192, 0, 0, 192], 32, "cloud metadata address"),
-    ([0, 0, 0, 0], 8, "unspecified address"),
-    ([224, 0, 0, 0], 4, "multicast address"),
-    ([240, 0, 0, 0], 4, "reserved address"),
-];
-
-/// IPv4 ranges a request reaches only where the deployment does not block private
-/// addresses (`PRIVATE_IPV4_RANGE_SPECS`).
-const PRIVATE_IPV4: &[([u8; 4], u32, &str)] = &[
-    ([10, 0, 0, 0], 8, "private network address"),
-    ([172, 16, 0, 0], 12, "private network address"),
-    ([192, 168, 0, 0], 16, "private network address"),
-    ([100, 64, 0, 0], 10, "carrier-grade NAT address"),
-    ([192, 0, 0, 0], 24, "IETF protocol assignment address"),
-    ([198, 18, 0, 0], 15, "benchmarking address"),
-    ([192, 0, 2, 0], 24, "documentation address"),
-    ([198, 51, 100, 0], 24, "documentation address"),
-    ([203, 0, 113, 0], 24, "documentation address"),
-];
-
-/// Why the egress check refuses an address (`AddressVerdict`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Verdict {
-    reason: &'static str,
-    private_network: bool,
-}
-
-/// Node's `checkIpv4`.
-fn ipv4_verdict(ip: Ipv4Addr, block_private: bool) -> Option<Verdict> {
-    if ip == Ipv4Addr::BROADCAST {
-        return Some(Verdict {
-            reason: "broadcast address",
-            private_network: false,
-        });
-    }
-    let address = u32::from(ip);
-    let within = |(base, bits, _): &&([u8; 4], u32, &str)| {
-        let mask = u32::MAX << (32 - bits);
-        address & mask == u32::from_be_bytes(*base) & mask
-    };
-    if let Some((_, _, reason)) = ALWAYS_BLOCKED_IPV4.iter().find(within) {
-        return Some(Verdict {
-            reason,
-            private_network: false,
-        });
-    }
-    PRIVATE_IPV4
-        .iter()
-        .filter(|_| block_private)
-        .find(within)
-        .map(|(_, _, reason)| Verdict {
-            reason,
-            private_network: true,
-        })
-}
-
-/// The IPv4 address two groups of an IPv6 one hold.
-fn embedded_ipv4(high: u16, low: u16) -> Ipv4Addr {
-    Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))
-}
-
-/// Node's `checkIpv6`.
-fn ipv6_verdict(ip: Ipv6Addr, block_private: bool) -> Option<Verdict> {
-    let groups = ip.segments();
-    let blocked = |reason| {
-        Some(Verdict {
-            reason,
-            private_network: false,
-        })
-    };
-    let private = |reason| {
-        Some(Verdict {
-            reason,
-            private_network: true,
-        })
-    };
-    if groups[..5] == [0; 5] && groups[5] == 0xffff || groups[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return ipv4_verdict(embedded_ipv4(groups[6], groups[7]), block_private);
-    }
-    if ip == Ipv6Addr::UNSPECIFIED {
-        return blocked("unspecified address");
-    }
-    if ip == Ipv6Addr::LOCALHOST {
-        return blocked("loopback address");
-    }
-    if groups[..2] == [0xfd00, 0x0ec2] || groups == [0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254] {
-        return blocked("cloud metadata address");
-    }
-    if groups[..3] == [0x64, 0xff9b, 1] || groups[..6] == [0, 0, 0, 0, 0xffff, 0] {
-        return blocked("IPv4 translation address");
-    }
-    if groups[..6] == [0; 6] {
-        return ipv4_verdict(embedded_ipv4(groups[6], groups[7]), block_private);
-    }
-    if groups[0] == 0x2002 {
-        return ipv4_verdict(embedded_ipv4(groups[1], groups[2]), block_private);
-    }
-    if groups[..2] == [0x2001, 0] {
-        // Teredo: the server's address, and the client's, inverted.
-        let server = ipv4_verdict(embedded_ipv4(groups[2], groups[3]), block_private);
-        let client = ipv4_verdict(embedded_ipv4(!groups[6], !groups[7]), block_private);
-        return [server, client]
-            .into_iter()
-            .flatten()
-            .min_by_key(|verdict| verdict.private_network);
-    }
-    if groups[0] & 0xffc0 == 0xfe80 {
-        return blocked("link-local address");
-    }
-    if groups[0] & 0xff00 == 0xff00 {
-        return blocked("multicast address");
-    }
-    if !block_private {
-        return None;
-    }
-    if groups[0] & 0xfe00 == 0xfc00 || groups[0] & 0xffc0 == 0xfec0 {
-        return private("private network address");
-    }
-    if groups[..2] == [0x2001, 0x0db8] {
-        return private("documentation address");
-    }
-    None
-}
-
-/// Node's `checkAddress` of an address.
-fn address_verdict(ip: IpAddr, block_private: bool) -> Option<Verdict> {
-    match ip {
-        IpAddr::V4(ip) => ipv4_verdict(ip, block_private),
-        IpAddr::V6(ip) => ipv6_verdict(ip, block_private),
-    }
-}
 
 /// Where OneUptime's requests to a project's MCP servers may go: the deployment's egress
 /// settings (`DataSourceEgressGuard`).
@@ -215,11 +74,12 @@ impl McpEgress {
         !self.block_private
     }
 
-    /// The verdict on `ip`, unless the allowlist lets it through.
-    fn verdict(&self, ip: IpAddr) -> Option<Verdict> {
+    /// Why `ip` is refused (Node's `checkAddress`, shared in `ou_http_kit::egress`), unless
+    /// the allowlist lets it through.
+    fn verdict(&self, ip: IpAddr) -> Option<BlockedAddress> {
         match self.allowlist.iter().any(|entry| entry.matches_ip(ip)) {
             true => None,
-            false => address_verdict(ip, self.block_private),
+            false => check_address(ip, self.block_private),
         }
     }
 
