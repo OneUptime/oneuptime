@@ -930,6 +930,12 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
             })).await?;
         }
 
+        // Private activity must not consume the severity history read's row limit.
+        sqlx::query(r#"INSERT INTO "IncidentFeed" ("version", "projectId", "incidentId", "incidentFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt")
+            SELECT 1, $1::uuid, $2::uuid, 'PrivateNote', 'Private responder notes', '#ff0000', $3
+            FROM generate_series(1, 10001)"#)
+            .bind(&project).bind(&shown_inc).bind(now).execute(&pool).await?;
+
         let inc_detail = send(
             &router,
             Method::GET,

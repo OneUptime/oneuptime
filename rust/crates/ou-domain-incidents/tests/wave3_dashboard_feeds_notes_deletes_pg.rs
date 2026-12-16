@@ -118,7 +118,12 @@ async fn incident_severity_updates_snapshot_only_actual_changes_even_with_other_
     let initially_scheduled: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "onCallDutyPolicyId" FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByIncidentId" = $1::uuid"#)
         .bind(incident).fetch_all(&pool).await?;
     assert_eq!(initially_scheduled, vec![initial_policy]);
-    for severity in [minor, states.inc_sev, states.inc_sev] {
+    for severity in [
+        minor.to_string(),
+        states.inc_sev.to_string(),
+        states.inc_sev.to_string().to_uppercase(),
+        states.inc_sev.to_string(),
+    ] {
         service.update_one_by(table("Incident")?, obj(json!({"_id": incident, "projectId": project_id})), row(json!({
             "incidentSeverityId": severity, "title": "Service affected", "rootCause": "Private diagnosis",
         })), &props).await?;
