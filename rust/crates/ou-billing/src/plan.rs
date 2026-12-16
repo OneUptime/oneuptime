@@ -275,8 +275,22 @@ impl ActiveMonitorPlanLimit {
     }
 }
 
-/// Formats Node's `ActiveMonitorLimit.getRefusalMessage` when adding `adding` active monitors
-/// exceeds `limit`, or returns `None` when there is room.
+/// `count` as `Intl.NumberFormat("en-US")` writes it: "2,881".
+fn en_us_count(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// Node's `ActiveMonitorLimit.getRefusalMessage` when adding `adding` active monitors exceeds
+/// `limit` (`refuseUnlessRoom`), or `None` when there is room: which limit, how many active
+/// monitors the project has, what to do, and what counts.
 pub fn active_monitor_limit_refusal_message(
     limit: ActiveMonitorPlanLimit,
     active_monitors: usize,
@@ -293,24 +307,26 @@ pub fn active_monitor_limit_refusal_message(
         "its plan includes"
     };
     let monitors = |n: usize| {
-        if n == 1 {
-            "1 active monitor".to_string()
-        } else {
-            format!("{n} active monitors")
-        }
+        format!(
+            "{} active monitor{}",
+            en_us_count(n),
+            if n == 1 { "" } else { "s" }
+        )
     };
     let state = if room > 0 {
         format!(
-            "This project has {} and {plan} {}, so it has room for {room} more, not {adding}.",
+            "This project has {} and {plan} {}, so it has room for {} more, not {}.",
             monitors(active_monitors),
-            limit.limit
+            en_us_count(limit.limit),
+            en_us_count(room),
+            en_us_count(adding)
         )
     } else if active_monitors > limit.limit {
         format!(
             "This project has {} and {plan} {}, so no more can be added until it has fewer than {}. All of its monitors keep running.",
             monitors(active_monitors),
-            limit.limit,
-            limit.limit
+            en_us_count(limit.limit),
+            en_us_count(limit.limit)
         )
     } else {
         format!(
@@ -326,9 +342,11 @@ pub fn active_monitor_limit_refusal_message(
     let what_to_do = if is_free {
         "Upgrade the plan in Project Settings > Billing and Invoices > Billing to add more."
     } else {
-        "Change the plan in Project Settings > Billing and Invoices > Billing to add more."
+        "Delete monitors you no longer need, or change the plan in Project Settings > Billing and Invoices > Billing."
     };
-    Some(format!("{state} {what_to_do}"))
+    Some(format!(
+        "{state} {what_to_do} Manual monitors do not count towards the limit; monitors that are turned off or archived do."
+    ))
 }
 
 /// JavaScript's `parseInt(text)` without a radix: past leading white space
@@ -588,7 +606,17 @@ mod tests {
             kind: ActiveMonitorLimitKind::Plan,
         };
         let one_mon = active_monitor_limit_refusal_message(res_lim, 1, 1).unwrap_or_default();
-        assert!(one_mon.contains("1 active monitor"));
-        assert!(one_mon.contains("Change the plan"));
+        assert_eq!(
+            one_mon,
+            "This project has reached its plan's limit of 1 active monitor, so no more can be added. Delete monitors you no longer need, or change the plan in Project Settings > Billing and Invoices > Billing. Manual monitors do not count towards the limit; monitors that are turned off or archived do."
+        );
+        let big = ActiveMonitorPlanLimit {
+            limit: 2500,
+            kind: ActiveMonitorLimitKind::Plan,
+        };
+        assert_eq!(
+            active_monitor_limit_refusal_message(big, 2881, 1).unwrap_or_default(),
+            "This project has 2,881 active monitors and its plan includes 2,500, so no more can be added until it has fewer than 2,500. All of its monitors keep running. Delete monitors you no longer need, or change the plan in Project Settings > Billing and Invoices > Billing. Manual monitors do not count towards the limit; monitors that are turned off or archived do."
+        );
     }
 }
