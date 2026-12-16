@@ -7,7 +7,9 @@
 //!   knows it by the name OneUptime keeps (`findInstallationRepositoryId`);
 //! - with it, a code fix's pull request opened (`openFixPullRequest`), a review posted on a
 //!   pull request (`createPullRequestReview`), and an issue or pull request read with its
-//!   changed files and comments ([`conversation`]).
+//!   changed files and comments ([`conversation`]);
+//! - a fix pull request's state and CI, read with a token minted for its whole installation
+//!   ([`pull_request_sync`]).
 //!
 //! Nothing here answers for GitHub: what GitHub refuses, or does not answer, fails the call
 //! with what it said.
@@ -22,6 +24,7 @@ use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
 pub mod conversation;
+pub mod pull_request_sync;
 
 /// GitHub's REST API.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
