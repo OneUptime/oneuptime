@@ -70255,5 +70255,9 @@
   "Reminder": "리마인더",
   "Sent Once Key": "중복 발송 방지 키",
   "Sent To": "받는 사람",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다.",
+  "Enter one destination: a link or a navigation path.": "링크 또는 탐색 경로 중 하나의 대상을 입력하세요.",
+  "Navigation Path": "탐색 경로",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "탭을 추가하려면 /incidents, /announcements 또는 /scheduled-events를 입력하세요. 링크를 비워 두세요.",
+  "Use a status page path such as /incidents?category=security.": "/incidents?category=security와 같은 상태 페이지 경로를 사용하세요."
 }

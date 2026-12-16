@@ -70255,5 +70255,9 @@
   "Reminder": "Påminnelse",
   "Sent Once Key": "Nyckel för engångsutskick",
   "Sent To": "Skickat till",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan.",
+  "Enter one destination: a link or a navigation path.": "Ange en destination: en länk eller en navigeringssökväg.",
+  "Navigation Path": "Navigeringssökväg",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Ange /incidents, /announcements eller /scheduled-events för att lägga till en flik. Lämna Länk tomt.",
+  "Use a status page path such as /incidents?category=security.": "Använd en statussidesökväg som /incidents?category=security."
 }

@@ -70255,5 +70255,9 @@
   "Reminder": "یادآوری",
   "Sent Once Key": "کلید ارسال یک‌باره",
   "Sent To": "ارسال‌شده به",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است.",
+  "Enter one destination: a link or a navigation path.": "یک مقصد وارد کنید: پیوند یا مسیر پیمایش.",
+  "Navigation Path": "مسیر پیمایش",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "برای افزودن یک زبانه، /incidents، /announcements یا /scheduled-events را وارد کنید. فیلد پیوند را خالی بگذارید.",
+  "Use a status page path such as /incidents?category=security.": "از مسیری برای صفحهٔ وضعیت مانند /incidents?category=security استفاده کنید."
 }

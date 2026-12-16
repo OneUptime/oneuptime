@@ -70255,5 +70255,9 @@
   "Reminder": "Recordatorio",
   "Sent Once Key": "Clave de envío único",
   "Sent To": "Enviado a",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Los correos que recibió el cliente de una licencia Enterprise y lo que hizo en su página de licencia."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Los correos que recibió el cliente de una licencia Enterprise y lo que hizo en su página de licencia.",
+  "Enter one destination: a link or a navigation path.": "Introduce un destino: un enlace o una ruta de navegación.",
+  "Navigation Path": "Ruta de navegación",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Introduce /incidents, /announcements o /scheduled-events para añadir una pestaña. Deja Enlace vacío.",
+  "Use a status page path such as /incidents?category=security.": "Usa una ruta de página de estado como /incidents?category=security."
 }

@@ -70255,5 +70255,9 @@
   "Reminder": "提醒",
   "Sent Once Key": "防重複寄送鍵",
   "Sent To": "寄送至",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。"
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。",
+  "Enter one destination: a link or a navigation path.": "輸入一個目的地：連結或導覽路徑。",
+  "Navigation Path": "導覽路徑",
+  "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "輸入 /incidents、/announcements 或 /scheduled-events 以新增分頁。請將連結留空。",
+  "Use a status page path such as /incidents?category=security.": "使用狀態頁面路徑，例如 /incidents?category=security。"
 }
