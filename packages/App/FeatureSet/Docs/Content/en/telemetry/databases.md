@@ -711,7 +711,6 @@ Self-hosted installations can tune discovery with these environment variables on
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Queries an endpoint needs within the 15-minute window each 10-minute run looks at before traces create a database for it (connection spans such as `pg.connect` do not count) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Live, non-archived discovered databases a project can have before traces, Kubernetes, Docker, Podman and collectors stop creating new ones. Only databases created by hand are exempt; `0` turns automatic creation off |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Days unseen before an untouched discovered database is archived (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutes of collector silence before Engine metrics reads Disconnected (minimum 10) — at least this long after the last data, and up to about 12 minutes more (see [Lifecycle](#lifecycle-archiving-and-retention)) |

@@ -36,10 +36,10 @@ import { INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX } fr
  * A queue whose wait could not be read is judged by its count, as before.
  *
  * The Telemetry queue says more once its oldest batch has waited longer
- * than OneUptime keeps a batch's body (TELEMETRY_BODY_TTL_SECONDS, six
- * hours unless set): a batch that waited as long is lost when its job
- * runs, so the finding says telemetry is being lost, not only that the
- * workers are behind (#12768).
+ * than OneUptime keeps a batch's body (TELEMETRY_BODY_LIFETIME_SECONDS, six
+ * hours): a batch that waited as long is lost when its job runs, so the
+ * finding says telemetry is being lost, not only that the workers are
+ * behind (#12768).
  */
 
 export const INSTALLATION_HEALTH_QUEUE_WAITED_WORDS: Readonly<{
@@ -56,8 +56,8 @@ export const INSTALLATION_HEALTH_QUEUE_WAITED_WORDS: Readonly<{
 
 /*
  * The Telemetry queue, its oldest batch older than a batch's body lives
- * ({{lifetime}}, TELEMETRY_BODY_TTL_SECONDS): telemetry is being lost
- * (#12768).
+ * ({{lifetime}}, TELEMETRY_BODY_LIFETIME_SECONDS): telemetry is being
+ * lost (#12768).
  */
 export const INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS: Readonly<{
   withCount: string;

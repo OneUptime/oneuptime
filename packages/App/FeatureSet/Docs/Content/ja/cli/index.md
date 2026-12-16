@@ -77,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` はキーについて OneUptime に問い合わせずに保存します。`--check` は問い合わせます。キーのプロジェクト、お使いの OneUptime のバージョンと CLI のバージョン、そして両者が異なる場合に何をインストールすればよいかを表示します。OneUptime がキーを拒否した場合は[トラブルシューティング](/docs/cli/authentication#トラブルシューティング)を参照してください。
+`login` はキーを保存する前に OneUptime に確認します。`--check` は問い合わせます。キーのプロジェクト、お使いの OneUptime のバージョンと CLI のバージョン、そして両者が異なる場合に何をインストールすればよいかを表示します。OneUptime がキーを拒否した場合は[トラブルシューティング](/docs/cli/authentication#トラブルシューティング)を参照してください。
 
 ### インシデントを一覧表示する
 

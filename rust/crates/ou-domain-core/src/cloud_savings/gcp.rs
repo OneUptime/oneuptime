@@ -1,27 +1,90 @@
-//! Google Cloud: a Compute Engine instance stopped, and started again (Node's
-//! `Cloud/GcpSavingsActions.ts`), signed in as the connection's service account.
+//! Google Cloud (Node's `Cloud/GcpSavingsActions.ts`), on Compute Engine's API (v1),
+//! signed in as the connection's service account:
+//!
+//! - StopInstance: `instances.stop`, undone with `instances.start`.
+//! - DeleteVolume: an unattached disk (a zone's or a Region's) deleted once its final
+//!   snapshot is READY; made again from it with `disks.insert`, of its name, type and
+//!   size, with its labels.
+//! - ReleaseAddress, DeleteImage: an address used by nothing (a Region's or a global one)
+//!   or an image deleted. Never undone.
+//! - ResizeInstance: stopped and waited for, `instances.setMachineType`, started again when
+//!   it was running; undone the same way back.
+//!
+//! Each write is an operation Google runs on its own; it is never polled. The next step
+//! reads the resource itself instead - a snapshot READY, an instance TERMINATED, its
+//! machine type changed - so a step that waits goes on from what the resource is. A
+//! refusal says which permission the service account lacks and which setting grants it;
+//! anything else is said in Google's words. A connection that names its projects changes
+//! nothing outside them.
 
 use super::cloud::{
-    capitalized, scrub, split_list, CloudError, ConnectionSettings, FailureKind, StepOutcome,
+    capitalized, final_snapshot_name, js_number, js_string, kept_text, number_json, scrub,
+    split_list, text_at, CloudError, ConnectionSettings, FailureKind, StepOutcome, ACTION_TAG_KEY,
 };
-use super::clouds::{not_ported, Clouds, Run, KIND_STOP_INSTANCE};
+use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
+use super::plan::{DELETE_IMAGE, DELETE_VOLUME, RELEASE_ADDRESS, RESIZE_INSTANCE, STOP_INSTANCE};
 use super::target::{GCP, TYPE_ADDRESS, TYPE_IMAGE, TYPE_INSTANCE, TYPE_VOLUME};
 use crate::live_clients::sign_gcp_service_account_jwt;
 use chrono::Utc;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use serde_json::Value;
+use reqwest::Method;
+use serde_json::{json, Map, Value};
 
 const PROVIDER_TITLE: &str = "Google Cloud";
-/// What a savings change needs: Compute Engine's read and write scope.
+/// What a savings change needs: Compute Engine's read and write scope, the narrowest that
+/// lets it stop, delete and resize.
 pub const COMPUTE_SCOPE: &str = "https://www.googleapis.com/auth/compute";
+/// A snapshot not found yet this many waits after it was asked for has failed.
+const SNAPSHOT_NOT_FOUND_WAITS: i64 = 3;
+
+// The permission each call needs, named in a refusal - each one Savings actions grants.
 const INSTANCE_GET: &str = "compute.instances.get";
 const INSTANCE_STOP: &str = "compute.instances.stop";
 const INSTANCE_START: &str = "compute.instances.start";
-/// The permissions a refusal may name (`Required 'compute.x.y' permission`).
-const PERMISSIONS: [&str; 3] = [INSTANCE_GET, INSTANCE_STOP, INSTANCE_START];
-/// Up, or on its way up.
+const INSTANCE_SET_MACHINE_TYPE: &str = "compute.instances.setMachineType";
+const DISK_GET: &str = "compute.disks.get";
+const DISK_CREATE_SNAPSHOT: &str = "compute.disks.createSnapshot";
+const SNAPSHOT_CREATE: &str = "compute.snapshots.create";
+const SNAPSHOT_GET: &str = "compute.snapshots.get";
+const DISK_DELETE: &str = "compute.disks.delete";
+const DISK_CREATE: &str = "compute.disks.create";
+const SNAPSHOT_USE_READ_ONLY: &str = "compute.snapshots.useReadOnly";
+const ADDRESS_GET: &str = "compute.addresses.get";
+const ADDRESS_DELETE: &str = "compute.addresses.delete";
+const GLOBAL_ADDRESS_GET: &str = "compute.globalAddresses.get";
+const GLOBAL_ADDRESS_DELETE: &str = "compute.globalAddresses.delete";
+const IMAGE_GET: &str = "compute.images.get";
+const IMAGE_DELETE: &str = "compute.images.delete";
+
+/// Every permission these calls need: a refusal that names one of them (as Google's
+/// "Required 'compute.snapshots.create' permission" does) is said with that one, since one
+/// call can need two.
+const PERMISSIONS: [&str; 17] = [
+    INSTANCE_GET,
+    INSTANCE_STOP,
+    INSTANCE_START,
+    INSTANCE_SET_MACHINE_TYPE,
+    DISK_GET,
+    DISK_CREATE_SNAPSHOT,
+    SNAPSHOT_CREATE,
+    SNAPSHOT_GET,
+    DISK_DELETE,
+    DISK_CREATE,
+    SNAPSHOT_USE_READ_ONLY,
+    ADDRESS_GET,
+    ADDRESS_DELETE,
+    GLOBAL_ADDRESS_GET,
+    GLOBAL_ADDRESS_DELETE,
+    IMAGE_GET,
+    IMAGE_DELETE,
+];
+
+/// The one permission only the resize choice grants.
+const RESIZE_PERMISSIONS: [&str; 1] = [INSTANCE_SET_MACHINE_TYPE];
+
+/// Up, or on its way up: a stop is what makes it down.
 const UP_STATES: [&str; 3] = ["RUNNING", "PROVISIONING", "STAGING"];
-/// Down: stopped, and billed for its disks only.
+/// Down: Google bills none of its compute.
 const DOWN_STATES: [&str; 2] = ["TERMINATED", "STOPPED"];
 
 /// `encodeURIComponent`'s set: everything but letters, digits and `-_.!~*'()`.
@@ -38,9 +101,11 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
 
 struct GcpCall {
     token: String,
-    /// "projects/p/zones/z/instances/i", each part encoded.
-    path: String,
-    /// What the resource is called in a sentence: "instance web-1".
+    /// The project the resource is in.
+    project: String,
+    /// Where it is: `["zones", z]`, `["regions", r]` or `["global"]`.
+    place: Vec<String>,
+    /// What the resource is called in a sentence: "instance web-1", "disk data-old".
     what: String,
 }
 
@@ -196,6 +261,8 @@ async fn sign_in(
     Ok(token)
 }
 
+/// The resource a change is made to, in a project the connection reads, and a token of
+/// the narrowest scope that may change it.
 async fn open(
     clouds: &Clouds,
     settings: &ConnectionSettings,
@@ -236,49 +303,106 @@ async fn open(
             target.account
         )));
     }
-    let place: Vec<&str> = match target.gcp_scope.as_deref() {
-        Some("region") => vec!["regions", target.location.as_str()],
-        Some("global") => vec!["global"],
-        _ => vec!["zones", target.location.as_str()],
+    let place: Vec<String> = match target.gcp_scope.as_deref() {
+        Some("region") => vec!["regions".to_string(), target.location.clone()],
+        Some("global") => vec!["global".to_string()],
+        _ => vec!["zones".to_string(), target.location.clone()],
     };
-    let path = std::iter::once("projects")
-        .chain(std::iter::once(target.account.as_str()))
-        .chain(place)
-        .chain(["instances", target.id.as_str()])
-        .map(|part| utf8_percent_encode(part, COMPONENT).to_string())
-        .collect::<Vec<_>>()
-        .join("/");
     let token = sign_in(clouds, settings, &key).await?;
-    Ok(GcpCall { token, path, what })
+    Ok(GcpCall {
+        token,
+        project: target.account.clone(),
+        place,
+        what,
+    })
+}
+
+impl GcpCall {
+    /// A path under the project, each part encoded: "projects/p/zones/z/instances/web-1".
+    fn path_of(&self, parts: &[&str]) -> String {
+        ["projects", self.project.as_str()]
+            .iter()
+            .chain(parts)
+            .map(|part| utf8_percent_encode(part, COMPONENT).to_string())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// A path under where the resource is - its zone, its Region, or global - each part
+    /// encoded: "projects/p/zones/z/disks/data-old".
+    fn placed(&self, parts: &[&str]) -> String {
+        let mut all: Vec<&str> = self.place.iter().map(String::as_str).collect();
+        all.extend_from_slice(parts);
+        self.path_of(&all)
+    }
+}
+
+/// What Google said of a failure, in its own words, and the reason it gave.
+fn google_error_of(error: &CloudError) -> (String, String) {
+    let body = serde_json::from_str::<Value>(&error.body).unwrap_or(Value::Null);
+    let message = text_at(body.pointer("/error/message"));
+    if message.is_empty() {
+        return (error.message.clone(), String::new());
+    }
+    let reason = text_at(body.pointer("/error/errors/0/reason"));
+    (message, reason)
 }
 
 /// What Google said of a failure, in its own words.
 fn google_message(error: &CloudError) -> String {
-    serde_json::from_str::<Value>(&error.body)
-        .ok()
-        .and_then(|body| {
-            body.get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| error.message.clone())
+    google_error_of(error).0
 }
 
+/// Whether Google answered that what was asked for is there already (409 alreadyExists).
+fn is_already_there(error: &CloudError) -> bool {
+    if error.status != Some(409) {
+        return false;
+    }
+    let (message, reason) = google_error_of(error);
+    reason == "alreadyExists" || message.to_lowercase().contains("already exists")
+}
+
+/// Whether Google refused because something uses the resource (400
+/// resourceInUseByAnotherResource).
+fn is_in_use(error: &CloudError) -> bool {
+    if error.status != Some(400) {
+        return false;
+    }
+    let (message, reason) = google_error_of(error);
+    let message = message.to_lowercase();
+    reason == "resourceInUseByAnotherResource"
+        || message.contains("already being used by")
+        || message.contains("in use")
+}
+
+/// The permission Google named in a refusal ("Required 'compute.disks.delete' permission
+/// for ..."), when it is one of these calls'.
+fn named_permission(message: &str) -> Option<&'static str> {
+    let rest = message.split("Required '").nth(1)?;
+    let (named, after) = rest.split_once('\'')?;
+    if !after.starts_with(" permission")
+        || named.is_empty()
+        || !named.bytes().all(|b| b.is_ascii_alphabetic() || b == b'.')
+    {
+        return None;
+    }
+    PERMISSIONS.iter().copied().find(|known| *known == named)
+}
+
+/// A refusal, said with the permission the service account lacks - the one Google named,
+/// when it is one of these calls' - and the setting that grants it; a resource that is
+/// gone as what it is; anything else as Google said it.
 fn explain(error: CloudError, what: &str, permission: &str) -> CloudError {
     if error.kind == FailureKind::Permission {
-        let message = google_message(&error);
-        let named = message
-            .split("Required '")
-            .nth(1)
-            .and_then(|rest| rest.split('\'').next())
-            .filter(|p| PERMISSIONS.contains(p))
-            .unwrap_or(permission)
-            .to_string();
+        let named = named_permission(&google_message(&error)).unwrap_or(permission);
+        let level = if RESIZE_PERMISSIONS.contains(&named) {
+            "\"Stop, start, clean up and resize\""
+        } else {
+            "on"
+        };
         return CloudError {
             message: format!(
-                "Google Cloud refused {named} on {what}: the service account may not do it. Set the connection's Savings actions to on, and run its setup command again."
+                "Google Cloud refused {named} on {what}: the service account may not do it. Set the connection's Savings actions to {level}, and run its setup command again."
             ),
             ..error
         };
@@ -296,29 +420,33 @@ fn explain(error: CloudError, what: &str, permission: &str) -> CloudError {
     error
 }
 
+/// One Compute Engine request - a JSON body for an insert or a snapshot - sent again after
+/// a failure for now: each write sets what it sets, or is refused as already done.
 async fn request(
     clouds: &Clouds,
     call: &GcpCall,
-    action: Option<&str>,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
     step: &str,
 ) -> Result<Value, CloudError> {
-    let url = match action {
-        Some(action) => format!("{}/{}/{action}", clouds.endpoints.gcp_compute(), call.path),
-        None => format!("{}/{}", clouds.endpoints.gcp_compute(), call.path),
-    };
+    let url = format!("{}/{path}", clouds.endpoints.gcp_compute());
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        let builder = match action {
-            Some(_) => clouds.http.post(&url).body(Vec::<u8>::new()),
-            None => clouds.http.get(&url),
-        };
-        let sent = builder
+        let mut builder = clouds
+            .http
+            .request(method.clone(), &url)
             .bearer_auth(&call.token)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await;
-        let response = match sent {
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(body) = body {
+            builder = builder
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        } else if method == Method::POST {
+            builder = builder.body(Vec::<u8>::new());
+        }
+        let response = match builder.send().await {
             Ok(response) => response,
             Err(error) => {
                 if attempt < clouds.attempts {
@@ -329,15 +457,15 @@ async fn request(
             }
         };
         let status = response.status().as_u16();
-        let body = response.text().await.unwrap_or_default();
+        let text = response.text().await.unwrap_or_default();
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
+            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
         }
         if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
             continue;
         }
-        let error = CloudError::from_status(String::new(), status, scrub(&body, &[&call.token]));
+        let error = CloudError::from_status(String::new(), status, scrub(&text, &[&call.token]));
         let message = google_message(&error);
         return Err(CloudError {
             message: scrub(
@@ -349,26 +477,82 @@ async fn request(
     }
 }
 
-/// An instance's status ("RUNNING", "TERMINATED", ...), or `None` when it is gone.
-async fn read_instance(clouds: &Clouds, call: &GcpCall) -> Result<Option<String>, CloudError> {
-    match request(clouds, call, None, "instance request").await {
-        Ok(instance) => Ok(Some(
-            instance
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-        )),
+/// The name at the end of a URL: a machine type's, a disk type's, an instance's.
+fn last_part_of(url: &str) -> &str {
+    url.rsplit('/').next().unwrap_or(url)
+}
+
+/// A label value Google takes: lower case letters, digits, "_" and "-", at most 63 - the
+/// change's id, as written.
+fn label_value_of(value: &str) -> String {
+    let mut label = String::new();
+    let mut in_run = false;
+    for c in value.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
+            label.push(c);
+            in_run = false;
+        } else if !in_run {
+            label.push('-');
+            in_run = true;
+        }
+    }
+    label.chars().take(63).collect()
+}
+
+/// The texts of a JSON array, as JavaScript's `String` writes each (`readArray(...).map(String)`).
+fn texts_of(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(js_string)
+        .collect()
+}
+
+/// An instance, as a step reads it.
+#[derive(Debug)]
+struct GcpInstance {
+    /// "RUNNING", "TERMINATED", ...
+    status: String,
+    /// "e2-standard-4", ...
+    machine_type: String,
+}
+
+/// An instance, or `None` when it is gone.
+async fn read_instance(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+) -> Result<Option<GcpInstance>, CloudError> {
+    let path = call.placed(&["instances", &run.target.id]);
+    match request(clouds, call, Method::GET, &path, None, "instance request").await {
+        Ok(instance) => Ok(Some(GcpInstance {
+            status: text_at(instance.get("status")),
+            machine_type: last_part_of(&text_at(instance.get("machineType"))).to_string(),
+        })),
         Err(error) if error.status == Some(404) => Ok(None),
         Err(error) => Err(explain(error, &call.what, INSTANCE_GET)),
     }
 }
 
-async fn instance_action(clouds: &Clouds, call: &GcpCall, stop: bool) -> Result<(), CloudError> {
+async fn instance_action(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+    stop: bool,
+) -> Result<(), CloudError> {
+    let path = call.placed(&[
+        "instances",
+        &run.target.id,
+        if stop { "stop" } else { "start" },
+    ]);
     request(
         clouds,
         call,
-        Some(if stop { "stop" } else { "start" }),
+        Method::POST,
+        &path,
+        None,
         if stop {
             "instance stop"
         } else {
@@ -398,9 +582,10 @@ async fn stop_instance(
     call: &GcpCall,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    let Some(status) = read_instance(clouds, call).await? else {
+    let Some(instance) = read_instance(clouds, call, run).await? else {
         return Err(instance_gone(call));
     };
+    let status = instance.status;
     if DOWN_STATES.contains(&status.as_str())
         || matches!(status.as_str(), "STOPPING" | "SUSPENDING" | "SUSPENDED")
     {
@@ -419,7 +604,7 @@ async fn stop_instance(
             capitalized(&call.what)
         )));
     }
-    instance_action(clouds, call, true).await?;
+    instance_action(clouds, call, run, true).await?;
     Ok(StepOutcome::done(
         run.progress,
         true,
@@ -435,9 +620,10 @@ async fn start_instance(
     call: &GcpCall,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    let Some(status) = read_instance(clouds, call).await? else {
+    let Some(instance) = read_instance(clouds, call, run).await? else {
         return Err(instance_gone(call));
     };
+    let status = instance.status;
     if UP_STATES.contains(&status.as_str()) {
         return Ok(StepOutcome::done(
             run.progress,
@@ -461,7 +647,7 @@ async fn start_instance(
             capitalized(&call.what)
         )));
     }
-    instance_action(clouds, call, false).await?;
+    instance_action(clouds, call, run, false).await?;
     Ok(StepOutcome::done(
         run.progress,
         true,
@@ -469,8 +655,556 @@ async fn start_instance(
     ))
 }
 
-fn expect_instance(call: &GcpCall, run: &Run<'_>) -> Result<(), CloudError> {
-    if run.target.target_type == TYPE_INSTANCE {
+/// A resize, in its steps: stop (when running), wait until stopped, set the machine type,
+/// then - once the instance says it has the new type - start it again when it was running.
+/// A type Google will not set starts the instance again before the failure is said.
+async fn resize_instance(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+    to: &str,
+) -> Result<StepOutcome, CloudError> {
+    let what = capitalized(&call.what);
+    let mut progress = run.progress.clone();
+    loop {
+        let step = match kept_text(&progress, "step") {
+            "" => "start".to_string(),
+            step => step.to_string(),
+        };
+        let previous = kept_text(&progress, "previous").to_string();
+        let was_running = progress.get("wasRunning") == Some(&Value::Bool(true));
+        match step.as_str() {
+            "start" => {
+                let Some(instance) = read_instance(clouds, call, run).await? else {
+                    return Err(instance_gone(call));
+                };
+                if instance.machine_type == to {
+                    return Ok(StepOutcome::done(
+                        &progress,
+                        false,
+                        format!("{what} was already {to}; nothing changed."),
+                    ));
+                }
+                let is_up = UP_STATES.contains(&instance.status.as_str());
+                if previous.is_empty() {
+                    progress.insert("previous".into(), json!(instance.machine_type));
+                }
+                progress.insert("wasRunning".into(), json!(is_up));
+                if is_up {
+                    instance_action(clouds, call, run, true).await?;
+                    progress.insert("step".into(), json!("wait-stopped"));
+                    return Ok(StepOutcome::waiting(
+                        &progress,
+                        format!("Stopping {} to resize it to {to}.", call.what),
+                    ));
+                }
+                if instance.status == "STOPPING" {
+                    progress.insert("step".into(), json!("wait-stopped"));
+                    continue;
+                }
+                if !DOWN_STATES.contains(&instance.status.as_str()) {
+                    return Err(CloudError::settings(format!(
+                        "{what} is {} now, so it cannot be resized. Try again once it is running or stopped.",
+                        instance.status
+                    )));
+                }
+                progress.insert("step".into(), json!("modify"));
+            }
+            "wait-stopped" => {
+                let Some(instance) = read_instance(clouds, call, run).await? else {
+                    return Err(instance_gone(call));
+                };
+                if !DOWN_STATES.contains(&instance.status.as_str()) {
+                    return Ok(StepOutcome::waiting(
+                        &progress,
+                        format!("Waiting for {} to stop.", call.what),
+                    ));
+                }
+                progress.insert("step".into(), json!("modify"));
+            }
+            "modify" => {
+                let path = call.placed(&["instances", &run.target.id, "setMachineType"]);
+                let set = request(
+                    clouds,
+                    call,
+                    Method::POST,
+                    &path,
+                    Some(&json!({
+                        "machineType": format!("zones/{}/machineTypes/{to}", run.target.location)
+                    })),
+                    "instance machine type update",
+                )
+                .await;
+                if let Err(error) = set {
+                    // Never leave a running instance stopped because its resize failed.
+                    if was_running {
+                        instance_action(clouds, call, run, false).await?;
+                    }
+                    if error.kind != FailureKind::Permission && error.status == Some(400) {
+                        return Err(CloudError::settings(format!(
+                            "Google Cloud would not make {} a {to}, so it was left {}{}. {}",
+                            call.what,
+                            if previous.is_empty() {
+                                "the size it was".to_string()
+                            } else {
+                                format!("a {previous}")
+                            },
+                            if was_running {
+                                " and started again"
+                            } else {
+                                ""
+                            },
+                            google_message(&error)
+                        )));
+                    }
+                    return Err(explain(error, &call.what, INSTANCE_SET_MACHINE_TYPE));
+                }
+                if !was_running {
+                    return Ok(StepOutcome::done(
+                        &progress,
+                        true,
+                        format!(
+                            "Resized {} from {previous} to {to}. It was stopped, and is left stopped.",
+                            call.what
+                        ),
+                    ));
+                }
+                progress.insert("step".into(), json!("start-again"));
+            }
+            "start-again" => {
+                let Some(instance) = read_instance(clouds, call, run).await? else {
+                    return Err(instance_gone(call));
+                };
+                // The machine type is set by an operation of Google's own: started once it has.
+                if instance.machine_type != to {
+                    return Ok(StepOutcome::waiting(
+                        &progress,
+                        format!("Waiting for Google Cloud to resize {} to {to}.", call.what),
+                    ));
+                }
+                instance_action(clouds, call, run, false).await?;
+                return Ok(StepOutcome::done(
+                    &progress,
+                    true,
+                    format!(
+                        "Resized {} from {previous} to {to}, and started it again.",
+                        call.what
+                    ),
+                ));
+            }
+            _ => {
+                return Ok(StepOutcome::done(
+                    &progress,
+                    true,
+                    format!("Resized {} to {to}.", call.what),
+                ))
+            }
+        }
+    }
+}
+
+/// An unattached disk deleted, in its steps: read it (still unattached), its final
+/// snapshot asked for and read until READY, then the delete. What it was is kept, to make
+/// it again from the snapshot.
+async fn delete_disk(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let what = capitalized(&call.what);
+    let disk_path = call.placed(&["disks", &run.target.id]);
+    let deleted_already = |progress: &Map<String, Value>| {
+        StepOutcome::done(
+            progress,
+            false,
+            format!("{what} was already deleted; nothing changed."),
+        )
+    };
+    let mut progress = run.progress.clone();
+    loop {
+        let step = match kept_text(&progress, "step") {
+            "" => "start".to_string(),
+            step => step.to_string(),
+        };
+        let snapshot = kept_text(&progress, "snapshotId").to_string();
+        match step.as_str() {
+            "start" => {
+                let disk = match request(
+                    clouds,
+                    call,
+                    Method::GET,
+                    &disk_path,
+                    None,
+                    "disk request",
+                )
+                .await
+                {
+                    Ok(disk) => disk,
+                    Err(error) if error.status == Some(404) => {
+                        return Ok(deleted_already(&progress))
+                    }
+                    Err(error) => return Err(explain(error, &call.what, DISK_GET)),
+                };
+                let users = texts_of(disk.get("users"));
+                let status = text_at(disk.get("status"));
+                if let Some(user) = users.first() {
+                    return Err(CloudError::settings(format!(
+                        "{what} is attached to {} now, so it was not deleted.",
+                        last_part_of(user)
+                    )));
+                }
+                if !status.is_empty() && status != "READY" {
+                    return Err(CloudError::settings(format!(
+                        "{what} is {status} now, so it was not deleted."
+                    )));
+                }
+                // Google writes a disk's size as text: "10".
+                let size = js_number(disk.get("sizeGb"));
+                let labels = disk
+                    .get("labels")
+                    .filter(|labels| labels.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                progress.insert(
+                    "disk".into(),
+                    json!({
+                        "type": last_part_of(&text_at(disk.get("type"))),
+                        "sizeGb": number_json(size),
+                        "labels": labels,
+                        "replicaZones": texts_of(disk.get("replicaZones")),
+                    }),
+                );
+                let next = if run.final_snapshot {
+                    "snapshot"
+                } else {
+                    "delete"
+                };
+                progress.insert("step".into(), json!(next));
+            }
+            "snapshot" => {
+                let name = final_snapshot_name(&run.target.id, run.action_id);
+                let asked = request(
+                    clouds,
+                    call,
+                    Method::POST,
+                    &format!("{disk_path}/createSnapshot"),
+                    Some(&json!({
+                        "name": name,
+                        "description": format!(
+                            "Final snapshot OneUptime took before deleting {} (savings action {}).",
+                            run.target.id, run.action_id
+                        ),
+                        "labels": { ACTION_TAG_KEY: label_value_of(run.action_id) },
+                    })),
+                    "final snapshot",
+                )
+                .await;
+                // Asked for before, its answer lost: the snapshot is the one to wait for.
+                if let Err(error) = asked {
+                    if !is_already_there(&error) {
+                        return Err(explain(error, &call.what, DISK_CREATE_SNAPSHOT));
+                    }
+                }
+                progress.insert("snapshotId".into(), json!(name));
+                progress.insert("step".into(), json!("wait-snapshot"));
+                return Ok(StepOutcome::waiting(
+                    &progress,
+                    format!(
+                        "Taking a final snapshot of {} ({name}) before deleting it.",
+                        call.what
+                    ),
+                ));
+            }
+            "wait-snapshot" => {
+                let path = call.path_of(&["global", "snapshots", &snapshot]);
+                let status = match request(
+                    clouds,
+                    call,
+                    Method::GET,
+                    &path,
+                    None,
+                    "final snapshot request",
+                )
+                .await
+                {
+                    Ok(found) => text_at(found.get("status")),
+                    // Not there yet, a moment after it was asked for; gone, after a few.
+                    Err(error) if error.status == Some(404) => {
+                        let waits = progress.get("waits").and_then(Value::as_i64).unwrap_or(0);
+                        if waits >= SNAPSHOT_NOT_FOUND_WAITS {
+                            "FAILED".to_string()
+                        } else {
+                            "CREATING".to_string()
+                        }
+                    }
+                    Err(error) => {
+                        return Err(explain(
+                            error,
+                            &format!("snapshot {snapshot}"),
+                            SNAPSHOT_GET,
+                        ))
+                    }
+                };
+                if status == "FAILED" {
+                    return Err(CloudError::settings(format!(
+                        "The final snapshot of {} failed, so the disk was not deleted.",
+                        call.what
+                    )));
+                }
+                if status != "READY" {
+                    return Ok(StepOutcome::waiting(
+                        &progress,
+                        format!(
+                            "Waiting for the final snapshot of {} ({snapshot}) to complete.",
+                            call.what
+                        ),
+                    ));
+                }
+                progress.insert("step".into(), json!("delete"));
+            }
+            _ => {
+                let deleted = request(
+                    clouds,
+                    call,
+                    Method::DELETE,
+                    &disk_path,
+                    None,
+                    "disk delete",
+                )
+                .await;
+                match deleted {
+                    Ok(_) => {}
+                    Err(error) if error.status == Some(404) => {
+                        return Ok(deleted_already(&progress))
+                    }
+                    Err(error) if is_in_use(&error) => {
+                        return Err(CloudError::settings(format!(
+                            "{what} was attached before it could be deleted, so it was kept. {}",
+                            google_message(&error)
+                        )))
+                    }
+                    Err(error) => return Err(explain(error, &call.what, DISK_DELETE)),
+                }
+                return Ok(StepOutcome::done(
+                    &progress,
+                    true,
+                    if snapshot.is_empty() {
+                        format!("Deleted {}. No final snapshot was taken.", call.what)
+                    } else {
+                        format!(
+                            "Deleted {}, after a final snapshot ({snapshot}) it can be made again from.",
+                            call.what
+                        )
+                    },
+                ));
+            }
+        }
+    }
+}
+
+/// A deleted disk made again from its final snapshot, as it was.
+async fn restore_disk(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let snapshot = kept_text(run.applied, "snapshotId");
+    let disk = run
+        .applied
+        .get("disk")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if snapshot.is_empty() {
+        return Err(CloudError::settings(
+            "No final snapshot was taken before this disk was deleted, so it cannot be made again.",
+        ));
+    }
+    if !kept_text(run.progress, "restoredId").is_empty() {
+        return Ok(StepOutcome::done(
+            run.progress,
+            false,
+            format!(
+                "{} was already made again from its final snapshot.",
+                capitalized(&call.what)
+            ),
+        ));
+    }
+    let id = run.target.id.as_str();
+    let disk_type = text_at(disk.get("type"));
+    let size = js_number(disk.get("sizeGb"));
+    let replica_zones = texts_of(disk.get("replicaZones"));
+    let mut labels = disk
+        .get("labels")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    labels.insert(
+        ACTION_TAG_KEY.to_string(),
+        json!(label_value_of(run.action_id)),
+    );
+    let mut body = Map::new();
+    body.insert("name".into(), json!(id));
+    body.insert(
+        "sourceSnapshot".into(),
+        json!(format!("global/snapshots/{snapshot}")),
+    );
+    if !disk_type.is_empty() {
+        body.insert(
+            "type".into(),
+            json!(format!("{}/diskTypes/{disk_type}", call.place.join("/"))),
+        );
+    }
+    if size > 0.0 {
+        body.insert("sizeGb".into(), json!(js_string(&number_json(size))));
+    }
+    if !replica_zones.is_empty() {
+        body.insert("replicaZones".into(), json!(replica_zones));
+    }
+    body.insert("labels".into(), Value::Object(labels));
+    let mut progress = run.progress.clone();
+    progress.insert("restoredId".into(), json!(id));
+    let made = request(
+        clouds,
+        call,
+        Method::POST,
+        &call.placed(&["disks"]),
+        Some(&Value::Object(body)),
+        "disk restore",
+    )
+    .await;
+    if let Err(error) = made {
+        // Made before, its answer lost - or a disk of its name made since.
+        if is_already_there(&error) {
+            return Ok(StepOutcome::done(
+                &progress,
+                false,
+                format!("A disk named {id} is there again already; nothing changed."),
+            ));
+        }
+        return Err(explain(error, &call.what, DISK_CREATE));
+    }
+    Ok(StepOutcome::done(
+        &progress,
+        true,
+        format!(
+            "Made {} again from its final snapshot {snapshot}, in {}. Attach it where it was used.",
+            call.what, run.target.location
+        ),
+    ))
+}
+
+async fn release_address(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let is_global = run.target.gcp_scope.as_deref() == Some("global");
+    let path = call.placed(&["addresses", &run.target.id]);
+    let released_already = || {
+        Ok(StepOutcome::done(
+            run.progress,
+            false,
+            format!(
+                "{} was already released; nothing changed.",
+                capitalized(&call.what)
+            ),
+        ))
+    };
+    let address = match request(clouds, call, Method::GET, &path, None, "address request").await {
+        Ok(address) => address,
+        Err(error) if error.status == Some(404) => return released_already(),
+        Err(error) => {
+            return Err(explain(
+                error,
+                &call.what,
+                if is_global {
+                    GLOBAL_ADDRESS_GET
+                } else {
+                    ADDRESS_GET
+                },
+            ))
+        }
+    };
+    let ip = text_at(address.get("address"));
+    let named = if ip.is_empty() {
+        call.what.clone()
+    } else {
+        format!("{} ({ip})", call.what)
+    };
+    let users = texts_of(address.get("users"));
+    if text_at(address.get("status")) == "IN_USE" || !users.is_empty() {
+        let user = users
+            .first()
+            .filter(|user| !user.is_empty())
+            .map(|user| last_part_of(user))
+            .unwrap_or("a resource");
+        return Err(CloudError::settings(format!(
+            "{} is used by {user} now, so it was not released.",
+            capitalized(&named)
+        )));
+    }
+    match request(clouds, call, Method::DELETE, &path, None, "address release").await {
+        Ok(_) => {}
+        Err(error) if error.status == Some(404) => return released_already(),
+        Err(error) if is_in_use(&error) => {
+            return Err(CloudError::settings(format!(
+                "{} was put to use before it could be released, so it was kept. {}",
+                capitalized(&named),
+                google_message(&error)
+            )))
+        }
+        Err(error) => {
+            return Err(explain(
+                error,
+                &call.what,
+                if is_global {
+                    GLOBAL_ADDRESS_DELETE
+                } else {
+                    ADDRESS_DELETE
+                },
+            ))
+        }
+    }
+    Ok(StepOutcome::done(
+        run.progress,
+        true,
+        format!("Released {named}: it goes back to Google Cloud and cannot be had again."),
+    ))
+}
+
+async fn delete_image(
+    clouds: &Clouds,
+    call: &GcpCall,
+    run: &Run<'_>,
+) -> Result<StepOutcome, CloudError> {
+    let path = call.path_of(&["global", "images", &run.target.id]);
+    match request(clouds, call, Method::GET, &path, None, "image request").await {
+        Ok(_) => {}
+        Err(error) if error.status == Some(404) => {
+            return Ok(StepOutcome::done(
+                run.progress,
+                false,
+                format!(
+                    "{} was already deleted; nothing changed.",
+                    capitalized(&call.what)
+                ),
+            ))
+        }
+        Err(error) => return Err(explain(error, &call.what, IMAGE_GET)),
+    }
+    request(clouds, call, Method::DELETE, &path, None, "image delete")
+        .await
+        .map_err(|error| explain(error, &call.what, IMAGE_DELETE))?;
+    Ok(StepOutcome::done(
+        run.progress,
+        true,
+        format!("Deleted {}.", call.what),
+    ))
+}
+
+fn expect_type(call: &GcpCall, run: &Run<'_>, target_type: &str) -> Result<(), CloudError> {
+    if run.target.target_type == target_type {
         return Ok(());
     }
     Err(CloudError::settings(format!(
@@ -485,26 +1219,67 @@ pub async fn apply(
     settings: &ConnectionSettings,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    if run.kind != KIND_STOP_INSTANCE {
-        return Err(not_ported(run.kind));
+    match run.kind {
+        STOP_INSTANCE => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_INSTANCE)?;
+            stop_instance(clouds, &call, run).await
+        }
+        DELETE_VOLUME => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_VOLUME)?;
+            delete_disk(clouds, &call, run).await
+        }
+        RELEASE_ADDRESS => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_ADDRESS)?;
+            release_address(clouds, &call, run).await
+        }
+        DELETE_IMAGE => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_IMAGE)?;
+            delete_image(clouds, &call, run).await
+        }
+        RESIZE_INSTANCE => {
+            let to = needs(run.to, "which machine type to resize to")?;
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_INSTANCE)?;
+            resize_instance(clouds, &call, run, to).await
+        }
+        other => Err(not_made(PROVIDER_TITLE, other)),
     }
-    let call = open(clouds, settings, run).await?;
-    expect_instance(&call, run)?;
-    stop_instance(clouds, &call, run).await
 }
 
-/// Takes one step of a change back in Google Cloud.
+/// Takes one step of a change back in Google Cloud: starts an instance that was stopped,
+/// sizes back one that was resized, makes a deleted disk again from its final snapshot.
+/// What cannot be undone says why. Its steps are its own (`run.progress`); what the change
+/// did is `run.applied`.
 pub async fn undo(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     run: &Run<'_>,
 ) -> Result<StepOutcome, CloudError> {
-    if run.kind != KIND_STOP_INSTANCE {
-        return Err(not_ported(run.kind));
+    match run.kind {
+        STOP_INSTANCE => {
+            let call = open(clouds, settings, run).await?;
+            expect_type(&call, run, TYPE_INSTANCE)?;
+            start_instance(clouds, &call, run).await
+        }
+        DELETE_VOLUME => {
+            let call = open(clouds, settings, run).await?;
+            restore_disk(clouds, &call, run).await
+        }
+        RESIZE_INSTANCE => {
+            let previous = needs(
+                Some(kept_text(run.applied, "previous")),
+                "what the instance's machine type was",
+            )?;
+            let call = open(clouds, settings, run).await?;
+            resize_instance(clouds, &call, run, previous).await
+        }
+        RELEASE_ADDRESS | DELETE_IMAGE => Err(CloudError::settings(CANNOT_BE_UNDONE)),
+        other => Err(not_made(PROVIDER_TITLE, other)),
     }
-    let call = open(clouds, settings, run).await?;
-    expect_instance(&call, run)?;
-    start_instance(clouds, &call, run).await
 }
 
 #[cfg(test)]
@@ -522,6 +1297,55 @@ mod tests {
         assert!(explained
             .message
             .starts_with("Google Cloud refused compute.instances.start on instance i"));
+    }
+
+    #[test]
+    fn a_refused_resize_names_the_setting_that_grants_it() {
+        let error = CloudError::from_status(
+            String::new(),
+            403,
+            r#"{"error":{"message":"Required 'compute.instances.setMachineType' permission for 'projects/p/zones/z/instances/i'"}}"#.to_string(),
+        );
+        assert_eq!(
+            explain(error, "instance i", INSTANCE_STOP).message,
+            "Google Cloud refused compute.instances.setMachineType on instance i: the service account may not do it. Set the connection's Savings actions to \"Stop, start, clean up and resize\", and run its setup command again."
+        );
+        assert_eq!(
+            named_permission("Required 'compute.secrets.read' permission"),
+            None
+        );
+        assert_eq!(
+            named_permission("Required 'compute.disks.delete' for x"),
+            None
+        );
+    }
+
+    #[test]
+    fn labels_and_answers_are_read_as_google_writes_them() {
+        assert_eq!(
+            label_value_of("0F8A1B2C-3d4e-5f60-7182-93a4b5c6d7e8"),
+            "0f8a1b2c-3d4e-5f60-7182-93a4b5c6d7e8"
+        );
+        assert_eq!(label_value_of("a b..c_d"), "a-b-c_d");
+        assert_eq!(label_value_of(&"x".repeat(80)).len(), 63);
+        assert_eq!(
+            last_part_of("https://x/zones/z/machineTypes/e2-small"),
+            "e2-small"
+        );
+        let answer =
+            |status: u16, body: &str| CloudError::from_status("", status, body.to_string());
+        assert!(is_already_there(&answer(
+            409,
+            r#"{"error":{"message":"The resource 'x' already exists","errors":[{"reason":"alreadyExists"}]}}"#
+        )));
+        assert!(is_in_use(&answer(
+            400,
+            r#"{"error":{"message":"The disk resource 'd' is already being used by 'i'","errors":[{"reason":"resourceInUseByAnotherResource"}]}}"#
+        )));
+        assert!(!is_in_use(&answer(
+            409,
+            r#"{"error":{"message":"in use"}}"#
+        )));
     }
 
     #[test]

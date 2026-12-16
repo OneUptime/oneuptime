@@ -90,7 +90,7 @@ OpenTelemetry 中的所有訊息屬性仍標示為開發中，因此同一專案
 - **目的地**：span 帶有的 `messaging.destination.template`、`messaging.destination.name`、`messaging.source.template`、`messaging.source.name`、`messaging.destination` 和 `message_bus.destination` 中的第一個。這些都沒有的 span 會改用其系統自己的鍵：SQS 佇列 URL（`aws.sqs.queue.url`、`aws.queue_url`，或 `messaging.url`、`server.address` 或 `net.peer.name` 中的佇列 URL）、SNS 主題 ARN（`aws.sns.topic.arn`），以及 RabbitMQ 的路由鍵（`messaging.rabbitmq.destination.routing_key` 或 `messaging.rabbitmq.routing_key`），當訊息經過預設交換器時，它就是佇列的名稱。
 - **方向**：先看 `messaging.operation.type`，然後看 span 類型（PRODUCER 發布，CONSUMER 取用），然後是較舊的 `messaging.operation`，然後是 `messaging.operation.name`，對於 SQS 和 SNS 還有 `rpc.method` 中的 AWS SDK 作業（`SendMessage`、`ReceiveMessage`、…）。span 類型優先於較舊的鍵，因為一些檢測曾經把它們填錯：Python 的 confluent-kafka 曾在其生產者 span 上寫入 `receive`。
 
-一旦某個佇列的 span 在一次執行所檢視的 15 分鐘時間範圍內達到至少 3 個（`MESSAGE_QUEUE_MIN_SPANS`），就會從追蹤 **建立** 它，這樣一次性的指令碼不會建立佇列；而且只在專案未超出其 [自動建立額度](#自動建立額度) 時才會建立。不會建立佇列的 span 仍會計入已存在的佇列。
+一旦某個佇列的 span 在一次執行所檢視的 15 分鐘時間範圍內達到至少 3 個，就會從追蹤 **建立** 它，這樣一次性的指令碼不會建立佇列；而且只在專案未超出其 [自動建立額度](#自動建立額度) 時才會建立。不會建立佇列的 span 仍會計入已存在的佇列。
 
 每個訊息 span 在擷取時也會被標記上它的佇列，因此佇列的 **追蹤** 分頁會顯示指明它的每個 span，包括在佇列建立之前傳送的 span。
 
@@ -156,7 +156,7 @@ OneUptime 寧可不建立佇列：否則，依請求或依消費者臨時產生�
 
 ### 自動建立額度
 
-只有當專案中仍在使用、未封存的已探索佇列少於 500 個時，追蹤和 broker 指標才會自行建立佇列（`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`，請參閱 [自行託管調整](#自行託管調整)）。手動建立的佇列從不計入，也從不被阻擋；已封存的佇列不計入，因此 [自動封存](#生命週期和封存) 會釋出額度；已存在的佇列會繼續被比對和更新。
+只有當專案中仍在使用、未封存的已探索佇列少於 500 個時，追蹤和 broker 指標才會自行建立佇列。手動建立的佇列從不計入，也從不被阻擋；已封存的佇列不計入，因此 [自動封存](#生命週期和封存) 會釋出額度；已存在的佇列會繼續被比對和更新。
 
 ### 生命週期和封存
 
@@ -1047,8 +1047,6 @@ service:
 
 | 變數 | 預設值 | 控制的內容 |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | 在每 10 分鐘執行一次的探索所檢視的 15 分鐘時間範圍內，一個目的地需要多少個 span，追蹤才會為它建立佇列 |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | 一個專案在追蹤和 broker 指標停止建立新佇列之前，可以擁有的仍在使用、未封存的已探索佇列數。手動建立的佇列不受限制；`0` 會關閉自動建立 |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | 未被修改的已探索佇列在被封存之前未被看到的天數（最少 1 天） |
 
 ## 疑難排解
