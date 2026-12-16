@@ -64,7 +64,7 @@ pub fn is_day(value: &Value) -> bool {
 pub fn is_known_timezone(value: &Value) -> bool {
     value.as_str().is_some_and(|name| {
         let name = js::trim(name);
-        chrono_tz::TZ_VARIANTS
+        ou_tz::TZ_VARIANTS
             .iter()
             .any(|zone| zone.name().eq_ignore_ascii_case(name))
     })

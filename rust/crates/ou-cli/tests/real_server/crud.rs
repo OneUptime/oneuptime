@@ -913,6 +913,12 @@ async fn count_by_group_sends_the_query_and_prints_groups() -> TestResult {
         ])
         .await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    // The answer whole, as the server wrote it: its groups' values before their counts.
+    let answered = server.answers("POST", "/api/incident/count-by-group");
+    assert_eq!(
+        out.stdout,
+        pretty_json(answered.first().ok_or("the incidents were counted")?)
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&out.stdout)?,
         json!({
@@ -929,6 +935,38 @@ async fn count_by_group_sends_the_query_and_prints_groups() -> TestResult {
             "groupBy": ["currentIncidentStateId"],
         })]
     );
+
+    // A table of the groups: each group's values in the order --group-by names their fields,
+    // then its count (`toCountByGroupRows`).
+    let table = server
+        .cli(&[
+            "incident",
+            "count-by-group",
+            "--group-by",
+            "incidentSeverityId,currentIncidentStateId",
+            "--query",
+            "{\"title\":\"Checkout is down\"}",
+            "-o",
+            "table",
+        ])
+        .await;
+    assert_eq!(
+        (table.exit_code, table.stderr.as_str()),
+        (CliExitCode::Success, ""),
+        "{table:?}"
+    );
+    assert_eq!(
+        table.stdout,
+        [
+            "┌──────────────────────────────────────┬──────────────────────────────────────┬───────┐",
+            "│ incidentSeverityId                   │ currentIncidentStateId               │ count │",
+            "├──────────────────────────────────────┼──────────────────────────────────────┼───────┤",
+            &format!("│ {INCIDENT_HIGH} │ {INCIDENT_IDENTIFIED} │ 1     │"),
+            "└──────────────────────────────────────┴──────────────────────────────────────┴───────┘",
+        ]
+        .join("\n")
+    );
+    server.forget_sent();
 
     // A field that cannot be grouped by is refused with Node's message before any request.
     let bad = server
@@ -955,7 +993,8 @@ async fn count_by_group_sends_the_query_and_prints_groups() -> TestResult {
         update.stderr.contains("unknown option '--user-email'"),
         "{update:?}"
     );
-    assert_eq!(server.sent().len(), 1);
+    // Neither refusal sent anything.
+    assert!(server.sent().is_empty(), "{:?}", server.sent());
     Ok(())
 }
 
@@ -987,16 +1026,21 @@ async fn add_note_defaults_to_an_internal_note() -> TestResult {
         ])
         .await;
     assert_eq!(structured.exit_code, CliExitCode::Success, "{structured:?}");
-    let answer: Value = serde_json::from_str(&structured.stdout)?;
     let paged = server
         .texts(
             r#"SELECT "_id"::text FROM "IncidentInternalNote" WHERE "incidentId" = $1::uuid AND "note" = 'Paged'"#,
             INCIDENT_1,
         )
         .await?;
+    let [note] = paged.as_slice() else {
+        return Err(format!("one note says Paged: {paged:?}").into());
+    };
+    // `AddedNote`, its keys in the order Node's CLI wrote them.
     assert_eq!(
-        answer,
-        json!({ "_id": paged.first(), "recordId": INCIDENT_1, "visibility": "internal" })
+        structured.stdout,
+        format!(
+            "{{\n  \"_id\": \"{note}\",\n  \"recordId\": \"{INCIDENT_1}\",\n  \"visibility\": \"internal\"\n}}"
+        )
     );
     assert_eq!(
         server.bodies("POST", "/api/incident-internal-note"),

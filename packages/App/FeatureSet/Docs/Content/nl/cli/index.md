@@ -27,7 +27,7 @@ Elke bron van de OneUptime-API is een opdracht, 450 en meer, van `incident` en `
 ## Voordat je begint
 
 - **Node.js en npm**, een actuele LTS-release, om de CLI te installeren.
-- **Een computer waarvoor de CLI is gebouwd**: Linux op x64 of arm64 met glibc 2.38 of nieuwer (zoals Ubuntu 24.04, Debian 13, Fedora 39 of RHEL 10 en later), macOS op Intel of Apple silicon, of Windows op x64. Alpine Linux en andere Linux-systemen zonder glibc worden nog niet ondersteund.
+- **Een computer waarvoor de CLI is gebouwd**: Linux op x64 of arm64, welke distributie ook (Alpine, Debian 12 en Ubuntu 22.04 inbegrepen), macOS op Intel of Apple silicon, of Windows op x64 of arm64.
 - **Een API-sleutel van je project.** Maak er een aan in **Projectinstellingen → Geavanceerd → API-sleutels** met **API-sleutel aanmaken**: zie [Een API-sleutel aanmaken](/docs/api-reference/api-reference#een-api-sleutel-aanmaken).
 - **Op OneUptime Cloud het Growth-abonnement of hoger.** De API-sleutels van een project werken alleen daarop: zie [API-sleutels en SCIM onder hun abonnement](/docs/api-reference/api-reference#api-sleutels-en-scim-onder-hun-abonnement).
 
@@ -77,7 +77,7 @@ Hij antwoordt `Logged in successfully. Context "default" is now active.` Gebruik
 oneuptime whoami --check
 ```
 
-`login` slaat de sleutel op zonder OneUptime ernaar te vragen. `--check` vraagt het wel: hij toont het project van de sleutel, de versie van je OneUptime en die van de CLI, en wat je moet installeren als die twee verschillen. Weigert OneUptime de sleutel, zie dan [Problemen oplossen](/docs/cli/authentication#problemen-oplossen).
+`login` controleert de sleutel bij OneUptime voordat hij hem opslaat. `--check` vraagt het opnieuw: hij toont het project van de sleutel, de versie van je OneUptime en die van de CLI, en wat je moet installeren als die twee verschillen. Weigert OneUptime de sleutel, zie dan [Problemen oplossen](/docs/cli/authentication#problemen-oplossen).
 
 ### Je incidenten tonen
 

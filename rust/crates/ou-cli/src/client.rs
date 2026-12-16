@@ -2,6 +2,7 @@
 //! `packages/CLI/Core/ApiClient.ts` (`#13728`).
 
 use crate::error::CliError;
+use crate::js_value::JsValue;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
@@ -11,8 +12,12 @@ use url::Url;
 /// Response returned by an API call along with selected metadata headers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiResponse {
-    /// Parsed JSON body (or string value for text/csv responses).
+    /// Parsed JSON body (or string value for text/csv responses), for the CLI to read: its
+    /// objects' keys sorted.
     pub body: Value,
+    /// The same body as `JSON.parse` gave it to Node's CLI: its objects' keys in the order the
+    /// server sent them, the order the CLI prints them in.
+    pub answer: JsValue,
     /// HTTP status code.
     pub status: u16,
     /// Optional `X-OneUptime-Fields-Left-Out` server header.
@@ -357,16 +362,17 @@ impl ApiClient {
             });
         }
 
-        let parsed = if expect_text {
-            Value::String(raw_text)
+        let answer = if expect_text {
+            JsValue::String(raw_text)
         } else if raw_text.trim().is_empty() {
-            Value::Null
+            JsValue::Null
         } else {
-            serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text))
+            JsValue::parse(&raw_text).unwrap_or(JsValue::String(raw_text))
         };
 
         Ok(ApiResponse {
-            body: parsed,
+            body: answer.to_value(),
+            answer,
             status,
             fields_left_out,
             retry_after,
@@ -539,9 +545,16 @@ impl ApiClient {
     pub async fn get_server_version(&self) -> Result<Option<String>, CliError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        let resp = self
+        let resp = match self
             .send_json(reqwest::Method::GET, "/api/version", None, headers, false)
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            // A server that answered, if with an error, did not say its version: only a request
+            // that got no answer fails, as `getServerVersion` reads `HTTPErrorResponse`.
+            Err(err) if err.status_code.is_some() => return Ok(None),
+            Err(err) => return Err(err),
+        };
         let ver = resp
             .body
             .get("version")
@@ -602,10 +615,12 @@ impl ApiClient {
         if matches!(status, 401 | 403 | 404 | 422) {
             return Ok(AdminDoctorHealthResponse::Skipped(status));
         }
-        Ok(AdminDoctorHealthResponse::Error {
-            status,
-            message: extract_error_message(&raw),
-        })
+        // `response.message || \`HTTP ${statusCode}\``.
+        let message = match stated_message(&raw) {
+            message if message.is_empty() => format!("HTTP {status}"),
+            message => message,
+        };
+        Ok(AdminDoctorHealthResponse::Error { status, message })
     }
 
     /// Posts to an `APIKey`-authenticated custom JSON or CSV endpoint under `/api/...`.

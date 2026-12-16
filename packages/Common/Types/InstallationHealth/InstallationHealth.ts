@@ -3753,7 +3753,7 @@ export const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS: Readonly<
 };
 
 // An issuer that does not name itself, as a TLS finding names it.
-const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
+export const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
 
 /*
  * HOST's TLS fix by what its last order failed on (#12969), each naming the
@@ -3795,7 +3795,7 @@ export const INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE: Readonly<
 };
 
 // How much of an order's reason a TLS finding shows.
-const TLS_REASON_LENGTH: number = 400;
+export const TLS_REASON_LENGTH: number = 400;
 
 // Variant wording for an Enterprise license currently in its grace period.
 export const INSTALLATION_HEALTH_LICENSE_GRACE_WORDS: string = translationKey(
@@ -4398,8 +4398,7 @@ export interface InstallationHealthFacts {
    */
   queueWaits?: Array<QueueWaitReading> | null | undefined;
   /*
-   * How long a telemetry batch's body waits in Valkey for its job
-   * (TELEMETRY_BODY_TTL_SECONDS, readTelemetryBodyLifetimeSeconds): a
+   * How long a telemetry batch's body waits in Valkey for its job: a
    * Telemetry queue whose oldest batch waited longer is losing telemetry,
    * and its finding says so (#12768). Left out:
    * TELEMETRY_BODY_LIFETIME_SECONDS.

@@ -9,6 +9,16 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
   INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+  INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
+  INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
   INSTALLATION_HEALTH_UNCHECKED_FIX,
   INSTALLATION_HEALTH_UNCHECKED_WORDS,
   INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
@@ -17,7 +27,12 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthUncheckedReason,
   QUEUE_BACKLOG_LIMIT,
+  SERVED_CERTIFICATE_UNNAMED_ISSUER,
+  TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
+  TLS_REASON_LENGTH,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { InstallKindWords } from "../../../Types/InstallationHealth/InstallKindWords";
+import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import {
   INSTALLATION_HEALTH_ACTION_DONE_WORDS,
   INSTALLATION_HEALTH_ACTION_WORDS,
@@ -29,6 +44,8 @@ import {
 import {
   INSTALLATION_HEALTH_ACTION_AUDIT_WORDS,
   INSTANCE_HEALTH_LOG_WHO,
+  RAISED_LOG_LEVEL_AUDIT_SERVICES,
+  RAISED_LOG_LEVEL_AUDIT_WORDS,
 } from "../../../Types/InstallationHealth/InstanceHealthLogWords";
 import {
   INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
@@ -76,6 +93,13 @@ const RUST_CATALOGUE_FILE: string = path.join(
   REPOSITORY_DIRECTORY,
   "rust/crates/ou-admin/src/health_catalogue.json",
 );
+
+// Where the ingress serves your own certificate for HOST: its words where they differ, and its fix.
+type OwnCertificateWords = {
+  words?: string | undefined;
+  fix: string;
+  fixOn?: InstallKindWords | undefined;
+};
 
 type CatalogueEntry = {
   title: string;
@@ -178,6 +202,11 @@ const catalogue: () => Record<string, unknown> = (): Record<
         globalProbeDisconnected:
           INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
         instanceHealthLogWho: INSTANCE_HEALTH_LOG_WHO,
+        // A raised log level's entries in Instance Logs, and the services they name (#12835).
+        raisedLogLevelAudit: RAISED_LOG_LEVEL_AUDIT_WORDS,
+        raisedLogLevelAuditServices: RAISED_LOG_LEVEL_AUDIT_SERVICES,
+        // The issuer a TLS finding names for a certificate whose issuer names itself not.
+        servedCertificate: { unnamedIssuer: SERVED_CERTIFICATE_UNNAMED_ISSUER },
       }).flatMap(
         ([group, cases]: [string, Record<string, string>]): Array<
           [string, string]
@@ -198,7 +227,72 @@ const catalogue: () => Record<string, unknown> = (): Record<
         trustedCaNoCertificates:
           INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
         trustedCaExpiring: INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+        // HOST's certificate OneUptime orders (tlsCertificateFindings), with its last order's reason or without.
+        tlsNotIssued: INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
+        tlsNotIssuedReason: INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
+        tlsExpiredReason: INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
+        tlsRenewalFailing: INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_WORDS,
+        tlsRenewalFailingReason:
+          INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
+        tlsExpiring: INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
+        tlsExpiringReason: INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
       }),
+    ),
+    // HOST's TLS fix by what its last order failed on (INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).
+    tlsFixByCause: sortedObject(
+      Object.entries(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).flatMap(
+        ([cause, fix]: [string, string | undefined]): Array<
+          [string, string]
+        > => {
+          return fix ? [[cause, fix]] : [];
+        },
+      ),
+    ),
+    // The certificate people get at HOST, by what was read (servedCertificateFindings): how much it asks, its words and its fix.
+    servedCertificate: sortedObject(
+      Object.entries(INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS).flatMap(
+        ([state, words]: [
+          string,
+          { level: string; words: string; fix: string } | null,
+        ]): Array<[string, { level: string; words: string; fix: string }]> => {
+          return words
+            ? [
+                [
+                  state,
+                  { level: words.level, words: words.words, fix: words.fix },
+                ],
+              ]
+            : [];
+        },
+      ),
+    ),
+    // The same, where the ingress serves your own certificate for HOST: its words where they differ, and its fix by install kind.
+    servedOwnCertificate: sortedObject(
+      Object.entries(INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS).flatMap(
+        ([state, words]: [string, OwnCertificateWords | undefined]): Array<
+          [string, Record<string, unknown>]
+        > => {
+          if (!words) {
+            return [];
+          }
+          return [
+            [
+              state,
+              {
+                ...(words.words ? { words: words.words } : {}),
+                fix: words.fix,
+                ...(words.fixOn
+                  ? {
+                      fixOn: sortedObject(
+                        Object.entries(words.fixOn) as Array<[string, string]>,
+                      ),
+                    }
+                  : {}),
+              },
+            ],
+          ];
+        },
+      ),
     ),
     plurals: sortedObject(
       Object.entries({
@@ -227,6 +321,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
       queueJobFailuresFailingCount: QUEUE_JOB_FAILURES_FAILING_COUNT,
       queueJobFailuresRecentMs: QUEUE_JOB_FAILURES_RECENT_MS,
       globalProbeLeftBehindAfterMs: GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS,
+      tlsCertRepeatedFailureFixCount: TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
+      tlsReasonLength: TLS_REASON_LENGTH,
+      servedCertificateWarningDays: SERVED_CERTIFICATE_WARNING_DAYS,
     },
   };
 };

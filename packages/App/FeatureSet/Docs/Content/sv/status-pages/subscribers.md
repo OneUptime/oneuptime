@@ -85,7 +85,6 @@ Varje registrering skickar genast ett meddelande till sin kontakt, ett bekräfte
 | Vad som begränsas | Gräns |
 | --- | --- |
 | Registreringar från ett nätverk | 60 på 15 minuter |
-| Registreringar och hanteringslänkar via SMS från ett nätverk, tillsammans | 10 på 15 minuter |
 | Hanteringslänkar som begärs från ett nätverk | 30 på 15 minuter |
 | Registreringar av en e-postadress, ett telefonnummer, en Slack- eller Microsoft Teams-kanal eller en webhook, på alla statussidor tillsammans | 10 på en timme |
 | Hanteringslänkar för en e-postadress eller ett telefonnummer på alla statussidor tillsammans, eller för ett Slack- eller Microsoft Teams-arbetsytenamn på en statussida | 5 på en timme |
@@ -98,7 +97,7 @@ Varje gräns per nätverk räknar också adresserna i ett IPv6 /64 tillsammans, 
 
 **Det ditt team skickar räknas också.** Inget begränsar hur snabbt ditt team lägger till prenumeranter, på instrumentpanelen, i bulk, via API:t eller med ett arbetsflöde. Men meddelandet som en tillagd prenumerant får, e-postmeddelandet som ber om bekräftelse eller meddelandet om att den prenumererar, räknas in i kontaktens 10 registreringar på en timme, och över dem avvisas tillägget med `429`. En prenumerant som läggs till utan meddelande räknas aldrig: **Lägg till dem som prenumeranter nu** för en e-postadress, eller **Skicka ett välkomstmeddelande** avstängt för de andra kanalerna. Om hastighetsbegränsaren inte kan nås fortsätter ditt teams tillägg oräknade.
 
-Att be om en länk för att återställa lösenordet på statussidans inloggningssida är begränsat på samma sätt, och räknas oavsett om adressen tillhör en privat användare av sidan eller inte: 5 återställningsmejl till en adress på en timme, på alla statussidor tillsammans, och 30 från ett nätverk på 15 minuter. En inbjudan, till en privat statussida eller till ett projekt, räknas per adress i det projekt som skickar den: 10 från ett projekt till en adress på en timme, båda slagen tillsammans, och 50 till en adress från alla projekt tillsammans. Att be om en inloggningslänk på inloggningssidan är också begränsat, och räknas oavsett om adressen tillhör en privat användare av sidan eller inte: 10 mejl till en adress på en timme, på alla statussidor tillsammans, och 30 från ett nätverk på 15 minuter.
+Att be om en länk för att återställa lösenordet på statussidans inloggningssida är begränsat på samma sätt, och räknas oavsett om adressen tillhör en privat användare av sidan eller inte: 5 återställningsmejl till en adress på en timme, på alla statussidor tillsammans, och 30 från ett nätverk på 15 minuter. Att be om en inloggningslänk på inloggningssidan är också begränsat, och räknas oavsett om adressen tillhör en privat användare av sidan eller inte: 10 mejl till en adress på en timme, på alla statussidor tillsammans, och 30 från ett nätverk på 15 minuter.
 
 På en egenvärdad installation ändrar de här miljövariablerna i OneUptime-appen gränserna:
 
@@ -107,7 +106,6 @@ På en egenvärdad installation ändrar de här miljövariablerna i OneUptime-ap
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | Tidsfönstret för gränserna per nätverk, i sekunder. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | Tidsfönstret för gränserna per kontakt, i sekunder. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Registreringar från en adress per tidsfönster. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Registreringar och hanteringslänkar via SMS från en adress per tidsfönster, tillsammans. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Hanteringslänkar som begärs från en adress per tidsfönster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Registreringar av en kontakt per tidsfönster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Hanteringslänkar för en kontakt per tidsfönster. |
@@ -115,8 +113,6 @@ På en egenvärdad installation ändrar de här miljövariablerna i OneUptime-ap
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Återställningsmejl för privata användare till en adress per tidsfönster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Inloggningslänkar för privata användare som begärs från en adress per tidsfönster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Mejl med inloggningslänk för privata användare till en adress per tidsfönster. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Inbjudningar från ett projekt till en adress per tidsfönster, till projektets privata statussidor och team tillsammans. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Inbjudningar till en adress per tidsfönster, från alla projekt tillsammans. |
 
 Med Docker Compose sätter du dem i `config.env` och kör `npm start` igen. Helm-diagrammets värden skickar inte vidare dem: lägg själv till dem i miljön för containern `app`, med `app.extraEnv`, eller hela diagrammets `extraEnv`. `TRUSTED_PROXY_HOPS` avgör vilken adress gränserna per nätverk räknar.
 

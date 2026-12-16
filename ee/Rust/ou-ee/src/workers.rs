@@ -6,8 +6,10 @@
 //! server's `ou_workers::not_ported` register names them with what is missing
 //! (#14512).
 
+use crate::backup_scheduler::BackupScheduler;
 use crate::billing::{BillingProvider, BillingService};
-use crate::license::LicenseProvider;
+use crate::custom_channel_rules::add_custom_channels_to_everyones_rules;
+use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::marketplace::{
     run_self_hosted_usage_job_for_marketplace, SelfHostedMarketplaceConfig,
     SelfHostedReportOutcome, SelfHostedUsageTransport,
@@ -82,6 +84,9 @@ pub struct EnterpriseJobContext {
     pub billing_mailer: Option<Arc<dyn BillingMailer>>,
     /// Base dashboard URL for overdue email links.
     pub dashboard_url: String,
+    /// The backup scheduler of this worker: `Backup:RunBackups`'s ticks share it, and a run it
+    /// started goes on in this worker after the tick that started it returned.
+    pub backups: Arc<BackupScheduler>,
 }
 
 impl fmt::Debug for EnterpriseJobContext {
@@ -106,6 +111,11 @@ impl EnterpriseJobContext {
         governance_store: Arc<PgGovernanceStore>,
         billing_provider: Option<Arc<dyn BillingProvider>>,
     ) -> Self {
+        let semaphore = Arc::new(Semaphore::in_process());
+        let backups = Arc::new(BackupScheduler::new(
+            Arc::clone(&governance_store),
+            Arc::clone(&semaphore),
+        ));
         Self {
             pool,
             lock: lock.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64))),
@@ -117,9 +127,10 @@ impl EnterpriseJobContext {
             billing_provider,
             self_hosted_transport: None,
             cache: None,
-            semaphore: Arc::new(Semaphore::in_process()),
+            semaphore,
             billing_mailer: None,
             dashboard_url: String::new(),
+            backups,
         }
     }
 
@@ -138,9 +149,20 @@ impl EnterpriseJobContext {
         self
     }
 
-    /// Attaches a [`Semaphore`] backend for distributed locks.
+    /// Attaches a [`Semaphore`] backend for distributed locks: the backup lock is taken from
+    /// it too.
     pub fn with_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.backups = Arc::new(BackupScheduler::new(
+            Arc::clone(&self.governance_store),
+            Arc::clone(&semaphore),
+        ));
         self.semaphore = semaphore;
+        self
+    }
+
+    /// Replaces the backup scheduler (tests: a shorter heartbeat).
+    pub fn with_backup_scheduler(mut self, backups: Arc<BackupScheduler>) -> Self {
+        self.backups = backups;
         self
     }
 
@@ -169,17 +191,39 @@ impl EnterpriseJobExecutor {
     pub fn new(ctx: Arc<EnterpriseJobContext>) -> Self {
         Self { ctx }
     }
+
+    /// Whether an Enterprise feature is active here (Node's `EnterpriseEdition.isFeatureActive`):
+    /// always on OneUptime Cloud (billing enabled), and otherwise while the license includes it.
+    async fn feature_is_active(&self, feature: EnterpriseFeature, now: DateTime<Utc>) -> bool {
+        crate::server::is_billing_enabled(&self.ctx.env)
+            || self.ctx.license.is_feature_active(feature, now).await
+    }
 }
 
 fn job_err(err: impl fmt::Display) -> HandlerError {
     HandlerError::Failed(err.to_string())
 }
 
+/// The project a queued billing job is for: its `data.projectId`, where the billing hooks put
+/// it when they queue the job (`billing_hooks::enqueue_billing_job`), as Node's job read
+/// `job.data.projectId`.
 fn payload_project_id(ctx: &WorkerJobContext) -> Option<Uuid> {
     ctx.payload
-        .get("projectId")
+        .get("data")
+        .and_then(|data| data.get("projectId"))
         .and_then(serde_json::Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+/// A queued billing job that does not say which project it is for, dropped as Node dropped it
+/// (`ReportActiveMonitorUsage.ts`, `SyncTeamMemberSeats.ts`): it is never run for every project.
+fn dropped_without_project(spec: &JobSpec) -> JobExecutionResult {
+    let job = spec.name;
+    tracing::warn!("{job}: a job that does not say which project it is for was dropped.");
+    JobExecutionResult {
+        records_processed: 0,
+        summary: "dropped: the job does not say which project it is for".to_string(),
+    }
 }
 
 #[async_trait]
@@ -206,9 +250,13 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
 
         let (records, summary) = match spec.name {
             "ActiveMonitoring:ReportUsage" => {
+                let Some(project_id) = payload_project_id(ctx) else {
+                    return Ok(dropped_without_project(spec));
+                };
+                // An error fails the run, and the queue tries it again (Node's BullMQ attempts).
                 let count = billing_store
                     .report_active_monitor_usage_with_provider(
-                        payload_project_id(ctx),
+                        Some(project_id),
                         &billing_service,
                         &payg,
                         now,
@@ -217,7 +265,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     .map_err(job_err)?;
                 (
                     count,
-                    format!("updated active monitor meters for {count} project(s)"),
+                    format!("reported the active monitors of project {project_id}"),
                 )
             }
             "AuditLog:EndSessionsThatRanOut" => {
@@ -248,16 +296,18 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 self.ctx
                     .governance_store
                     .set_mailer(self.ctx.billing_mailer.clone());
-                let count = self
+                // New backups and restore drills need a license that includes backups; a
+                // restore never does.
+                let is_backups_active = self
+                    .feature_is_active(EnterpriseFeature::Backups, now)
+                    .await;
+                let tick = self
                     .ctx
-                    .governance_store
-                    .process_scheduled_backups(&self.ctx.env, now)
+                    .backups
+                    .tick(&self.ctx.env, is_backups_active, now)
                     .await
                     .map_err(job_err)?;
-                (
-                    count,
-                    format!("processed {count} backup schedule/run item(s)"),
-                )
+                (tick.count(), tick.summary())
             }
             "EnterpriseLicense:ReconcileInstanceUsage" => {
                 let ids = license_store.list_license_ids().await.map_err(job_err)?;
@@ -402,15 +452,34 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "OnCallDutyPolicy:AddCustomChannelToEveryonesRules" => {
-                let count = self
-                    .ctx
-                    .governance_store
-                    .add_custom_channels_to_everyones_rules(now)
+                // Nothing is added while the feature is not active (Node's
+                // CustomChannelEdition.isActive); the first run once it is catches up.
+                if !self
+                    .feature_is_active(EnterpriseFeature::CustomNotificationChannels, now)
+                    .await
+                {
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "custom channels are not active under this license: no channel was added to anyone's rules".to_string(),
+                    });
+                }
+                let run = add_custom_channels_to_everyones_rules(&self.ctx.pool, now)
                     .await
                     .map_err(job_err)?;
+                let left = if run.failed > 0 {
+                    format!(
+                        "; {} channel(s) failed and are tried again by the next run",
+                        run.failed
+                    )
+                } else {
+                    String::new()
+                };
                 (
-                    count,
-                    format!("added {count} custom notification channel(s) to rules"),
+                    run.finished,
+                    format!(
+                        "added {} custom channel(s) to everyone's on-call rules{left}",
+                        run.finished
+                    ),
                 )
             }
             "PaymentProvider:CheckSubscriptionStatus" => {
@@ -467,34 +536,26 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "TeamMember:SyncSubscriptionSeats" => {
-                let project_ids: Vec<Uuid> = match payload_project_id(ctx) {
-                    Some(pid) => vec![pid],
-                    None => sqlx::query_scalar(
-                        r#"SELECT _id FROM "Project" WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC"#,
-                    )
-                    .fetch_all(&self.ctx.pool)
-                    .await
-                    .map_err(job_err)?,
+                let Some(project_id) = payload_project_id(ctx) else {
+                    return Ok(dropped_without_project(spec));
                 };
-                let mut synced = 0u64;
-                for pid in project_ids {
-                    match billing_store
-                        .sync_project_seats_locked(
-                            pid,
-                            self.ctx.billing_provider.as_deref(),
-                            &self.ctx.semaphore,
-                        )
-                        .await
-                    {
-                        Ok(_) => synced += 1,
-                        Err(err) => {
-                            tracing::error!(project_id = %pid, %err, "TeamMember:SyncSubscriptionSeats failed for project; continuing");
-                        }
-                    }
-                }
+                // With billing off the sync does nothing, as Node's did.
+                let Some(provider) = self.ctx.billing_provider.as_deref() else {
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "billing is not enabled: there are no seats to sync".to_string(),
+                    });
+                };
+                // An error fails the run, and the queue tries it again (Node's BullMQ attempts);
+                // a project still out of step after the last attempt is synced by
+                // PaymentProvider:UpdateTeamMembersIfNull.
+                let seats = billing_store
+                    .sync_project_seats_locked(project_id, Some(provider), &self.ctx.semaphore)
+                    .await
+                    .map_err(job_err)?;
                 (
-                    synced,
-                    format!("synced subscription seats for {synced} project(s)"),
+                    1,
+                    format!("synced the seats of project {project_id} to {seats}"),
                 )
             }
             unknown => {
@@ -560,7 +621,9 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: true,
         },
         queue: QueueName::Worker,
-        timeout_ms: 3600000,
+        // The tick returns once a run has started; the run goes on in the worker however long
+        // it takes (Node's RUN_BACKUPS_JOB_TIMEOUT_IN_MS).
+        timeout_ms: 240000,
         allow_overlap: false,
         is_enterprise: true,
     },
