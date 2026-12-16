@@ -27,6 +27,7 @@ use ou_markdown::{
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client, RequestBuilder, Response};
+#[cfg(unix)]
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1807,28 +1808,42 @@ fn read_as_node_does(path: &Path) -> Result<Vec<u8>, String> {
 /// syscall 'path'`, an error Node has no name for being said by its number,
 /// as libuv says it.
 fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> String {
-    let said = Errno::from_io_error(error)
-        .and_then(|errno| {
-            NODE_ERRNO_WORDS
-                .iter()
-                .find(|(known, _, _)| *known == errno)
-        })
-        .map_or_else(
-            || {
-                let number = error.raw_os_error().unwrap_or_default();
-                format!("Unknown system error -{number}: Unknown system error -{number}")
-            },
-            |(_, code, words)| format!("{code}: {words}"),
-        );
+    let said = node_errno_words(error).map_or_else(
+        || {
+            let number = error.raw_os_error().unwrap_or_default();
+            format!("Unknown system error -{number}: Unknown system error -{number}")
+        },
+        |(code, words)| format!("{code}: {words}"),
+    );
     match path {
         Some(path) => format!("{said}, {syscall} '{}'", path.display()),
         None => format!("{said}, {syscall}"),
     }
 }
 
+/// Node's code and libuv's words for `error`'s errno, where Node names it.
+#[cfg(unix)]
+fn node_errno_words(error: &io::Error) -> Option<(&'static str, &'static str)> {
+    let errno = Errno::from_io_error(error)?;
+    NODE_ERRNO_WORDS
+        .iter()
+        .chain(LINUX_ONLY_ERRNO_WORDS)
+        .find(|(known, _, _)| *known == errno)
+        .map(|&(_, code, words)| (code, words))
+}
+
+/// Off Unix an OS error is not an errno, and rustix names no errno there:
+/// every error is said by its number.
+#[cfg(not(unix))]
+fn node_errno_words(_error: &io::Error) -> Option<(&'static str, &'static str)> {
+    None
+}
+
 /// The errors Node names (`util.getSystemErrorMap()`, on Linux): each one's
-/// errno, code, and what libuv says of it.
-const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
+/// errno, code, and what libuv says of it. The errnos that only Linux has are
+/// in [`LINUX_ONLY_ERRNO_WORDS`].
+#[cfg(unix)]
+const NODE_ERRNO_WORDS: [(Errno, &str, &str); 64] = [
     (Errno::PERM, "EPERM", "operation not permitted"),
     (Errno::NOENT, "ENOENT", "no such file or directory"),
     (Errno::SRCH, "ESRCH", "no such process"),
@@ -1868,9 +1883,7 @@ const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
     (Errno::NOSYS, "ENOSYS", "function not implemented"),
     (Errno::NOTEMPTY, "ENOTEMPTY", "directory not empty"),
     (Errno::LOOP, "ELOOP", "too many symbolic links encountered"),
-    (Errno::UNATCH, "EUNATCH", "protocol driver not attached"),
     (Errno::NODATA, "ENODATA", "no data available"),
-    (Errno::NONET, "ENONET", "machine is not on the network"),
     (Errno::PROTO, "EPROTO", "protocol error"),
     (
         Errno::OVERFLOW,
@@ -1938,9 +1951,20 @@ const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
     (Errno::HOSTDOWN, "EHOSTDOWN", "host is down"),
     (Errno::HOSTUNREACH, "EHOSTUNREACH", "host is unreachable"),
     (Errno::ALREADY, "EALREADY", "connection already in progress"),
-    (Errno::REMOTEIO, "EREMOTEIO", "remote I/O error"),
     (Errno::CANCELED, "ECANCELED", "operation canceled"),
 ];
+
+/// The errors Node names whose errnos rustix defines only on Linux.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const LINUX_ONLY_ERRNO_WORDS: &[(Errno, &str, &str)] = &[
+    (Errno::UNATCH, "EUNATCH", "protocol driver not attached"),
+    (Errno::NONET, "ENONET", "machine is not on the network"),
+    (Errno::REMOTEIO, "EREMOTEIO", "remote I/O error"),
+];
+
+/// Other Unixes, macOS among them, have none of those errnos.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const LINUX_ONLY_ERRNO_WORDS: &[(Errno, &str, &str)] = &[];
 
 impl TwilioClient {
     /// Creates a new non-redirecting Twilio client.
@@ -4346,6 +4370,7 @@ mod tests {
     /// What Node's fs says of an error: its code and libuv's words for it, or,
     /// for one it has no name for, its number, as Node said of EBADFD (77 on
     /// Linux) reading /dev/net/tun.
+    #[cfg(unix)]
     #[test]
     fn an_error_is_said_as_nodes_fs_says_it() {
         assert_eq!(

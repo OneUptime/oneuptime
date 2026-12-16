@@ -640,6 +640,47 @@ jobs:
           cargo check --workspace --target x86_64-unknown-linux-gnu
           cargo check --workspace --target aarch64-unknown-linux-gnu
 
+  # release.yml builds the host agent for macOS too, and no other job builds
+  # Rust there: a crate the agent pulls in that does not compile on it would
+  # first fail the release (#14564). Windows joins the matrix once the agent
+  # compiles there (ou-runbook still uses Unix-only APIs).
+  agent-compile-check:
+    name: Host Agent Compile Check (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-${{ matrix.target }}-agent-check-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-agent-check-
+
+      - name: Check the host agent compiles
+        working-directory: rust
+        run: cargo check --locked -p oneuptime-agent --target ${{ matrix.target }}
+
   # The oneuptime image as installs run it (rust/Dockerfile.oneuptime), its
   # probe pinging a Ping monitor rather than checking it over TCP port 80
   # (#13955, rust/scripts/check_image_probe_pings.py): with Docker's defaults;
