@@ -1,0 +1,306 @@
+//! The Code product's routes (Node's `CodeTaskAPI`, `CodeFixRunAPI` and the outcome
+//! figures of `AIAgentTaskPullRequestAPI`), answered on PostgreSQL as Node answers them:
+//!
+//! - `POST /code-task/repositories`, `/repositories-by-id`, `/repository/:repositoryId`: the
+//!   repositories a member reads, with what their tasks are doing.
+//! - `POST /code-task/list`, `/summaries`, `/get/:taskId`, `/turns/:taskId`,
+//!   `/progress/:taskId`: tasks and their conversations, held to the runs the reader may read.
+//! - `POST /code-task/branches/:repositoryId` and `/source-links`: answered up to where they
+//!   need to read the repository from its Git server, which this server does not do yet -
+//!   there they say so ([`CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE`],
+//!   [`CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE`]).
+//! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
+//! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
+//!
+//! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
+//! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
+//! refusal is answered as Node's error handler answers it (`error`).
+
+mod access;
+mod filter;
+mod fix_runs;
+mod gate;
+mod present;
+mod pull_requests;
+mod reads;
+mod routes;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use ou_base_api::router::{middleware_error_answer, route_error_answer};
+use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy};
+use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
+use serde_json::{Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::billing::AiBilling;
+use crate::store::{LlmProviderStore, ProjectAiStore};
+use crate::usage::AiUsage;
+
+pub use access::{
+    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
+    CODE_TASK_REPOSITORY_CONNECTION_GONE_MESSAGE, CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE,
+    CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
+};
+pub use gate::{
+    CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_DETAIL,
+    CODE_TASK_PLAN_REQUIRED_MESSAGE, CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
+};
+pub use routes::{
+    CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE,
+    CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE,
+};
+
+/// A request made by no one, to a route that needs someone
+/// (`DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// A request for a project's records without a project (`CommonAPI`).
+const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
+
+/// A caller outside the project (`CommonAPI.assertAuthenticatedProjectMember`).
+const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// What the Code routes read.
+#[derive(Clone)]
+pub struct CodeTaskApiState {
+    resolver: Arc<dyn AuthResolver>,
+    db: Arc<PgService>,
+    pool: PgPool,
+    projects: Arc<dyn ProjectAiStore>,
+    providers: Arc<dyn LlmProviderStore>,
+    usage: AiUsage,
+    billing: AiBilling,
+}
+
+impl CodeTaskApiState {
+    /// The routes' state: `resolver` tells callers apart, as for every route; `db` reads
+    /// with the caller's permissions, `pool` runs the statements Node writes by hand.
+    pub fn new(
+        resolver: Arc<dyn AuthResolver>,
+        db: Arc<PgService>,
+        pool: PgPool,
+        projects: Arc<dyn ProjectAiStore>,
+        providers: Arc<dyn LlmProviderStore>,
+        usage: AiUsage,
+        billing: AiBilling,
+    ) -> Self {
+        Self {
+            resolver,
+            db,
+            pool,
+            projects,
+            providers,
+            usage,
+            billing,
+        }
+    }
+
+    fn gate(&self) -> gate::Gate<'_> {
+        gate::Gate {
+            db: &self.db,
+            projects: self.projects.as_ref(),
+            providers: self.providers.as_ref(),
+            usage: &self.usage,
+            billing: &self.billing,
+        }
+    }
+
+    fn runs(&self, project_id: Uuid) -> reads::Runs<'_> {
+        reads::Runs {
+            pool: &self.pool,
+            project_id,
+        }
+    }
+
+    fn access<'a>(&'a self, props: &'a InteractionProps, project_id: Uuid) -> access::Access<'a> {
+        access::Access {
+            db: &self.db,
+            props,
+            project_id,
+        }
+    }
+}
+
+/// The resolver holds the secrets sessions are signed with: nothing of it is printed.
+impl fmt::Debug for CodeTaskApiState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeTaskApiState")
+            .field("usage", &self.usage)
+            .field("billing", &self.billing)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The Code routes on `state`, to nest under `/api`.
+pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
+    Router::new()
+        .route("/code-task/repositories", post(routes::repositories))
+        .route(
+            "/code-task/repositories-by-id",
+            post(routes::repositories_by_id),
+        )
+        .route(
+            "/code-task/repository/{repositoryId}",
+            post(routes::repository),
+        )
+        .route("/code-task/list", post(routes::list))
+        .route("/code-task/summaries", post(routes::summaries))
+        .route("/code-task/branches/{repositoryId}", post(routes::branches))
+        .route("/code-task/get/{taskId}", post(routes::get_task))
+        .route("/code-task/turns/{taskId}", post(routes::turns))
+        .route("/code-task/progress/{taskId}", post(routes::progress))
+        .route("/code-task/source-links", post(routes::source_links))
+        .route("/code-fix-run/get/{runId}", post(fix_runs::get_run))
+        .route("/code-fix-run/logs/{runId}", post(fix_runs::get_logs))
+        .route(
+            "/ai-agent-task-pull-request/outcome-stats",
+            get(pull_requests::outcome_stats),
+        )
+        .with_state(state)
+}
+
+/// An answer Node's error shapes give; `Retry-After` in whole seconds, when it says one.
+fn wire(answer: WireErrorResponse) -> Response {
+    let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let retry_after = answer.retry_after.as_deref().map(HeaderValue::from_str);
+    let mut response = (status, Json(Value::Object(answer.body))).into_response();
+    let headers = retry_after.into_iter().flatten();
+    response
+        .headers_mut()
+        .extend(headers.map(|value| (axum::http::header::RETRY_AFTER, value)));
+    response
+}
+
+/// The express error handler's answer (`next(err)`): the reason in `error`.
+fn next_err(error: &DbError, props: &InteractionProps) -> Response {
+    if let DbError::Database(detail) = error {
+        tracing::error!(error = %detail, "a Code route failed");
+    }
+    wire(route_error_answer(error, props.request_id.as_deref()))
+}
+
+/// The request's id, as the error answers quote it.
+fn request_id_of(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(HEADER_REQUEST_ID)
+        .and_then(|value| value.to_str().ok())
+        .filter(|id| is_valid_request_id(id))
+        .map(str::to_string)
+}
+
+/// The JSON object a request carries, or an empty one (`req.body || {}`).
+fn body_of(raw: &Bytes) -> Map<String, Value> {
+    match serde_json::from_slice(raw) {
+        Ok(Value::Object(body)) => body,
+        _ => Map::new(),
+    }
+}
+
+/// The request's caller (`UserMiddleware.getUserMiddleware` and
+/// `CommonAPI.getDatabaseCommonInteractionProps`), or the answer to its refusal.
+async fn caller(
+    state: &CodeTaskApiState,
+    headers: HeaderMap,
+    path_params: HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<InteractionProps, Response> {
+    let request_id = request_id_of(&headers);
+    let input = AuthRequestInput {
+        path_params,
+        query_params: HashMap::new(),
+        headers,
+        body: Some(body.clone()),
+    };
+    let mut props = resolve_caller(state.resolver.as_ref(), &input)
+        .await
+        .map_err(|AuthRefusal { error, refused_by }| {
+            wire(match refused_by {
+                RefusedBy::Middleware => middleware_error_answer(&error, request_id.as_deref()),
+                RefusedBy::ErrorHandler => route_error_answer(&error, request_id.as_deref()),
+            })
+        })?;
+    if props.request_id.is_none() {
+        props.request_id = request_id;
+    }
+    Ok(props)
+}
+
+/// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
+fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+    if props.is_anonymous() {
+        return Err(DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    let project_id = props
+        .normalized_tenant_id()
+        .and_then(|tenant| Uuid::parse_str(&tenant).ok())
+        .ok_or_else(|| DbError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()))?;
+    if props.user_id.is_none() || props.tenant_access(&project_id.to_string()).is_none() {
+        return Err(DbError::NotAuthorized(
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+        ));
+    }
+    Ok(project_id)
+}
+
+/// A route's answer: its JSON, or the error handler's answer to what it threw.
+fn answer(result: Result<Value, DbError>, props: &InteractionProps) -> Response {
+    match result {
+        Ok(json) => (StatusCode::OK, Json(json)).into_response(),
+        Err(error) => next_err(&error, props),
+    }
+}
+
+/// `CodeTaskAPI.readId`: a UUID, or the answer that one is needed.
+fn read_id(raw: Option<&Value>, what: &str) -> Result<Uuid, DbError> {
+    raw.and_then(Value::as_str)
+        .filter(|text| is_uuid(text))
+        .and_then(|text| Uuid::parse_str(text).ok())
+        .ok_or_else(|| DbError::BadData(format!("A valid {what} ID is required.")))
+}
+
+/// `CodeTaskAPI.readOptionalId`.
+fn read_optional_id(raw: Option<&Value>, what: &str) -> Result<Option<Uuid>, DbError> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(value) => read_id(Some(value), what).map(Some),
+    }
+}
+
+/// `ObjectID.isValidUUID`.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && Uuid::parse_str(text).is_ok()
+}
+
+/// `CodeTaskAPI.readNumber`: a finite number, floored, held between `min` and `max`.
+fn read_number(raw: Option<&Value>, default: i64, min: i64, max: i64) -> i64 {
+    let value = raw
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .map(|number| {
+            let floored = number.floor();
+            if floored >= i64::MAX as f64 {
+                i64::MAX
+            } else if floored <= i64::MIN as f64 {
+                i64::MIN
+            } else {
+                floored as i64
+            }
+        })
+        .unwrap_or(default);
+    value.max(min).min(max)
+}

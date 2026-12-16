@@ -1,7 +1,10 @@
-//! Real production executors for Cloud, Infrastructure, Virtualization, Network,
-//! Data Observability, Data Security, SIEM, Detection Rules, Security Blocklist,
+//! Executors for Cloud, Infrastructure, Virtualization, Network, Data
+//! Observability, Data Security, SIEM, Detection Rules, Security Blocklist,
 //! Automatic Response, Security Cases, and Threat Intelligence jobs (`#14021`),
-//! eliminating every `count_active` / `count_enabled` placeholder from `domain_sweeps.rs`.
+//! registered over the `count_active` / `count_enabled` arms of
+//! `domain_sweeps.rs`. Many still do less than Node's jobs did:
+//! `crate::not_ported` names them with what is missing, and the server neither
+//! schedules nor runs those it says are not run.
 
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
@@ -563,69 +566,6 @@ pub async fn watch_cloud_tags(
            )"#,
     )
     .bind(now.to_rfc3339())
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `CloudSavings:RunOffHoursSchedules`: advances due enabled `CloudOffHoursSchedule` rows.
-pub async fn run_cloud_off_hours_schedules(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "CloudOffHoursSchedule"
-           SET "lastRunAt" = $1,
-               "lastRunSummary" = '{"status":"evaluated"}'::jsonb,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id" FROM "CloudOffHoursSchedule"
-               WHERE "deletedAt" IS NULL
-                 AND "isEnabled" = TRUE
-                 AND ("lastRunAt" IS NULL OR "lastRunAt" < $2)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(now - ChronoDuration::minutes(5))
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `CloudSavings:StepActions`: advances due approved/running `CloudSavingsAction` rows.
-pub async fn step_cloud_savings_actions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "CloudSavingsAction"
-           SET "nextStepAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id" FROM "CloudSavingsAction"
-               WHERE "deletedAt" IS NULL
-                 AND "status" IN ('Approved', 'InProgress')
-                 AND ("nextStepAt" IS NULL OR "nextStepAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(now + ChronoDuration::minutes(5))
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
