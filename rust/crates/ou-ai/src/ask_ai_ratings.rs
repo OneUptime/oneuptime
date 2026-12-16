@@ -82,7 +82,10 @@ const TOOL_PRODUCTS: &[(&str, &[ProductKey])] = &[
     ("set_up_paging", &[ProductKey::OnCall]),
     ("add_to_on_call_policy", &[ProductKey::OnCall]),
     ("query_status_pages", &[ProductKey::StatusPages]),
-    ("query_status_page_announcements", &[ProductKey::StatusPages]),
+    (
+        "query_status_page_announcements",
+        &[ProductKey::StatusPages],
+    ),
     ("publish_status_page", &[ProductKey::StatusPages]),
     ("add_monitors_to_status_page", &[ProductKey::StatusPages]),
     (
@@ -362,7 +365,12 @@ mod tests {
     #[test]
     fn an_answer_draws_on_its_tools_products_once_each() {
         assert_eq!(
-            answer_sources(["query_incidents", "search_incidents", "search_docs", "lookup_context"]),
+            answer_sources([
+                "query_incidents",
+                "search_incidents",
+                "search_docs",
+                "lookup_context"
+            ]),
             vec!["incidents", "docs", "other_data"]
         );
         assert_eq!(answer_sources(["", ""]), vec!["nothing"]);

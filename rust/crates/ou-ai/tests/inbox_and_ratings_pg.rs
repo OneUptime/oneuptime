@@ -879,19 +879,34 @@ async fn seed_rated_answer(
 }
 
 #[tokio::test]
-async fn ask_ai_ratings_count_the_projects_thumbs_and_what_rated_down_answers_drew_on(
-) -> TestResult {
+async fn ask_ai_ratings_count_the_projects_thumbs_and_what_rated_down_answers_drew_on() -> TestResult
+{
     let h = ou_testkit::or_skip!(harness().await?);
     let user = h.owner.0;
     seed_rated_answer(&h.pool, h.project, user, "Up", 1, &["query_incidents"]).await?;
     seed_rated_answer(&h.pool, h.project, user, "Up", 3, &[]).await?;
-    seed_rated_answer(&h.pool, h.project, user, "Down", 2, &["query_incidents", "search_docs"])
-        .await?;
+    seed_rated_answer(
+        &h.pool,
+        h.project,
+        user,
+        "Down",
+        2,
+        &["query_incidents", "search_docs"],
+    )
+    .await?;
     seed_rated_answer(&h.pool, h.project, user, "Down", 5, &["search_incidents"]).await?;
     seed_rated_answer(&h.pool, h.project, user, "Down", 6, &[]).await?;
     // Too old, or another project's: not counted.
     seed_rated_answer(&h.pool, h.project, user, "Down", 120, &["query_monitors"]).await?;
-    seed_rated_answer(&h.pool, h.other_project, user, "Down", 1, &["query_monitors"]).await?;
+    seed_rated_answer(
+        &h.pool,
+        h.other_project,
+        user,
+        "Down",
+        1,
+        &["query_monitors"],
+    )
+    .await?;
 
     let request = Request::builder()
         .method(Method::GET)
