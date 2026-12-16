@@ -139,11 +139,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
-    ("POST", "/api/code-repository-connection/connect", "#14464"),
-    ("POST", "/api/code-repository-connection/connect-git", "#14464"),
-    ("POST", "/api/code-repository-connection/list", "#14464"),
-    ("POST", "/api/code-repository-connection/repositories", "#14464"),
-    ("POST", "/api/code-repository-connection/{}/token", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14468: cloud cost.
