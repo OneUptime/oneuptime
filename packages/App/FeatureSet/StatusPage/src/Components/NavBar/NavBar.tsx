@@ -173,9 +173,11 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
       }
 
       const isActive: boolean =
+        destination.isActive &&
         Navigation.isOnThisPage(
           new Route(destination.route.toString().split("?")[0]!),
-        ) && new URLSearchParams(query).get("category") === category;
+        ) &&
+        new URLSearchParams(query).get("category") === category;
       if (isActive) {
         destination.isActive = false;
       }
