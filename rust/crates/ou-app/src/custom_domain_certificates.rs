@@ -21,26 +21,15 @@ use ou_domain_core::custom_domain_certificates::reach::LiveDomainReach;
 use ou_domain_core::LiveDnsResolver;
 use ou_frontend_host::acme::{
     AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, CertificateOrderFailureCause as AcmeCause,
-    PgAcmeStorage,
 };
-use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_frontend_host::tls::TlsError;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
 
-use crate::core_domain::{acme_config_from_env, build_acme_executor};
-
-/// Why OneUptime orders no free certificate at all: no Let's Encrypt account key to order with
-/// (`GreenlockUtil.getOrCreateAcmeAccountKeyInBase64`).
-const NO_ACCOUNT_KEY: &str = "No Let's Encrypt account key found in environment variables. Set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) to have OneUptime create one, or set LETS_ENCRYPT_ACCOUNT_KEY.";
-
-/// Why no free certificate is ordered on this installation, if none is
-/// (`issuesFreeCustomDomainCertificates`): no `LETS_ENCRYPT_ACCOUNT_KEY`, and neither
-/// `PROVISION_SSL` nor `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` to have OneUptime make one.
-fn free_certificates_refusal(env: &EnvSource) -> Option<String> {
-    (!issues_free_custom_domain_certificates(env)).then(|| NO_ACCOUNT_KEY.to_string())
-}
+use crate::core_domain::{
+    acme_config_from_env, acme_storage, build_acme_executor, free_certificates_refusal,
+};
 
 /// How an order's ACME client is made: from the installation's settings, or a test's.
 pub type ExecutorOf = Arc<dyn Fn(&EnvSource) -> Result<AcmeOrderExecutor, String> + Send + Sync>;
@@ -131,7 +120,8 @@ impl CertificateAuthority for AcmeAuthority {
             message,
             cause: CertificateOrderFailureCause::Other,
         })?;
-        let storage = PgAcmeStorage::new(self.pool.clone());
+        // Its private key kept encrypted with ENCRYPTION_SECRET, as Node kept it.
+        let storage = acme_storage(self.pool.clone(), &self.env);
         let domain = domain.to_string();
         // An order the sweep's time limit stops waiting for carries on, as Node's did, and
         // cleans up its challenge when it ends.
@@ -259,28 +249,5 @@ mod tests {
             order_error(&other).cause,
             CertificateOrderFailureCause::Other
         );
-    }
-
-    #[test]
-    fn no_order_is_placed_without_an_account_key_to_place_it_with() {
-        let mut env = EnvSource::new();
-        assert_eq!(
-            free_certificates_refusal(&env).as_deref(),
-            Some(NO_ACCOUNT_KEY)
-        );
-        env.set("CUSTOM_DOMAIN_CERTIFICATES", " LetsEncrypt ");
-        assert_eq!(free_certificates_refusal(&env), None);
-        let mut provisioned = EnvSource::new();
-        provisioned.set("PROVISION_SSL", "true");
-        assert_eq!(free_certificates_refusal(&provisioned), None);
-        // Exactly true, as Node reads it.
-        provisioned.set("PROVISION_SSL", "TRUE");
-        assert_eq!(
-            free_certificates_refusal(&provisioned).as_deref(),
-            Some(NO_ACCOUNT_KEY)
-        );
-        let mut keyed = EnvSource::new();
-        keyed.set("LETS_ENCRYPT_ACCOUNT_KEY", "LS0tLS1CRUdJTg==");
-        assert_eq!(free_certificates_refusal(&keyed), None);
     }
 }

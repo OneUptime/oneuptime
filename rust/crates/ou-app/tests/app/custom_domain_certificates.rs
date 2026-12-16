@@ -97,8 +97,10 @@ impl Installation {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
         let reach = Arc::new(Reaching::default());
         let mut env = EnvSource::new();
-        // Free certificates are on, so the server makes its account key and keeps it.
+        // Free certificates are on, so the server makes its account key and keeps it,
+        // encrypted with the installation's secret as every private key it keeps.
         env.set("CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt");
+        env.set("ENCRYPTION_SECRET", SECRET);
         let authority = AcmeAuthority::with_executor(
             env,
             pool.clone(),
@@ -245,6 +247,16 @@ async fn a_verified_domain_is_ordered_its_certificate_and_it_is_kept_where_the_i
     let certificate = kept.certificate.ok_or("the certificate is empty")?;
     let key = kept.key.ok_or("the key is empty")?;
     compile_certified_key(&certificate, &key)?;
+    // At rest, the key is OneUptime's ciphertext.
+    let stored_key: String = sqlx::query_scalar(
+        r#"SELECT "certificateKey" FROM "AcmeCertificate" WHERE "domain" = 'shop.acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        stored_key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX),
+        "the key is kept in plaintext"
+    );
     let expires_at: DateTime<Utc> = sqlx::query_scalar(
         r#"SELECT "expiresAt" FROM "AcmeCertificate" WHERE "domain" = 'shop.acme.test'"#,
     )
