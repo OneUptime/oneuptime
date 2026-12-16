@@ -10,6 +10,7 @@ mod llm_connections;
 mod registry;
 mod retention;
 mod scheduled_maintenance;
+mod served_certificate;
 mod server_alerts;
 mod stored_checks;
 mod support;

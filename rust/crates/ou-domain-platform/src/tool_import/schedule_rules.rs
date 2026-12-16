@@ -9,7 +9,7 @@ use super::types::{ImportedRestriction, ImportedRotation, ImportedWeeklyWindow};
 use chrono::{
     DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc,
 };
-use chrono_tz::Tz;
+use ou_tz::Tz;
 use serde_json::{json, Value};
 
 /// Minutes in a day.

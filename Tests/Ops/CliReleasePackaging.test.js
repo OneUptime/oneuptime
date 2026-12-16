@@ -18,11 +18,10 @@ const { spawn, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
 const {
-  MIN_GLIBC_VERSION,
+  SUPPORTED_PLATFORMS_TEXT,
   SUPPORTED_TARGETS,
   archiveFileName,
   binaryFileName,
-  detectLibc,
   downloadUrl,
   resolvePlatform,
 } = require("../../rust/bins/oneuptime-cli/npm/lib/platform.cjs");
@@ -85,11 +84,12 @@ function packTarGz(sourceDir, fileName, destTarGz) {
 
 describe("@oneuptime/cli platform mapping", () => {
   test.each([
-    ["linux", "x64", "x86_64-unknown-linux-gnu", "tar.gz", "oneuptime-cli"],
-    ["linux", "arm64", "aarch64-unknown-linux-gnu", "tar.gz", "oneuptime-cli"],
+    ["linux", "x64", "x86_64-unknown-linux-musl", "tar.gz", "oneuptime-cli"],
+    ["linux", "arm64", "aarch64-unknown-linux-musl", "tar.gz", "oneuptime-cli"],
     ["darwin", "x64", "x86_64-apple-darwin", "tar.gz", "oneuptime-cli"],
     ["darwin", "arm64", "aarch64-apple-darwin", "tar.gz", "oneuptime-cli"],
     ["win32", "x64", "x86_64-pc-windows-msvc", "zip", "oneuptime-cli.exe"],
+    ["win32", "arm64", "aarch64-pc-windows-msvc", "zip", "oneuptime-cli.exe"],
   ])(
     "maps %s/%s to %s (%s)",
     (platform, arch, target, archiveExt, binaryName) => {
@@ -113,73 +113,44 @@ describe("@oneuptime/cli platform mapping", () => {
       return resolvePlatform("freebsd", "x64");
     }).toThrow(/Unsupported platform.*ONEUPTIME_CLI_BINARY_PATH/);
     expect(() => {
-      return resolvePlatform("win32", "arm64");
+      return resolvePlatform("linux", "ia32");
     }).toThrow(
-      /Unsupported platform for @oneuptime\/cli: win32\/arm64\. The CLI is built for Linux x64 and arm64 with glibc 2\.38 or newer, macOS x64 and arm64, and Windows x64\./,
+      /Unsupported platform for @oneuptime\/cli: linux\/ia32\. The CLI is built for Linux x64 and arm64 \(any distribution, Alpine included\), macOS x64 and arm64, and Windows x64 and arm64\./,
     );
   });
 
-  // #14472: the Linux builds were installed where they cannot start.
-  test("refuses a Linux without glibc, or with a glibc older than the builds need", () => {
-    expect(MIN_GLIBC_VERSION).toBe("2.38");
-    expect(() => {
-      return resolvePlatform("linux", "x64", { family: "musl", version: null });
-    }).toThrow(
-      /linux\/x64 without glibc \(such as Alpine Linux, which uses musl\).*ONEUPTIME_CLI_BINARY_PATH.*set ONEUPTIME_CLI_SKIP_DOWNLOAD=1\./,
-    );
-    expect(() => {
-      return resolvePlatform("linux", "arm64", {
-        family: "glibc",
-        version: "2.36",
-      });
-    }).toThrow(/linux\/arm64 with glibc 2\.36\. .*glibc 2\.38 or newer/);
-    for (const version of ["2.38", "2.39", "2.41", "3.0"]) {
-      expect(
-        resolvePlatform("linux", "x64", { family: "glibc", version }).target,
-      ).toBe("x86_64-unknown-linux-gnu");
-    }
-    // The C library is Linux's question only.
+  // #14530: the Linux builds needed glibc 2.38, so Alpine, Debian 12 and
+  // Ubuntu 22.04 were refused. They are static now, and start on any Linux.
+  test("every Linux gets the static build of its CPU, whatever its C library", () => {
+    const linux = SUPPORTED_TARGETS.filter((entry) => {
+      return entry.platform === "linux";
+    });
     expect(
-      resolvePlatform("darwin", "arm64", { family: "musl", version: null })
-        .target,
-    ).toBe("aarch64-apple-darwin");
-  });
-
-  test("reads the C library from Node's report", () => {
-    expect(detectLibc({ header: { glibcVersionRuntime: "2.39" } })).toEqual({
-      family: "glibc",
-      version: "2.39",
-    });
-    expect(detectLibc({ header: {} })).toEqual({
-      family: "musl",
-      version: null,
-    });
-    if (process.platform === "linux") {
-      const here = detectLibc();
-      expect(here).not.toBeNull();
-      expect(["glibc", "musl"]).toContain(here.family);
-    } else {
-      expect(detectLibc()).toBeNull();
-    }
+      linux.map((entry) => {
+        return entry.target;
+      }),
+    ).toEqual(["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]);
+    expect(SUPPORTED_PLATFORMS_TEXT).not.toContain("glibc");
+    expect(SUPPORTED_PLATFORMS_TEXT).toContain("Alpine included");
   });
 
   test("builds default GitHub Release URL and honors base URL overrides", () => {
     expect(
       downloadUrl(
         "18.8.0",
-        "oneuptime-cli-18.8.0-x86_64-unknown-linux-gnu.tar.gz",
+        "oneuptime-cli-18.8.0-x86_64-unknown-linux-musl.tar.gz",
       ),
     ).toBe(
-      "https://github.com/OneUptime/oneuptime/releases/download/18.8.0/oneuptime-cli-18.8.0-x86_64-unknown-linux-gnu.tar.gz",
+      "https://github.com/OneUptime/oneuptime/releases/download/18.8.0/oneuptime-cli-18.8.0-x86_64-unknown-linux-musl.tar.gz",
     );
     expect(
       downloadUrl(
         "18.8.0",
-        "oneuptime-cli-18.8.0-x86_64-unknown-linux-gnu.tar.gz",
+        "oneuptime-cli-18.8.0-x86_64-unknown-linux-musl.tar.gz",
         "https://mirror.internal/releases/",
       ),
     ).toBe(
-      "https://mirror.internal/releases/oneuptime-cli-18.8.0-x86_64-unknown-linux-gnu.tar.gz",
+      "https://mirror.internal/releases/oneuptime-cli-18.8.0-x86_64-unknown-linux-musl.tar.gz",
     );
   });
 });
@@ -203,12 +174,12 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
     const parsed = parseChecksums(
       [
         "# comment",
-        `${digestA}  oneuptime-cli-18.8.0-x86_64-unknown-linux-gnu.tar.gz`,
+        `${digestA}  oneuptime-cli-18.8.0-x86_64-unknown-linux-musl.tar.gz`,
         `${digestB} *./oneuptime-cli-18.8.0-x86_64-pc-windows-msvc.zip`,
       ].join("\n"),
     );
     expect(parsed).toEqual({
-      "oneuptime-cli-18.8.0-x86_64-unknown-linux-gnu.tar.gz": digestA,
+      "oneuptime-cli-18.8.0-x86_64-unknown-linux-musl.tar.gz": digestA,
       "oneuptime-cli-18.8.0-x86_64-pc-windows-msvc.zip": digestB.toLowerCase(),
     });
     expect(() => {
@@ -216,12 +187,13 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
     }).toThrow(/Malformed checksum line/);
   });
 
-  test("buildNpmPackage requires all 5 targets by default and writes expected manifest & files", () => {
+  test("buildNpmPackage requires all 6 targets by default and writes expected manifest & files", () => {
+    expect(SUPPORTED_TARGETS).toHaveLength(6);
     const version = "18.8.0";
     const partialPath = path.join(tmpDir, "partial.txt");
     fs.writeFileSync(
       partialPath,
-      `${"0".repeat(64)}  oneuptime-cli-${version}-x86_64-unknown-linux-gnu.tar.gz\n`,
+      `${"0".repeat(64)}  oneuptime-cli-${version}-x86_64-unknown-linux-musl.tar.gz\n`,
     );
 
     expect(() => {
@@ -425,7 +397,9 @@ describe("@oneuptime/cli checksum parsing, builder, and installer", () => {
     );
 
     await smokeTest({ tarball, assetsDir, version });
-  });
+    // npm pack and three global installs: seconds on an idle machine, more on
+    // a busy one, so not Jest's 5 s default.
+  }, 60_000);
 });
 
 describe("@oneuptime/cli finds its proxy as npm and curl do", () => {
@@ -1060,7 +1034,8 @@ describe("the oneuptime launcher passes signals on to the CLI", () => {
     "a binary this Linux cannot start says why",
     async () => {
       const file = path.join(tmpDir, "oneuptime-cli");
-      // An interpreter that is not there, as a glibc binary's loader is not there on Alpine.
+      // An interpreter that is not there, as a glibc binary's loader is not
+      // there on Alpine: one ONEUPTIME_CLI_BINARY_PATH names, built elsewhere.
       fs.writeFileSync(file, "#!/nonexistent/ld-linux-x86-64.so.2\n", {
         mode: 0o755,
       });
@@ -1068,7 +1043,7 @@ describe("the oneuptime launcher passes signals on to the CLI", () => {
       const result = await ended;
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(
-        `The binary is there, but this Linux cannot start it: the CLI is built for Linux x64 and arm64 with glibc ${MIN_GLIBC_VERSION} or newer`,
+        `The binary is there, but this Linux cannot start it: it was built for another system. The CLI's own builds are for ${SUPPORTED_PLATFORMS_TEXT}`,
       );
     },
   );
@@ -1078,7 +1053,7 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
   const release = yaml.load(read(".github/workflows/release.yml"));
   const jobs = release.jobs;
 
-  test("oneuptime-cli-build builds all 5 supported targets and stamps ONEUPTIME_CLI_VERSION", () => {
+  test("oneuptime-cli-build builds all 6 supported targets and stamps ONEUPTIME_CLI_VERSION", () => {
     const buildJob = jobs["oneuptime-cli-build"];
     expect(buildJob).toBeDefined();
     expect(buildJob.if).toBe("github.ref == 'refs/heads/release'");
@@ -1097,86 +1072,129 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
     );
   });
 
-  // #14472: the glibc the Linux builds need was not known, nor checked.
-  test("the Linux builds run on Ubuntu 24.04, and the release checks the glibc they need", () => {
+  // #14530: the Linux builds needed glibc 2.38. They are static now, and the
+  // release checks that each needs nothing from the system it runs on.
+  test("the Linux builds are made static with musl-gcc, and the release checks they are", () => {
     const buildJob = jobs["oneuptime-cli-build"];
-    const runners = Object.fromEntries(
+    const byTarget = Object.fromEntries(
       buildJob.strategy.matrix.include.map((item) => {
-        return [item.target, item.runner];
+        return [item.target, item];
       }),
     );
-    expect(runners["x86_64-unknown-linux-gnu"]).toBe("ubuntu-24.04");
-    expect(runners["aarch64-unknown-linux-gnu"]).toBe("ubuntu-24.04-arm");
+    expect(byTarget["x86_64-unknown-linux-musl"].runner).toBe("ubuntu-24.04");
+    expect(byTarget["aarch64-unknown-linux-musl"].runner).toBe(
+      "ubuntu-24.04-arm",
+    );
+    // Windows on Arm is built on the x64 runner, where it cannot start.
+    expect(byTarget["aarch64-pc-windows-msvc"].runner).toBe("windows-latest");
+    expect(byTarget["aarch64-pc-windows-msvc"].native_smoke).toBe("false");
 
     const names = buildJob.steps.map((step) => {
       return step.name;
     });
-    const at = names.indexOf("Check the glibc the Linux binary needs");
-    expect(buildJob.steps[at].if).toBe("runner.os == 'Linux'");
+    const build = names.indexOf("Build native oneuptime-cli binary");
+    const musl = names.indexOf("Install musl toolchain (Linux)");
+    expect(buildJob.steps[musl].if).toBe("runner.os == 'Linux'");
+    expect(buildJob.steps[musl].run).toContain("apt-get install -y musl-tools");
+    expect(musl).toBeLessThan(build);
+
+    const check = names.indexOf("Check the Linux binary is static");
+    expect(buildJob.steps[check].if).toBe("runner.os == 'Linux'");
     // After the build, before the archive is packed.
-    expect(at).toBeGreaterThan(
-      names.indexOf("Build native oneuptime-cli binary"),
-    );
-    expect(at).toBeLessThan(names.indexOf("Package release archive (Unix)"));
+    expect(check).toBeGreaterThan(build);
+    expect(check).toBeLessThan(names.indexOf("Package release archive (Unix)"));
   });
+
+  const PROGRAM_HEADERS = [
+    "",
+    "Program Headers:",
+    "  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align",
+    "  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x000268 0x000268 R   0x8",
+  ];
+  const LOADER = [
+    "  INTERP         0x0002a8 0x00000000000002a8 0x00000000000002a8 0x00001c 0x00001c R   0x1",
+    "      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]",
+  ];
+  const LOAD = [
+    "  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x0a1b2c 0x0a1b2c R   0x1000",
+  ];
+  const dynamicSection = (entries) => {
+    return [
+      "",
+      `Dynamic section at offset 0x1d0e8 contains ${entries.length} entries:`,
+      "  Tag        Type                         Name/Value",
+      ...entries,
+    ];
+  };
+  const needs = (name) => {
+    return ` 0x0000000000000001 (NEEDED)             Shared library: [${name}]`;
+  };
 
   test.each([
     [
-      "needs glibc 2.38 and looks 2.39 up weakly",
-      [
-        ["GLIBC_2.4", "none"],
-        ["GLIBC_2.34", "none"],
-        ["GLIBC_2.38", "none"],
-        ["GLIBC_2.39", "WEAK"],
-        ["GLIBC_PRIVATE", "none"],
-      ],
+      "is static and position-independent",
+      [...PROGRAM_HEADERS, ...LOAD],
+      dynamicSection([
+        " 0x000000000000001e (FLAGS)              BIND_NOW",
+        " 0x000000006ffffffb (FLAGS_1)            Flags: NOW PIE",
+      ]),
       0,
-      "needs glibc 2.38; the npm package says 2.38 or newer.",
+      "is static: it needs no loader and no shared library.",
     ],
     [
-      "needs glibc 2.39",
-      [
-        ["GLIBC_2.34", "none"],
-        ["GLIBC_2.39", "none"],
-      ],
-      1,
-      "::error::rust/target/x86_64-unknown-linux-gnu/release/oneuptime-cli needs glibc 2.39, newer than MIN_GLIBC_VERSION (2.38)",
+      "is static",
+      [...PROGRAM_HEADERS, ...LOAD],
+      ["", "There is no dynamic section in this file."],
+      0,
+      "is static: it needs no loader and no shared library.",
     ],
-    ["names no glibc", [], 1, "::error::readelf found no glibc version"],
+    [
+      "asks for a loader",
+      [...PROGRAM_HEADERS, ...LOADER, ...LOAD],
+      dynamicSection([needs("libc.so.6")]),
+      1,
+      "::error::rust/target/x86_64-unknown-linux-musl/release/oneuptime-cli asks for a program interpreter, so it is not static",
+    ],
+    [
+      "needs shared libraries",
+      [...PROGRAM_HEADERS, ...LOAD],
+      dynamicSection([needs("libgcc_s.so.1"), needs("libc.so.6")]),
+      1,
+      "::error::rust/target/x86_64-unknown-linux-musl/release/oneuptime-cli needs shared libraries (libgcc_s.so.1,libc.so.6), so it is not static",
+    ],
   ])(
-    "the glibc check of a binary that %s exits %s",
-    (_, versions, status, said) => {
+    "the static check of a binary that %s exits %s",
+    (_, headers, dynamic, status, said) => {
       if (process.platform === "win32") {
         return;
       }
       const step = jobs["oneuptime-cli-build"].steps.find((item) => {
-        return item.name === "Check the glibc the Linux binary needs";
+        return item.name === "Check the Linux binary is static";
       });
       const script = step.run
-        .replace(/\$\{\{ matrix\.target \}\}/g, "x86_64-unknown-linux-gnu")
+        .replace(/\$\{\{ matrix\.target \}\}/g, "x86_64-unknown-linux-musl")
         .replace(/\$\{\{ matrix\.bin_name \}\}/g, "oneuptime-cli");
       expect(script).not.toContain("${{");
 
-      // readelf's own layout, as binutils prints the version needs.
+      // readelf's own layout, as binutils prints the program headers and the
+      // dynamic section.
       const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), "fake-readelf-"));
       try {
-        const lines = [
-          "Version needs section '.gnu.version_r' contains 2 entries:",
-          " Addr: 0x0000000000000000  Offset: 0x000000  Link: 7 (.dynstr)",
-          "  000000: Version: 1  File: libgcc_s.so.1  Cnt: 1",
-          "  0x0010:   Name: GCC_3.0  Flags: none  Version: 3",
-          `  0x0020: Version: 1  File: libc.so.6  Cnt: ${versions.length}`,
-          ...versions.map(([name, flags], index) => {
-            return `  0x00${30 + index * 10}:   Name: ${name}  Flags: ${flags}  Version: ${index + 4}`;
-          }),
-        ];
-        fs.writeFileSync(
-          path.join(fakeBin, "readelf.out"),
-          `${lines.join("\n")}\n`,
-        );
+        const headersOut = path.join(fakeBin, "headers.out");
+        const dynamicOut = path.join(fakeBin, "dynamic.out");
+        fs.writeFileSync(headersOut, `${headers.join("\n")}\n`);
+        fs.writeFileSync(dynamicOut, `${dynamic.join("\n")}\n`);
         fs.writeFileSync(
           path.join(fakeBin, "readelf"),
-          `#!/usr/bin/env bash\ncat "${path.join(fakeBin, "readelf.out")}"\n`,
+          [
+            "#!/usr/bin/env bash",
+            'case "$1" in',
+            `  --program-headers) cat "${headersOut}" ;;`,
+            `  --dynamic) cat "${dynamicOut}" ;;`,
+            '  *) echo "unexpected readelf $*" >&2; exit 2 ;;',
+            "esac",
+            "",
+          ].join("\n"),
           { mode: 0o755 },
         );
         const ran = spawnSync("bash", ["--norc", "-c", script], {
@@ -1187,8 +1205,8 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
           },
           encoding: "utf8",
         });
-        expect(ran.status).toBe(status);
         expect(`${ran.stdout}${ran.stderr}`).toContain(said);
+        expect(ran.status).toBe(status);
       } finally {
         fs.rmSync(fakeBin, { recursive: true, force: true });
       }
@@ -1200,16 +1218,61 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
     for (const entry of SUPPORTED_TARGETS) {
       expect(readme).toContain(`(\`${entry.target}\`)`);
     }
-    expect(readme).toContain(`glibc ${MIN_GLIBC_VERSION} or newer`);
+    expect(readme).toContain(
+      "they run on any Linux distribution of their CPU, whatever its C library and its age, such as Alpine Linux, Debian 12 and Ubuntu 22.04.",
+    );
+    expect(readme).not.toContain("glibc");
     expect(readme).toContain("HTTPS_PROXY");
     expect(readme).toContain("NO_PROXY");
 
     const docs = read("packages/App/FeatureSet/Docs/Content/en/cli/index.md");
     expect(docs).toContain(
-      `Linux on x64 or arm64 with glibc ${MIN_GLIBC_VERSION} or newer`,
+      "Linux on x64 or arm64, whatever the distribution (Alpine, Debian 12 and Ubuntu 22.04 included), macOS on Intel or Apple silicon, or Windows on x64 or arm64.",
     );
+    expect(docs).not.toContain("glibc");
     expect(docs).toContain("`HTTPS_PROXY`");
     expect(docs).toContain("`ONEUPTIME_CLI_DOWNLOAD_BASE_URL`");
+  });
+
+  // #14530: the systems the README and the docs name are the ones the package
+  // is installed and run on, before each release and nightly.
+  test("the package is installed and run on Alpine, Debian 12 and Ubuntu 22.04", () => {
+    const script = read(
+      "rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh",
+    );
+    const systems = [...script.matchAll(/^smoke "([^"]+)" "([^"]+)"/gm)].map(
+      (match) => {
+        return [match[1], match[2]];
+      },
+    );
+    expect(systems).toEqual([
+      ["Alpine", "mirror.gcr.io/library/node:22-alpine"],
+      ["Debian 12", "mirror.gcr.io/library/node:22-bookworm-slim"],
+      ["Ubuntu 22.04", "mirror.gcr.io/library/ubuntu:22.04"],
+    ]);
+    expect(script).toContain("node /npm/smoke-test.cjs");
+
+    const assets = jobs["oneuptime-cli-release-assets"].steps;
+    const names = assets.map((step) => {
+      return step.name;
+    });
+    const distros = names.indexOf(
+      "Smoke-test @oneuptime/cli on Alpine, Debian 12 and Ubuntu 22.04",
+    );
+    expect(assets[distros].run).toContain(
+      "bash rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh",
+    );
+    // After the package is packed, before the assets are kept for the release.
+    expect(distros).toBeGreaterThan(
+      names.indexOf(
+        "Generate SHA-256 checksums and smoke-test @oneuptime/cli package",
+      ),
+    );
+    expect(distros).toBeLessThan(
+      names.indexOf(
+        "Keep the CLI binaries and checksums for the GitHub release",
+      ),
+    );
   });
 
   test("publish-cli-npm runs after finalize-github-release with OIDC id-token: write", () => {
@@ -1241,5 +1304,30 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
     expect(testCli.permissions).toEqual({ contents: "read" });
     expect(testCli.jobs["build-and-test"]).toBeDefined();
     expect(testCli.jobs["packaged-cli"].strategy.matrix.node).toEqual([22, 24]);
+
+    // The binary it packs is built as the release builds Linux's: static.
+    const build = testCli.jobs["build-and-test"].steps;
+    expect(
+      build.find((step) => {
+        return step.name === "Install musl toolchain";
+      }).run,
+    ).toContain("apt-get install -y musl-tools");
+    expect(
+      build.find((step) => {
+        return (
+          step.name === "Build release binary and pack @oneuptime/cli wrapper"
+        );
+      }).run,
+    ).toContain('target="x86_64-unknown-linux-musl"');
+
+    const distros = testCli.jobs["packaged-cli-linux-distros"];
+    expect(distros.needs).toEqual(["build-and-test"]);
+    expect(
+      distros.steps
+        .map((step) => {
+          return step.run || "";
+        })
+        .join("\n"),
+    ).toContain("bash rust/bins/oneuptime-cli/npm/smoke-test-linux-distros.sh");
   });
 });
