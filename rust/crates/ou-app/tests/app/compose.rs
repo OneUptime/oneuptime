@@ -79,31 +79,12 @@ fn names(list: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// Only current-server readiness tests need this release's post-baseline columns.
-async fn apply_incident_history_migration(pool: &sqlx::PgPool) -> TestResult {
-    ou_db_pg::run_schema_migrations(
-        pool,
-        &[ou_db_pg::SqlMigration {
-            timestamp: 1_809_353_779_301,
-            name: "AddIncidentSeverityHistory".to_string(),
-            sql: include_str!(
-                "../../../ou-db-pg/migrations/1809353779301-AddIncidentSeverityHistory.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        }],
-    )
-    .await?;
-    Ok(())
-}
-
 #[tokio::test]
 async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let Some(services) = Services::start().await? else {
         return Ok(());
     };
     let pool = services.db.connect().await?;
-    apply_incident_history_migration(&pool).await?;
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
@@ -119,6 +100,7 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let env = services.env(&[
         ("HOST", "oneuptime.example.com"),
         ("ONEUPTIME_SECRET", CLUSTER),
+        ("ENCRYPTION_SECRET", "compose-test-encryption-key"),
         ("APP_VERSION", "9.9.9"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT", "1"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP", "100000"),
@@ -1172,7 +1154,6 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
         return Ok(());
     };
     let pool = services.db.connect().await?;
-    apply_incident_history_migration(&pool).await?;
     let files = image()?;
 
     // Strip VALKEY_* and REDIS_* to run pure 3-container single-node mode (PostgreSQL + ClickHouse).
@@ -1184,6 +1165,10 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
         .chain([
             ("HOST".to_string(), "single-node.example.com".to_string()),
             ("ONEUPTIME_SECRET".to_string(), CLUSTER.to_string()),
+            (
+                "ENCRYPTION_SECRET".to_string(),
+                "compose-test-encryption-key".to_string(),
+            ),
             (
                 "PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT".to_string(),
                 "1".to_string(),
