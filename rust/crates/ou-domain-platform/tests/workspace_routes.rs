@@ -1,0 +1,812 @@
+//! The Dashboard's workspace routes this server serves, on PostgreSQL: the
+//! links behind a record's "Open in ..." buttons, the project's number
+//! prefixes for the rule form, who is in a record's channels when it has
+//! none, and how far asking the members to connect their accounts got.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{
+    api_key_headers, member_headers, outsider_headers, send, send_json, user_headers, HttpResponse,
+    TestResult,
+};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::state::*;
+use ou_domain_platform::testing::ensure_project;
+use ou_domain_platform::workspace_routes::{
+    CHANNEL_MEMBERS_ADD_NOT_SERVED, CHANNEL_MEMBERS_NOT_SERVED, RECORD_NOT_FOUND,
+    RULE_NUMBER_PREFIXES_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
+};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`.
+const AUTHENTICATION_REQUIRED: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// `CommonAPI.assertAuthenticatedProjectMember` of someone not of the project.
+const NOT_AUTHORIZED_FOR_PROJECT: &str = "You are not authorized to access this project's data.";
+
+/// `WORKSPACE_ASK_TO_CONNECT_PERMISSION_MESSAGE`.
+const ASK_TO_CONNECT_REFUSED: &str =
+    "Only a Project Owner or Project Admin can ask the project's members to connect their accounts.";
+
+const NO_CACHE: &str = "no-store, no-cache, must-revalidate";
+
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+/// The platform over `pool`.
+fn pg_state(pool: &PgPool) -> Arc<PlatformDomainState> {
+    let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    Arc::new(PlatformDomainState::with_components(
+        config,
+        store as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ))
+}
+
+/// The answer's status and JSON body.
+fn answer(response: &HttpResponse) -> TestResult<(StatusCode, Value)> {
+    Ok((response.status, response.json()?))
+}
+
+fn thrown(status: StatusCode, message: &str) -> (StatusCode, Value) {
+    (status, json!({ "error": message }))
+}
+
+/// An incident of `project`, in a state and of a severity of its own, its
+/// channels `channels`.
+async fn insert_incident(
+    pool: &PgPool,
+    project: Uuid,
+    channels: Option<Value>,
+) -> TestResult<Uuid> {
+    let state_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "isCreatedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, NOW(), NOW())"#,
+    )
+    .bind(state_id)
+    .bind(project)
+    .bind(format!("is-{}", state_id.simple()))
+    .execute(pool)
+    .await?;
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project)
+    .bind(format!("isev-{}", severity_id.simple()))
+    .execute(pool)
+    .await?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "postUpdatesToWorkspaceChannels",
+               "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Database down', $3, $4, $5, $6, NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(format!("inc-{}", id.simple()))
+    .bind(state_id)
+    .bind(severity_id)
+    .bind(channels)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A project's connection to a workspace, made `age_days` ago.
+async fn insert_connection(
+    pool: &PgPool,
+    project: Uuid,
+    workspace_type: &str,
+    workspace_project_id: &str,
+    misc_data: Value,
+    age_days: i32,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "version", "projectId", "authToken",
+               "workspaceType", "workspaceProjectId", "miscData", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'token', $3, $4, $5,
+                   NOW() - make_interval(days => $6), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(workspace_type)
+    .bind(workspace_project_id)
+    .bind(misc_data)
+    .bind(age_days)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_records_channels_are_linked_on_the_workspace_each_was_made_in() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let router = common::router(pg_state(&pool));
+
+    let project = Uuid::new_v4();
+    let other_project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    ensure_project(&pool, other_project).await?;
+    let teams_team = "11111111-2222-3333-4444-555555555555";
+    let tenant = "66666666-7777-8888-9999-000000000000";
+    let mattermost_team = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let other_mattermost_team = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let incident = insert_incident(
+        &pool,
+        project,
+        Some(json!([
+            {
+                "workspaceType": "MicrosoftTeams",
+                "id": "19:abc_DEF@thread.tacv2",
+                "name": "inc-42",
+                "teamId": teams_team
+            },
+            { "workspaceType": "Slack", "id": "C0456DEF", "name": " inc-42 " },
+            "not a channel",
+            { "workspaceType": "Slack", "id": "C0456DEF", "name": "the same channel again" },
+            { "workspaceType": "Slack", "id": "not a Slack id", "name": "inc-43" },
+            {
+                "workspaceType": "Mattermost",
+                "id": "zzzzzzzzzzzzzzzzzzzzzzzzzz",
+                "name": "inc-42",
+                "teamId": other_mattermost_team
+            },
+            { "workspaceType": "Matrix", "id": "!room:example.org", "name": "Incident 42" },
+            { "workspaceType": "Discord", "id": "1", "name": "inc-42" }
+        ])),
+    )
+    .await?;
+    // The newest Slack connection is the one read; its team is the one it
+    // names in its own data.
+    insert_connection(&pool, project, "Slack", "TOLD0001", json!({}), 2).await?;
+    insert_connection(
+        &pool,
+        project,
+        "Slack",
+        "T0123ABC",
+        json!({ "teamId": "T0999XYZ" }),
+        0,
+    )
+    .await?;
+    insert_connection(&pool, project, "MicrosoftTeams", tenant, json!({}), 0).await?;
+    insert_connection(
+        &pool,
+        project,
+        "Mattermost",
+        mattermost_team,
+        json!({
+            "serverUrl": "https://chat.example.com/mm/",
+            "teamId": mattermost_team,
+            "teamName": "ops",
+            "teams": [{ "id": other_mattermost_team, "name": "platform" }]
+        }),
+        0,
+    )
+    .await?;
+    insert_connection(
+        &pool,
+        project,
+        "Matrix",
+        "example.org",
+        json!({
+            "homeserverUrl": "https://matrix.example.org",
+            "webClientUrl": "https://app.element.io/"
+        }),
+        0,
+    )
+    .await?;
+
+    let owner = user_headers(leak(Uuid::new_v4().to_string()), leak(project.to_string()));
+    let uri = format!("/api/workspace-channel-link/incident/{incident}");
+    let links = send(&router, Method::GET, &uri, &owner, None).await?;
+    assert_eq!(
+        answer(&links)?,
+        (
+            StatusCode::OK,
+            json!({ "links": [
+                {
+                    "workspaceType": "Slack",
+                    "channelName": "inc-42",
+                    "url": "https://slack.com/app_redirect?channel=C0456DEF&team=T0999XYZ"
+                },
+                {
+                    "workspaceType": "MicrosoftTeams",
+                    "channelName": "inc-42",
+                    "url": format!("https://teams.microsoft.com/l/channel/19%3Aabc_DEF%40thread.tacv2/inc-42?groupId={teams_team}&tenantId={tenant}")
+                },
+                {
+                    "workspaceType": "Mattermost",
+                    "channelName": "inc-42",
+                    "url": "https://chat.example.com/mm/platform/channels/inc-42"
+                },
+                {
+                    "workspaceType": "Matrix",
+                    "channelName": "Incident 42",
+                    "url": "https://app.element.io/#/room/!room%3Aexample.org"
+                }
+            ] })
+        )
+    );
+    assert_eq!(links.header("cache-control"), Some(NO_CACHE));
+    assert_eq!(links.header("pragma"), Some("no-cache"));
+
+    // A workspace disconnected since gets no link: there is nowhere to go.
+    sqlx::query(r#"UPDATE "WorkspaceProjectAuthToken" SET "deletedAt" = NOW() WHERE "projectId" = $1 AND "workspaceType" <> 'MicrosoftTeams'"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let links = send(&router, Method::GET, &uri, &owner, None).await?;
+    let urls: Vec<String> = links.json()?["links"]
+        .as_array()
+        .map(|links| {
+            links
+                .iter()
+                .filter_map(|link| link["workspaceType"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(urls, vec!["MicrosoftTeams".to_string()]);
+
+    // A record without channels has no links.
+    let quiet = insert_incident(&pool, project, None).await?;
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-link/incident/{quiet}"),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(answer(&response)?, (StatusCode::OK, json!({ "links": [] })));
+
+    // Another project's record, or one that is not there, is not found.
+    let elsewhere = insert_incident(
+        &pool,
+        other_project,
+        Some(json!([
+            { "workspaceType": "Slack", "id": "C0456DEF", "name": "theirs" }
+        ])),
+    )
+    .await?;
+    for id in [elsewhere, Uuid::new_v4()] {
+        let response = send(
+            &router,
+            Method::GET,
+            &format!("/api/workspace-channel-link/incident/{id}"),
+            &owner,
+            None,
+        )
+        .await?;
+        assert_eq!(
+            answer(&response)?,
+            thrown(StatusCode::NOT_FOUND, RECORD_NOT_FOUND)
+        );
+    }
+    // Nor is an incident looked up as an alert.
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-link/alert/{incident}"),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::NOT_FOUND, RECORD_NOT_FOUND)
+    );
+
+    // The path is read before the record.
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-link/Incident/{incident}"),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "Unknown record type. Use one of: incident, alert, incident-episode, alert-episode, scheduled-maintenance."
+        )
+    );
+    let response = send(
+        &router,
+        Method::GET,
+        "/api/workspace-channel-link/incident/not-an-id",
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::BAD_REQUEST, "The record id is not a valid id.")
+    );
+
+    // No one is asked to sign in; a member who may not read incidents is
+    // refused the incident.
+    let response = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(
+        answer(&response)?,
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": AUTHENTICATION_REQUIRED })
+        )
+    );
+    let alerts_only = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(project.to_string()),
+        "ReadAlert",
+    );
+    let response = send(&router, Method::GET, &uri, &alerts_only, None).await?;
+    assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(response.json()?["error"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
+async fn who_is_in_a_records_channels_is_answered_only_for_a_record_with_none() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let router = common::router(pg_state(&pool));
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let owner = user_headers(leak(Uuid::new_v4().to_string()), leak(project.to_string()));
+
+    // Channels a rule did not make - none, or nothing a channel is made of.
+    let quiet = insert_incident(
+        &pool,
+        project,
+        Some(json!([
+            "not a channel",
+            { "workspaceType": "Slack", "id": "" },
+            { "workspaceType": "Discord", "id": "1" }
+        ])),
+    )
+    .await?;
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-members/incident/{quiet}"),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        (
+            StatusCode::OK,
+            json!({ "canAddPeople": false, "channels": [] })
+        )
+    );
+    assert_eq!(response.header("cache-control"), Some(NO_CACHE));
+
+    // A record with a channel: who is in it is not read here yet.
+    let busy = insert_incident(
+        &pool,
+        project,
+        Some(json!([{ "workspaceType": "Slack", "id": "C0456DEF", "name": "inc-42" }])),
+    )
+    .await?;
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-members/incident/{busy}"),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::BAD_REQUEST, CHANNEL_MEMBERS_NOT_SERVED)
+    );
+
+    // A record the caller cannot see is not found; no one signs in first.
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-members/alert/{busy}"),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::NOT_FOUND, RECORD_NOT_FOUND)
+    );
+    let response = send(
+        &router,
+        Method::GET,
+        &format!("/api/workspace-channel-members/incident/{busy}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // Adding people: Node's checks of the caller, the path and the body,
+    // in Node's order, then a refusal - nothing is added.
+    let add = format!("/api/workspace-channel-members/incident/{busy}/add");
+    let asked = |body: Value| {
+        let router = router.clone();
+        let owner = owner.clone();
+        let add = add.clone();
+        async move { answer(&send_json(&router, Method::POST, &add, &owner, &body).await?) }
+    };
+    assert_eq!(
+        asked(json!({ "userIds": [Uuid::new_v4().to_string()] })).await?,
+        thrown(StatusCode::BAD_REQUEST, "channelId is required.")
+    );
+    assert_eq!(
+        asked(json!({ "channelId": "C0456DEF", "userIds": "everyone" })).await?,
+        thrown(StatusCode::BAD_REQUEST, "userIds must be a list of ids.")
+    );
+    let too_many_teams: Vec<String> = (0..11).map(|_| Uuid::new_v4().to_string()).collect();
+    assert_eq!(
+        asked(json!({ "channelId": "C0456DEF", "teamIds": too_many_teams })).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "teamIds may name at most 10 at a time."
+        )
+    );
+    assert_eq!(
+        asked(json!({ "channelId": "C0456DEF", "userIds": [] })).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "Name at least one person or team to add."
+        )
+    );
+    assert_eq!(
+        asked(json!({ "channelId": "C0456DEF", "userIds": [Uuid::new_v4().to_string()] })).await?,
+        thrown(StatusCode::BAD_REQUEST, CHANNEL_MEMBERS_ADD_NOT_SERVED)
+    );
+    let elsewhere = format!(
+        "/api/workspace-channel-members/incident/{}/add",
+        Uuid::new_v4()
+    );
+    let response = send_json(
+        &router,
+        Method::POST,
+        &elsewhere,
+        &owner,
+        &json!({ "channelId": "C0456DEF", "userIds": [Uuid::new_v4().to_string()] }),
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::NOT_FOUND, RECORD_NOT_FOUND)
+    );
+    // An API key is no member.
+    let key = api_key_headers(leak(project.to_string()));
+    let response = send_json(
+        &router,
+        Method::POST,
+        &add,
+        &key,
+        &json!({ "channelId": "C0456DEF", "userIds": [Uuid::new_v4().to_string()] }),
+    )
+    .await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_AUTHORIZED_FOR_PROJECT)
+    );
+    let channels: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "postUpdatesToWorkspaceChannels" FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(busy)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        channels,
+        Some(json!([{ "workspaceType": "Slack", "id": "C0456DEF", "name": "inc-42" }]))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_rule_form_reads_the_projects_number_prefixes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let router = common::router(pg_state(&pool));
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "incidentNumberPrefix" = 'INC-', "alertNumberPrefix" = '',
+               "scheduledMaintenanceNumberPrefix" = 'SM-' WHERE "_id" = $1"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let uri = "/api/workspace-notification-rule/number-prefixes";
+
+    let owner = user_headers(leak(Uuid::new_v4().to_string()), leak(project.to_string()));
+    let response = send(&router, Method::GET, uri, &owner, None).await?;
+    assert_eq!(
+        answer(&response)?,
+        (
+            StatusCode::OK,
+            json!({ "numberPrefixes": {
+                "Incident": "INC-",
+                "Alert": null,
+                "Incident Episode": null,
+                "Alert Episode": null,
+                "Scheduled Maintenance": "SM-"
+            } })
+        )
+    );
+    assert_eq!(response.header("cache-control"), Some(NO_CACHE));
+
+    // A Settings Member may edit rules without reading the project.
+    let rule_reader = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(project.to_string()),
+        "ReadWorkspaceNotificationRule",
+    );
+    let response = send(&router, Method::GET, uri, &rule_reader, None).await?;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.json()?["numberPrefixes"]["Incident"],
+        json!("INC-")
+    );
+
+    let incidents_only = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(project.to_string()),
+        "ReadIncident",
+    );
+    let response = send(&router, Method::GET, uri, &incidents_only, None).await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RULE_NUMBER_PREFIXES_PERMISSION_MESSAGE
+        )
+    );
+    for headers in [
+        api_key_headers(leak(project.to_string())),
+        outsider_headers(leak(Uuid::new_v4().to_string()), leak(project.to_string())),
+    ] {
+        let response = send(&router, Method::GET, uri, &headers, None).await?;
+        assert_eq!(
+            answer(&response)?,
+            thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_AUTHORIZED_FOR_PROJECT)
+        );
+    }
+
+    // A project that is not there.
+    let gone = user_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(Uuid::new_v4().to_string()),
+    );
+    let response = send(&router, Method::GET, uri, &gone, None).await?;
+    assert_eq!(
+        answer(&response)?,
+        thrown(StatusCode::BAD_REQUEST, "Project not found")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn asking_members_to_connect_shows_who_has_and_how_the_last_ask_went() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let state = pg_state(&pool);
+    let router = common::router(Arc::clone(&state));
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+
+    let [connected, unconnected, invited, removed, outsider] = [(); 5].map(|_| Uuid::new_v4());
+    for user in [connected, unconnected, invited, removed, outsider] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified",
+                   "createdAt", "updatedAt") VALUES ($1, 1, $2, $3, true, NOW(), NOW())"#,
+        )
+        .bind(user)
+        .bind(format!("{}@example.com", user.simple()))
+        .bind(format!("u-{}", user.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let [ops, platform] = [(); 2].map(|_| Uuid::new_v4());
+    for team in [ops, platform] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt",
+                   "updatedAt") VALUES ($1, 1, $2, 'Team', $3, NOW(), NOW())"#,
+        )
+        .bind(team)
+        .bind(project)
+        .bind(format!("t-{}", team.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    // Two members (one in both teams), one who has not accepted, and one
+    // removed.
+    for (team, user, accepted, deleted) in [
+        (ops, connected, true, false),
+        (platform, connected, true, false),
+        (ops, unconnected, true, false),
+        (ops, invited, false, false),
+        (platform, removed, true, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation", "deletedAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, CASE WHEN $6 THEN NOW() END, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(user)
+        .bind(accepted)
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    }
+    // A member connected to Slack, others connected who are no members.
+    for (user, workspace_type) in [
+        (connected, "Slack"),
+        (invited, "Slack"),
+        (outsider, "Slack"),
+        (removed, "MicrosoftTeams"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+                   "authToken", "workspaceUserId", "workspaceType", "miscData", "createdAt",
+                   "updatedAt") VALUES ($1, 1, $2, $3, 'token', 'U1', $4, '{}', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(user)
+        .bind(workspace_type)
+        .execute(&pool)
+        .await?;
+    }
+
+    let owner = user_headers(leak(connected.to_string()), leak(project.to_string()));
+    let ask = |workspace_type: &'static str, headers: Vec<(&'static str, &'static str)>| {
+        let router = router.clone();
+        async move {
+            let response = send(
+                &router,
+                Method::GET,
+                &format!("/api/workspace-ask-to-connect/{workspace_type}"),
+                &headers,
+                None,
+            )
+            .await?;
+            let cache_control = response.header("cache-control").map(str::to_string);
+            let answered: TestResult<_> = Ok((cache_control, answer(&response)?));
+            answered
+        }
+    };
+
+    let (cache_control, status) = ask("Slack", owner.clone()).await?;
+    assert_eq!(cache_control.as_deref(), Some(NO_CACHE));
+    assert_eq!(
+        status,
+        (
+            StatusCode::OK,
+            json!({ "memberCount": 2, "connectedCount": 1, "run": null })
+        )
+    );
+    assert_eq!(
+        ask("MicrosoftTeams", owner.clone()).await?.1,
+        (
+            StatusCode::OK,
+            json!({ "memberCount": 2, "connectedCount": 0, "run": null })
+        )
+    );
+
+    // The last run, as a server asking keeps it in the cache under Node's
+    // key: one that says it is asking, with no server holding its lock,
+    // stopped.
+    let key = format!("{}:Slack", project.to_string().to_lowercase());
+    state
+        .workspace_cache
+        .set(
+            &format!("workspace-ask-to-connect-run-{key}"),
+            json!({
+                "state": "asking",
+                "startedAt": "2026-12-16T10:00:00.000Z",
+                "askedByName": "Ada Lovelace",
+                "toAskCount": 3,
+                "askedCount": 1,
+                "notFoundCount": 1,
+                "failedCount": 0,
+                "notFoundNames": ["Grace Hopper"]
+            })
+            .to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let run = |state: &str| {
+        json!({
+            "memberCount": 2,
+            "connectedCount": 1,
+            "run": {
+                "state": state,
+                "startedAt": "2026-12-16T10:00:00.000Z",
+                "finishedAt": null,
+                "askedByName": "Ada Lovelace",
+                "toAskCount": 3,
+                "askedCount": 1,
+                "notFoundCount": 1,
+                "failedCount": 0,
+                "notFoundNames": ["Grace Hopper"]
+            }
+        })
+    };
+    assert_eq!(
+        ask("Slack", owner.clone()).await?.1,
+        (StatusCode::OK, run("stopped"))
+    );
+    state
+        .workspace_cache
+        .set(
+            &format!("workspace-ask-to-connect-lock-{key}"),
+            "a-server".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    assert_eq!(
+        ask("Slack", owner.clone()).await?.1,
+        (StatusCode::OK, run("asking"))
+    );
+    // The other workspace's run is its own.
+    let (_, (_, teams)) = ask("MicrosoftTeams", owner.clone()).await?;
+    assert_eq!(teams["run"], Value::Null);
+
+    // Who may ask, and for what.
+    assert_eq!(
+        ask("Mattermost", owner.clone()).await?.1,
+        thrown(StatusCode::BAD_REQUEST, UNKNOWN_WORKSPACE)
+    );
+    assert_eq!(
+        ask("Mattermost", Vec::new()).await?.1,
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": AUTHENTICATION_REQUIRED })
+        )
+    );
+    let admin = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(project.to_string()),
+        "ProjectAdmin",
+    );
+    assert_eq!(
+        ask("Slack", admin).await?.1,
+        (StatusCode::OK, run("asking"))
+    );
+    let member = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(project.to_string()),
+        "ProjectMember",
+    );
+    assert_eq!(
+        ask("Slack", member).await?.1,
+        thrown(StatusCode::UNPROCESSABLE_ENTITY, ASK_TO_CONNECT_REFUSED)
+    );
+    assert_eq!(
+        ask("Slack", api_key_headers(leak(project.to_string())))
+            .await?
+            .1,
+        thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_AUTHORIZED_FOR_PROJECT)
+    );
+    Ok(())
+}
