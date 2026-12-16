@@ -2,6 +2,7 @@
 //! matching `packages/CLI/Core/ConfigManager.ts` (`#13728`).
 
 use ou_config::EnvSource;
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -123,7 +124,6 @@ fn array_index(key: &str) -> Option<u64> {
 
 impl Serialize for Contexts {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
         for (key, context) in self.iter() {
             map.serialize_entry(key, context)?;

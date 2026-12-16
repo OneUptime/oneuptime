@@ -44,6 +44,7 @@ use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -74,7 +75,6 @@ impl LiveStderr {
                 .unwrap_or_default(),
             None => {
                 // A closed standard error loses the line, as Node's did, without a panic.
-                use std::io::Write as _;
                 let mut err = std::io::stderr().lock();
                 let _ = writeln!(err, "{line}").and_then(|()| err.flush());
             }
@@ -129,7 +129,6 @@ impl LiveStdout {
             }
         }
         if self.stream_to_process {
-            use std::io::Write as _;
             let mut out = std::io::stdout().lock();
             if let Err(error) = writeln!(out, "{line}").and_then(|()| out.flush()) {
                 if error.kind() == std::io::ErrorKind::BrokenPipe {
