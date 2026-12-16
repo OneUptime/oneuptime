@@ -1941,6 +1941,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
+ "ou-db-pg",
  "ou-jobs",
  "ou-security",
  "ou-wire",
