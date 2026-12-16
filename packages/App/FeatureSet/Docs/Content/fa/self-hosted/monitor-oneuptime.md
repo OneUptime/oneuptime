@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | گِیج | `1` | — | پرس‌وجوهای دوره‌ای دستگاه‌های شبکه که اکنون در حال اجرایند |
 | `probe.network_device.poll.slots.capacity` | گِیج | `1` | — | بیشترین تعدادی که می‌توانند هم‌زمان اجرا شوند (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | گِیج | `1` | — | پرس‌وجوهای دوره‌ای که اکنون منتظر یک اسلات‌اند |
+| `probe.certificate_revocation.cache.lookup.count` | شمارنده | `1` | `cache`، `result` | جست‌وجوها در کش‌های ابطال گواهی، بر اساس `cache` (`ocsp` یا `crl`) و `result` |
+| `probe.certificate_revocation.crl_cache.size` | گِیج | `1` | — | فهرست‌های ابطال گواهی که اکنون نگه داشته شده‌اند |
+| `probe.certificate_revocation.crl_cache.bytes` | گِیج | `By` | — | حافظه‌ای که این فهرست‌ها می‌گیرند، محدود به `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | شمارنده | `1` | `outcome` | دسته‌های نتایج بررسی که به OneUptime فرستاده شدند، بر اساس `outcome` |
 | `probe.ingest.batch.duration` | هیستوگرام | `ms` | `outcome` | فرستادن هر دسته چقدر طول کشید |
 | `probe.ingest.batch.size` | هیستوگرام | `1` | `outcome` | نتایج بررسی در هر دسته |
