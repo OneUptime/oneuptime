@@ -27,6 +27,7 @@ OneUptime API का हर संसाधन एक कमांड है, 45
 ## शुरू करने से पहले
 
 - **Node.js और npm**, कोई मौजूदा LTS रिलीज़, CLI इंस्टॉल करने के लिए।
+- **ऐसा कंप्यूटर जिसके लिए CLI बना है**: x64 या arm64 पर Linux, glibc 2.38 या नए के साथ (जैसे Ubuntu 24.04, Debian 13, Fedora 39 या RHEL 10 और उसके बाद के), Intel या Apple silicon पर macOS, या x64 पर Windows। Alpine Linux और glibc के बिना अन्य Linux सिस्टम अभी समर्थित नहीं हैं।
 - **आपके प्रोजेक्ट की एक API कुंजी।** इसे **प्रोजेक्ट सेटिंग्स → उन्नत → API कुंजियाँ** में **API कुंजी बनाएँ** से बनाएँ: [एक API कुंजी बनाएँ](/docs/api-reference/api-reference#एक-api-कुंजी-बनाएँ) देखें।
 - **OneUptime Cloud पर, Growth प्लान या उससे ऊपर।** प्रोजेक्ट की API कुंजियाँ केवल उसी पर काम करती हैं: [अपने प्लान से नीचे API कुंजियाँ और SCIM](/docs/api-reference/api-reference#अपने-प्लान-से-नीचे-api-कुंजियाँ-और-scim) देखें।
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+इंस्टॉल होते समय पैकेज आपके कंप्यूटर के लिए बना CLI GitHub पर OneUptime की रिलीज़ से डाउनलोड करता है, और उसे पैकेज में रखे checksum से जाँचता है। प्रॉक्सी के पीछे, यह उस प्रॉक्सी से होकर जाता है जिसे `HTTPS_PROXY` या npm की `https-proxy` सेटिंग बताती है, और `NO_PROXY` में दिए होस्ट तक सीधे पहुँचता है। GitHub तक पहुँच न हो, तो `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` को ऐसे मिरर पर सेट करें जिसमें रिलीज़ की `oneuptime-cli-*` फ़ाइलें हों, या `ONEUPTIME_CLI_BINARY_PATH` को अपने बनाए CLI पर।
 
 CLI, OneUptime के साथ रिलीज़ होता है और उसका संस्करण नंबर भी वही होता है। सेल्फ़-होस्टेड OneUptime पर, अपने OneUptime के संस्करण वाला CLI इंस्टॉल करें, ताकि उसकी कमांड आपके सर्वर के रिकॉर्ड से मेल खाएँ:
 

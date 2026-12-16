@@ -97,7 +97,6 @@ pub fn platform_parts() -> (PlatformDomainState, Arc<InMemoryPlatformStore>) {
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     );
     (state, store)
 }
@@ -153,7 +152,6 @@ pub fn twin_platform_parts() -> (PlatformDomainState, Arc<TwinStore>) {
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     );
     (state, store)
 }
@@ -878,6 +876,5 @@ pub fn state_over(store: Arc<ScriptedStore>) -> Arc<PlatformDomainState> {
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ))
 }

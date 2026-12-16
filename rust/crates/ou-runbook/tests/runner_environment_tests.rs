@@ -116,3 +116,28 @@ async fn steps_run_when_the_runner_environment_is_not_utf8() -> TestResult {
     );
     Ok(())
 }
+
+/// REGRESSION (#14472, finding 13): a setting Node's Runner read and this one ignores said
+/// nothing; it is warned about at start, and only when it is set.
+#[test]
+fn settings_this_runner_ignores_are_warned_about_when_set() -> Result<(), Box<dyn std::error::Error>>
+{
+    let quiet = RunnerConfig::from_env(&EnvSource::new())?;
+    assert!(!quiet.warnings.iter().any(|w| w.contains("CODE_AGENT_TYPE")));
+    let config = RunnerConfig::from_env(&EnvSource::from_pairs([
+        ("ONEUPTIME_RUNNER_NAME", "build-box"),
+        ("CODE_AGENT_TYPE", "OpenCode"),
+    ]))?;
+    assert!(config
+        .warnings
+        .contains(&"ONEUPTIME_RUNNER_NAME is set, but this Runner does not read it.".to_string()));
+    assert!(config.warnings.contains(
+        &"CODE_AGENT_TYPE is set, but this Runner has one code agent, the in-house one, and ignores it."
+            .to_string()
+    ));
+    assert!(!config
+        .warnings
+        .iter()
+        .any(|w| w.contains("ONEUPTIME_RUNNER_DESCRIPTION")));
+    Ok(())
+}

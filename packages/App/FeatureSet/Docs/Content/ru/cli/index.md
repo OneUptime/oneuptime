@@ -27,6 +27,7 @@ flowchart TB
 ## Перед началом
 
 - **Node.js и npm** актуальной LTS-версии, чтобы установить CLI.
+- **Компьютер, для которого собрана CLI**: Linux на x64 или arm64 с glibc 2.38 или новее (например, Ubuntu 24.04, Debian 13, Fedora 39 или RHEL 10 и новее), macOS на Intel или Apple silicon либо Windows на x64. Alpine Linux и другие системы Linux без glibc пока не поддерживаются.
 - **API-ключ вашего проекта.** Создайте его в **Настройки проекта → Расширенный → Ключи API** кнопкой **Создать: API-ключ**: см. [Создайте API-ключ](/docs/api-reference/api-reference#создайте-api-ключ).
 - **В OneUptime Cloud — план Growth или выше.** API-ключи проекта работают только на нём: см. [API-ключи и SCIM ниже их плана](/docs/api-reference/api-reference#api-ключи-и-scim-ниже-их-плана).
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+При установке пакет скачивает CLI, собранную для вашего компьютера, из релиза OneUptime на GitHub и сверяет её с контрольной суммой, которая хранится в пакете. За прокси он идёт через прокси, указанный в `HTTPS_PROXY` или в настройке npm `https-proxy`, а к хостам из `NO_PROXY` обращается напрямую. Без доступа к GitHub задайте в `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` зеркало с файлами релиза `oneuptime-cli-*` или в `ONEUPTIME_CLI_BINARY_PATH` путь к CLI, которую вы собрали сами.
 
 CLI выпускается вместе с OneUptime и имеет тот же номер версии. В самостоятельно размещённом OneUptime установите CLI той же версии, что и ваш OneUptime, чтобы её команды соответствовали записям вашего сервера:
 

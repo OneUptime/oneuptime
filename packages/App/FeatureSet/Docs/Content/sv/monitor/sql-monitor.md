@@ -157,16 +157,7 @@ Ett värde över maximum sänks till maximum.
 
 ### Integrerad Windows-autentisering
 
-För Microsoft SQL Server väljer du **Windows Integrated Authentication** under **Autentisering** för att öppna en betrodd anslutning med sondprocessens identitet. Formuläret döljer då **Användarnamn** och **Lösenord**, och inget av dem skickas vidare till drivrutinen. Eftersom sonden behöver en identitet som din domän litar på bör du använda en självhostad sond för det här autentiseringsläget.
-
-| Sonden körs på | Vad du ska ställa in |
-|---|---|
-| **Windows** | Kör sondtjänsten som ett domänkonto som har en skrivskyddad inloggning i SQL Server. |
-| **Linux eller macOS** | Konfigurera Kerberos för SQL Server-domänen och ge sondprocessen en giltig biljett (till exempel via en keytab). Den officiella Linux-avbildningen för sonden innehåller Microsoft ODBC Driver 18, unixODBC och Kerberos-klienten. Montera Kerberos-konfigurationen och biljettcachen i containern, gör dem läsbara för sondprocessen och ange `KRB5_CONFIG` eller `KRB5CCNAME` när de inte ligger på standardplatsen. |
-
-Sonden behöver en Microsoft ODBC Driver for SQL Server installerad på värden där den körs. Den officiella sondavbildningen innehåller **ODBC Driver 18**. När du kör en självhostad eller anpassad sond hittar och använder sonden automatiskt den nyaste `ODBC Driver N for SQL Server` som är registrerad på värden (till exempel Driver 17 om det är den som är installerad) — du behöver inte exakt Driver 18. För att låsa en viss drivrutin anger du miljövariabeln `SQL_SERVER_ODBC_DRIVER` på sonden till drivrutinens exakta namn (till exempel `ODBC Driver 17 for SQL Server`).
-
-SQL Server måste ha ett lämpligt service principal name `MSSQLSvc`, klockorna på sonden och domänkontrollanten måste vara synkroniserade, och sonden måste kunna slå upp och nå SQL Server via det värdnamn som det service principal name täcker. Ge den betrodda identiteten bara de databasbehörigheter som övervakningsfrågan behöver.
+För Microsoft SQL Server erbjuder **Autentisering** valet **Windows Integrated Authentication**, som öppnar en betrodd anslutning med sondprocessens identitet i stället för ett användarnamn och lösenord. Sonden i den här releasen kan inte logga in så ännu: en kontroll misslyckas med `Windows Integrated Authentication is not available in this probe build`, eller, när sonden saknar en Kerberos-biljett, med `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Tills den kan det, ge monitorn en skrivskyddad SQL Server-inloggning under **Användarnamn och lösenord**.
 
 ## Skriv frågan
 
@@ -274,7 +265,7 @@ Databasens certifikat är självsignerat, eller så litar sonden inte på det. S
 :::
 
 :::details Integrerad Windows-autentisering misslyckas
-Sonden behöver en Microsoft ODBC Driver for SQL Server och en identitet som din domän litar på. Kör den officiella sondavbildningen eller installera drivrutinen, och kontrollera sedan inställningarna under [Integrerad Windows-autentisering](#integrerad-windows-autentisering).
+Sonden i den här releasen kan inte logga in i SQL Server med ett Windows-konto ännu: se [Integrerad Windows-autentisering](#integrerad-windows-autentisering). Ge monitorn en skrivskyddad SQL Server-inloggning under **Användarnamn och lösenord**.
 :::
 
 ## Nästa steg
