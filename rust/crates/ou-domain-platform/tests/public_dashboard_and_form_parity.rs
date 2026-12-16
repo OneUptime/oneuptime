@@ -13,8 +13,8 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_form::FORM_SUBMISSION_BODY_MESSAGE;
 use ou_domain_platform::state::{
     DashboardRecord, FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryImporterClient, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
-    PlatformStore, SliType, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
+    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore, SliType,
+    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use serde_json::{json, Value};
@@ -606,7 +606,6 @@ async fn public_dashboard_slo_and_stored_shape_on_live_postgres() -> TestResult 
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -1046,7 +1045,6 @@ async fn public_form_get_and_submit_full_lifecycle_on_live_postgres() -> TestRes
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(Arc::clone(&state));
 

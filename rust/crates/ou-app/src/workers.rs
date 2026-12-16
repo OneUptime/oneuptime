@@ -502,8 +502,9 @@ pub async fn start_with_auth(
 /// What the ported jobs' executors read and write through: `composition`'s
 /// PostgreSQL, records' service, ClickHouse, active cache backend (plus the
 /// concrete Valkey handle when running in HA mode), the name the product goes
-/// by, the server's environment and whether it bills its projects. Cache
-/// generations are announced through the active pub/sub backend where `announces`.
+/// by, the server's environment, whether it bills its projects, and the
+/// workspace engine that posts to records' channels. Cache generations are
+/// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
@@ -539,7 +540,8 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
-    )));
+    )))
+    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }

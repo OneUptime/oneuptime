@@ -333,21 +333,39 @@ describe("every sentence is a key the locales have", () => {
 });
 
 describe("the Rust server and shared plan define tool-import error wording", () => {
-  const rustToolImport: string = fs.readFileSync(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "..",
-      "..",
-      "rust",
-      "crates",
-      "ou-domain-platform",
-      "src",
-      "ical_shortlink_import_ops.rs",
-    ),
-    "utf8",
+  const rustPlatformSrc: string = path.join(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-domain-platform",
+    "src",
   );
+  /*
+   * The routes, and the import itself: its module, tool_import/, since
+   * ef3b7bce33b.
+   */
+  const rustToolImport: string = [
+    path.join(rustPlatformSrc, "ical_shortlink_import_ops.rs"),
+    ...fs
+      .readdirSync(path.join(rustPlatformSrc, "tool_import"), {
+        recursive: true,
+        encoding: "utf8",
+      })
+      .filter((file: string): boolean => {
+        return file.endsWith(".rs");
+      })
+      .map((file: string): string => {
+        return path.join(rustPlatformSrc, "tool_import", file);
+      }),
+  ]
+    .map((file: string): string => {
+      return fs.readFileSync(file, "utf8");
+    })
+    .join("\n");
   const planTypes: string = fs.readFileSync(
     path.join(
       __dirname,

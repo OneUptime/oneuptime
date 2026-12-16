@@ -56,27 +56,37 @@ pub fn normalize_log_severity(raw: &str) -> Result<&'static str, CliError> {
     }
 }
 
-/// Parses `--since` duration (`10s`, `15m`, `1h`, `7d`) or ISO-8601 timestamp into UTC `DateTime`.
+/// `parseSinceDuration`: a duration (`10s`, `15m`, `1H`, `7d`, the unit in either case) back
+/// from `now`, else the date `new Date(raw)` reads (`2026-12-10`, `2026-12-10T08:00`).
 pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, CliError> {
-    let trimmed = raw.trim();
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
-    }
-    since_duration_ago(trimmed, now).ok_or_else(|| {
+    let trimmed = ou_config::js::trim(raw);
+    let refused = || {
         CliError::new(format!(
-            "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
+            "Invalid --since value \"{raw}\". Use a relative duration like 15m, 1h, 24h, 7d, or an ISO-8601 timestamp."
         ))
-    })
+    };
+    if is_relative_duration(trimmed) {
+        return since_duration_ago(trimmed, now).ok_or_else(refused);
+    }
+    crate::js_date::parse(trimmed).ok_or_else(refused)
+}
+
+/// `/^(\d+)(s|m|h|d)$/i`.
+fn is_relative_duration(text: &str) -> bool {
+    let Some(unit) = text.chars().last() else {
+        return false;
+    };
+    let count = &text[..text.len() - unit.len_utf8()];
+    matches!(unit.to_ascii_lowercase(), 's' | 'm' | 'h' | 'd')
+        && !count.is_empty()
+        && count.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `now` minus a `<count><s|m|h|d>` duration; `None` when `text` is not one, or when the
 /// duration or the time it points at is out of range (so `100000000d` is refused, not a panic).
 fn since_duration_ago(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let unit = text.chars().last()?;
-    let count: i64 = text[..text.len() - unit.len_utf8()]
-        .parse()
-        .ok()
-        .filter(|n| *n >= 0)?;
+    let unit = text.chars().last()?.to_ascii_lowercase();
+    let count: i64 = text[..text.len() - 1].parse().ok().filter(|n| *n >= 0)?;
     let delta = match unit {
         's' => TimeDelta::try_seconds(count),
         'm' => TimeDelta::try_minutes(count),
@@ -412,52 +422,6 @@ pub fn trim_dbt_run_results(run_results: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Evaluates the server health verdict from `GET /api/admin/health/doctor?live=true`.
-pub fn evaluate_server_health_verdict(payload: &Value) -> (&'static str, String) {
-    let Some(obj) = payload.as_object() else {
-        return (
-            "warn",
-            "Server health response could not be parsed.".to_string(),
-        );
-    };
-    let findings = obj
-        .get("findings")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let unchecked = obj
-        .get("unchecked")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    // A finding's level, as OneUptime Health answers it (`InstallationHealthFinding.level`).
-    let fix_count = findings
-        .iter()
-        .filter(|f| f.get("level").and_then(Value::as_str) == Some("fix"))
-        .count();
-    let warn_count = findings
-        .iter()
-        .filter(|f| f.get("level").and_then(Value::as_str) == Some("warn"))
-        .count();
-
-    if fix_count > 0 {
-        return (
-            "fail",
-            format!("{fix_count} critical finding(s) require action."),
-        );
-    }
-    if warn_count > 0 || !unchecked.is_empty() {
-        return (
-            "warn",
-            format!(
-                "{warn_count} warning(s), {} unchecked check(s).",
-                unchecked.len()
-            ),
-        );
-    }
-    ("pass", "Server health checks passed.".to_string())
-}
-
 /// Generates dynamic shell completion script for `bash`, `zsh`, `fish`, or `powershell`.
 pub fn generate_completion_script(
     shell: &str,
@@ -514,32 +478,34 @@ pub fn build_change_event(
     time: Option<&str>,
     attributes: &BTreeMap<String, String>,
 ) -> Result<Value, CliError> {
-    let resolved_title = match title.map(str::trim).filter(|s| !s.is_empty()) {
+    // `(options.type || "deployment").trim() || "deployment"`.
+    let event_type = match ou_config::js::trim(event_type) {
+        "" => "deployment",
+        given => given,
+    };
+    let version = service_version
+        .map(ou_config::js::trim)
+        .filter(|v| !v.is_empty());
+    let resolved_title = match title.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
-        None if event_type.eq_ignore_ascii_case("deployment") => match service_version {
-            Some(v) if !v.trim().is_empty() => format!("Deploy {}", v.trim()),
-            _ => "Deploy".to_string(),
-        },
-        None => {
+        None if event_type != "deployment" => {
             return Err(CliError::new(format!(
-                "--title is required when --type is \"{event_type}\"."
+                "A {event_type} change needs a --title."
             )));
         }
+        None => version.map_or_else(|| "Deploy".to_string(), |v| format!("Deploy {v}")),
     };
 
+    // `{ title, eventType }`, then the fields given, in `buildDeployEvent`'s order.
     let mut event = Map::new();
-    event.insert("type".to_string(), Value::String(event_type.to_string()));
     event.insert("title".to_string(), Value::String(resolved_title));
-    if let Some(t) = time {
-        let dt = DateTime::parse_from_rfc3339(t.trim())
-            .map_err(|_| CliError::new(format!("Invalid --time ISO-8601 timestamp \"{t}\".")))?;
-        event.insert(
-            "time".to_string(),
-            Value::String(dt.with_timezone(&Utc).to_rfc3339()),
-        );
-    }
+    event.insert(
+        "eventType".to_string(),
+        Value::String(event_type.to_string()),
+    );
     for (k, v) in [
-        ("service", service),
+        ("serviceName", service),
+        ("description", description),
         ("version", service_version),
         ("previousVersion", previous_version),
         ("commit", commit),
@@ -547,16 +513,47 @@ pub fn build_change_event(
         ("branch", branch),
         ("pullRequest", pull_request),
         ("environment", environment),
-        ("description", description),
     ] {
-        if let Some(val) = v.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(val) = v.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
             event.insert(k.to_string(), Value::String(val.to_string()));
         }
+    }
+    if let Some(t) = time.filter(|t| !t.is_empty()) {
+        let instant = crate::js_date::parse(t).ok_or_else(|| {
+            CliError::new(format!(
+                "--time takes a date and time, such as 2026-10-19T10:00:00Z, and \"{t}\" is not one."
+            ))
+        })?;
+        event.insert(
+            "time".to_string(),
+            Value::String(crate::js_date::to_iso_string(&instant)),
+        );
     }
     if !attributes.is_empty() {
         event.insert("attributes".to_string(), json!(attributes));
     }
     Ok(Value::Object(event))
+}
+
+/// `describeRecorded`: what was recorded, in one line.
+pub fn describe_recorded(event: &Value) -> String {
+    let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or_default();
+    let service = match text("serviceName") {
+        "" => String::new(),
+        name => format!(" of {name}"),
+    };
+    if text("eventType") == "deployment" {
+        let version = match text("version") {
+            "" => String::new(),
+            version => format!(" {version}"),
+        };
+        return format!("Recorded the deploy{service}{version}.");
+    }
+    format!(
+        "Recorded the {} change \"{}\"{service}.",
+        text("eventType"),
+        text("title")
+    )
 }
 
 #[cfg(test)]
@@ -571,7 +568,7 @@ mod tests {
 
     fn since_error(raw: &str) -> String {
         format!(
-            "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
+            "Invalid --since value \"{raw}\". Use a relative duration like 15m, 1h, 24h, 7d, or an ISO-8601 timestamp."
         )
     }
 
@@ -600,6 +597,26 @@ mod tests {
             let err = parse_since(raw, now).err().ok_or("not a duration")?;
             assert_eq!(err.message, since_error(raw));
         }
+        Ok(())
+    }
+
+    /// REGRESSION (#14472, finding 12): `--since 2026-12-10` and `--since 1H` were refused,
+    /// where Node read a date as `new Date` does and a unit in either case.
+    #[test]
+    fn since_takes_a_date_and_a_unit_in_either_case() -> TestResult {
+        let now = noon()?;
+        assert_eq!(
+            parse_since("1H", now)?,
+            DateTime::parse_from_rfc3339("2026-12-11T11:00:00Z")?
+        );
+        assert_eq!(
+            parse_since(" 2026-12-10 ", now)?,
+            DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")?
+        );
+        assert_eq!(
+            parse_since("2026-12-10T08:00:00+01:00", now)?,
+            DateTime::parse_from_rfc3339("2026-12-10T07:00:00Z")?
+        );
         Ok(())
     }
 
@@ -745,7 +762,7 @@ mod tests {
         .ok_or("an invalid time must be refused")?;
         assert_eq!(
             err.message,
-            "Invalid --time ISO-8601 timestamp \"yesterday\"."
+            "--time takes a date and time, such as 2026-10-19T10:00:00Z, and \"yesterday\" is not one."
         );
         Ok(())
     }
@@ -1096,26 +1113,6 @@ mod tests {
         assert_eq!(
             trimmed_r["results"][0]["message"].as_str().map(str::len),
             Some(2000)
-        );
-
-        // Health verdict
-        assert_eq!(evaluate_server_health_verdict(&Value::Null).0, "warn");
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [], "unchecked": [] })).0,
-            "pass"
-        );
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "level": "warn" }] })).0,
-            "warn"
-        );
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "level": "fix" }] })).0,
-            "fail"
-        );
-        // An answer that names no level for a finding is no finding to fix.
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "severity": "fix" }] })).0,
-            "pass"
         );
 
         // Completions

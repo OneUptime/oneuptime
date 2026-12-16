@@ -1192,7 +1192,6 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         Arc::clone(&executor) as Arc<dyn ou_domain_platform::state::DataSourceExecutor>,
         Arc::new(ou_domain_platform::state::InMemoryOAuthProvider),
         Arc::new(ou_domain_platform::state::InMemoryHealthProbe::default()),
-        Arc::new(ou_domain_platform::state::InMemoryImporterClient::default()),
     ));
     let project_id = Uuid::new_v4().to_string();
     let other_project_id = Uuid::new_v4().to_string();
@@ -2837,7 +2836,6 @@ async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() 
         Arc::new(ou_domain_platform::state::InMemoryDataSourceExecutor::default()),
         Arc::new(ou_domain_platform::state::InMemoryOAuthProvider),
         Arc::new(ou_domain_platform::state::InMemoryHealthProbe::default()),
-        Arc::new(ou_domain_platform::state::InMemoryImporterClient::default()),
     ));
 
     let project_id = Uuid::new_v4().to_string();

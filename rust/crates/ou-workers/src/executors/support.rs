@@ -15,6 +15,7 @@ use ou_admin::health_history::HealthCheck;
 use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
@@ -113,6 +114,10 @@ pub struct ExecutorDeps {
     /// the Admin Dashboard pages its plugins draw are opened from what master
     /// admins are told.
     pub is_enterprise_edition: bool,
+    /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
+    /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
+    /// says so, where none is set.
+    pub workspace_messaging: Arc<dyn WorkspaceMessaging>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -129,6 +134,7 @@ impl fmt::Debug for ExecutorDeps {
                 &self.on_call_policy_starter.is_some(),
             )
             .field("installation_health", &self.installation_health)
+            .field("workspace_messaging", &self.workspace_messaging)
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
@@ -139,7 +145,7 @@ impl fmt::Debug for ExecutorDeps {
 impl ExecutorDeps {
     /// The executors' stores: `pool`, `service` and the shared `cache`, with
     /// no publisher, ClickHouse or Valkey client, OneUptime's own branding,
-    /// an empty environment and billing off.
+    /// an empty environment, billing off and no workspace engine.
     pub fn new(pool: PgPool, service: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
         Self {
             pool,
@@ -155,6 +161,7 @@ impl ExecutorDeps {
             on_call_policy_starter: None,
             installation_health: None,
             is_enterprise_edition: false,
+            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
         }
     }
 
@@ -228,6 +235,16 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_enterprise_edition(mut self, is_enterprise_edition: bool) -> Self {
         self.is_enterprise_edition = is_enterprise_edition;
+        self
+    }
+
+    /// The same stores, posting to workspace channels through `workspace_messaging`.
+    #[must_use]
+    pub fn with_workspace_messaging(
+        mut self,
+        workspace_messaging: Arc<dyn WorkspaceMessaging>,
+    ) -> Self {
+        self.workspace_messaging = workspace_messaging;
         self
     }
 

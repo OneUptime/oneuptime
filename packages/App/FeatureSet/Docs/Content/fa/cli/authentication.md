@@ -224,6 +224,10 @@ oneuptime whoami --check
 `Error: Request failed to https://...` یعنی CLI نتوانست در آن نشانی به OneUptime برسد. URL را با `oneuptime whoami` بررسی کنید: همان نشانی‌ای است که OneUptime را در آن باز می‌کنید، با `https://`، مانند `https://oneuptime.com`.
 :::
 
+:::details گواهی سرور پذیرفته نشد
+`Error: Request failed to https://... The server's certificate was not accepted` یعنی CLI به گواهی‌ای که سرور نشان داد اعتماد ندارد: اغلب گواهی‌ای که مرجع صدور گواهی خود شرکت شما امضا کرده، یا گواهی‌ای که یک پراکسیِ بازرسی‌کنندهٔ TLS نشان می‌دهد. گواهی مرجع را در یک فایل PEM بگذارید و `NODE_EXTRA_CA_CERTS` را برابر مسیر آن قرار دهید: CLI در کنار گواهی‌های سیستم به آن اعتماد می‌کند. `NODE_TLS_REJECT_UNAUTHORIZED=0` این بررسی را خاموش می‌کند، که فقط برای آزمودن چیزی باید این کار را بکنید.
+:::
+
 ## گام‌های بعدی
 
 :::cards

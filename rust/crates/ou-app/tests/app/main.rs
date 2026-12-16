@@ -5,6 +5,7 @@
 mod admin;
 mod auth;
 mod boot;
+mod client_routes;
 mod compose;
 mod database;
 mod datastores;
@@ -24,4 +25,5 @@ mod probes;
 mod public_pages;
 mod realtime;
 mod support;
+mod tool_import;
 mod workers;
