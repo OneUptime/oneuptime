@@ -1267,6 +1267,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_postgres(datastores.postgres.clone())
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
+        .with_app_version(env.app_version())
 }
 
 /// What the workflow models' hooks need: the app's database, and notices
