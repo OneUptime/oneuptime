@@ -14,9 +14,9 @@ axum.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
-ou-admin = { version = "18.7.0", path = "../ou-admin" }
-ou-ai = { version = "18.7.0", path = "../ou-ai" }
-ou-analytics-api = { version = "18.7.0", path = "../ou-analytics-api" }
+ou-admin = { version = "18.8.0", path = "../ou-admin" }
+ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-billing.workspace = true
@@ -27,28 +27,28 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
-ou-domain-core = { version = "18.7.0", path = "../ou-domain-core" }
-ou-domain-incidents = { version = "18.7.0", path = "../ou-domain-incidents" }
-ou-domain-platform = { version = "18.7.0", path = "../ou-domain-platform" }
-ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
+ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
+ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
 # The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
 ou-http-kit.workspace = true
-ou-ingest = { version = "18.7.0", path = "../ou-ingest" }
+ou-ingest = { version = "18.8.0", path = "../ou-ingest" }
 ou-jobs.workspace = true
 ou-mcp.workspace = true
-ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
-ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-realtime.workspace = true
 ou-runbook.workspace = true
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-telemetry.workspace = true
-ou-telemetry-jobs = { version = "18.7.0", path = "../ou-telemetry-jobs" }
+ou-telemetry-jobs = { version = "18.8.0", path = "../ou-telemetry-jobs" }
 ou-wire.workspace = true
-ou-workers = { version = "18.7.0", path = "../ou-workers" }
-ou-workflow = { version = "18.7.0", path = "../ou-workflow" }
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 serde.workspace = true
@@ -64,7 +64,7 @@ uuid.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host", features = ["testing"] }
+ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true

@@ -424,6 +424,26 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
         ),
         (
             Method::POST,
+            "/api/ai-insight/highlights",
+            Some(json!({"projectId": f.project_a})),
+        ),
+        (
+            Method::POST,
+            "/api/ai-insight/deploy-regression-revert",
+            Some(json!({"insightId": "ins1"})),
+        ),
+        (
+            Method::POST,
+            "/api/llm-observability-connection/test",
+            Some(json!({"provider": "openai"})),
+        ),
+        (
+            Method::POST,
+            "/api/llm-observability-connection/00000000-0000-4000-8000-000000000001/read-now",
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
             "/api/telemetry-exception/ai-explanation/ex1",
             Some(json!({"projectId": f.project_a})),
         ),
@@ -1276,6 +1296,17 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             "/api/ai-chat/rename-conversation",
             json!({"projectId": f.project_a, "conversationId": "missing-conv-owner", "title": "x"}),
         ),
+    ] {
+        let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "owner on missing resource at {uri} must get 404: {resp}"
+        );
+    }
+    // A missing insight is refused as Node refuses it (`InsightNotFoundOrNoAccess`, 400), the
+    // same answer an insight of another project gets.
+    for (uri, body) in [
         (
             "/api/ai-insight/verdict",
             json!({"projectId": f.project_a, "insightId": "missing-ins-owner", "verdict": "Confirmed"}),
@@ -1296,8 +1327,13 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
         assert_eq!(
             st,
-            StatusCode::NOT_FOUND,
-            "owner on missing resource at {uri} must get 404: {resp}"
+            StatusCode::BAD_REQUEST,
+            "owner on missing insight at {uri} must get 400: {resp}"
+        );
+        assert_eq!(
+            resp["message"],
+            json!(ou_ai::insights_api::INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE),
+            "{uri}"
         );
     }
     assert!(!f.store.is_run_cancelled("missing-run-owner").await?);
@@ -1685,6 +1721,240 @@ async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestRes
             "viewer JWT with project header on {uri} must get 403: {resp_forbidden}"
         );
     }
+
+    Ok(())
+}
+
+/// The AI connection test and read-now routes check the caller as Node does (a signed-in
+/// member, Project Owner or Admin), then refuse: no AI provider connector runs on this server,
+/// so nothing is tested, read or queued.
+#[tokio::test]
+async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> TestResult {
+    let f = build_fixture();
+    let owner_bearer = format!("Bearer {}", f.owner_a_user_jwt);
+    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
+    let owner_jwt = [
+        ("authorization", owner_bearer.as_str()),
+        ("projectid", f.project_a.as_str()),
+    ];
+    let viewer_jwt = [
+        ("authorization", viewer_bearer.as_str()),
+        ("projectid", f.project_a.as_str()),
+    ];
+    let owner_api_key = [("apikey", f.owner_a_key.as_str())];
+    let connection =
+        "/api/llm-observability-connection/00000000-0000-4000-8000-000000000001/read-now";
+
+    // A Viewer may not test or read AI connections.
+    for uri in ["/api/llm-observability-connection/test", connection] {
+        let (st, resp) = send(
+            &f.app,
+            Method::POST,
+            uri,
+            &viewer_jwt,
+            Some(json!({"provider": "openai"})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {resp}");
+        assert_eq!(
+            resp["message"],
+            json!(ou_ai::insights_api::LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE)
+        );
+
+        // An API key is not a signed-in member.
+        let (st, resp) = send(&f.app, Method::POST, uri, &owner_api_key, Some(json!({}))).await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{uri}: {resp}");
+    }
+
+    // A Project Owner is told the truth: the test is not available here.
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/llm-observability-connection/test",
+        &owner_jwt,
+        Some(json!({"provider": "openai", "config": {}, "secrets": {"apiKey": "sk-test"}})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("Testing OpenAI connections is not available on this server yet, so these settings were not checked.")
+    );
+    assert!(
+        resp.get("status").is_none(),
+        "no test result is claimed: {resp}"
+    );
+
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        connection,
+        &owner_jwt,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!(ou_ai::insights_api::LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE)
+    );
+    assert!(resp.get("queued").is_none(), "no read is claimed: {resp}");
+
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/llm-observability-connection/not-a-uuid/read-now",
+        &owner_jwt,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(resp["message"], json!("A valid connection ID is required."));
+
+    Ok(())
+}
+
+/// The highlights are read for the caller's project only, by a signed-in user.
+#[tokio::test]
+async fn insight_highlights_read_only_the_callers_project() -> TestResult {
+    let f = build_fixture();
+    let owner_bearer = format!("Bearer {}", f.owner_a_user_jwt);
+    let owner_jwt = [
+        ("authorization", owner_bearer.as_str()),
+        ("projectid", f.project_a.as_str()),
+    ];
+    let now = Utc::now();
+    for (id, project, severity) in [
+        ("ins-a-high", f.project_a.clone(), "High"),
+        ("ins-a-low", f.project_a.clone(), "Low"),
+        ("ins-b-high", f.project_b.clone(), "High"),
+    ] {
+        f.store
+            .create_insight(AiInsightRecord {
+                id: id.to_string(),
+                project_id: project,
+                insight_type: "ExceptionSpike".to_string(),
+                status: "ActionRequired".to_string(),
+                severity: severity.to_string(),
+                fingerprint: format!("exception-spike:{id}"),
+                title: format!("Exception spike {id}"),
+                detail_markdown: "Spike.".to_string(),
+                service_name: None,
+                evidence: None,
+                first_seen_at: now,
+                last_seen_at: now,
+                occurrence_count: 1,
+                triage_ai_run_id: None,
+                fix_ai_run_id: None,
+                triage_summary_markdown: None,
+                triage_completed_at: None,
+                human_verdict: None,
+                human_verdict_at: None,
+                human_verdict_by_user_id: None,
+                classification: None,
+            })
+            .await?;
+    }
+    let (st, highlights) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-insight/highlights",
+        &owner_jwt,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{highlights}");
+    assert_eq!(highlights["openCount"], json!(2));
+    assert_eq!(highlights["topFinding"]["id"], json!("ins-a-high"));
+    assert_eq!(highlights["newCount"], json!(2));
+    assert_eq!(highlights["newest"]["id"], json!("ins-a-low"));
+
+    // Another project's caller cannot ask for project A's highlights.
+    let owner_b = [("apikey", f.owner_b_key.as_str())];
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-insight/highlights",
+        &owner_b,
+        Some(json!({"projectId": f.project_a})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{resp}");
+
+    Ok(())
+}
+
+/// The AI connection routes sit beside the generic `/llm-observability-connection` CRUD routes
+/// in the one router ou-app merges them into: merging does not clash, and each request reaches
+/// its own handler.
+#[tokio::test]
+async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult {
+    let f = build_fixture();
+    let crud = ou_base_api::BaseApiRouter::build(ou_base_api::BaseApiConfig {
+        executor: Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
+        auth_resolver: Arc::new(InMemoryAuthResolver::new("crud-jwt-secret")),
+        service_config: ou_db_pg::PgServiceConfig::default(),
+        hooks: std::collections::HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+    let merged = crud.merge(f.app.clone());
+    let owner_bearer = format!("Bearer {}", f.owner_a_user_jwt);
+    let owner_jwt = [
+        ("authorization", owner_bearer.as_str()),
+        ("projectid", f.project_a.as_str()),
+    ];
+
+    let (st, resp) = send(
+        &merged,
+        Method::POST,
+        "/api/llm-observability-connection/test",
+        &owner_jwt,
+        Some(json!({"provider": "anthropic"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("Testing Anthropic connections is not available on this server yet, so these settings were not checked.")
+    );
+
+    let (st, resp) = send(
+        &merged,
+        Method::POST,
+        "/api/llm-observability-connection/00000000-0000-4000-8000-000000000001/read-now",
+        &owner_jwt,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!(ou_ai::insights_api::LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE)
+    );
+
+    let (st, resp) = send(
+        &merged,
+        Method::POST,
+        "/api/ai-insight/highlights",
+        &owner_jwt,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["openCount"], json!(0));
+
+    // The generic list route is still the CRUD router's.
+    let (st, _) = send(
+        &merged,
+        Method::POST,
+        "/api/llm-observability-connection/get-list",
+        &[],
+        Some(json!({})),
+    )
+    .await?;
+    assert_ne!(st, StatusCode::NOT_FOUND);
+    assert_ne!(st, StatusCode::METHOD_NOT_ALLOWED);
 
     Ok(())
 }
