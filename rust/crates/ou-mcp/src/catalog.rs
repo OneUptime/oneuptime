@@ -14,6 +14,7 @@ use ou_schema_ir::{ch_tables, find_pg_table, pg_tables, PgColumnDescriptor, PgTa
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 /// Default pagination limit for MCP `list_*` tools.
 pub const LIST_DEFAULT_LIMIT: usize = 10;
@@ -356,9 +357,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     // Data Observability (WorkflowTools)
     "get_data_table_freshness",
     "get_data_table_lineage",
-    // Docs (DocsTools)
-    "search_docs",
-    "read_docs",
     // Setup (SetupTools)
     "set_up_website_monitoring",
     "set_up_monitor",
@@ -1535,9 +1533,10 @@ fn static_tool(
 }
 
 /// The hand-written tools this server offers: the helpers, `oneuptime_call_read_tool` (run by the
-/// server) and the incident, alert and list tools of `workflow_tools` (run by the backend).
-/// Node's other hand-written tools are not offered until they are ported
-/// ([`TOOLS_NOT_OFFERED_YET`]), so that none answers that it did what it did not do (#14465).
+/// server), the incident, alert and list tools of `workflow_tools`, the public status page tools
+/// and the docs tools (run by the backend). Node's other hand-written tools are not offered until
+/// they are ported ([`TOOLS_NOT_OFFERED_YET`]), so that none answers that it did what it did not
+/// do (#14465).
 fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     let empty_obj = json!({ "type": "object", "properties": {} });
 
@@ -1605,6 +1604,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .into_iter()
     .chain(crate::workflow_tools::workflow_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
+    .chain(crate::docs_tools::docs_tool_descriptors())
     .collect()
 }
 
@@ -1883,12 +1883,20 @@ pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
 pub struct InMemoryMcpBackend {
     records: parking_lot::RwLock<BTreeMap<(String, String), BTreeMap<String, Value>>>,
     restricted_columns: parking_lot::RwLock<HashMap<String, HashSet<String>>>,
+    docs_reader: Option<Arc<dyn crate::docs_tools::McpDocsReader>>,
 }
 
 impl InMemoryMcpBackend {
     /// Creates an empty in-memory backend.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The docs `search_docs` and `read_docs` read; without them, the two say there are none.
+    #[must_use]
+    pub fn with_docs_reader(mut self, reader: Arc<dyn crate::docs_tools::McpDocsReader>) -> Self {
+        self.docs_reader = Some(reader);
+        self
     }
 
     /// Marks `column` on `table_name` as restricted to test automatic select-stripping retries.
@@ -2023,6 +2031,14 @@ impl McpToolBackend for InMemoryMcpBackend {
                 return Ok(res);
             }
             _ => {}
+        }
+
+        // This server's docs, without credentials (DocsTools).
+        if let Some(result) =
+            crate::docs_tools::run_docs_tool(self.docs_reader.as_deref(), &tool.name, arguments)
+                .await
+        {
+            return result;
         }
 
         // Dynamic Schema-IR CRUD execution. A tool with neither a table nor a handler above did
