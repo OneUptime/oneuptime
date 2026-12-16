@@ -216,9 +216,18 @@ impl EncryptionSecrets {
         self.previous.as_deref()
     }
 
+    /// A private key as it is stored: encrypted with `ENCRYPTION_SECRET`, as
+    /// `DatabaseService.encrypt` stores an encrypted column
+    /// (`EncryptedColumnValue.encrypt`). Empty stays empty.
+    pub fn encrypt(&self, plaintext: &str) -> String {
+        ou_crypto::encrypt(plaintext, &self.current)
+    }
+
     /// A stored key, as a read hands it on: a ciphertext decrypted, in a
-    /// HashedString's envelope or not, and anything else as it is.
-    fn decrypt(&self, stored: Option<String>) -> Result<Option<String>, CertificateReadError> {
+    /// HashedString's envelope or not, and anything else as it is - a key
+    /// stored before its column was kept encrypted reads as itself
+    /// (`EncryptedColumnValue.decrypt`).
+    pub fn decrypt(&self, stored: Option<String>) -> Result<Option<String>, CertificateReadError> {
         let Some(stored) = stored.filter(|stored| !stored.is_empty()) else {
             return Ok(None);
         };
@@ -421,6 +430,25 @@ mod tests {
             Err(CertificateReadError::Undecryptable)
         ));
         assert!(format!("{secrets:?}").contains("has_previous: true"));
+        Ok(())
+    }
+
+    #[test]
+    fn keys_are_stored_as_node_stored_them() -> Result<(), CertificateReadError> {
+        let secrets = EncryptionSecrets::new("current", None);
+        let stored = secrets.encrypt("-----BEGIN PRIVATE KEY-----");
+        assert!(stored.starts_with(ENCRYPTED_VALUE_PREFIX));
+        // Salted at random, as `SaltedAES` encrypts.
+        assert_ne!(stored, secrets.encrypt("-----BEGIN PRIVATE KEY-----"));
+        assert_eq!(
+            ou_crypto::decrypt_with_rotation(&stored, "current", None).ok(),
+            Some("-----BEGIN PRIVATE KEY-----".to_string())
+        );
+        assert_eq!(
+            secrets.decrypt(Some(stored))?.as_deref(),
+            Some("-----BEGIN PRIVATE KEY-----")
+        );
+        assert_eq!(secrets.encrypt(""), "");
         Ok(())
     }
 }
