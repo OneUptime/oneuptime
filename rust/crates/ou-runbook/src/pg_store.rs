@@ -2194,7 +2194,98 @@ impl PgRunbookStore {
     // ExternalMcpServer, TelemetryIngestionKey, RunbookSecret
     // ========================================================================
 
-    /// Loads an enabled `ExternalMcpServer` configuration scoped to `project_id`.
+    /// Whether `Project.enableAi` is on for `project_id` (Node's `AiCommandKillSwitch.isAiOff`,
+    /// negated): a project that is gone may not run AI commands.
+    pub async fn is_project_ai_enabled(
+        &self,
+        project_id: Uuid,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let enabled: Option<Option<bool>> = sqlx::query_scalar(
+            r#"
+            SELECT "enableAi"
+            FROM "Project"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        // `enableAi === false` is off; a row without a value is on, as in Node.
+        Ok(enabled.is_some_and(|enabled| enabled != Some(false)))
+    }
+
+    /// Whether the job `job_id` is a Test access job (`AiCommandKillSwitch.isAccessTestJob`): an
+    /// `AiInvestigation` command no AI run and no remediation suggestion sent, which Enable AI
+    /// never holds.
+    pub async fn is_ai_access_test_job(&self, job_id: Uuid) -> Result<bool, PgRunbookStoreError> {
+        let row = sqlx::query(
+            r#"
+            SELECT "origin", "aiRunId", "autoRemediationSuggestionId"
+            FROM "RunnerJob"
+            WHERE "_id" = $1
+            "#,
+        )
+        .bind(job_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let origin: Option<String> = row.try_get("origin")?;
+        let ai_run_id: Option<Uuid> = row.try_get("aiRunId")?;
+        let suggestion_id: Option<Uuid> = row.try_get("autoRemediationSuggestionId")?;
+        Ok(origin.as_deref() == Some("AiInvestigation")
+            && ai_run_id.is_none()
+            && suggestion_id.is_none())
+    }
+
+    /// A stored secret, decrypted, trimmed; `None` when empty or not readable with this
+    /// server's `ENCRYPTION_SECRET`.
+    fn decrypted_secret(&self, stored: Option<String>) -> Option<String> {
+        self.decrypt_secret_column(stored)
+            .map(|plain| plain.trim().to_string())
+            .filter(|plain| !plain.is_empty())
+    }
+
+    /// The saved headers of an `ExternalMcpServer` (`readExternalMcpServerHeaders`), each value
+    /// decrypted: Node encrypts every value and keeps the names readable; a value written before
+    /// that, or by this server's CRUD, is read as it is. The proxy's own metadata
+    /// (`_oneuptimeRunnerProxy`, an object) and empty values are left out.
+    fn decrypted_mcp_headers(&self, stored: Option<Value>) -> Vec<(String, String)> {
+        let map = match stored {
+            Some(Value::Object(map)) => map,
+            // A column encrypted whole holds the JSON of the headers.
+            Some(Value::String(text)) => match self
+                .decrypt_secret_column(Some(text))
+                .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
+            {
+                Some(Value::Object(map)) => map,
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let mut headers = Vec::new();
+        for (name, value) in map {
+            let Value::String(value) = value else {
+                continue;
+            };
+            let name = name.trim().to_string();
+            let Some(value) = self.decrypted_secret(Some(value)) else {
+                continue;
+            };
+            if !name.is_empty() {
+                headers.push((name, value));
+            }
+        }
+        headers
+    }
+
+    /// Loads an `ExternalMcpServer` of `project_id` for an `McpProxy` job, its sign-in secrets
+    /// decrypted (Node's `prepareMcpProxyClaim`): the headers to send - `Authorization: Bearer`
+    /// for `BearerToken`, the saved headers for `Headers` - or the OAuth client for
+    /// `OAuthClientCredentials`, and the values to keep out of the job's output. `None` when
+    /// there is no such server in the project; a disabled server is returned with
+    /// `is_enabled: false`.
     pub async fn get_external_mcp_server(
         &self,
         id: Uuid,
@@ -2202,12 +2293,12 @@ impl PgRunbookStore {
     ) -> Result<Option<ExternalMcpServerConfig>, PgRunbookStoreError> {
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "url", "authType", "bearerToken",
-                   "headers", "transport"
+            SELECT "_id", "projectId", "url", "authType", "bearerToken", "headers",
+                   "transport", "isEnabled", "oauthTokenUrl", "oauthClientId",
+                   "oauthClientSecret", "oauthScope", "oauthAudience"
             FROM "ExternalMcpServer"
             WHERE "_id" = $1
               AND "projectId" = $2
-              AND "isEnabled" = true
               AND "deletedAt" IS NULL
             "#,
         )
@@ -2219,27 +2310,57 @@ impl PgRunbookStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let mut headers = HashMap::new();
-        if let Some(Value::Object(map)) = row.try_get::<Option<Value>, _>("headers")? {
-            for (k, v) in map {
-                if let Some(val) = v.as_str() {
-                    headers.insert(k, val.to_string());
+        let text = |name: &str| -> Result<Option<String>, PgRunbookStoreError> {
+            Ok(row
+                .try_get::<Option<String>, _>(name)?
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()))
+        };
+        let auth_type = text("authType")?.unwrap_or_default();
+        let mut headers: HashMap<String, String> = HashMap::new();
+        let mut secret_values = Vec::new();
+        let mut oauth = None;
+        match auth_type.as_str() {
+            // "Bearer" is how rows written by the first Rust releases name it.
+            "BearerToken" | "Bearer" => {
+                if let Some(token) = self.decrypted_secret(row.try_get("bearerToken")?) {
+                    headers.insert("Authorization".to_string(), format!("Bearer {token}"));
+                    secret_values.push(token);
                 }
             }
-        }
-        let auth_type: String = row.try_get("authType")?;
-        let bearer_token: Option<String> = row.try_get("bearerToken")?;
-        if auth_type.eq_ignore_ascii_case("Bearer") {
-            if let Some(token) = bearer_token.filter(|t| !t.is_empty()) {
-                headers
-                    .entry("Authorization".to_string())
-                    .or_insert_with(|| format!("Bearer {token}"));
+            "Headers" => {
+                for (name, value) in self.decrypted_mcp_headers(row.try_get("headers")?) {
+                    secret_values.push(value.clone());
+                    headers.insert(name, value);
+                }
             }
+            "OAuthClientCredentials" => {
+                let client_secret = self.decrypted_secret(row.try_get("oauthClientSecret")?);
+                if let (Some(token_url), Some(client_id), Some(client_secret)) = (
+                    text("oauthTokenUrl")?,
+                    text("oauthClientId")?,
+                    client_secret,
+                ) {
+                    let mut client = Map::new();
+                    client.insert("tokenUrl".to_string(), Value::String(token_url));
+                    client.insert("clientId".to_string(), Value::String(client_id));
+                    client.insert(
+                        "clientSecret".to_string(),
+                        Value::String(client_secret.clone()),
+                    );
+                    if let Some(scope) = text("oauthScope")? {
+                        client.insert("scope".to_string(), Value::String(scope));
+                    }
+                    if let Some(audience) = text("oauthAudience")? {
+                        client.insert("audience".to_string(), Value::String(audience));
+                    }
+                    oauth = Some(Value::Object(client));
+                    secret_values.push(client_secret);
+                }
+            }
+            _ => {}
         }
-        let transport: String = row
-            .try_get::<Option<String>, _>("transport")?
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "http".to_string());
+        let transport = text("transport")?.unwrap_or_else(|| "http".to_string());
 
         Ok(Some(ExternalMcpServerConfig {
             id: row.try_get("_id")?,
@@ -2247,6 +2368,9 @@ impl PgRunbookStore {
             endpoint: row.try_get("url")?,
             transport,
             headers,
+            oauth,
+            secret_values,
+            is_enabled: row.try_get::<Option<bool>, _>("isEnabled")?.unwrap_or(true),
         }))
     }
 
