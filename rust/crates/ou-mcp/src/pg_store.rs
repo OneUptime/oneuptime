@@ -40,6 +40,7 @@ use crate::catalog::{
     McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
     ToolExecutionContext, AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
+use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
 use crate::oauth::{
     ClientAuthMethod, LiveAccessChecker, LiveUserAccess, McpOAuthScope, McpOAuthStore,
@@ -105,6 +106,7 @@ pub struct PgMcpBackend {
     service: Arc<PgService>,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
     api_client: Option<Arc<dyn McpApiClient>>,
+    dashboard_base_url: Option<String>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -112,6 +114,7 @@ impl fmt::Debug for PgMcpBackend {
         f.debug_struct("PgMcpBackend")
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_api_client", &self.api_client.is_some())
+            .field("dashboard_base_url", &self.dashboard_base_url)
             .finish()
     }
 }
@@ -123,6 +126,7 @@ impl PgMcpBackend {
             service,
             auth_resolver: None,
             api_client: None,
+            dashboard_base_url: None,
         }
     }
 
@@ -137,6 +141,7 @@ impl PgMcpBackend {
             service,
             auth_resolver: Some(auth_resolver),
             api_client: None,
+            dashboard_base_url: None,
         }
     }
 
@@ -146,6 +151,24 @@ impl PgMcpBackend {
     pub fn with_api_client(mut self, api_client: Arc<dyn McpApiClient>) -> Self {
         self.api_client = Some(api_client);
         self
+    }
+
+    /// The dashboard's address (`DashboardClientUrl`, such as `https://oneuptime.com/dashboard`),
+    /// which a tool links what it recorded to.
+    #[must_use]
+    pub fn with_dashboard_base_url(mut self, dashboard_base_url: impl Into<String>) -> Self {
+        self.dashboard_base_url = Some(dashboard_base_url.into());
+        self
+    }
+
+    /// The closed-loop tools, run as the caller on this backend's service and routes.
+    fn closed_loop_tools(&self) -> ClosedLoopTools<'_> {
+        ClosedLoopTools {
+            service: &self.service,
+            auth: self.auth_resolver.as_deref(),
+            api: self.api_client.as_deref(),
+            dashboard_base_url: self.dashboard_base_url.as_deref(),
+        }
     }
 
     async fn build_interaction_props(
@@ -456,6 +479,16 @@ impl McpToolBackend for PgMcpBackend {
             }
         }
 
+        // A deployment or another change, recorded through the change events' route as the
+        // caller (ClosedLoopTools, #14465).
+        if let Some(result) = self
+            .closed_loop_tools()
+            .run(&tool.name, ctx, arguments)
+            .await
+        {
+            return result.map_err(|failure| failure.message);
+        }
+
         // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
         // caller (#14465).
         if let Some(result) =
@@ -685,6 +718,14 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
+        // A closed-loop tool's refusal keeps the status code Node gave it (`OneUptimeApiError`).
+        if let Some(result) = self
+            .closed_loop_tools()
+            .run(&tool.name, ctx, arguments)
+            .await
+        {
+            return result;
+        }
         // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
         // answer that route gave, as Node's `OneUptimeApiError` did.
         if tool.is_analytics {

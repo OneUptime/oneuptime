@@ -2032,7 +2032,8 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         write_policy,
         Arc::new(
             PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
-                .with_api_client(Arc::new(builder.app.clone())),
+                .with_api_client(Arc::new(builder.app.clone()))
+                .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url())),
         ),
         Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
     )
