@@ -88,7 +88,7 @@ Poi togli `ALLOW_ENCRYPTION_SECRET_MISMATCH` da `config.env` ed esegui `npm star
 Premi **Adotta ENCRYPTION_SECRET** su quel risultato. Su un database grande il suo elenco può fermarsi dopo 20 secondi: l'esecuzione di prova in un pod dell'app elenca ogni valore, e non cambia nulla:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 Poi togli `ALLOW_ENCRYPTION_SECRET_MISMATCH` da `extraEnv` ed esegui `helm upgrade`.
