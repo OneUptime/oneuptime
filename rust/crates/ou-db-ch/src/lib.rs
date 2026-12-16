@@ -36,7 +36,7 @@ pub use client::{
     de_i64_from_str_or_num, de_u64_from_str_or_num, deserialize_clickhouse_json_row,
     is_clickhouse_timeout_response, is_lightweight_delete_refusal,
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
-    ClickHouseConfig, ClickHouseError, RowDeletionKind, RowDeletionStatements,
+    ClickHouseConfig, ClickHouseError, JsonRowStream, RowDeletionKind, RowDeletionStatements,
     TableCompatibilityReport, WalFlushReport,
 };
 pub use mutable_metric::{
