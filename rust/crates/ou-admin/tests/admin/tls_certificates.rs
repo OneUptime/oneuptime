@@ -725,7 +725,7 @@ fn a_projects_custom_domain_is_never_a_finding_and_hosts_is_one_without_saying_w
         last_order_cause: None,
         ..host_issue(TlsCertificateStatus::Expired)
     };
-    let findings = tls_certificate_findings(&[unsaid.clone()], InstallKind::Unknown);
+    let findings = tls_certificate_findings(std::slice::from_ref(&unsaid), InstallKind::Unknown);
     assert_eq!(
         ids(&findings),
         vec![format!("tls-certificate-expiry-{HOST}")]

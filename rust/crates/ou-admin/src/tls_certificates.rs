@@ -783,13 +783,17 @@ pub struct TlsCertificateIssue {
     pub last_order_cause: Option<String>,
 }
 
+/// A row of `AcmeCertificate` as HOST's certificate is read: its domain, when
+/// it expires and when it was issued.
+type AcmeCertificateDates = (Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// HOST's latest certificate in `AcmeCertificate`, when it has one: when it
 /// expires and when it was issued (`getPrimaryHostTlsCertificateDiagnostic`).
 async fn latest_certificate_of(
     pool: &PgPool,
     domain: &str,
 ) -> Result<Option<(DateTime<Utc>, Option<DateTime<Utc>>)>, sqlx::Error> {
-    let rows: Vec<(Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let rows: Vec<AcmeCertificateDates> = sqlx::query_as(
         r#"SELECT "domain", "expiresAt", "issuedAt"
                FROM "AcmeCertificate"
                WHERE "deletedAt" IS NULL
