@@ -248,9 +248,9 @@ fn the_prefilter_holds_every_line_the_parsers_turn_into_events_across_thousands_
         }
     }
 
-    // The alphabet is built to make sign-ins and sudo lines often: Node's SSH and sudo
-    // parsers read 317 of these texts, and so do these.
-    assert_eq!(parsed, 317);
+    // The alphabet is built to make sign-ins, sudo lines and attacks often: Node's SSH,
+    // sudo and web attack parsers read 11,262 of these texts, and so do these.
+    assert_eq!(parsed, 11262);
 }
 
 #[test]
