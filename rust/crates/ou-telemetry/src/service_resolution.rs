@@ -305,6 +305,10 @@ pub struct ResolvedPrimaryEntity {
     pub retain_telemetry_data_for_days: Option<i64>,
     /// Optional per-pillar / per-severity / per-status JSON retention config.
     pub telemetry_retention_config: Option<Value>,
+    /// Every infrastructure resource the resource's attributes name, found or created and
+    /// kept connected, by kind: its row id (Node's `autoDiscover*` results, which the
+    /// inventory writers key their rows on). Empty for RUM clients.
+    pub infra_ids: std::collections::BTreeMap<NonServiceResourceKind, String>,
 }
 
 /// Non-service resource kinds auto-discovered from OTLP resource attributes.
@@ -1461,6 +1465,7 @@ impl TelemetryServiceResolver {
                         entity_name: Some(app_id.to_string()),
                         retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
                         telemetry_retention_config: res.telemetry_retention_config,
+                        infra_ids: std::collections::BTreeMap::new(),
                     });
                 }
             }
@@ -1472,6 +1477,7 @@ impl TelemetryServiceResolver {
                 entity_name: None,
                 retain_telemetry_data_for_days: None,
                 telemetry_retention_config: None,
+                infra_ids: std::collections::BTreeMap::new(),
             });
         }
 
@@ -1491,9 +1497,12 @@ impl TelemetryServiceResolver {
                     .touch_service_maintenance(project_id, &resolution.service_id, &labels)
                     .await;
             }
-            let _ = self
+            let infra_ids = self
                 .discover_and_heartbeat_all_infra_resources(project_id, attributes, &labels, signal)
-                .await;
+                .await
+                .into_iter()
+                .map(|(kind, (id, _))| (kind, id))
+                .collect();
             return Ok(ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
@@ -1502,6 +1511,7 @@ impl TelemetryServiceResolver {
                 entity_name: Some(truncated_name),
                 retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                 telemetry_retention_config: resolution.telemetry_retention_config,
+                infra_ids,
             });
         }
 
@@ -1509,6 +1519,7 @@ impl TelemetryServiceResolver {
         // attributes, and select the highest-precedence one as primary entity.
         let all_specs = detect_all_infra_resources(attributes);
         let mut primary_non_service: Option<ResolvedPrimaryEntity> = None;
+        let mut infra_ids = std::collections::BTreeMap::new();
         for spec in all_specs {
             if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
                 if self
@@ -1525,6 +1536,9 @@ impl TelemetryServiceResolver {
                         )
                         .await;
                 }
+                infra_ids
+                    .entry(spec.kind)
+                    .or_insert_with(|| res.service_id.clone());
                 if primary_non_service.is_none() {
                     primary_non_service = Some(ResolvedPrimaryEntity {
                         entity: PrimaryEntity {
@@ -1534,11 +1548,13 @@ impl TelemetryServiceResolver {
                         entity_name: Some(spec.identifier.to_string()),
                         retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
                         telemetry_retention_config: res.telemetry_retention_config,
+                        infra_ids: std::collections::BTreeMap::new(),
                     });
                 }
             }
         }
-        if let Some(resolved) = primary_non_service {
+        if let Some(mut resolved) = primary_non_service {
+            resolved.infra_ids = infra_ids;
             return Ok(resolved);
         }
 
@@ -1550,6 +1566,7 @@ impl TelemetryServiceResolver {
             entity_name: None,
             retain_telemetry_data_for_days: None,
             telemetry_retention_config: None,
+            infra_ids,
         })
     }
 
@@ -1647,7 +1664,9 @@ impl TelemetryServiceResolver {
         }
 
         if !stamps.contains_key("oneuptime.docker.host.id") {
-            if let Some(docker_host) = string_attribute(attributes, "docker.host.name") {
+            if let Some(docker_host) = container_host_name(attributes)
+                .filter(|_| is_container_runtime(attributes, "docker"))
+            {
                 let spec = NonServiceResourceSpec {
                     kind: NonServiceResourceKind::DockerHost,
                     identifier: docker_host,
@@ -1670,7 +1689,9 @@ impl TelemetryServiceResolver {
         }
 
         if !stamps.contains_key("oneuptime.podman.host.id") {
-            if let Some(podman_host) = string_attribute(attributes, "podman.host.name") {
+            if let Some(podman_host) = container_host_name(attributes)
+                .filter(|_| is_container_runtime(attributes, "podman"))
+            {
                 let spec = NonServiceResourceSpec {
                     kind: NonServiceResourceKind::PodmanHost,
                     identifier: podman_host,
@@ -2008,12 +2029,12 @@ fn detect_all_infra_resources(attributes: &[KeyValue]) -> Vec<NonServiceResource
         });
     }
 
-    // 2. Docker / Podman host.
-    let runtime = string_attribute(attributes, "container.runtime");
-    if runtime == Some("docker") || string_attribute(attributes, "docker.host.name").is_some() {
-        if let Some(host_name) = string_attribute(attributes, "docker.host.name")
-            .or_else(|| string_attribute(attributes, "host.name"))
-        {
+    // 2. Docker / Podman host: a container runtime's (`container.runtime` exactly
+    // `docker` / `podman`) host by its `host.name`, else its `k8s.node.name`
+    // (`autoDiscoverDockerHost` / `autoDiscoverPodmanHost`).
+    let runtime_host_name = container_host_name(attributes);
+    if is_container_runtime(attributes, "docker") {
+        if let Some(host_name) = runtime_host_name {
             specs.push(NonServiceResourceSpec {
                 kind: NonServiceResourceKind::DockerHost,
                 identifier: host_name,
@@ -2027,10 +2048,8 @@ fn detect_all_infra_resources(attributes: &[KeyValue]) -> Vec<NonServiceResource
             });
         }
     }
-    if runtime == Some("podman") || string_attribute(attributes, "podman.host.name").is_some() {
-        if let Some(host_name) = string_attribute(attributes, "podman.host.name")
-            .or_else(|| string_attribute(attributes, "host.name"))
-        {
+    if is_container_runtime(attributes, "podman") {
+        if let Some(host_name) = runtime_host_name {
             specs.push(NonServiceResourceSpec {
                 kind: NonServiceResourceKind::PodmanHost,
                 identifier: host_name,
@@ -2288,6 +2307,22 @@ pub fn rum_client_kind_of_resource(attributes: &[KeyValue]) -> Option<RumClientK
         return Some(RumClientKind::Mobile);
     }
     None
+}
+
+/// Whether a resource names `runtime` as its `container.runtime`, exactly as sent
+/// (`isDockerRuntime` / `isPodmanRuntime`).
+fn is_container_runtime(attributes: &[KeyValue], runtime: &str) -> bool {
+    attributes.iter().any(|kv| {
+        kv.key == "container.runtime"
+            && matches!(&kv.value, AnyValue::String(text) if text == runtime)
+    })
+}
+
+/// The name a Docker or Podman host is known by: its `host.name`, else its
+/// `k8s.node.name` (`getHostNameFromAttributes`).
+fn container_host_name(attributes: &[KeyValue]) -> Option<&str> {
+    string_attribute(attributes, "host.name")
+        .or_else(|| string_attribute(attributes, "k8s.node.name"))
 }
 
 /// The first text value of `key` that is not white space alone, trimmed (Node's
