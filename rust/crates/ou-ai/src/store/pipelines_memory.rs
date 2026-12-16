@@ -175,7 +175,7 @@ fn may_claim(claimer: &CodeFixClaimer, task: &CodeFixTaskRecord) -> bool {
         && claimer
             .claimable_task_types
             .iter()
-            .any(|allowed| allowed == recipe)
+            .any(|allowed| allowed.eq_ignore_ascii_case(recipe))
         && !ou_code_host::task_type::CodeFixTaskType::is_run_by_server(Some(recipe))
 }
 
