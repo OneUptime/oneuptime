@@ -102,7 +102,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/cloud-cost/breakdown",
         ],
-        issue: 14411,
+        issue: 14597,
     },
     NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
