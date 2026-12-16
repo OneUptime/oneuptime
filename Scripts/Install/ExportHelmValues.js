@@ -687,12 +687,6 @@ const SETTINGS = {
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.username", always: true },
   },
-  VALKEY_IP_FAMILY: {
-    store: "valkey",
-    fallback: ["REDIS_IP_FAMILY"],
-    bundled: { reason: OWN_VALKEY },
-    external: { path: "externalValkey.ipFamily" },
-  },
   VALKEY_TLS_CA: {
     store: "valkey",
     fallback: ["REDIS_TLS_CA"],
@@ -1298,41 +1292,9 @@ const SETTINGS = {
     path: "billing.callHighRiskValueInCentsPerMinute",
     as: asInteger,
   },
-  AVERAGE_SPAN_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageSpanRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_LOG_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageLogRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_METRIC_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageMetricRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageExceptionRowSizeInBytes",
-    as: asInteger,
-  },
   ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: {
     path: "billing.allowedActiveMonitorCountInFreePlan",
     as: asInteger,
-  },
-  WATCHED_TABLES_INCLUDED_PER_PROJECT: {
-    path: "billing.watchedTables.includedPerProject",
-    as: asInteger,
-  },
-  WATCHED_TABLE_PRICE_IN_USD: {
-    path: "billing.watchedTables.pricePerTableInUSD",
-    as: asNumber,
-  },
-  WATCHED_TABLE_VOLUME_THRESHOLD: {
-    path: "billing.watchedTables.volumeThreshold",
-    as: asInteger,
-  },
-  WATCHED_TABLE_VOLUME_PRICE_IN_USD: {
-    path: "billing.watchedTables.volumePricePerTableInUSD",
-    as: asNumber,
   },
   WATCHED_TABLE_STRIPE_PRICE_ID: {
     path: "billing.watchedTables.stripePriceId",
@@ -1343,26 +1305,8 @@ const SETTINGS = {
     path: "analytics.googleTagManager.enabled",
     as: asBoolean,
   },
-  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET: {
-    path: "analytics.googleAnalytics.measurementProtocolApiSecret",
-  },
-  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: {
-    path: "openSourceDeployment.webhookUrl",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER: {
-    path: "notifications.webhooks.slack.onCreateUser",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT: {
-    path: "notifications.webhooks.slack.onCreateProject",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT: {
-    path: "notifications.webhooks.slack.onDeleteProject",
-  },
   NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE: {
     path: "notifications.webhooks.slack.onSubscriptionUpdate",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK: {
-    path: "notifications.webhooks.slack.onAiFeedback",
   },
   AWS_MARKETPLACE_ACCESS_KEY_ID: { path: "cloudMarketplace.aws.accessKeyId" },
   AWS_MARKETPLACE_SECRET_ACCESS_KEY: {
@@ -1377,15 +1321,6 @@ const SETTINGS = {
   },
   GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID: {
     path: "cloudMarketplace.googleCloud.providerId",
-  },
-  GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY: {
-    path: "cloudMarketplace.googleCloud.serviceAccountKey",
-  },
-  GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME: {
-    path: "cloudMarketplace.googleCloud.serviceName",
-  },
-  GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC: {
-    path: "cloudMarketplace.googleCloud.usageMetric",
   },
   GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL: {
     path: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",
@@ -1531,7 +1466,6 @@ const ALIASES = [
   "REDIS_DB",
   "REDIS_USERNAME",
   "REDIS_PASSWORD",
-  "REDIS_IP_FAMILY",
   "REDIS_TLS_CA",
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",

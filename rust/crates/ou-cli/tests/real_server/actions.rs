@@ -4,7 +4,6 @@
 
 use crate::support::*;
 use ou_cli::CliExitCode;
-use serde_json::{json, Value};
 
 const TIMELINE_STATES: &str = r#"SELECT "incidentStateId"::text FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid ORDER BY "createdAt""#;
 
@@ -29,15 +28,12 @@ async fn acknowledge_moves_the_incident_by_a_timeline_row() -> TestResult {
         .cli(&["incident", "resolve", INCIDENT_1, "-o", "json"])
         .await;
     assert_eq!(resolved.exit_code, CliExitCode::Success, "{resolved:?}");
-    let answer: Value = serde_json::from_str(&resolved.stdout)?;
+    // `StateChangeResult`, its keys in the order Node's CLI wrote them.
     assert_eq!(
-        answer,
-        json!({
-            "_id": INCIDENT_1,
-            "action": "resolve",
-            "changed": true,
-            "state": { "_id": INCIDENT_RESOLVED, "name": "Resolved" },
-        })
+        resolved.stdout,
+        format!(
+            "{{\n  \"_id\": \"{INCIDENT_1}\",\n  \"action\": \"resolve\",\n  \"changed\": true,\n  \"state\": {{\n    \"_id\": \"{INCIDENT_RESOLVED}\",\n    \"name\": \"Resolved\"\n  }}\n}}"
+        )
     );
     assert_eq!(
         server.texts(TIMELINE_STATES, INCIDENT_1).await?,
@@ -66,11 +62,11 @@ async fn an_incident_past_acknowledged_is_left_as_it_is() -> TestResult {
         .cli(&["incident", "acknowledge", "#3", "--json"])
         .await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
-    let answer: Value = serde_json::from_str(&out.stdout)?;
-    assert_eq!(answer["changed"], json!(false));
     assert_eq!(
-        answer["state"],
-        json!({ "_id": INCIDENT_RESOLVED, "name": "Resolved" })
+        out.stdout,
+        format!(
+            "{{\n  \"_id\": \"{INCIDENT_3}\",\n  \"action\": \"acknowledge\",\n  \"changed\": false,\n  \"state\": {{\n    \"_id\": \"{INCIDENT_RESOLVED}\",\n    \"name\": \"Resolved\"\n  }}\n}}"
+        )
     );
     let out = server.cli(&["incident", "resolve", "INC-3"]).await;
     assert_eq!(
