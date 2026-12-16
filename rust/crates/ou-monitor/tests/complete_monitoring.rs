@@ -2151,6 +2151,8 @@ async fn probe_update_behind_keeps_lateness_and_judges_watchers_when_a_probe_fal
         current_status(&store, watcher).await?,
         seeded.online_status_id.to_string()
     );
+    // The quick probe takes its check, as a probe that keeps up does: its next is ahead.
+    set_next_check(&pool, quick, t0 + ChronoDuration::hours(1)).await?;
 
     // A minute on, still late: behind, and the watcher is judged at once.
     let t1 = t0 + ChronoDuration::seconds(60);
