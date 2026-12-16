@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
@@ -87,6 +88,10 @@ pub struct ExecutorDeps {
     /// evaluate on-call rules and schedule real policy executions before
     /// `onCallPoliciesStartedAt` is stamped (#14413).
     pub on_call_policy_starter: Option<Arc<dyn RecordOnCallPolicyStarter>>,
+    /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
+    /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
+    /// says so, where none is set.
+    pub workspace_messaging: Arc<dyn WorkspaceMessaging>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -102,6 +107,7 @@ impl fmt::Debug for ExecutorDeps {
                 "has_on_call_policy_starter",
                 &self.on_call_policy_starter.is_some(),
             )
+            .field("workspace_messaging", &self.workspace_messaging)
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .finish_non_exhaustive()
@@ -111,7 +117,7 @@ impl fmt::Debug for ExecutorDeps {
 impl ExecutorDeps {
     /// The executors' stores: `pool`, `service` and the shared `cache`, with
     /// no publisher, ClickHouse or Valkey client, OneUptime's own branding,
-    /// an empty environment and billing off.
+    /// an empty environment, billing off and no workspace engine.
     pub fn new(pool: PgPool, service: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
         Self {
             pool,
@@ -125,6 +131,7 @@ impl ExecutorDeps {
             billing_enabled: false,
             mail_service: None,
             on_call_policy_starter: None,
+            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
         }
     }
 
@@ -184,6 +191,16 @@ impl ExecutorDeps {
         starter: Arc<dyn RecordOnCallPolicyStarter>,
     ) -> Self {
         self.on_call_policy_starter = Some(starter);
+        self
+    }
+
+    /// The same stores, posting to workspace channels through `workspace_messaging`.
+    #[must_use]
+    pub fn with_workspace_messaging(
+        mut self,
+        workspace_messaging: Arc<dyn WorkspaceMessaging>,
+    ) -> Self {
+        self.workspace_messaging = workspace_messaging;
         self
     }
 

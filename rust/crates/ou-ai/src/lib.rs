@@ -43,10 +43,13 @@ pub mod investigation;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;
+pub mod project_llm_backend;
 pub mod prompt_text;
+pub mod provider_test;
 pub mod redaction;
 pub mod rejected_parameter;
 pub mod remediation;
+pub mod run_limits;
 pub mod service;
 pub mod store;
 pub mod telemetry;
@@ -62,6 +65,9 @@ use serde_json::Value;
 use std::sync::Arc;
 use thiserror::Error;
 
+/// The in-memory observability stand-in exists in test builds only (#14408).
+#[cfg(any(test, feature = "testkit"))]
+pub use agentic::InMemoryObservabilityExecutor;
 pub use agentic::{
     build_observability_toolbox_definitions, build_observability_toolbox_instructions,
     build_structured_output_instructions, build_structured_output_repair_prompt,
@@ -70,44 +76,44 @@ pub use agentic::{
     redact_structured_output_secrets, strip_json_comments_and_trailing_commas,
     validate_against_json_schema, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
     AgenticStepToolExecutionSummary, AgenticToolSource, AnswerPart, CancellationProbe,
-    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor,
-    JsonExtractionMethod, JsonSchemaValidationError, LlmCompletionBackend,
-    ObservabilityToolExecutor, ResolvedTools, StructuredOutputFailure, StructuredOutputMatch,
-    ToolCallInterruption, ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES,
+    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, JsonExtractionMethod,
+    JsonSchemaValidationError, LlmCompletionBackend, ObservabilityToolExecutor, ResolvedTools,
+    StructuredOutputFailure, StructuredOutputMatch, ToolCallInterruption, ToolExecutionOutcome,
+    UnavailableObservabilityExecutor, AGENTIC_OBSERVABILITY_TOOL_NAMES,
     CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME, CONTINUE_ANSWER_INSTRUCTION, DEFAULT_AGENTIC_MAX_STEPS,
     DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS, MAX_AGENTIC_MAX_STEPS,
     MAX_ANSWER_CONTINUATIONS, MAX_OUTPUT_SCHEMA_BYTES, MAX_PATTERN_LENGTH, MAX_SCHEMA_DEPTH,
     MAX_SCHEMA_REPAIR_ATTEMPTS, MAX_TOOL_RESULT_CHARS, MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS,
-    MIN_AGENTIC_MAX_STEPS,
+    MIN_AGENTIC_MAX_STEPS, OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE,
 };
 pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
     has_agent_truncation_marker, is_autonomous_ai_feature, quoted_untrusted_line, untrusted_line,
-    AIAgentRunLimits, AIAgentRunUsage, AIBillingService, AIRunPrivacyFilter, AIRunStopDecision,
-    AIRunStopReason, AIRunTimeLimitSource, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict,
-    AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot, AlwaysSucceedCharger,
-    AutoRechargeCharger, DailyUsageLimits, GovernanceError, LlmLogEntry, LlmLogStatus, LlmLogStore,
-    PagedToolOutput, ProjectBillingState, ReadAudience, ToolOutputPage, ToolOutputPager,
-    AI_ALERT_INVESTIGATION_FEATURE, AI_AUTO_RECHARGE_FAILED_MESSAGE,
-    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
-    AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
-    AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
-    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
-    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
-    AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
-    AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
-    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_INVESTIGATION_GRADING_FEATURE,
-    AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
-    AI_REMEDIATION_PLANNING_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
-    ALERT_AI_INVESTIGATION_LIMITS_LOCATION, AUTONOMOUS_AI_FEATURES,
-    AUTO_RECHARGE_FAILURE_BACKOFF_SECS, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
-    DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES, INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION,
-    LEGACY_AUTONOMOUS_AI_FEATURES, MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS,
-    NO_PROGRESS_ROUNDS_BEFORE_NUDGE, NO_PROGRESS_ROUNDS_BEFORE_STOP,
-    PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
-    RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
+    AIAgentRunLimits, AIAgentRunUsage, AIBillingService, AIRunLane, AIRunPrivacyFilter,
+    AIRunStopDecision, AIRunStopReason, AIRunTimeLimitSource, AgentLoopDetector, AgentLoopToolCall,
+    AgentLoopVerdict, AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot,
+    AiRunLimitSettings, AlwaysSucceedCharger, AutoRechargeCharger, DailyUsageLimits,
+    GovernanceError, LlmLogEntry, LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState,
+    ReadAudience, ToolOutputPage, ToolOutputPager, AI_ALERT_INVESTIGATION_FEATURE,
+    AI_AUTO_RECHARGE_FAILED_MESSAGE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
+    AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
+    AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE, AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
+    AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE, AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE, AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
+    AI_DATA_SECURITY_RECORD_DRAFT_FEATURE, AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
+    AI_DATA_SECURITY_STORE_OWNERS_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE,
+    AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE,
+    AI_INVESTIGATION_GRADING_FEATURE, AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE,
+    AI_REMEDIATION_EXECUTION_FEATURE, AI_REMEDIATION_PLANNING_FEATURE,
+    AI_SECURITY_CASE_TRIAGE_FEATURE, ALERT_AI_INVESTIGATION_LIMITS_LOCATION,
+    AUTONOMOUS_AI_FEATURES, AUTO_RECHARGE_FAILURE_BACKOFF_SECS,
+    CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES, DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES,
+    INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION, LEGACY_AUTONOMOUS_AI_FEATURES,
+    MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS, NO_PROGRESS_ROUNDS_BEFORE_NUDGE,
+    NO_PROGRESS_ROUNDS_BEFORE_STOP, PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME,
+    REPEATED_FAILURE_LIMIT, RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
 pub use hooks::ProjectAiDailyLimitsHooks;
 pub use investigation::{
@@ -166,6 +172,7 @@ pub use pipelines::{
     InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
     RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
+pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
@@ -178,6 +185,7 @@ pub use remediation::{
     MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT, PLAN_CHANGED_MESSAGE,
     REMEDIATION_PLAN_FINGERPRINT_LENGTH,
 };
+pub use run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
@@ -202,9 +210,9 @@ pub use toolbox::{
     build_all_tool_metadata, build_full_toolbox_definitions, enqueue_kubectl_job,
     enqueue_resource_command_job, test_resource_ai_access, AiToolMetadata, ClickHouseQueryClient,
     EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest, EnqueuedAgentJob,
-    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ResourceAiAccessTestResult,
-    ToolCallerContext, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES, RUN_ONLY_AI_TOOL_NAMES,
-    TOOL_EXECUTION_TIMEOUT,
+    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ProjectScopedToolExecutor,
+    ResourceAiAccessTestResult, ToolCallerContext, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES,
+    RUN_ONLY_AI_TOOL_NAMES, TOOL_EXECUTION_TIMEOUT,
 };
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.

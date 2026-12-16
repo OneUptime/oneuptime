@@ -3,7 +3,7 @@
 //! structured output extraction with 1–2 bounded repair passes.
 
 use crate::governance::{
-    frame_untrusted_tool_result, AIAgentRunLimits, AIAgentRunUsage, AIRunStopReason,
+    frame_untrusted_tool_result, AIAgentRunLimits, AIAgentRunUsage, AIRunLane, AIRunStopReason,
     AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict,
 };
 use crate::llm::{
@@ -11,10 +11,13 @@ use crate::llm::{
     LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LLMUsage, LlmError, MessageRole, StopReason,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::run_limits::AiRunLimitsSource;
 use async_trait::async_trait;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+#[cfg(any(test, feature = "testkit"))]
+use serde_json::json;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1398,12 +1401,16 @@ pub trait CancellationProbe: Send + Sync + std::fmt::Debug {
     async fn is_cancelled(&self) -> Result<bool, String>;
 }
 
-/// In-memory observability tool executor for deterministic unit and integration tests.
+/// In-memory observability tool executor for deterministic unit and integration tests. It
+/// answers every tool with "0 rows, ok", so it exists in test builds only (`testkit`): a server
+/// built with it would tell OneUptime AI that a service on fire has no errors (#14408).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryObservabilityExecutor {
     responses: HashMap<String, ToolExecutionOutcome>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryObservabilityExecutor {
     /// Creates an executor with default synthetic responses for all 22 observability tools.
     pub fn with_defaults() -> Self {
@@ -1428,6 +1435,7 @@ impl InMemoryObservabilityExecutor {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ObservabilityToolExecutor for InMemoryObservabilityExecutor {
     async fn execute_observability_tool(
@@ -1451,6 +1459,27 @@ impl ObservabilityToolExecutor for InMemoryObservabilityExecutor {
             row_count: Some(0),
             error_message: None,
         })
+    }
+}
+
+/// The observability toolbox of a server that has no readers for it: every tool is refused in
+/// words that say so, never answered with an empty "ok" (#14408). `AiState` starts with it when
+/// it has no PostgreSQL store; the server's composition gives it the real one.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableObservabilityExecutor;
+
+/// Why a tool of [`UnavailableObservabilityExecutor`] did not run.
+pub const OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE: &str = "The telemetry tools of OneUptime AI are not available on this server: it has no PostgreSQL and ClickHouse readers for them, so nothing was read.";
+
+#[async_trait]
+impl ObservabilityToolExecutor for UnavailableObservabilityExecutor {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        _tool_name: &str,
+        _arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        Err(OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE.to_string())
     }
 }
 
@@ -1500,9 +1529,10 @@ const DEFAULT_EXTRA_TOOL_SOURCE_LABEL: &str = "mcp_tool_result";
 
 /// Configuration for one `AgenticStepRunner::run` execution (Node's `AgenticStepRunRequest`).
 ///
-/// Node reads a project's own limits per run from its settings when none are given
-/// (`AIRunLimitsReader`); that store is not in Rust, so the caller gives them in `run_limits`, and
-/// without them the run has Node's defaults.
+/// A run with tools reads its project's limits per run when it starts, unless the caller gives
+/// them in `run_limits` (Node's `request.runLimits ?? AIRunLimitsReader.read(...)`): from the
+/// runner's [`AiRunLimitsSource`], for the request's `run_lane`; a runner without one runs with
+/// Node's defaults.
 #[derive(Debug, Clone)]
 pub struct AgenticStepRunRequest {
     /// Tenant project UUID.
@@ -1551,10 +1581,14 @@ pub struct AgenticStepRunRequest {
     pub max_wall_clock_ms: Option<u64>,
     /// When the step must be done by, in epoch milliseconds.
     pub deadline_at_ms: Option<i64>,
-    /// The project's limits per run (merged with the step's own by `min`).
+    /// The project's limits per run (merged with the step's own by `min`); read from the
+    /// runner's [`AiRunLimitsSource`] when left out.
     pub run_limits: Option<AIAgentRunLimits>,
+    /// The investigation lane whose time limit comes first when the limits are read.
+    pub run_lane: Option<AIRunLane>,
     /// The Dashboard page of the project's limits per run, linked from a note that a project
-    /// limit stopped the run (`AIRunLimitsReader.getSettingsUrl`).
+    /// limit stopped the run (`AIRunLimitsReader.getSettingsUrl`); asked of the runner's
+    /// [`AiRunLimitsSource`] when left out.
     pub limits_settings_url: Option<String>,
     /// Asks whether the run was cancelled.
     pub is_cancelled: Option<Arc<dyn CancellationProbe>>,
@@ -1601,6 +1635,7 @@ impl AgenticStepRunRequest {
             max_wall_clock_ms: None,
             deadline_at_ms: None,
             run_limits: None,
+            run_lane: None,
             limits_settings_url: None,
             is_cancelled: None,
             cancelled_message: None,
@@ -1879,12 +1914,14 @@ pub struct AgenticStepRunner {
     llm: Arc<dyn LlmCompletionBackend>,
     observability: Arc<dyn ObservabilityToolExecutor>,
     external_mcp: Option<Arc<dyn ExternalMcpToolExecutor>>,
+    run_limits: Option<Arc<dyn AiRunLimitsSource>>,
 }
 
 impl std::fmt::Debug for AgenticStepRunner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AgenticStepRunner")
             .field("has_external_mcp", &self.external_mcp.is_some())
+            .field("reads_run_limits", &self.run_limits.is_some())
             .finish()
     }
 }
@@ -1899,7 +1936,15 @@ impl AgenticStepRunner {
             llm,
             observability,
             external_mcp: None,
+            run_limits: None,
         }
+    }
+
+    /// Reads each run's project limits per run from `source` when its request gives none
+    /// (Node's `AIRunLimitsReader`), so no run with tools goes past what its project set.
+    pub fn with_run_limits_source(mut self, source: Arc<dyn AiRunLimitsSource>) -> Self {
+        self.run_limits = Some(source);
+        self
     }
 
     /// Attaches an external read-only MCP tool dispatcher.
@@ -1997,6 +2042,19 @@ impl AgenticStepRunner {
         {
             append_to_system_message(&mut messages, &build_structured_output_instructions(schema));
         }
+        let single_turn = tools.toolbox.is_empty() && tools.extras.is_empty();
+        // A run with tools keeps to its project's limits per run, read when it starts.
+        let with_project_limits;
+        let request = match (&request.run_limits, &self.run_limits) {
+            (None, Some(source)) if !single_turn => {
+                with_project_limits = AgenticStepRunRequest {
+                    run_limits: Some(source.read(&request.project_id, request.run_lane).await),
+                    ..request.clone()
+                };
+                &with_project_limits
+            }
+            _ => request,
+        };
         let step = StepRun {
             runner: self,
             request,
@@ -2005,7 +2063,7 @@ impl AgenticStepRunner {
             tally: RunTally::default(),
             started_at_ms: now_ms(),
         };
-        if tools.toolbox.is_empty() && tools.extras.is_empty() {
+        if single_turn {
             step.single_turn().await
         } else {
             step.agentic_loop(&tools).await
@@ -2454,11 +2512,16 @@ impl StepRun<'_> {
             Some(stop) => {
                 let settings_url = request
                     .limits_settings_url
-                    .as_deref()
+                    .clone()
+                    .or_else(|| {
+                        self.runner.run_limits.as_ref().and_then(|source| {
+                            source.settings_url(&request.project_id, stop.reason, &stop.limits)
+                        })
+                    })
                     .filter(|_| stop.from_project);
                 (
                     Some(stop.reason),
-                    Some(stop.limits.stop_note(stop.reason, settings_url)),
+                    Some(stop.limits.stop_note(stop.reason, settings_url.as_deref())),
                     Some(stop.limits.stop_note_text(stop.reason)),
                 )
             }

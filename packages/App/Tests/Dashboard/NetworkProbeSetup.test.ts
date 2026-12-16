@@ -149,9 +149,22 @@ describe("the check-in window and the Rust probe connection-status worker", () =
     );
 
     expect(worker).toContain('"Probe:UpdateConnectionStatus"');
-    expect(worker).toContain("PROBE_OFFLINE_AFTER_MINUTES");
-    expect(worker).toContain("SET \"connectionStatus\" = 'Disconnected'");
+    // The worker's three minutes are the dashboard's.
+    expect(worker).toContain("const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;");
     expect(PROBE_CHECK_IN_WINDOW_IN_MS).toBe(3 * 60 * 1000);
+    /*
+     * And the statuses it writes are the model's, the ones the dashboard
+     * reads. The worker once wrote 'Disconnected', which nothing matched
+     * (9aa1202003b).
+     */
+    expect(worker).toContain('SET "connectionStatus" = $2,');
+    expect(worker).toContain(
+      `new_status: "${ProbeConnectionStatus.Disconnected}",`,
+    );
+    expect(worker).toContain(
+      `new_status: "${ProbeConnectionStatus.Connected}",`,
+    );
+    expect(PROBE_CONNECTED_STATUS).toBe(ProbeConnectionStatus.Connected);
   });
 });
 

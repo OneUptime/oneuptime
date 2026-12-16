@@ -608,6 +608,368 @@ async fn it_checks_docker_and_its_disk() -> TestResult {
     Ok(())
 }
 
+/// Docker that runs, the install's services as `docker compose config --services` lists
+/// them, their containers as `docker compose ps --all --format json` prints them, and
+/// `more` (each service's log, `docker inspect`, `docker compose config --format json`).
+fn docker_with_services(
+    services: &str,
+    containers: &[Value],
+    more: &[(&str, Finished)],
+) -> FakeRunner {
+    let listed: Vec<String> = containers.iter().map(Value::to_string).collect();
+    let mut answers: Vec<(&str, Finished)> = more.to_vec();
+    let listed = listed.join("\n");
+    answers.extend([
+        (
+            "docker info",
+            Finished::exited(0, "27.3.1|8000000000|/var/lib/docker|server|[]\n"),
+        ),
+        ("docker compose version", Finished::exited(0, "v2.29.7\n")),
+        ("df -Pk /var/lib/docker", Finished::exited(0, ROOMY)),
+        (
+            "docker compose config --services",
+            Finished::exited(0, services),
+        ),
+        (
+            "docker compose ps --all --format json",
+            Finished::exited(0, &listed),
+        ),
+    ]);
+    FakeRunner::new(&answers)
+}
+
+fn finding_of<'a>(report: &'a Value, id: &str) -> Option<&'a Value> {
+    report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["id"] == id)
+}
+
+#[tokio::test]
+async fn it_says_which_services_stopped_restart_or_fail_their_health_check() -> TestResult {
+    let port = closed_port().await?;
+    let install = Install::with(&format!(
+        "ONEUPTIME_HTTP_PORT={port}\nGLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162\n"
+    ))?;
+    let mut app_log = String::from("app-1  | Starting OneUptime\napp-1  | Error: connect ECONNREFUSED 10.0.0.5:5432\napp-1  |     at one (a.js:1)\napp-1  |     at two (a.js:2)\napp-1  |     at three (a.js:3)\napp-1  |     at four (a.js:4)\n");
+    for second in 0..14 {
+        app_log.push_str(&format!(
+            "app-1  | {{\"time\":\"2026-12-12T09:29:{second:02}Z\",\"level\":\"info\",\"message\":\"still starting {second}\"}}\n"
+        ));
+    }
+    let services = "app\nworker\nprobe-1\nprobe-2\nclickhouse\nredis\npostgres\ningress\nhome\notel-collector\n";
+    let containers = [
+        json!({"Service": "app", "Name": "oneuptime-app-1", "State": "restarting", "Health": ""}),
+        json!({"Service": "worker", "Name": "oneuptime-worker-1", "State": "exited", "ExitCode": 1}),
+        json!({"Service": "probe-1", "Name": "oneuptime-probe-1-1", "State": "restarting"}),
+        json!({"Service": "probe-2", "Name": "oneuptime-probe-2-1", "State": "exited", "ExitCode": 137}),
+        json!({"Service": "clickhouse", "Name": "oneuptime-clickhouse-1", "State": "running", "Health": "unhealthy"}),
+        json!({"Service": "redis", "Name": "oneuptime-redis-1", "State": "running", "Health": "starting"}),
+        json!({"Service": "postgres", "Name": "oneuptime-postgres-1", "State": "running", "Health": "healthy"}),
+        json!({"Service": "ingress", "Name": "oneuptime-ingress-1", "State": "created"}),
+    ];
+    let depends_on = json!({"services": {
+        "ingress": {"depends_on": {"app": {"condition": "service_healthy"}}},
+        "home": {"depends_on": ["ingress"]},
+        "otel-collector": {}
+    }})
+    .to_string();
+    let runner = docker_with_services(
+        services,
+        &containers,
+        &[
+            ("docker compose logs --no-color --tail 200 app", Finished::exited(0, &app_log)),
+            ("docker compose logs --no-color --tail 200 worker", Finished::exited(0, "worker-1  | Worker stopped\n")),
+            ("docker compose logs --no-color --tail 200 probe-1", Finished::exited(0, "probe-1-1  | 2026-12-12T09:29:00Z WARN ou_probe::snmp_trap: SNMP trap receiver could not bind UDP port bind_addr=0.0.0.0:1162 error=Address already in use (os error 98)\n")),
+            ("docker compose logs --no-color --tail 200 probe-2", Finished::exited(0, "probe-2-1  | Killed\n")),
+            ("docker compose logs --no-color --tail 200 clickhouse", Finished::exited(0, "clickhouse-1  | Code: 210. DB::Exception: Connection refused\n")),
+            ("docker inspect --format {{.State.OOMKilled}} oneuptime-worker-1", Finished::exited(0, "false\n")),
+            ("docker inspect --format {{.State.OOMKilled}} oneuptime-probe-1-1", Finished::exited(0, "false\n")),
+            ("docker inspect --format {{.State.OOMKilled}} oneuptime-probe-2-1", Finished::exited(0, "true\n")),
+            ("docker compose config --format json", Finished::exited(0, &depends_on)),
+        ],
+    );
+    let ran = doctor_with(
+        &DoctorArgs {
+            json: true,
+            ..install.args()
+        },
+        runner,
+    )
+    .await;
+    let report: Value = serde_json::from_str(&ran.said)?;
+    assert_eq!(schema_errors(&report)?, Vec::<String>::new());
+    let ids: Vec<&str> = report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["id"].as_str())
+        .filter(|id| id.starts_with("service"))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "service-restarting",
+            "service-stopped",
+            "service-restarting",
+            "service-oom-killed",
+            "service-unhealthy",
+            "service-starting",
+            "service-no-container",
+        ]
+    );
+    let app = finding_of(&report, "service-restarting").ok_or("no service-restarting")?;
+    assert_eq!(
+        (&app["level"], &app["component"]),
+        (&json!("fix"), &json!("app"))
+    );
+    // The services that wait for the app are named in its finding, not as failures of their own.
+    assert_eq!(app["title"], "The app service keeps restarting, so it never stays up. The ingress and home services wait for it, so they have not started. Its last lines:");
+    assert_eq!(
+        app["fix"],
+        "Read the lines above. For more, run npm run logs -- app."
+    );
+    let details: Vec<&str> = app["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // The line that says what failed and the two after it, then the last twelve, JSON lines
+    // as the text format prints them.
+    assert_eq!(
+        &details[..5],
+        [
+            "Error: connect ECONNREFUSED 10.0.0.5:5432",
+            "    at one (a.js:1)",
+            "    at two (a.js:2)",
+            "...",
+            "2026-12-12T09:29:02Z info still starting 2",
+        ]
+    );
+    assert_eq!(details.len(), 4 + 12);
+    assert_eq!(
+        details.last().copied(),
+        Some("2026-12-12T09:29:13Z info still starting 13")
+    );
+    let worker = finding_of(&report, "service-stopped").ok_or("no service-stopped")?;
+    assert_eq!(
+        worker["title"],
+        "The worker service stopped (exit code 1). Its last lines:"
+    );
+    assert_eq!(worker["fix"], "Read the lines above. For more, run npm run logs -- worker. Then run npm start to start it again.");
+    assert_eq!(worker["details"], json!(["Worker stopped"]));
+    let probe = report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["component"] == "probe-1")
+        .ok_or("no probe-1 finding")?;
+    assert_eq!(probe["fix"], "Read the lines above. For more, run npm run logs -- probe-1. Another program on this server holds port 1162, where probe-1's SNMP trap receiver listens: set GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT in config.env to a free port above 1024, or GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false to turn the SNMP trap receiver off, then run npm start.");
+    let killed = finding_of(&report, "service-oom-killed").ok_or("no service-oom-killed")?;
+    assert_eq!(
+        killed["title"],
+        "The probe-2 service was killed by the out-of-memory killer (OOMKilled). Its last lines:"
+    );
+    assert!(
+        killed["fix"].as_str().is_some_and(
+            |fix| fix.starts_with("Give Docker more RAM, or turn on the low-RAM profile")
+        )
+    );
+    let unhealthy = finding_of(&report, "service-unhealthy").ok_or("no service-unhealthy")?;
+    assert_eq!(
+        unhealthy["title"],
+        "The clickhouse service runs, but fails its health check. Its last lines:"
+    );
+    assert_eq!(
+        unhealthy["details"],
+        json!(["Code: 210. DB::Exception: Connection refused"])
+    );
+    let starting = finding_of(&report, "service-starting").ok_or("no service-starting")?;
+    assert_eq!(
+        (&starting["level"], &starting["title"], &starting["fix"]),
+        (
+            &json!("warn"),
+            &json!("The redis service is still starting."),
+            &json!("Wait a minute, then run npm run doctor again.")
+        )
+    );
+    let missing = finding_of(&report, "service-no-container").ok_or("no service-no-container")?;
+    assert_eq!(
+        (&missing["component"], &missing["title"]),
+        (
+            &json!("otel-collector"),
+            &json!("The otel-collector service is not running: it has no container.")
+        )
+    );
+    assert!(finding_of(&report, "services-running").is_none());
+    assert_eq!(ran.code, 1);
+    // Each command it runs gives up after 30 seconds, as Doctor.js's do.
+    assert!(ran
+        .runner
+        .seen
+        .borrow()
+        .iter()
+        .all(|command| command.timeout == Some(Duration::from_secs(30))));
+    // Compose runs as npm start runs it: in the install's folder.
+    assert!(ran
+        .runner
+        .seen
+        .borrow()
+        .iter()
+        .filter(|command| command.shown().starts_with("docker compose"))
+        .all(|command| command.cwd.as_deref() == Some(install.path())));
+    assert_eq!(
+        ran.runner
+            .shown()
+            .iter()
+            .filter(|command| command.starts_with("docker compose logs"))
+            .count(),
+        5
+    );
+
+    // As a person reads it.
+    let runner = docker_with_services(
+        services,
+        &containers,
+        &[(
+            "docker compose logs --no-color --tail 200 worker",
+            Finished::exited(0, "worker-1  | Worker stopped\n"),
+        )],
+    );
+    let human = doctor_with(&install.args(), runner).await;
+    assert!(human.said.contains("  \u{2717} The worker service stopped (exit code 1). Its last lines:\n        Worker stopped\n"), "{}", human.said);
+    Ok(())
+}
+
+#[tokio::test]
+async fn it_says_every_service_runs_when_each_does() -> TestResult {
+    let port = closed_port().await?;
+    let install = Install::with(&format!("ONEUPTIME_HTTP_PORT={port}\n"))?;
+    let running = [
+        json!({"Service": "app", "Name": "oneuptime-app-1", "State": "running", "Health": "healthy"}),
+        json!({"Service": "ingress", "Name": "oneuptime-ingress-1", "State": "running", "Health": ""}),
+    ];
+    // Compose 2.20 and earlier print one JSON array.
+    let as_array = FakeRunner::new(&[
+        (
+            "docker info",
+            Finished::exited(0, "27.3.1|8000000000|/var/lib/docker|server|[]\n"),
+        ),
+        ("docker compose version", Finished::exited(0, "v2.20.0\n")),
+        ("df -Pk /var/lib/docker", Finished::exited(0, ROOMY)),
+        (
+            "docker compose config --services",
+            Finished::exited(0, "app\ningress\n"),
+        ),
+        (
+            "docker compose ps --all --format json",
+            Finished::exited(0, &Value::Array(running.to_vec()).to_string()),
+        ),
+    ]);
+    let ran = doctor_with(
+        &DoctorArgs {
+            all: true,
+            ..install.args()
+        },
+        as_array,
+    )
+    .await;
+    assert!(
+        ran.said
+            .contains("  \u{2713} Every service is running: app, ingress.\n"),
+        "{}",
+        ran.said
+    );
+    assert!(!ran
+        .runner
+        .shown()
+        .iter()
+        .any(|command| command.starts_with("docker compose logs")
+            || command.starts_with("docker inspect")
+            || command.starts_with("docker compose config --format")));
+
+    // Nothing is said of the services when Compose cannot list them, as Doctor.js says nothing.
+    let unlisted = docker_up(ROOMY);
+    let ran = doctor_with(
+        &DoctorArgs {
+            json: true,
+            all: true,
+            ..install.args()
+        },
+        unlisted,
+    )
+    .await;
+    let report: Value = serde_json::from_str(&ran.said)?;
+    assert!(
+        !report["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("service"))),
+        "{report}"
+    );
+
+    // The kernel killed it, said by Compose itself, with the low-RAM profile's advice.
+    let low_ram = Install::with(&format!(
+        "ONEUPTIME_HTTP_PORT={port}\nONEUPTIME_COMPOSE_OVERLAY=low-ram\n"
+    ))?;
+    let killed = docker_with_services(
+        "app\n",
+        &[
+            json!({"Service": "app", "Name": "oneuptime-app-1", "State": "exited", "ExitCode": 137, "OOMKilled": true}),
+        ],
+        &[],
+    );
+    let ran = doctor_with(
+        &DoctorArgs {
+            json: true,
+            ..low_ram.args()
+        },
+        killed,
+    )
+    .await;
+    let report: Value = serde_json::from_str(&ran.said)?;
+    let entry = finding_of(&report, "service-oom-killed").ok_or("no service-oom-killed")?;
+    assert!(entry["fix"]
+        .as_str()
+        .is_some_and(|fix| fix.starts_with("Give Docker more RAM. The low-RAM profile is on")));
+    // Its log could not be read: the finding stands without its lines.
+    assert_eq!(entry["details"], json!([]));
+    assert!(!ran
+        .runner
+        .shown()
+        .iter()
+        .any(|command| command.starts_with("docker inspect")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_docker_that_does_not_answer_in_time_is_said_not_running() -> TestResult {
+    let port = closed_port().await?;
+    let install = Install::with(&format!("ONEUPTIME_HTTP_PORT={port}\n"))?;
+    let hung = FakeRunner::new(&[(
+        "docker info",
+        Finished::timed_out("", "Got permission denied while trying"),
+    )]);
+    let ran = doctor_with(&install.args(), hung).await;
+    assert!(
+        ran.said
+            .contains("  \u{2717} Docker is installed but not running."),
+        "{}",
+        ran.said
+    );
+    assert!(!ran
+        .runner
+        .shown()
+        .iter()
+        .any(|command| command.starts_with("docker compose")));
+    Ok(())
+}
+
 fn ask_router(ready: StatusCode, ready_body: Value, doctor: Option<(StatusCode, Value)>) -> Router {
     let router = Router::new().route(
         "/status/ready",

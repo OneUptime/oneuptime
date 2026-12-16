@@ -536,7 +536,7 @@ pub async fn scan_single_data_store(
     )
     .await?;
 
-    let prev_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let prev_secret = deps.env.previous_encryption_secret();
     let conn_str = raw_conn.as_deref().map(|s| {
         decrypt_with_rotation(s, deps.service.encryption_secret(), prev_secret.as_deref())
             .unwrap_or_else(|_| s.to_string())
@@ -1275,7 +1275,7 @@ pub async fn collect_single_table_health_store(
         .unwrap_or_else(|_| "Data Store".to_string());
     let kind: String = row.try_get("kind").unwrap_or_default();
     let raw_conn: Option<String> = row.try_get("connectionString").unwrap_or(None);
-    let prev_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let prev_secret = deps.env.previous_encryption_secret();
     let conn_str = raw_conn.as_deref().map(|s| {
         decrypt_with_rotation(s, deps.service.encryption_secret(), prev_secret.as_deref())
             .unwrap_or_else(|_| s.to_string())

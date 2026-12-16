@@ -57,7 +57,7 @@ use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{
     CimdResolver, McpApiClient, McpApiResponse, McpCatalog, McpOAuthConfig, McpOAuthServer,
     McpRateLimiter, McpState, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend,
-    PgMcpOAuthStore, PgProjectDirectory, WritePolicy,
+    PgMcpOAuthStore, PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
@@ -1091,7 +1091,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             host: context.config.host.clone(),
             encryption: EncryptionSecrets::new(
                 keys::encryption_secret(env),
-                env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                env.previous_encryption_secret(),
             ),
         },
         AdminServices {
@@ -1531,7 +1531,7 @@ fn ai(
         )
         .with_encryption_keys(
             keys::encryption_secret(context.env),
-            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            context.env.previous_encryption_secret(),
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
@@ -1542,6 +1542,9 @@ fn ai(
         pipeline_store,
     )
     .with_auth_resolver(resolver)
+    // Every model call of the pipelines through the project's AI service (#14462, #14466).
+    .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
+    .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
@@ -1557,6 +1560,13 @@ fn ai(
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
     }
+    // The closed-loop events OneUptime AI emits reach the coding agents subscribed to
+    // `/mcp/events` and `/mcp/webhooks` (#14408).
+    if let Some(broadcaster) = context.mcp_broadcaster {
+        state_builder = state_builder.with_closed_loop_publisher(Arc::new(
+            crate::ai_events::McpClosedLoopEventPublisher::new(Arc::clone(broadcaster)),
+        ));
+    }
     // Code fixes' pull requests are opened, and AI reviews posted, as the OneUptime GitHub
     // App; with none configured, both are refused, saying so.
     if let Some(github_app) = ou_ai::GitHubApp::from_settings(
@@ -1568,6 +1578,15 @@ fn ai(
     ) {
         state_builder = state_builder.with_github_app(Arc::new(github_app));
     }
+    // Global Runners stay out of repositories reached with their connection's own token on
+    // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
+    state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
+        crate::billing_enabled(context.env)
+            || context
+                .env
+                .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
+    );
     let pipeline_state = Arc::new(state_builder);
     builder.mount(
         feature_set,
@@ -1657,7 +1676,8 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
             .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env)),
+            .with_encryption_secret(keys::encryption_secret(context.env))
+            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
     );
     let router = analytics_router(Arc::clone(&state))
         .merge(build_telemetry_exception_dashboard_summary_router(state));
@@ -1725,6 +1745,10 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     .with_app_version(env.get("APP_VERSION"))
     .with_request_body_limit(RequestBodyLimit::ordinary_from_env(env))
     .with_trusted_proxy_hops(ClientIpResolver::from_env(env).trusted_proxy_hops)
+    // A blocked project may neither subscribe to events nor manage agent webhooks (#14408).
+    .with_project_event_guard(Arc::new(PgProjectEventAccessGuard::new(Arc::clone(
+        &resolver,
+    ))))
     .with_consent_auth(resolver)
     .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
     .with_audit_store(Arc::new(PgMcpAuditStore::new(pool)));
@@ -1756,7 +1780,7 @@ async fn load_email_event_secrets(
     env: &EnvSource,
 ) -> Result<EmailEventSecrets, String> {
     let secret = keys::encryption_secret(env);
-    let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous = env.previous_encryption_secret();
     let row: Option<EmailEventSecretsRow> = sqlx::query_as(
         r#"SELECT "sendgridEventWebhookVerificationKey",
                   "mailgunWebhookSigningKey",
@@ -2382,11 +2406,19 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     }
 }
 
-/// Builds the production `WorkerStepExecutor` for `workers.rs` backed by `ou_ai::AiService`.
-pub(crate) fn build_runbook_step_executor_for_composition(
+/// The production `WorkerStepExecutor` for `workers.rs`: runbook AI steps through `ai_service`.
+pub(crate) fn runbook_step_executor_on(
+    ai_service: Arc<ou_ai::AiService>,
+) -> Arc<dyn WorkerStepExecutor> {
+    Arc::new(AiBackedRunbookStepExecutor::new(ai_service))
+}
+
+/// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
+/// and the queued AI investigations call the provider through it, as the API's do.
+pub(crate) fn build_ai_service_for_composition(
     composition: &Composition,
     signing_key: &TokenSigningKey,
-) -> Arc<dyn WorkerStepExecutor> {
+) -> Arc<ou_ai::AiService> {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -2433,12 +2465,11 @@ pub(crate) fn build_runbook_step_executor_for_composition(
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(composition.datastores.atomic_cache());
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    let ai_service = Arc::new(
+    Arc::new(
         ou_ai::AiService::new(store.clone(), store.clone(), store, usage, billing, llm)
             .with_notifier(notifier)
             .with_dashboard_url(Some(dashboard_url)),
-    );
-    Arc::new(AiBackedRunbookStepExecutor::new(ai_service))
+    )
 }
 
 fn runbook(context: &Context<'_>, builder: &mut Builder) {
@@ -2453,7 +2484,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
             .with_encryption_secrets(
                 crate::keys::encryption_secret(context.env),
-                context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                context.env.previous_encryption_secret(),
             ),
     );
     let ai_core = build_ai_core(context);

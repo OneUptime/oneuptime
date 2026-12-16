@@ -133,6 +133,8 @@ impl Services {
         pairs.extend(valkey_pairs(&valkey)?);
         pairs.extend(clickhouse_pairs(&clickhouse)?);
         pairs.push(("BLOB_STORE_BACKEND".into(), "memory".into()));
+        // The worker's update check asks GitHub on startup; no test does.
+        pairs.push(("DISABLE_UPDATE_CHECK".into(), "true".into()));
         let _wal_dir = tempfile::tempdir()?;
         pairs.push((
             "TELEMETRY_WAL_DIR".into(),

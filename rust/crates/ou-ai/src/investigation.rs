@@ -6,12 +6,18 @@
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
 };
-use crate::governance::{AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE};
+use crate::governance::{
+    AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
+    AI_SECURITY_CASE_TRIAGE_FEATURE,
+};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::pipelines::{ConfidenceSignal, InvestigationTldr};
+use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::remediation::{
     enqueue_ou_job, evaluate_rules_for_alert, evaluate_rules_for_incident, post_remediation_feed,
 };
+use crate::run_limits::AiRunLimitsSource;
+use crate::service::ProjectLlm;
 use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
     ToolCallerContext,
@@ -182,15 +188,55 @@ pub struct ExecutedInvestigationResult {
     pub remediation_handoff_settled: bool,
 }
 
+/// The AI Log label (`feature`) of an investigation of a `subject_kind`.
+pub fn investigation_feature(subject_kind: &str) -> &'static str {
+    if subject_kind.eq_ignore_ascii_case("alert") {
+        AI_ALERT_INVESTIGATION_FEATURE
+    } else if subject_kind.eq_ignore_ascii_case("security_case") {
+        AI_SECURITY_CASE_TRIAGE_FEATURE
+    } else {
+        AI_INCIDENT_INVESTIGATION_FEATURE
+    }
+}
+
+/// The model of an investigation run: every call goes through the project's [`ProjectLlm`]
+/// (Node's `AIService.executeWithLogging`), so it uses the provider the run's rule picked or the
+/// project's (or the server's), is refused when Enable AI is off, a daily limit or an
+/// investigation lane budget is reached, or the project has no credits for OneUptime's own
+/// provider, and leaves an AI Log row naming the run and its incident or alert.
+#[allow(clippy::too_many_arguments)]
+pub fn investigation_llm_backend(
+    project_llm: Arc<dyn ProjectLlm>,
+    project_id: Uuid,
+    subject_kind: &str,
+    subject_id: Uuid,
+    run_id: Uuid,
+    user_id: Option<Uuid>,
+    llm_provider_id: Option<Uuid>,
+) -> Arc<dyn LlmCompletionBackend> {
+    let mut context = ProjectLlmCallContext::new(project_id, investigation_feature(subject_kind));
+    if subject_kind.eq_ignore_ascii_case("incident") {
+        context.incident_id = Some(subject_id);
+    } else if subject_kind.eq_ignore_ascii_case("alert") {
+        context.alert_id = Some(subject_id);
+    }
+    context.ai_run_id = Some(run_id);
+    context.user_id = user_id;
+    context.llm_provider_id = llm_provider_id;
+    Arc::new(ProjectLlmBackend::new(project_llm, context))
+}
+
 /// Runs a full tool-backed AI investigation via [`AgenticStepRunner`] and
 /// [`PgClickHouseToolExecutor`], maintaining 60s heartbeats, recording real
 /// `AIRunEvent` rows, posting the summary to the subject feed, and never marking
-/// an empty or failed run as `Completed` (`#14463` Finding 1).
+/// an empty or failed run as `Completed` (`#14463` Finding 1). The run keeps to its project's
+/// limits per run from `run_limits`, an incident's or alert's own time limit first (#14466).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agentic_investigation(
     pool: &PgPool,
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     llm_backend: Arc<dyn LlmCompletionBackend>,
+    run_limits: Arc<dyn AiRunLimitsSource>,
     provider_config: LLMProviderConfig,
     run_id: Uuid,
     project_id: Uuid,
@@ -249,11 +295,7 @@ Never fabricate telemetry values that were not returned by a tool.";
 Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, exceptions, and recent changes before concluding."
     );
 
-    let feature = if subject_kind.eq_ignore_ascii_case("alert") {
-        AI_ALERT_INVESTIGATION_FEATURE
-    } else {
-        AI_INCIDENT_INVESTIGATION_FEATURE
-    };
+    let feature = investigation_feature(subject_kind);
     let mut step_req = AgenticStepRunRequest::new(
         project_id.to_string(),
         feature,
@@ -273,8 +315,12 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
     step_req.redact_tool_outputs = true;
     step_req.redact_output_secrets = true;
     step_req.protect_request_parameters = true;
+    // The lane's time limit comes first (Node's `lane: subjectType === "Alert" ? "Alert" :
+    // "Incident"`); a security case has no lane of its own and keeps to the project's.
+    step_req.run_lane = AIRunLane::of_subject(subject_kind);
 
-    let runner = AgenticStepRunner::new(llm_backend, tool_executor);
+    let runner =
+        AgenticStepRunner::new(llm_backend, tool_executor).with_run_limits_source(run_limits);
     let step_result = runner.run(&step_req).await;
     hb_handle.abort();
 
@@ -320,6 +366,22 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
         if exec.success {
             evidence.push(ev);
         }
+    }
+
+    // A run a limit stopped says so in its activity, as a warning: which limit, and where to
+    // change it, whatever it went on to write (Node's `ProgressLog` of `stopNoteText`).
+    if let Some(stop_note_text) = result.stop_note_text.as_deref() {
+        let _ = insert_ai_run_event(
+            pool,
+            project_id,
+            run_id,
+            seq,
+            "ProgressLog",
+            None,
+            Some(&json!({ "message": stop_note_text, "severity": "Warning" })),
+        )
+        .await;
+        seq += 1;
     }
 
     let ruled_out_causes = extract_ruled_out_causes(&result.content, 5);
@@ -372,10 +434,15 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
     .await;
 
     // Post investigation summary onto the Incident/Alert feed and populate rootCause if empty.
-    let feed_md = format!(
+    // A run a limit stopped says so under its analysis, with the link to the setting.
+    let mut feed_md = format!(
         "**OneUptime AI Investigation Summary**\n\n{}\n\n{}",
         tldr_summary, result.content
     );
+    if let Some(stop_note) = result.stop_note.as_deref() {
+        feed_md.push_str("\n\n");
+        feed_md.push_str(stop_note);
+    }
     let remediation_handoff_settled = match subject_kind {
         "incident" => {
             let _ = sqlx::query(
@@ -452,15 +519,16 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
 
 /// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
 /// executes a queued `AIRun` (by `run_id`) OR creates & runs a `SecurityCaseResponse`
-/// investigation (by `security_case_id`) using the project's configured `LlmProvider`
-/// and full toolbox. Never marks a failed or unconfigured run as `Completed`.
-#[allow(clippy::too_many_arguments)]
+/// investigation (by `security_case_id`) with the full toolbox, every model call through the
+/// project's [`ProjectLlm`] (see [`investigation_llm_backend`]), within the project's limits
+/// per run from `run_limits`. Never marks a failed or unconfigured run as `Completed`: a run
+/// whose project has no provider, has AI off or is out of credits ends as `Error` with the
+/// reason.
 pub async fn execute_queued_ai_run(
     pool: &PgPool,
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    llm_backend: Arc<dyn LlmCompletionBackend>,
-    encryption_secret: Option<&str>,
-    previous_encryption_secret: Option<&str>,
+    project_llm: Arc<dyn ProjectLlm>,
+    run_limits: Arc<dyn AiRunLimitsSource>,
     run_id: Option<Uuid>,
     security_case_id: Option<Uuid>,
     project_id_hint: Option<Uuid>,
@@ -531,27 +599,22 @@ pub async fn execute_queued_ai_run(
         return Err("Either runId or securityCaseId is required.".to_string());
     };
 
-    let provider_cfg = match resolve_project_llm_provider_config(
-        pool,
+    let llm_backend = investigation_llm_backend(
+        project_llm,
         project_id,
+        subject_kind,
+        subject_id,
+        resolved_run_id,
+        None,
         preferred_provider,
-        encryption_secret,
-        previous_encryption_secret,
-    )
-    .await
-    {
-        Ok(cfg) => cfg,
-        Err(reason) => {
-            mark_run_failed(pool, project_id, resolved_run_id, &reason).await;
-            return Err(reason);
-        }
-    };
+    );
 
     run_agentic_investigation(
         pool,
         clickhouse,
         llm_backend,
-        provider_cfg,
+        run_limits,
+        ProjectLlmBackend::request_provider_config(),
         resolved_run_id,
         project_id,
         subject_kind,

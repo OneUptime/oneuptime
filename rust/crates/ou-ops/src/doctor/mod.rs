@@ -1,14 +1,18 @@
 //! `oneuptime doctor`: `npm run doctor` (Scripts/Install/Doctor.js) on a
-//! Docker Compose install. It reads config.env, checks Docker, the disk and
-//! the ingress, asks OneUptime how it is with the cluster-key header, prints
-//! what it found as Node does, or reports it as JSON (DoctorReport.schema.json),
-//! and exits 1 when something is marked ✗, 2 when it could not run.
+//! Docker Compose install. It reads config.env, checks Docker, every service's
+//! container (stopped, restarting, killed for memory, unhealthy or starting,
+//! with the last lines of its log: [`services`]), the disk and the ingress,
+//! asks OneUptime how it is with the cluster-key header, prints what it found
+//! as Node does, or reports it as JSON (DoctorReport.schema.json), and exits 1
+//! when something is marked ✗, 2 when it could not run. Each command it runs
+//! gives up after 30 seconds, as Doctor.js's do.
 
 pub mod config_checks;
 pub mod finding;
 pub mod kubernetes;
 pub mod quickstart;
 pub mod server;
+pub mod services;
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -22,6 +26,7 @@ use self::finding::{
     quiet_lines_of, report_finding_of, summary_of, Finding, Level, Report, Target,
 };
 use self::server::{products_findings, server_findings, skipped_of, without_findings_said};
+use self::services::{services_check, COMMAND_TIMEOUT};
 use crate::console::{Console, NOTE, OK, WARN};
 use crate::files::{
     make_private, not_written_fix_of, not_written_reason_of, rewrite_config, shared_finding_of,
@@ -293,6 +298,11 @@ async fn check(
         let docker_works =
             root_directory.is_some() && !docker.iter().any(|entry| entry.level == Level::Fix);
         findings.extend(docker);
+        if docker_works {
+            // Every service of the install, as npm start runs them.
+            let env = Environment::new(settings.clone(), std::env::vars().collect());
+            findings.extend(services_check(context.runner, &args.folder, &env));
+        }
         if let Some(root) = root_directory.filter(|_| docker_works) {
             findings.extend(disk_findings(context.runner, &root));
         }
@@ -510,16 +520,19 @@ pub fn docker_unavailable_message(finished: &Finished) -> String {
     if finished.error.as_deref() == Some("not-found") {
         return format!("Docker is not installed. Install Docker Engine with its Compose plugin ({DOCKER_INSTALL_URL}), then run npm start again.");
     }
-    if text.contains("permission denied") {
+    // One that does not answer in time is not running (dockerFailureOf's ETIMEDOUT).
+    let timed_out = finished.did_time_out();
+    if !timed_out && text.contains("permission denied") {
         return "Docker is installed, but your user cannot use it. Add your user to the docker group with sudo usermod -aG docker $USER, sign out and back in, then run npm start again.".to_string();
     }
-    if [
-        "cannot connect to the docker daemon",
-        "is the docker daemon running",
-        "error during connect",
-    ]
-    .iter()
-    .any(|said| text.contains(said))
+    if timed_out
+        || [
+            "cannot connect to the docker daemon",
+            "is the docker daemon running",
+            "error during connect",
+        ]
+        .iter()
+        .any(|said| text.contains(said))
     {
         return "Docker is installed but not running. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run npm start again.".to_string();
     }
@@ -536,7 +549,7 @@ pub fn docker_unavailable_message(finished: &Finished) -> String {
 /// Preflight.js's `dockerFindings`, said as the doctor says them, and
 /// Docker's root folder when it answered.
 pub fn docker_findings(runner: &dyn Runner, folder: &Path) -> (Vec<Finding>, Option<String>) {
-    let info = runner.run(&Command::new("docker", ["info", "--format", "{{.ServerVersion}}|{{.MemTotal}}|{{.DockerRootDir}}|{{.Name}}|{{.SecurityOptions}}"]).cwd(folder.to_path_buf()));
+    let info = runner.run(&Command::new("docker", ["info", "--format", "{{.ServerVersion}}|{{.MemTotal}}|{{.DockerRootDir}}|{{.Name}}|{{.SecurityOptions}}"]).cwd(folder.to_path_buf()).timeout(COMMAND_TIMEOUT));
     if !info.succeeded() {
         return (
             vec![Finding::new(
@@ -551,8 +564,11 @@ pub fn docker_findings(runner: &dyn Runner, folder: &Path) -> (Vec<Finding>, Opt
     let fields: Vec<&str> = info.stdout.trim().split('|').collect();
     let version = fields.first().copied().unwrap_or_default().to_string();
     let root = fields.get(2).copied().unwrap_or_default().to_string();
-    let compose = runner
-        .run(&Command::new("docker", ["compose", "version", "--short"]).cwd(folder.to_path_buf()));
+    let compose = runner.run(
+        &Command::new("docker", ["compose", "version", "--short"])
+            .cwd(folder.to_path_buf())
+            .timeout(COMMAND_TIMEOUT),
+    );
     let compose_version = if compose.succeeded() {
         compose.stdout.trim().to_string()
     } else {
@@ -590,7 +606,7 @@ pub fn disk_findings(runner: &dyn Runner, root: &str) -> Vec<Finding> {
     if root.is_empty() {
         return Vec::new();
     }
-    let df = runner.run(&Command::new("df", ["-Pk", root]));
+    let df = runner.run(&Command::new("df", ["-Pk", root]).timeout(COMMAND_TIMEOUT));
     match df.succeeded().then(|| disk_of(&df.stdout)).flatten() {
         Some((_, free)) if free < MINIMUM_FREE_DISK_TO_RUN_BYTES => vec![Finding::fix(
             "disk-low",

@@ -9,22 +9,32 @@
 //!   [`PgSessionReplayPolicySource`] (`Project` + `RumApplication` + kill key).
 //! - [`PgSecondaryFeedStore`]: PostgreSQL persistence for OpenLineage
 //!   (`DataPipeline`, `DataPipelineRun`, `DataAssetLineage`), dbt artifacts
-//!   (`DataPipeline`, `DataPipelineRun`, `DataAsset.dbtNode`, `DataAssetLineage`),
+//!   (`DataPipeline`, `DataPipelineRun`, `DataAsset.dbtNode`, `DataAssetLineage`,
+//!   and each test of a watched table as a `DataCheck` with its results),
 //!   Fivetran & Airbyte sync webhooks (`DataPipeline`, `DataPipelineRun`),
 //!   OpAMP host collector management (`Host`, `HostCollectorConfig`), and
 //!   Android agent log sessions (`Host`, `HostLogSession`).
 
 use crate::auth::ProductAnalyticsAppPolicy;
+use crate::dbt::{
+    build_check_metric_row, dbt_invocation_outcome, dbt_test_check_fields, dbt_test_run_status,
+    dbt_test_value, read_dbt_manifest, read_dbt_run_results, CheckMetricValue, DbtManifestRead,
+    DbtRunResults, DbtTest, DBT_TEST_INTERVAL_IN_MINUTES, MAX_DBT_NODES,
+};
+use crate::host_collector::opamp::{AgentToServer, ServerToAgent};
+use crate::host_collector::store::HostCollectorAgentStore;
 use crate::replay_policy::{
     PgSessionReplayPolicySource, SessionReplayGate, SessionReplayPolicyRefusal,
     SessionReplayPolicySource,
 };
 use crate::replay_valkey::{ReplayValkey, ValkeyReplay};
-use crate::wire::{sha256_hex, ProtoReader};
+use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
-use ou_db_pg::Slug;
+use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
+use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
+use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -315,17 +325,14 @@ impl From<sqlx::Error> for FeedStoreError {
     }
 }
 
-/// Server response data produced by [`SecondaryFeedStore::record_opamp`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpAmpResponseData {
-    /// Server capabilities bitmask (default `0x03` = `AcceptsStatus | OffersRemoteConfig`).
-    pub capabilities: u64,
-    /// Optional resolved collector configuration YAML for the host.
-    pub remote_config_yaml: Option<String>,
-    /// Optional resolved collector configuration hash for the host.
-    pub remote_config_hash: Option<String>,
-    /// Resolved or newly created `"Host"._id`.
-    pub host_id: Option<String>,
+/// What a dbt upload kept (`DbtIngest.ingest`): Node's answer, and the values
+/// its tests found as `oneuptime.data.check.value` rows for the `Metric` table.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DbtIngestOutcome {
+    /// `DbtIngestSummary`, as Node answers it.
+    pub summary: Value,
+    /// The metric rows of the test results that read a value.
+    pub metric_rows: Vec<Value>,
 }
 
 /// Async persistence backend for specialized telemetry feeds in `secondary.rs`.
@@ -338,14 +345,16 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
         events: &[Value],
     ) -> Result<usize, FeedStoreError>;
 
-    /// Persists dbt `manifest.json` and/or `run_results.json` artifacts and returns the response summary.
+    /// Persists dbt `manifest.json` and/or `run_results.json` artifacts: the project's
+    /// pipeline and run, its watched tables, and its tests as checks with their results.
+    /// Returns the response summary and the metric rows of the tests' values.
     async fn record_dbt_artifacts(
         &self,
         project_id: &str,
         project_name: Option<&str>,
         manifest: Option<&Map<String, Value>>,
         run_results: Option<&Map<String, Value>>,
-    ) -> Result<Value, FeedStoreError>;
+    ) -> Result<DbtIngestOutcome, FeedStoreError>;
 
     /// Persists a Fivetran sync webhook delivery (`DataPipeline` + `DataPipelineRun`).
     async fn record_fivetran_webhook(
@@ -361,15 +370,14 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
         payload: &Value,
     ) -> Result<(), FeedStoreError>;
 
-    /// Handles an OpAMP `AgentToServer` exchange, updating `"Host"` collector state and
-    /// resolving any applicable `"HostCollectorConfig"`.
-    async fn record_opamp(
+    /// Answers one OpAMP `AgentToServer` of a host's supervisor: files the host, takes in what
+    /// it reports, and answers with the config it should run when it needs it
+    /// (`HostCollectorAgent.respondToMessage`).
+    async fn exchange_opamp(
         &self,
         project_id: &str,
-        raw_message: &[u8],
-        instance_uid: &[u8],
-        sequence_num: u64,
-    ) -> Result<OpAmpResponseData, FeedStoreError>;
+        message: &AgentToServer,
+    ) -> Result<ServerToAgent, FeedStoreError>;
 
     /// Exchanges Android agent log session status reports and returns open / recently-cancelled
     /// sessions for `host_name` from `"Host"` and `"HostLogSession"`.
@@ -703,28 +711,40 @@ impl PgSecondaryFeedStore {
         Ok(())
     }
 
-    /// Loads `(lower_name_key -> asset_id)` for watched `"DataAsset"` rows in a project so
-    /// OpenLineage datasets and dbt models/sources can link lineage edges.
-    async fn load_project_data_assets(
-        &self,
-        project_id: &str,
-    ) -> Result<HashMap<String, Uuid>, sqlx::Error> {
+    /// The project's watched tables, read once for an upload
+    /// (`OpenLineageIngest.readCatalog`): the tables not dropped of its Data
+    /// Observability stores that are not archived, indexed by each lower-case
+    /// name a dataset or dbt node may carry them by (`assetKey`, `schema.name`,
+    /// `name`) so OpenLineage datasets and dbt models/sources can link lineage
+    /// edges, and by id with their store.
+    async fn load_project_catalog(&self, project_id: &str) -> Result<ProjectCatalog, sqlx::Error> {
         let rows = sqlx::query(
-            r#"SELECT "_id" AS id, "name" AS name, "schemaName" AS schema_name, "assetKey" AS asset_key
-               FROM "DataAsset"
-               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+            r#"SELECT asset."_id" AS id, asset."name" AS name, asset."schemaName" AS schema_name,
+                      asset."assetKey" AS asset_key, asset."dataStoreId" AS data_store_id,
+                      store."name" AS store_name, store."kind" AS store_kind
+               FROM "DataAsset" asset
+               JOIN "DataStore" store
+                 ON store."_id" = asset."dataStoreId"
+                AND store."projectId" = asset."projectId"
+                AND store."deletedAt" IS NULL
+                AND (store."isArchived" IS NULL OR store."isArchived" = FALSE)
+                AND store."kind" = ANY($2)
+               WHERE asset."projectId" = $1::uuid AND asset."deletedAt" IS NULL
+                 AND (asset."isDropped" IS NULL OR asset."isDropped" = FALSE)
                LIMIT 50000"#,
         )
         .bind(project_id)
+        .bind(&DATA_OBSERVABILITY_KINDS[..])
         .fetch_all(&self.pool)
         .await?;
 
-        let mut index = HashMap::new();
+        let mut catalog = ProjectCatalog::default();
         for row in rows {
             let id: Uuid = row.try_get("id")?;
             let name: String = row.try_get("name")?;
             let schema_name: Option<String> = row.try_get("schema_name")?;
             let asset_key: Option<String> = row.try_get("asset_key")?;
+            let index = &mut catalog.by_name;
             if let Some(key) = asset_key
                 .as_deref()
                 .map(str::trim)
@@ -744,8 +764,22 @@ impl PgSecondaryFeedStore {
                     index.insert(format!("{s_l}.{name_l}"), id);
                 }
             }
+            catalog.tables.insert(
+                id,
+                CatalogTable {
+                    data_store_id: row.try_get("data_store_id")?,
+                    schema_name: schema_name.unwrap_or_default(),
+                    name,
+                    store_name: row
+                        .try_get::<Option<String>, _>("store_name")?
+                        .unwrap_or_default(),
+                    store_kind: row
+                        .try_get::<Option<String>, _>("store_kind")?
+                        .unwrap_or_default(),
+                },
+            );
         }
-        Ok(index)
+        Ok(catalog)
     }
 
     async fn upsert_lineage_edge(
@@ -800,93 +834,6 @@ impl PgSecondaryFeedStore {
         .await?;
         Ok(())
     }
-
-    async fn find_or_create_host_for_opamp(
-        &self,
-        project_id: &str,
-        instance_uid_text: &str,
-        details: &ParsedOpAmpDetails,
-        now: DateTime<Utc>,
-    ) -> Result<(Uuid, Option<Uuid>, Option<String>), sqlx::Error> {
-        // 1. Try existing host by collectorInstanceUid.
-        if let Some(row) = sqlx::query(
-            r#"SELECT "_id" AS id, "collectorConfigId" AS config_id, "osType" AS os_type
-               FROM "Host"
-               WHERE "projectId" = $1::uuid
-                 AND "collectorInstanceUid" = $2
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(instance_uid_text)
-        .fetch_optional(&self.pool)
-        .await?
-        {
-            return Ok((
-                row.try_get("id")?,
-                row.try_get("config_id")?,
-                row.try_get("os_type")?,
-            ));
-        }
-
-        // 2. Try existing host by hostIdentifier (case-insensitive).
-        let identifier = details
-            .host_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(instance_uid_text);
-        let identifier_short = truncate_chars(identifier, 100);
-
-        if let Some(row) = sqlx::query(
-            r#"SELECT "_id" AS id, "collectorConfigId" AS config_id, "osType" AS os_type
-               FROM "Host"
-               WHERE "projectId" = $1::uuid
-                 AND LOWER("hostIdentifier") = LOWER($2)
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(&identifier_short)
-        .fetch_optional(&self.pool)
-        .await?
-        {
-            return Ok((
-                row.try_get("id")?,
-                row.try_get("config_id")?,
-                row.try_get("os_type")?,
-            ));
-        }
-
-        // 3. Create new Host row (matching HostCollectorAgent auto-registration on first poll).
-        let new_id = Uuid::new_v4();
-        let slug = Slug::get_slug(&identifier_short, Some(100));
-        let os_clean = details.os_type.as_deref().map(|s| truncate_chars(s, 100));
-        let arch_clean = details.host_arch.as_deref().map(|s| truncate_chars(s, 100));
-        let ver_clean = details
-            .agent_version
-            .as_deref()
-            .map(|s| truncate_chars(s, 100));
-
-        sqlx::query(
-            r#"INSERT INTO "Host"
-                 ("_id", "projectId", "name", "slug", "hostIdentifier", "otelCollectorStatus", "lastSeenAt", "osType", "hostArch", "agentVersion", "collectorInstanceUid", "collectorRegisteredAt", "collectorLastContactAt", "version", "createdByActorType")
-               VALUES ($1, $2::uuid, $3, $4, $3, 'connected', $5, $6, $7, $8, $9, $5, $5, 1, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(project_id)
-        .bind(&identifier_short)
-        .bind(&slug)
-        .bind(now)
-        .bind(&os_clean)
-        .bind(&arch_clean)
-        .bind(&ver_clean)
-        .bind(truncate_chars(instance_uid_text, 100))
-        .execute(&self.pool)
-        .await?;
-
-        Ok((new_id, None, os_clean))
-    }
 }
 
 #[async_trait]
@@ -897,7 +844,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         events: &[Value],
     ) -> Result<usize, FeedStoreError> {
         let now = Utc::now();
-        let assets = self.load_project_data_assets(project_id).await?;
+        let assets = self.load_project_catalog(project_id).await?.by_name;
         let mut accepted = 0usize;
 
         for ev in events {
@@ -1021,73 +968,47 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         project_name: Option<&str>,
         manifest: Option<&Map<String, Value>>,
         run_results: Option<&Map<String, Value>>,
-    ) -> Result<Value, FeedStoreError> {
+    ) -> Result<DbtIngestOutcome, FeedStoreError> {
         let now = Utc::now();
-        let resolved_project_name = manifest
-            .and_then(|m| m.get("metadata"))
-            .and_then(|md| md.get("project_name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| project_name.map(str::trim).filter(|s| !s.is_empty()));
-
+        let manifest_read = manifest.map(read_dbt_manifest);
+        let run_results_read = run_results.and_then(|results| read_dbt_run_results(results, now));
         // `DbtIngest.ingest`: an upload names its project, by its manifest or by itself.
-        let Some(pipeline_name) = resolved_project_name else {
+        let Some(pipeline_name) = manifest_read
+            .as_ref()
+            .and_then(|read| read.project_name.clone())
+            .or_else(|| {
+                project_name
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+        else {
             return Err(FeedStoreError::BadData(
                 "Name the dbt project: send its manifest, or the project's name.".to_string(),
             ));
         };
-        // `readDbtManifest`'s tables (models, seeds, snapshots and sources) and tests, by
-        // their unique ids, of the first `MAX_DBT_NODES` nodes.
-        let (dbt_tables, dbt_tests) = manifest.map(read_dbt_tables_and_tests).unwrap_or_default();
-        let results_arr = run_results
-            .and_then(|r| r.get("results"))
-            .and_then(Value::as_array);
+        let project_uuid = Uuid::parse_str(project_id).map_err(|_| {
+            FeedStoreError::BadData("Invalid request - projectId not found in request.".to_string())
+        })?;
+        let pipeline_name = pipeline_name.as_str();
+        // Read as it is now, once for the whole upload.
+        let catalog = self.load_project_catalog(project_id).await?;
         let mut run_state: Option<&str> = None;
         let pipeline_id = self
             .upsert_pipeline(project_id, "dbt", pipeline_name, &[], &[], now)
             .await?;
 
-        // Persist invocation run if run_results carries metadata.invocation_id.
-        if let Some(rr) = run_results {
-            if let Some(invocation_id) = rr
-                .get("metadata")
-                .and_then(|m| m.get("invocation_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let has_failure = results_arr.is_some_and(|list| {
-                    list.iter().any(|item| {
-                        item.get("status").and_then(Value::as_str).is_some_and(|s| {
-                            s.eq_ignore_ascii_case("fail") || s.eq_ignore_ascii_case("error")
-                        })
-                    })
-                });
-                let state = if has_failure { "FAIL" } else { "COMPLETE" };
-                run_state = Some(state);
-                let generated_at = rr
-                    .get("metadata")
-                    .and_then(|m| m.get("generated_at"))
-                    .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .unwrap_or(now);
-                let elapsed_secs = rr
-                    .get("elapsed_time")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .map(|v| v.round() as i64)
-                    .unwrap_or(0);
-                let started_at = generated_at - ChronoDuration::seconds(elapsed_secs);
-
-                // Record START then terminal state so durationInSeconds is computed cleanly.
+        // The invocation as the run of the project's pipeline: its start, and its end
+        // (`getDbtInvocationEvents`), for run results with dbt's invocation id.
+        if let Some(results) = run_results_read.as_ref() {
+            if let Some(invocation_id) = results.invocation_id.as_deref() {
+                let outcome = dbt_invocation_outcome(results);
                 self.record_pipeline_run(
                     project_id,
                     pipeline_id,
                     invocation_id,
                     "START",
-                    started_at,
+                    outcome.started_at,
                     None,
                     &[],
                     &[],
@@ -1098,21 +1019,24 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                     project_id,
                     pipeline_id,
                     invocation_id,
-                    state,
-                    generated_at,
-                    None,
+                    outcome.state,
+                    outcome.ended_at,
+                    outcome.error_message.as_deref(),
                     &[],
                     &[],
                     &[],
                 )
                 .await?;
+                run_state = Some(outcome.state);
             }
         }
 
         // Match manifest nodes/sources to watched DataAsset rows and write dbtNode + lineage.
         let mut matched_by_uid: HashMap<String, Uuid> = HashMap::new();
-        if let Some(manifest_obj) = manifest {
-            let assets = self.load_project_data_assets(project_id).await?;
+        if let (Some(manifest_obj), Some(dbt_tables)) =
+            (manifest, manifest_read.as_ref().map(|read| &read.tables))
+        {
+            let assets = &catalog.by_name;
             if !assets.is_empty() {
                 let mut deps_by_uid: Vec<(String, Vec<String>)> = Vec::new();
 
@@ -1137,7 +1061,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                             (true, false) => format!("{schema}.{table_name}"),
                             _ => table_name.to_string(),
                         };
-                        if let Some(asset_id) = match_asset_name(&qualified, &assets) {
+                        if let Some(asset_id) = match_asset_name(&qualified, assets) {
                             matched_by_uid.insert(uid.clone(), asset_id);
                             let dbt_node_json = json!({
                                 "uniqueId": uid,
@@ -1200,25 +1124,31 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             }
         }
 
-        // `DbtIngestSummary`. A dbt test is not made a check here yet, so no test result is
-        // recorded: `matchedTests` counts the tests on watched tables, `testResults` none.
-        let matched_tests = dbt_tests
-            .iter()
-            .filter(|attached| {
-                attached
-                    .as_deref()
-                    .is_some_and(|node| matched_by_uid.contains_key(node))
-            })
-            .count();
-        Ok(json!({
-            "projectName": pipeline_name,
-            "tables": dbt_tables.len(),
-            "matchedTables": matched_by_uid.len(),
-            "tests": dbt_tests.len(),
-            "matchedTests": matched_tests,
-            "testResults": 0,
-            "run": run_state,
-        }))
+        // Each test of a watched table is a check of type dbt Test, and each result its run.
+        let tests = self
+            .record_dbt_tests(
+                project_uuid,
+                manifest_read.as_ref(),
+                run_results_read.as_ref(),
+                &matched_by_uid,
+                &catalog,
+                now,
+            )
+            .await?;
+
+        // `DbtIngestSummary`.
+        Ok(DbtIngestOutcome {
+            summary: json!({
+                "projectName": pipeline_name,
+                "tables": manifest_read.as_ref().map_or(0, |read| read.tables.len()),
+                "matchedTables": matched_by_uid.len(),
+                "tests": manifest_read.as_ref().map_or(0, |read| read.tests.len()),
+                "matchedTests": tests.matched,
+                "testResults": tests.results,
+                "run": run_state,
+            }),
+            metric_rows: tests.metric_rows,
+        })
     }
 
     async fn record_fivetran_webhook(
@@ -1413,128 +1343,14 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
         Ok(())
     }
 
-    async fn record_opamp(
+    async fn exchange_opamp(
         &self,
         project_id: &str,
-        raw_message: &[u8],
-        instance_uid: &[u8],
-        _sequence_num: u64,
-    ) -> Result<OpAmpResponseData, FeedStoreError> {
-        let now = Utc::now();
-        let instance_uid_text = format_opamp_instance_uid(instance_uid);
-        let parsed = parse_opamp_agent_details(raw_message);
-
-        let (host_id, pinned_config_id, host_os_type) = self
-            .find_or_create_host_for_opamp(project_id, &instance_uid_text, &parsed, now)
-            .await?;
-
-        sqlx::query(
-            r#"UPDATE "Host"
-               SET "collectorInstanceUid" = $2,
-                   "collectorLastContactAt" = $3,
-                   "collectorRegisteredAt" = COALESCE("collectorRegisteredAt", $3),
-                   "lastSeenAt" = $3,
-                   "otelCollectorStatus" = 'connected',
-                   "osType" = COALESCE($4, "osType"),
-                   "hostArch" = COALESCE($5, "hostArch"),
-                   "agentVersion" = COALESCE($6, "agentVersion"),
-                   "isCollectorHealthy" = COALESCE($7, "isCollectorHealthy"),
-                   "updatedAt" = now(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#,
-        )
-        .bind(host_id)
-        .bind(truncate_chars(&instance_uid_text, 100))
-        .bind(now)
-        .bind(parsed.os_type.as_deref().map(|s| truncate_chars(s, 100)))
-        .bind(parsed.host_arch.as_deref().map(|s| truncate_chars(s, 100)))
-        .bind(
-            parsed
-                .agent_version
-                .as_deref()
-                .map(|s| truncate_chars(s, 100)),
-        )
-        .bind(parsed.healthy)
-        .execute(&self.pool)
-        .await?;
-
-        // Resolve applicable HostCollectorConfig (pinned config first, else first matching OS config).
-        let effective_os = parsed
-            .os_type
-            .as_deref()
-            .or(host_os_type.as_deref())
-            .unwrap_or("linux")
-            .to_ascii_lowercase();
-
-        let config_row = if let Some(cfg_id) = pinned_config_id {
-            sqlx::query(
-                r#"SELECT "configYaml" AS config_yaml, "configHash" AS config_hash
-                   FROM "HostCollectorConfig"
-                   WHERE "_id" = $1 AND "projectId" = $2::uuid AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(cfg_id)
-            .bind(project_id)
-            .fetch_optional(&self.pool)
-            .await?
-        } else {
-            sqlx::query(
-                r#"SELECT "configYaml" AS config_yaml, "configHash" AS config_hash
-                   FROM "HostCollectorConfig"
-                   WHERE "projectId" = $1::uuid
-                     AND LOWER("osType") = $2
-                     AND "deletedAt" IS NULL
-                   ORDER BY "order" ASC NULLS LAST, "createdAt" ASC
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(&effective_os)
-            .fetch_optional(&self.pool)
-            .await?
-        };
-
-        let (remote_config_yaml, remote_config_hash) = match config_row {
-            Some(row) => {
-                let yaml = row
-                    .try_get::<Option<String>, _>("config_yaml")?
-                    .filter(|s| !s.trim().is_empty());
-                let hash = row
-                    .try_get::<Option<String>, _>("config_hash")?
-                    .filter(|s| !s.trim().is_empty());
-                match yaml {
-                    Some(y) => {
-                        let resolved_hash = hash.unwrap_or_else(|| sha256_hex(y.as_bytes()));
-                        (Some(y), Some(resolved_hash))
-                    }
-                    None => {
-                        let (def_yaml, def_hash) = default_host_collector_config(
-                            &effective_os,
-                            parsed.has_journald.unwrap_or(false),
-                            parsed.has_systemd.unwrap_or(false),
-                        );
-                        (Some(def_yaml), Some(def_hash))
-                    }
-                }
-            }
-            None => {
-                // Wire `HostCollectorAgent.getDesiredConfig` defaults so fresh installs receive a
-                // complete collector config even before any project `HostCollectorConfig` exists (#14469 #3).
-                let (def_yaml, def_hash) = default_host_collector_config(
-                    &effective_os,
-                    parsed.has_journald.unwrap_or(false),
-                    parsed.has_systemd.unwrap_or(false),
-                );
-                (Some(def_yaml), Some(def_hash))
-            }
-        };
-
-        Ok(OpAmpResponseData {
-            // AcceptsStatus (0x01) | OffersRemoteConfig (0x02) | OffersConnectionSettings (0x20)
-            capabilities: 0x23,
-            remote_config_yaml,
-            remote_config_hash,
-            host_id: Some(host_id.to_string()),
-        })
+        message: &AgentToServer,
+    ) -> Result<ServerToAgent, FeedStoreError> {
+        Ok(HostCollectorAgentStore::new(self.pool.clone())
+            .respond(project_id, message)
+            .await?)
     }
 
     async fn exchange_android_log_sessions(
@@ -1911,283 +1727,6 @@ fn deterministic_run_id(raw: &str) -> String {
     )
 }
 
-fn format_opamp_instance_uid(uid: &[u8]) -> String {
-    if uid.len() == 16 {
-        if let Ok(uuid) = Uuid::from_slice(uid) {
-            return uuid.to_string();
-        }
-    }
-    hex::encode(uid)
-}
-
-#[derive(Debug, Default)]
-struct ParsedOpAmpDetails {
-    host_name: Option<String>,
-    os_type: Option<String>,
-    host_arch: Option<String>,
-    agent_version: Option<String>,
-    healthy: Option<bool>,
-    has_journald: Option<bool>,
-    has_systemd: Option<bool>,
-}
-
-/// Builds OneUptime's default OTel Collector YAML and its SHA-256 hex digest for
-/// hosts whose project has no matching `HostCollectorConfig` (`HostCollectorDefaultConfig.ts`
-/// + `HostCollectorAgent.getDesiredConfig`, `#14469` #3).
-pub fn default_host_collector_config(
-    os_type: &str,
-    journald: bool,
-    systemd: bool,
-) -> (String, String) {
-    const HOST_METRICS_RECEIVER: &str = "\
-  host_metrics:
-    collection_interval: 30s
-    scrapers:
-      cpu:
-        metrics:
-          system.cpu.utilization:
-            enabled: true
-          system.cpu.logical.count:
-            enabled: true
-      memory:
-        metrics:
-          system.memory.utilization:
-            enabled: true
-      disk:
-        exclude:
-          devices: [\"^(loop|ram|zram)[0-9]+$\"]
-          match_type: regexp
-      filesystem:
-        exclude_fs_types:
-          fs_types: [autofs, cd9660, CDFS, devfs, erofs, iso9660, squashfs, udf, UDF]
-          match_type: strict
-        metrics:
-          system.filesystem.utilization:
-            enabled: true
-      load:
-      network:
-        exclude:
-          interfaces:
-            - \"^(lo[0-9]*|cbr0|[0-9a-f]{15})$\"
-            - \"^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)\"
-          match_type: regexp
-      paging:
-      system:
-      processes:
-      process:
-        mute_process_name_error: true
-        mute_process_exe_error: true
-        mute_process_io_error: true
-        mute_process_user_error: true
-        metrics:
-          process.cpu.utilization:
-            enabled: true
-          process.cpu.time:
-            enabled: false
-        resource_attributes:
-          process.command_line:
-            enabled: false
-          process.executable.path:
-            enabled: false";
-
-    const PROCESSORS_AND_EXPORTERS: &str = "\
-processors:
-  memory_limiter:
-    check_interval: 1s
-    limit_mib: 512
-    spike_limit_mib: 128
-  resource_detection:
-    detectors: [system, env]
-    system:
-      hostname_sources: [os]
-      resource_attributes:
-        host.name:
-          enabled: true
-        host.id:
-          enabled: true
-        host.arch:
-          enabled: true
-        host.ip:
-          enabled: true
-        host.mac:
-          enabled: true
-        os.type:
-          enabled: true
-        os.description:
-          enabled: true
-        os.version:
-          enabled: true
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
-exporters:
-  otlp_http/oneuptime:
-    endpoint: ${env:ONEUPTIME_OTLP_ENDPOINT}
-    headers:
-      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
-    retry_on_failure:
-      enabled: true
-      initial_interval: 5s
-      max_interval: 30s
-      max_elapsed_time: 120s";
-
-    let yaml = match os_type.trim().to_ascii_lowercase().as_str() {
-        "linux" => {
-            let mut receivers = vec![HOST_METRICS_RECEIVER.to_string()];
-            let mut metrics_receivers = vec!["host_metrics"];
-            if journald {
-                receivers.push("  journald:\n    priority: info".to_string());
-            }
-            if systemd {
-                receivers.push("  systemd:\n    collection_interval: 30s".to_string());
-                metrics_receivers.push("systemd");
-            }
-            let logs_pipeline = if journald {
-                "\n    logs:\n      receivers: [journald]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]"
-            } else {
-                ""
-            };
-            format!(
-                "# OneUptime's default config for Linux hosts.\nreceivers:\n{}\n\n{}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [{}]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]{}\n",
-                receivers.join("\n\n"),
-                PROCESSORS_AND_EXPORTERS,
-                metrics_receivers.join(", "),
-                logs_pipeline,
-            )
-        }
-        "darwin" | "macos" => format!(
-            "# OneUptime's default config for macOS hosts.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n  file_log/system:\n    include:\n      - /var/log/install.log\n      - /var/log/wifi.log\n    start_at: end\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n    logs:\n      receivers: [file_log/system]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
-        ),
-        "windows" => format!(
-            "# OneUptime's default config for Windows hosts.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n  windows_event_log/system:\n    channel: System\n    start_at: end\n\n  windows_event_log/application:\n    channel: Application\n    start_at: end\n\n  windows_service:\n    collection_interval: 30s\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics, windows_service]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n    logs:\n      receivers: [windows_event_log/system, windows_event_log/application]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
-        ),
-        _ => format!(
-            "# A config for hosts on any system: host metrics only.\nreceivers:\n{HOST_METRICS_RECEIVER}\n\n{PROCESSORS_AND_EXPORTERS}\n\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [memory_limiter, resource_detection, batch]\n      exporters: [otlp_http/oneuptime]\n"
-        ),
-    };
-    let hash = sha256_hex(yaml.as_bytes());
-    (yaml, hash)
-}
-
-/// Extracts `agent_description` identifying/non-identifying attributes (field 3)
-/// and `health` (field 6) from an OpAMP `AgentToServer` protobuf message.
-fn parse_opamp_agent_details(raw: &[u8]) -> ParsedOpAmpDetails {
-    let mut details = ParsedOpAmpDetails::default();
-    let mut reader = ProtoReader::new(raw);
-    while reader.has_remaining() {
-        let Ok((field, wt)) = reader.read_tag() else {
-            break;
-        };
-        match (field, wt) {
-            // AgentToServer.agent_description (field 3, length-delimited)
-            (3, 2) => {
-                if let Ok(desc_bytes) = reader.read_bytes() {
-                    parse_opamp_agent_description(desc_bytes, &mut details);
-                }
-            }
-            // AgentToServer.health (field 6, length-delimited)
-            (6, 2) => {
-                if let Ok(health_bytes) = reader.read_bytes() {
-                    details.healthy = parse_opamp_health(health_bytes);
-                }
-            }
-            _ => {
-                if reader.skip_field(wt).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    details
-}
-
-fn parse_opamp_agent_description(bytes: &[u8], out: &mut ParsedOpAmpDetails) {
-    let mut reader = ProtoReader::new(bytes);
-    while reader.has_remaining() {
-        let Ok((field, wt)) = reader.read_tag() else {
-            break;
-        };
-        // identifying_attributes = field 1, non_identifying_attributes = field 2
-        if matches!(field, 1 | 2) && wt == 2 {
-            if let Ok(kv_bytes) = reader.read_bytes() {
-                if let Some((key, val)) = parse_opamp_kv(kv_bytes) {
-                    match key.as_str() {
-                        "host.name" if out.host_name.is_none() => out.host_name = Some(val),
-                        "os.type" if out.os_type.is_none() => out.os_type = Some(val),
-                        "host.arch" if out.host_arch.is_none() => out.host_arch = Some(val),
-                        "service.version" if out.agent_version.is_none() => {
-                            out.agent_version = Some(val);
-                        }
-                        "oneuptime.host.journald" if out.has_journald.is_none() => {
-                            out.has_journald = Some(val.eq_ignore_ascii_case("true"));
-                        }
-                        "oneuptime.host.systemd" if out.has_systemd.is_none() => {
-                            out.has_systemd = Some(val.eq_ignore_ascii_case("true"));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        } else if reader.skip_field(wt).is_err() {
-            break;
-        }
-    }
-}
-
-fn parse_opamp_kv(bytes: &[u8]) -> Option<(String, String)> {
-    let mut reader = ProtoReader::new(bytes);
-    let mut key: Option<String> = None;
-    let mut val: Option<String> = None;
-    while reader.has_remaining() {
-        let (field, wt) = reader.read_tag().ok()?;
-        match (field, wt) {
-            (1, 2) => {
-                let b = reader.read_bytes().ok()?;
-                key = std::str::from_utf8(b).ok().map(ToString::to_string);
-            }
-            (2, 2) => {
-                let any_bytes = reader.read_bytes().ok()?;
-                let mut any_reader = ProtoReader::new(any_bytes);
-                while any_reader.has_remaining() {
-                    let (af, awt) = any_reader.read_tag().ok()?;
-                    if af == 1 && awt == 2 {
-                        let sb = any_reader.read_bytes().ok()?;
-                        val = std::str::from_utf8(sb).ok().map(ToString::to_string);
-                    } else if any_reader.skip_field(awt).is_err() {
-                        break;
-                    }
-                }
-            }
-            _ => {
-                reader.skip_field(wt).ok()?;
-            }
-        }
-    }
-    match (key, val) {
-        (Some(k), Some(v)) if !k.is_empty() && !v.is_empty() => Some((k, v)),
-        _ => None,
-    }
-}
-
-fn parse_opamp_health(bytes: &[u8]) -> Option<bool> {
-    let mut reader = ProtoReader::new(bytes);
-    let mut healthy = None;
-    while reader.has_remaining() {
-        let Ok((field, wt)) = reader.read_tag() else {
-            break;
-        };
-        if field == 1 && wt == 0 {
-            if let Ok(v) = reader.read_varint() {
-                healthy = Some(v != 0);
-            }
-        } else if reader.skip_field(wt).is_err() {
-            break;
-        }
-    }
-    healthy
-}
-
 /// Maximum log session duration in minutes (`HOST_LOG_SESSION_MAX_DURATION_MINUTES`).
 const HOST_LOG_SESSION_MAX_DURATION_MINUTES: i64 = 240;
 
@@ -2289,57 +1828,343 @@ fn android_session_transition(
     })
 }
 
-/// The most nodes of a manifest Data Observability reads (`MAX_DBT_NODES`).
-const MAX_DBT_NODES: usize = 20_000;
+/// A watched table of one of the project's Data Observability stores (Node's
+/// `UsageAsset`, with its store's name and kind for a check metric's row).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogTable {
+    /// Its store.
+    data_store_id: Uuid,
+    /// Its schema, empty for none.
+    schema_name: String,
+    /// Its name.
+    name: String,
+    /// Its store's name.
+    store_name: String,
+    /// Its store's kind.
+    store_kind: String,
+}
 
-/// `readDbtManifest`: the unique ids of a manifest's tables (models, seeds, snapshots and
-/// sources), and the node each test is on (`attached_node`, else the first it depends on),
-/// of the first [`MAX_DBT_NODES`] nodes.
-pub(crate) fn read_dbt_tables_and_tests(
-    manifest: &Map<String, Value>,
-) -> (HashSet<String>, Vec<Option<String>>) {
-    let text = |node: &Map<String, Value>, key: &str| {
-        node.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    };
-    let mut tables = HashSet::new();
-    let mut tests = Vec::new();
-    let mut read = 0;
-    for group in ["nodes", "sources"] {
-        let Some(nodes) = manifest.get(group).and_then(Value::as_object) else {
-            continue;
-        };
-        for node in nodes.values().filter_map(Value::as_object) {
-            if read >= MAX_DBT_NODES {
-                break;
-            }
-            read += 1;
-            let (Some(unique_id), Some(_name)) = (text(node, "unique_id"), text(node, "name"))
+/// The project's watched tables as an upload is matched against them
+/// (`ProjectCatalog`): by each name a dataset may carry, and by id.
+#[derive(Debug, Default)]
+struct ProjectCatalog {
+    /// Each table by the lower-case names it may be carried by.
+    by_name: HashMap<String, Uuid>,
+    /// Each table by id.
+    tables: HashMap<Uuid, CatalogTable>,
+}
+
+/// What an upload's tests left: how many are on watched tables, how many
+/// results were kept, and the metric rows of the values they read.
+#[derive(Debug, Default)]
+struct DbtTestsRecorded {
+    /// The tests of watched tables (`matchedTests`).
+    matched: usize,
+    /// The results kept (`testResults`).
+    results: usize,
+    /// The `oneuptime.data.check.value` rows of the results that read a value.
+    metric_rows: Vec<Value>,
+}
+
+/// A dbt test's check as an upload reads and keeps it (`DbtIngest.recordTests`' select).
+#[derive(Debug, Clone, PartialEq)]
+struct DbtTestCheck {
+    /// The check.
+    id: Uuid,
+    /// Its table.
+    data_asset_id: Option<Uuid>,
+    /// Its name.
+    name: Option<String>,
+    /// Its description.
+    description: Option<String>,
+    /// Its column.
+    column_name: Option<String>,
+    /// Its accepted values.
+    accepted_values: Option<Value>,
+    /// Its compiled SQL.
+    custom_sql: Option<String>,
+    /// Whether it is on: a test turned off keeps no result.
+    is_enabled: Option<bool>,
+}
+
+/// The longest message a check keeps of its last run: its column's length.
+const MAX_LAST_RUN_MESSAGE_LENGTH: usize = 500;
+
+/// `text` as a check keeps it: `None` for an empty one (`existing.x || null`).
+fn kept_text(text: Option<&String>) -> Option<&str> {
+    text.map(String::as_str).filter(|text| !text.is_empty())
+}
+
+impl PgSecondaryFeedStore {
+    /// `DbtIngest.recordTests`: each test of a watched table made or kept a
+    /// check of type `dbt Test`, then each result recorded on its check.
+    async fn record_dbt_tests(
+        &self,
+        project_id: Uuid,
+        manifest: Option<&DbtManifestRead>,
+        run_results: Option<&DbtRunResults>,
+        matched: &HashMap<String, Uuid>,
+        catalog: &ProjectCatalog,
+        now: DateTime<Utc>,
+    ) -> Result<DbtTestsRecorded, sqlx::Error> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "externalId", "dataAssetId", "name", "description", "columnName",
+                      "acceptedValues", "customSql", "isEnabled"
+               FROM "DataCheck"
+               WHERE "projectId" = $1 AND "checkType" = $2 AND "deletedAt" IS NULL
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(DBT_TEST_CHECK_TYPE)
+        .bind(i64::try_from(MAX_DBT_NODES).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut by_test: HashMap<String, DbtTestCheck> = HashMap::new();
+        for row in rows {
+            let external_id: Option<String> = row.try_get("externalId")?;
+            let Some(external_id) = external_id.filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            by_test.insert(
+                external_id,
+                DbtTestCheck {
+                    id: row.try_get("_id")?,
+                    data_asset_id: row.try_get("dataAssetId")?,
+                    name: row.try_get("name")?,
+                    description: row.try_get("description")?,
+                    column_name: row.try_get("columnName")?,
+                    accepted_values: row.try_get("acceptedValues")?,
+                    custom_sql: row.try_get("customSql")?,
+                    is_enabled: row.try_get("isEnabled")?,
+                },
+            );
+        }
+
+        let mut recorded = DbtTestsRecorded::default();
+        for test in manifest.map_or(&[][..], |manifest| manifest.tests.as_slice()) {
+            let Some((asset_id, table)) = test
+                .attached_node
+                .as_ref()
+                .and_then(|node| matched.get(node))
+                .and_then(|asset_id| Some((*asset_id, catalog.tables.get(asset_id)?)))
             else {
                 continue;
             };
-            match node.get("resource_type").and_then(Value::as_str) {
-                Some("model" | "seed" | "snapshot" | "source") => {
-                    tables.insert(unique_id);
+            recorded.matched += 1;
+            let kept = self
+                .upsert_dbt_test_check(
+                    project_id,
+                    test,
+                    asset_id,
+                    table,
+                    by_test.get(&test.unique_id),
+                    now,
+                )
+                .await;
+            match kept {
+                Ok(check) => {
+                    by_test.insert(test.unique_id.clone(), check);
                 }
-                Some("test") => {
-                    let first_dependency = node
-                        .get("depends_on")
-                        .and_then(|depends| depends.get("nodes"))
-                        .and_then(Value::as_array)
-                        .and_then(|nodes| nodes.first())
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    tests.push(text(node, "attached_node").or(first_dependency));
+                Err(error) => {
+                    tracing::error!(
+                        "Data Observability: could not record dbt test {} of project {project_id}: {error}",
+                        test.unique_id
+                    );
                 }
-                _ => {}
             }
         }
+
+        if let Some(run_results) = run_results {
+            self.record_dbt_test_results(
+                project_id,
+                run_results,
+                &by_test,
+                catalog,
+                now,
+                &mut recorded,
+            )
+            .await;
+        }
+        Ok(recorded)
     }
-    (tables, tests)
+
+    /// `DbtIngest.upsertTestCheck`: the test's check made, or kept up to date
+    /// with what dbt says of the test - never with what a person set.
+    async fn upsert_dbt_test_check(
+        &self,
+        project_id: Uuid,
+        test: &DbtTest,
+        asset_id: Uuid,
+        table: &CatalogTable,
+        existing: Option<&DbtTestCheck>,
+        now: DateTime<Utc>,
+    ) -> Result<DbtTestCheck, sqlx::Error> {
+        let fields = dbt_test_check_fields(test);
+        let accepted_values = fields
+            .accepted_values
+            .as_ref()
+            .map(|values| Value::Array(values.iter().cloned().map(Value::String).collect()));
+        let kept = DbtTestCheck {
+            id: existing.map_or_else(Uuid::new_v4, |check| check.id),
+            data_asset_id: Some(asset_id),
+            name: Some(fields.name.clone()),
+            description: fields.description.clone(),
+            column_name: fields.column_name.clone(),
+            accepted_values: accepted_values.clone(),
+            custom_sql: fields.custom_sql.clone(),
+            is_enabled: existing.map_or(Some(true), |check| check.is_enabled),
+        };
+
+        if let Some(existing) = existing {
+            let changed = existing.data_asset_id != Some(asset_id)
+                || existing.name.as_deref() != Some(fields.name.as_str())
+                || kept_text(existing.description.as_ref()) != fields.description.as_deref()
+                || kept_text(existing.column_name.as_ref()) != fields.column_name.as_deref()
+                || kept_text(existing.custom_sql.as_ref()) != fields.custom_sql.as_deref()
+                || existing.accepted_values.clone().unwrap_or(Value::Null)
+                    != accepted_values.clone().unwrap_or(Value::Null);
+            if changed {
+                sqlx::query(
+                    r#"UPDATE "DataCheck"
+                       SET "name" = $2, "description" = $3, "columnName" = $4,
+                           "acceptedValues" = $5, "customSql" = $6,
+                           "dataAssetId" = $7, "dataStoreId" = $8,
+                           "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
+                       WHERE "_id" = $1"#,
+                )
+                .bind(existing.id)
+                .bind(&fields.name)
+                .bind(&fields.description)
+                .bind(&fields.column_name)
+                .bind(&accepted_values)
+                .bind(&fields.custom_sql)
+                .bind(asset_id)
+                .bind(table.data_store_id)
+                .execute(&self.pool)
+                .await?;
+            }
+            return Ok(kept);
+        }
+
+        // `DataCheckService.create` as OneUptime: in its table's store, run at the
+        // store's next collection, and waiting before its first result (#6554).
+        let waiting = DataCheckHealth::Waiting;
+        sqlx::query(
+            r#"INSERT INTO "DataCheck"
+                 ("_id", "projectId", "dataAssetId", "dataStoreId", "checkType", "externalId", "name",
+                  "intervalInMinutes", "isEnabled", "isManagedByFile", "description", "columnName",
+                  "acceptedValues", "customSql", "nextRunAt", "health", "healthRank",
+                  "createdAt", "updatedAt", "version", "createdByActorType")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, FALSE, $9, $10, $11, $12, $13, $14, $15,
+                       now(), now(), 1, 'System')"#,
+        )
+        .bind(kept.id)
+        .bind(project_id)
+        .bind(asset_id)
+        .bind(table.data_store_id)
+        .bind(DBT_TEST_CHECK_TYPE)
+        .bind(&test.unique_id)
+        .bind(&fields.name)
+        .bind(DBT_TEST_INTERVAL_IN_MINUTES)
+        .bind(&fields.description)
+        .bind(&fields.column_name)
+        .bind(&accepted_values)
+        .bind(&fields.custom_sql)
+        .bind(now)
+        .bind(waiting.as_str())
+        .bind(waiting.rank())
+        .execute(&self.pool)
+        .await?;
+        Ok(kept)
+    }
+
+    /// `DbtIngest.recordTestResults`: each result of a test with a check that
+    /// is on, kept on the check as its last run - its status, message and the
+    /// rows it found failing - with the value as a metric row when its table's
+    /// store is known; then the checks' health. A result that cannot be kept is
+    /// logged, and the others are kept.
+    async fn record_dbt_test_results(
+        &self,
+        project_id: Uuid,
+        run_results: &DbtRunResults,
+        by_test: &HashMap<String, DbtTestCheck>,
+        catalog: &ProjectCatalog,
+        now: DateTime<Utc>,
+        recorded: &mut DbtTestsRecorded,
+    ) {
+        let retention_days = MonitorMetricRetention::shared()
+            .retention_days(&self.pool, now)
+            .await;
+        let mut recorded_ids: Vec<Uuid> = Vec::new();
+        for result in &run_results.results {
+            let Some(check) = by_test.get(&result.unique_id) else {
+                continue;
+            };
+            // A test that did not run keeps its last result; one turned off keeps none.
+            let Some(status) = dbt_test_run_status(result.status) else {
+                continue;
+            };
+            if check.is_enabled == Some(false) {
+                continue;
+            }
+            let value = dbt_test_value(result);
+            let ran_at = result.completed_at.unwrap_or(run_results.generated_at);
+            let message = result
+                .message
+                .as_deref()
+                .map(|message| truncate_chars(message, MAX_LAST_RUN_MESSAGE_LENGTH));
+            let written = sqlx::query(
+                r#"UPDATE "DataCheck"
+                   SET "lastRunAt" = $2, "lastRunStatus" = $3, "lastRunMessage" = $4,
+                       "lastValue" = COALESCE($5::numeric, "lastValue"),
+                       "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
+                   WHERE "_id" = $1"#,
+            )
+            .bind(check.id)
+            .bind(ran_at)
+            .bind(status)
+            .bind(&message)
+            .bind(value)
+            .execute(&self.pool)
+            .await;
+            if let Err(error) = written {
+                tracing::error!(
+                    "Data Observability: could not record the result of dbt test {}: {error}",
+                    result.unique_id
+                );
+                continue;
+            }
+            recorded.results += 1;
+            recorded_ids.push(check.id);
+
+            let Some((value, asset_id)) = value.zip(check.data_asset_id) else {
+                continue;
+            };
+            let Some(table) = catalog.tables.get(&asset_id) else {
+                continue;
+            };
+            recorded
+                .metric_rows
+                .push(build_check_metric_row(&CheckMetricValue {
+                    project_id,
+                    store_id: table.data_store_id,
+                    store_name: &table.store_name,
+                    store_kind: &table.store_kind,
+                    table_id: asset_id,
+                    schema_name: &table.schema_name,
+                    table_name: &table.name,
+                    check_id: check.id,
+                    check_name: check.name.as_deref().unwrap_or(""),
+                    check_type: DBT_TEST_CHECK_TYPE,
+                    segment: None,
+                    value,
+                    collected_at: ran_at,
+                    retention_days,
+                }));
+        }
+        // dbt's verdict on each test, kept on its check for Checks' order (#6554).
+        refresh_checks(&self.pool, &recorded_ids, Some(project_id)).await;
+    }
 }
 
 #[cfg(test)]

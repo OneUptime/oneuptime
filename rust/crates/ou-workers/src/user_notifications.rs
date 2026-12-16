@@ -956,8 +956,8 @@ impl ChannelDispatcher {
         billing_enabled: bool,
         public_base_url: impl Into<String>,
     ) -> Self {
-        let encryption_secret = env.get_non_empty("ENCRYPTION_SECRET").unwrap_or_default();
-        let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let encryption_secret = env.encryption_secret().unwrap_or_default();
+        let previous_encryption_secret = env.previous_encryption_secret();
         let costs = MessagingCostConfig::from_env(env);
         let global_twilio = match (
             env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID"),
@@ -1241,6 +1241,11 @@ impl ChannelDispatcher {
             };
         };
 
+        // A state's or a severity's name is written in a shade of its colour that reads on
+        // the email's card, as Node's jobs set it (`EmailColorUtil`), whatever the builder
+        // gave beside the colour.
+        let mut envelope = envelope;
+        ou_notifications::email_color::shade_paired_text_colors(&mut envelope.vars);
         let outgoing = OutgoingEmail {
             to_email: to_email.to_string(),
             envelope,

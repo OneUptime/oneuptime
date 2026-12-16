@@ -1249,6 +1249,8 @@ fn register_model_hooks_inner(
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry)?;
+    // Collector Configs: checked before they can reach a host, and versioned.
+    ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
 }
 
@@ -1362,7 +1364,7 @@ impl AppDatabase {
             cache: Some(datastores.cache_backend()),
         };
         let encryption_secret = keys::encryption_secret(env);
-        let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         register_model_hooks_inner(
