@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 그러면 로그 테일러가 Windows 노드의 파드만을 대상으로 노드 컬렉터 옆에서 실행됩니다. Linux 파드는 계속 더 저렴한 파일 읽기를 쓰고, 둘은 노드 OS에 따라 파드를 나누므로 어떤 로그 줄도 두 번 전송되지 않습니다.
 
-- **테일러 이미지 버전.** Windows 전용 분할은 `kubernetes-log-tailer` 이미지에 들어 있습니다. 이전 이미지는 이를 무시하고 *모든* 파드를 읽어 Linux 파드의 로그를 두 번 보냅니다. `logs.api.image.tag` 를 차트 릴리스보다 오래된 버전으로 고정하지 마세요. 노드에 이전 `release` 이미지가 캐시되어 있을 수 있다면 업그레이드에 `--set logs.api.image.pullPolicy=Always` 를 추가하세요.
+- **테일러 이미지 버전.** Windows 전용 분할은 로그 테일러에 들어 있으며, 로그 테일러는 `oneuptime/agent` 이미지로 실행됩니다. 차트는 이 이미지가 대체한 `kubernetes-log-tailer` 이미지를 여전히 지정하는 값을 거부합니다. `logs.api.image.repository` 를 `oneuptime/agent` 또는 그 미러로 설정하세요. `logs.api.image.tag` 를 차트 릴리스보다 오래된 버전으로 고정하지 마세요. 노드에 이전 `release` 이미지가 캐시되어 있을 수 있다면 업그레이드에 `--set logs.api.image.pullPolicy=Always` 를 추가하세요.
 - **심각도 필터링.** `filters.logs.minSeverity` 가 설정되어 있으면, 알아볼 수 있는 심각도가 없는 줄은 노드 컬렉터 경로에서는 버려지지만 로그 테일러 경로에서는 유지됩니다. [로그 심각도로 필터링](/docs/telemetry/kubernetes-agent#로그-심각도로-필터링)을 참고하세요. 그래서 Windows 파드는 Linux 파드보다 수준 없는 줄을 더 많이 보낼 수 있습니다.
 
 ## eBPF로 수집하는 애플리케이션 트레이스

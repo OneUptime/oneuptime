@@ -135,8 +135,9 @@ async fn every_command_runs_against_the_real_server() -> TestResult {
     assert!(doc.stdout.contains("[PASS] authentication"), "{doc:?}");
     // A project's key may not read the server's own health.
     assert!(
-        doc.stdout
-            .ends_with("[SKIP] server-health: Admin health endpoint unavailable (HTTP 422)."),
+        doc.stdout.ends_with(
+            "[SKIP] server-health: Skipped /api/admin/health/doctor (master admin access required)"
+        ),
         "{doc:?}"
     );
     let doc_bad = server
@@ -356,11 +357,10 @@ async fn edge_cases_error_branches_and_alternate_formats() -> TestResult {
             .stdout,
         "No current context set. Run `oneuptime login` to create one."
     );
-    assert!(server
-        .cli_with(&["whoami"], &rt)
-        .await
-        .stdout
-        .contains("Not logged in"));
+    assert_eq!(
+        server.cli_with(&["whoami"], &rt).await.stdout,
+        "Not authenticated. Run `oneuptime login` to authenticate."
+    );
 
     // Login with the key as an argument on a terminal warns on standard error; unverified.
     let mut tty_rt = rt.clone();
@@ -432,10 +432,11 @@ async fn edge_cases_error_branches_and_alternate_formats() -> TestResult {
         .stdout
         .contains("Context: default"));
     let w_chk = server.cli_with(&["whoami", "--check"], &rt).await;
-    assert!(w_chk.stderr.contains("differs from server"), "{w_chk:?}");
-    assert!(w_chk.stdout.contains("Project: Acme"), "{w_chk:?}");
+    assert_eq!(w_chk.stderr, format!("This CLI is 18.6.0, and the OneUptime it talks to is {SERVER_VERSION}. Install the CLI of your OneUptime's version, so its commands match the resources your server has: npm install -g @oneuptime/cli@{SERVER_VERSION}"), "{w_chk:?}");
     assert!(
-        w_chk.stdout.contains(&format!("Server: {SERVER_VERSION}")),
+        w_chk.stdout.ends_with(&format!(
+            "\nProject: Acme ({PROJECT_ID})\nServer:  {SERVER_VERSION}\nCLI:     18.6.0"
+        )),
         "{w_chk:?}"
     );
 
@@ -444,9 +445,10 @@ async fn edge_cases_error_branches_and_alternate_formats() -> TestResult {
     let doc_json: Value =
         serde_json::from_str(&server.cli_with(&["doctor", "--json"], &rt).await.stdout)?;
     assert_eq!(doc_json["checks"][1]["name"], json!("version"));
+    assert_eq!(doc_json["checks"][1]["status"], json!("warn"));
     assert_eq!(
         doc_json["checks"][1]["detail"],
-        json!(format!("Server is {SERVER_VERSION}, CLI is 18.6.0."))
+        json!(format!("This CLI is 18.6.0, and the OneUptime it talks to is {SERVER_VERSION}. Install the CLI of your OneUptime's version, so its commands match the resources your server has: npm install -g @oneuptime/cli@{SERVER_VERSION}"))
     );
     assert_eq!(
         server

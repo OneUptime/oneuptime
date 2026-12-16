@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Defina-as no `config.env`, depois execute `npm start`. Cada serviço tem uma opção própria, e cada uma é `true` no `config.example.env`, então um serviço não envia nada até que a opção dele seja `false`.
 :::
@@ -85,7 +84,6 @@ Defina-as no `config.env`, depois execute `npm start`. Cada serviço tem uma op�
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` e `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, que roda runbooks e correções de código |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, o nginx na frente do OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, que só ambientes de desenvolvimento rodam |
 
 O próprio OneUptime acrescenta `/v1/traces`, `/v1/metrics` e `/v1/logs` ao endpoint. Ele não envia nada sem um cabeçalho: escreva cada um como `name=value`, e separe vários com `;`. Para um collector que não pede cabeçalho, como um OpenTelemetry Collector, o Datadog Agent ou o Prometheus, defina os cabeçalhos como `none`. Na inicialização, o OneUptime registra um aviso quando não envia nada, e diz por quê.
 
@@ -440,8 +438,6 @@ Cada processo do OneUptime registra estas. No formato do Prometheus, `process.ru
 | `status.dependency.check.count` | Contador | `1` | `dependency`, `outcome` | Respostas a `/status/database`, `/status/analytics-database` e `/status/global-cache`, por `dependency` e `outcome` |
 | `oneuptime.log.count` | Contador | `1` | `severity` | Linhas que o OneUptime registrou em log, por `severity` |
 | `oneuptime.fault.count` | Contador | `1` | `error.class`, `error.type` | Erros que o OneUptime encontrou, por `error.class` e `error.type`, incluindo os mantidos fora da lista de Problemas dele |
-| `oneuptime.process.uncaught_exception.count` | Contador | `1` | `outcome` | Erros que nada capturou, por `outcome`: `exit` quando o processo termina para ser reiniciado, `kept_running` quando `EXIT_ON_UNCAUGHT_EXCEPTION=false` ou o erro é de um socket, `shutting_down` quando ele já estava parando |
-| `oneuptime.process.unhandled_rejection.count` | Contador | `1` | — | Rejeições de Promise que nada tratou; o processo continua rodando, a menos que `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Contador | `1` | `error.type` | Linhas de log enviadas por OTLP; `error.type` diz `queue_full` ou `export_failed` para as perdidas |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Linhas de log esperando para ser enviadas |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | O máximo de linhas que essa fila guarda antes de descartar as novas |
@@ -494,7 +490,7 @@ Os logs, as métricas, os traces e o resto que o OneUptime recebe para os projet
 
 As sondas registram estas, exceto as métricas `probe.scheduling.*`, `probe.dispatch.lag` e `probe.monitor_test.wait`, que os servidores `app` que entregam o trabalho às sondas registram.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

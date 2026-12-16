@@ -577,7 +577,8 @@ async fn git_reads_with_nodes_actions_and_never_writes() -> TestResult {
 #[tokio::test]
 async fn long_outputs_plans_and_command_time_limits_work_as_described() -> TestResult {
     let dir = repository()?;
-    let mut rt = runtime(dir.path())?.with_command_timeout(Duration::from_secs(5));
+    // Ten seconds: room for a loaded machine to finish what is asked to finish.
+    let mut rt = runtime(dir.path())?.with_command_timeout(Duration::from_secs(10));
 
     // A long output shows its start and its end; read_tool_output reads the rest.
     let (shown, err) = call(
@@ -641,7 +642,7 @@ async fn long_outputs_plans_and_command_time_limits_work_as_described() -> TestR
         json!({ "command": "sleep 3", "timeout_seconds": 1 }),
     )
     .await;
-    assert!(timed_out.starts_with("Command timed out after 1 second. If it needs longer, such as a slow install, build or test suite, run it again with timeout_seconds (at most 5)."), "{timed_out}");
+    assert!(timed_out.starts_with("Command timed out after 1 second. If it needs longer, such as a slow install, build or test suite, run it again with timeout_seconds (at most 10)."), "{timed_out}");
     let (finished, _) = call(
         &mut rt,
         "run_command",

@@ -27,6 +27,7 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+icu_properties.workspace = true
 minijinja.workspace = true
 moka = { workspace = true, features = ["sync"] }
 ou-admin = { version = "18.8.0", path = "../ou-admin" }
@@ -64,3 +65,4 @@ uuid.workspace = true
 ou-frontend-host = { path = ".", features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
