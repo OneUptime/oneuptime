@@ -268,16 +268,31 @@ async fn project() -> TestResult<Option<Project>> {
     let composition = composition(&services, &[]).await?;
     let deps = workers::executor_deps(&composition, false);
     let service = Arc::clone(&deps.service);
+    let pool = deps.pool.clone();
+    // The person who signs up and makes the project, and so owns it.
+    let owner = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'owner@import.test', $2, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(owner)
+    .bind(format!("usr-{}", owner.simple()))
+    .execute(&pool)
+    .await?;
+    let owner_id = owner.to_string();
     let created = composition
         .database
         .service()
         .create(
             find_table("Project").ok_or("the Project table")?,
-            json!({ "name": "Import Co", "createdOwnerEmail": "owner@import.test" })
+            json!({ "name": "Import Co", "createdByUserId": owner_id })
                 .as_object()
                 .cloned()
                 .unwrap_or_default(),
-            &InteractionProps::root(),
+            &InteractionProps {
+                user_id: Some(owner_id.clone()),
+                ..InteractionProps::root()
+            },
             Vec::new(),
         )
         .await?
@@ -286,11 +301,6 @@ async fn project() -> TestResult<Option<Project>> {
         .get("_id")
         .and_then(ou_db_pg::relation_id::read)
         .ok_or("the project's id")?;
-    let pool = deps.pool.clone();
-    let owner_id: String =
-        sqlx::query_scalar(r#"SELECT "_id"::text FROM "User" WHERE "email" = 'owner@import.test'"#)
-            .fetch_one(&pool)
-            .await?;
     let settings = run_settings(&deps);
     let props = runs::member_props(&pool, &settings, &project_id, &owner_id)
         .await?
