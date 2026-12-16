@@ -120,7 +120,10 @@ impl LogInventoryBatch {
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        self.docker.is_empty() && self.podman.is_empty() && self.swarm.is_empty() && self.kubernetes.is_empty()
+        self.docker.is_empty()
+            && self.podman.is_empty()
+            && self.swarm.is_empty()
+            && self.kubernetes.is_empty()
     }
 
     /// Writes what the batch holds. Never fails: each failure is logged.
@@ -216,7 +219,10 @@ impl MetricInventoryBatch {
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        self.docker.is_empty() && self.podman.is_empty() && self.swarm.is_empty() && self.kubernetes.is_empty()
+        self.docker.is_empty()
+            && self.podman.is_empty()
+            && self.swarm.is_empty()
+            && self.kubernetes.is_empty()
     }
 
     /// Writes what the batch holds, in Node's order. Never fails: each failure is
