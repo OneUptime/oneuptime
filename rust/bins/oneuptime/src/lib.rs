@@ -216,6 +216,8 @@ async fn build_stateless_docs_server(
     )
     .await?;
     let files = ou_app::AppFiles::from_env(&docs_env);
+    // The documentation alone serves no Admin Dashboard and reads no raise.
+    let log_levels = Arc::new(ou_app::features::log_level_controller(config, &docs_env));
     let (mounted, mounts) = ou_app::features::mount(&ou_app::features::Context {
         config,
         env: &docs_env,
@@ -231,6 +233,7 @@ async fn build_stateless_docs_server(
         otlp: None,
         mcp_broadcaster: None,
         email_event_secrets: Default::default(),
+        log_levels: &log_levels,
         migrations: None,
     });
     for missing in &mounts.not_mounted {
@@ -947,6 +950,12 @@ async fn run_args(
 
     if cli.check_config {
         return Ok(serde_json::to_string(&config).unwrap_or_default());
+    }
+
+    // Each setting set here that nothing reads, named once as the server or
+    // the probe starts (#14400): it does nothing, and nothing else says so.
+    for warning in ou_config::settings_set_and_not_read(env) {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
     }
 
     let app_name = match config.role {

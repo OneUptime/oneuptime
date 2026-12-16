@@ -269,8 +269,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:EvaluateCloudBudgets",
-        14468,
-        "Checks budgets of every account, one account and filter rules; a budget of a cost group, or a filter naming an app platform's environment or app, which Node counted, fails the run unchecked.",
+        14581,
+        "Checks budgets of every account, one account and filter rules, an app platform's environment and app included; a budget of a cost group, which Node counted, is left unchecked and named in the run's summary.",
     ),
     not_run(
         "Cloud:MakeCloudCostGroups",
@@ -1205,7 +1205,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Tells master admins what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups, and through alert destinations.",
+        "Tells master admins and each alert destination what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",

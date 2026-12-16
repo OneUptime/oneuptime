@@ -354,6 +354,7 @@ pub async fn start_with_auth(
         Some(auth_resolver),
         Some(runbook_limits),
         "runbook:",
+        composition.datastores.cache_backend(),
     );
     let runbook_executor = Arc::new(RunbookJobExecutor::with_pg_store(
         pg_runbook.engine(),

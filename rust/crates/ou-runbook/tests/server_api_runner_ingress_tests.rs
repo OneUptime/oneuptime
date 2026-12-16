@@ -8,6 +8,7 @@ use axum::{
 };
 use chrono::Utc;
 use http_body_util::BodyExt as _;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_runbook::{
     build_router, AiCommandQuotaKind, InMemoryRunbookQueue, RegisteredRunner,
     RunbookExecutionEngine, RunbookServerState, RunbookStepType, RunbookVariableRecord,
@@ -15,6 +16,7 @@ use ou_runbook::{
     KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER, REMOVED_CREDENTIAL_STEP_REFUSAL,
     SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
+use ou_runtime::log_level::RaisedLogLevel;
 use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -26,6 +28,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Ingress {
     app: Router,
     state: Arc<RunbookServerState>,
+    /// Where the raised log levels are kept.
+    raised_log_levels: Arc<LocalCacheBackend>,
     engine: Arc<RunbookExecutionEngine>,
     #[allow(dead_code)]
     queue: Arc<InMemoryRunbookQueue>,
@@ -36,10 +40,15 @@ impl Ingress {
     fn new() -> Self {
         let (engine, queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(engine);
-        let state = Arc::new(RunbookServerState::new(engine.clone()));
+        let raised_log_levels = Arc::new(LocalCacheBackend::new(64));
+        let state = Arc::new(
+            RunbookServerState::new(engine.clone())
+                .with_raised_log_levels(Arc::clone(&raised_log_levels) as Arc<dyn CacheBackend>),
+        );
         Self {
             app: build_router(state.clone()),
             state,
+            raised_log_levels,
             engine,
             queue,
             project_id: Uuid::new_v4(),
@@ -517,10 +526,24 @@ async fn a_heartbeat_tells_a_runner_what_node_tells_it() -> TestResult {
     });
     let (status, body) = heartbeat(global, "gk").await?;
     assert_eq!((status, body), (StatusCode::OK, global_answer.clone()));
+    // A master admin raises the global Runner's level: the answer carries the
+    // raise as Node's `answerFor` does, without who raised it.
+    let raise = RaisedLogLevel::new("runner", "DEBUG", Utc::now(), 30, Some("admin".to_string()));
     ingress
-        .state
-        .set_raised_log_level(Some("debug".to_string()));
-    global_answer["raisedLogLevel"] = json!("debug");
+        .raised_log_levels
+        .set(
+            "log-level-runner",
+            serde_json::to_string(&raise)?,
+            std::time::Duration::from_secs(1_800),
+        )
+        .await?;
+    global_answer["raisedLogLevel"] = json!({
+        "service": "runner",
+        "level": "DEBUG",
+        "raisedAt": raise.raised_at,
+        "until": raise.until,
+        "raisedByUserId": null,
+    });
     let (status, body) = heartbeat(global, "gk").await?;
     assert_eq!((status, body), (StatusCode::OK, global_answer));
     let (status, body) = heartbeat(project, "rk").await?;
