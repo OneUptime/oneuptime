@@ -88,7 +88,7 @@ npm run adopt-encryption-secret -- --apply
 その検出結果の **ENCRYPTION_SECRET を採用** を押します。大きなデータベースでは一覧が 20 秒で止まることがあります。app の Pod でのドライランはすべての値を一覧表示し、何も変更しません:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 その後 `extraEnv` から `ALLOW_ENCRYPTION_SECRET_MISMATCH` を取り除き、`helm upgrade` を実行します。

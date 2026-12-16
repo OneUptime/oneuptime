@@ -71,9 +71,9 @@ impl CoreDomainConfig {
         let at_least_one = |name: &str, default: u64, warnings: &mut Vec<ConfigWarning>| {
             parse_int_env_var(env, name, default, 1, warnings)
         };
-        let previous_encryption_secret = set(env.get("ENCRYPTION_SECRET_PREVIOUS"))
-            .filter(|previous| *previous != server.encryption_secret)
-            .map(ToString::to_string);
+        let previous_encryption_secret = env
+            .previous_encryption_secret()
+            .filter(|previous| *previous != server.encryption_secret);
         Self {
             encryption_secret: server.encryption_secret,
             previous_encryption_secret,

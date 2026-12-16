@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### Compiler le serveur Rust
+
+Le serveur est écrit en Rust : ses crates sont dans `rust/`, et celles de l'Enterprise Edition dans `ee/Rust/`. La pile de développement le compile à partir de votre copie de travail dans un conteneur Linux (`rust/Dockerfile.app`), y compris sur macOS.
+
+Pour le compiler avec `cargo` hors des conteneurs, utilisez Linux. Sur Debian ou Ubuntu, installez `build-essential`, `pkg-config` et `libssl-dev`, ainsi que Rust avec rustup, qui prend la version dans `rust/rust-toolchain.toml`. Sur macOS, exécutez `cargo` dans une VM Linux ou un conteneur Linux : un `cargo build` natif sur macOS ne fonctionne pas encore ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### Migrations de base de données
 
 | Base de données | Comment ajouter une migration |
