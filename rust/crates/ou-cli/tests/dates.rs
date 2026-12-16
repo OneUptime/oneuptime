@@ -3,9 +3,9 @@
 //! (`TZ=XYZ-2`), as a test may not change its own environment.
 
 use ou_cli::js_date::{parse, to_iso_string};
+use ou_cli::js_value::JsValue;
 use ou_cli::telemetry::build_change_event;
 use ou_http_kit::testing::{run_again, TestError};
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 /// Set in the child.
@@ -59,9 +59,12 @@ async fn a_date_and_time_without_an_offset_is_read_in_the_machines_time_zone(
             None,
             None,
             Some("2026-07-01T10:00"),
-            &BTreeMap::new(),
+            &[],
         )?;
-        assert_eq!(event["time"], "2026-07-01T08:00:00.000Z");
+        assert_eq!(
+            event.get("time").and_then(JsValue::as_str),
+            Some("2026-07-01T08:00:00.000Z")
+        );
         return Ok(());
     }
     run_again(
