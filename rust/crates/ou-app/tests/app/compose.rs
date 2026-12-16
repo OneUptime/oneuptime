@@ -29,6 +29,32 @@ use crate::support::{
 };
 
 const CLUSTER: &str = concat!("compose-test-", "cluster-key");
+/// What a real install has beside its cluster key: an ENCRYPTION_SECRET and
+/// a REGISTER_PROBE_KEY of its own (the installer, the quickstart and the
+/// chart make them), never one the repository ships. OneUptime Health's
+/// Environment configuration check finds a server without them something to
+/// fix, so its `/status/health` is "degraded", as the Node release's was.
+const ENCRYPTION_SECRET: &str = concat!("compose-test-", "encryption-secret");
+const PROBE_KEY: &str = concat!("compose-test-", "probe-key");
+
+/// What OneUptime Health finds, as the doctor reads it with the cluster key:
+/// why `/status/health` is not "ok".
+async fn health_findings(router: &axum::Router, host: &str) -> String {
+    let wire = match encode_cluster_key_header_value(CLUSTER) {
+        Ok(wire) => wire,
+        Err(err) => return err.to_string(),
+    };
+    match get(
+        router,
+        "/api/admin/health/doctor",
+        &[("host", host), (CLUSTER_KEY_HEADER, wire.as_str())],
+    )
+    .await
+    {
+        Ok(answer) => answer.body.chars().take(4000).collect(),
+        Err(err) => err.to_string(),
+    }
+}
 
 #[test]
 fn the_image_s_files_are_where_node_keeps_them() {
@@ -100,6 +126,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let env = services.env(&[
         ("HOST", "oneuptime.example.com"),
         ("ONEUPTIME_SECRET", CLUSTER),
+        ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+        ("REGISTER_PROBE_KEY", PROBE_KEY),
         ("APP_VERSION", "9.9.9"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT", "1"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP", "100000"),
@@ -590,7 +618,13 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);
     // /status/health runs live PgInstallationHealthFindings rather than returning unknown.
     let health = get(router, "/status/health", &[]).await?;
-    assert_eq!(health.status, 200, "{}", health.body);
+    assert_eq!(
+        health.status,
+        200,
+        "{}: {}",
+        health.body,
+        health_findings(router, "oneuptime.example.com").await
+    );
     assert_eq!(health.json()?, json!({"status": "ok"}));
 
     // App-level admin & fleet routes (ou-admin) behind PgAuthResolver.
@@ -1186,6 +1220,11 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
             ("HOST".to_string(), "single-node.example.com".to_string()),
             ("ONEUPTIME_SECRET".to_string(), CLUSTER.to_string()),
             (
+                "ENCRYPTION_SECRET".to_string(),
+                ENCRYPTION_SECRET.to_string(),
+            ),
+            ("REGISTER_PROBE_KEY".to_string(), PROBE_KEY.to_string()),
+            (
                 "PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT".to_string(),
                 "1".to_string(),
             ),
@@ -1260,7 +1299,13 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
 
     // 1. Health & datastore status endpoints.
     let health = get(router, "/status/health", &own).await?;
-    assert_eq!(health.status, 200, "{}", health.body);
+    assert_eq!(
+        health.status,
+        200,
+        "{}: {}",
+        health.body,
+        health_findings(router, "single-node.example.com").await
+    );
     assert_eq!(health.json()?, json!({"status": "ok"}));
     for path in [
         "/status/database",
