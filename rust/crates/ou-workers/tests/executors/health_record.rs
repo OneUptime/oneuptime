@@ -228,11 +228,16 @@ async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
     let (base, _cache) = deps(&pool, Vec::new());
     let deps = with_host(base);
     create_master_admin(&pool, "admin@example.com").await?;
-    // What the server's subjects keep there stays as it is.
+    // What the server's subjects keep there stays as it is. Its email is set
+    // up: each master admin's own email goes through it.
     sqlx::query(
-        r#"INSERT INTO "GlobalConfig" (_id, version, "serverAlertState")
-           VALUES ($1, 1, $2)
-           ON CONFLICT (_id) DO UPDATE SET "serverAlertState" = EXCLUDED."serverAlertState""#,
+        r#"INSERT INTO "GlobalConfig" (_id, version, "serverAlertState", "emailServerType",
+                                       "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ($1, 1, $2, 'Custom SMTP', 'smtp.test.local', 587, 'alerts@oneuptime.com', 'OneUptime')
+           ON CONFLICT (_id) DO UPDATE SET "serverAlertState" = EXCLUDED."serverAlertState",
+               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
     )
     .bind(Uuid::nil())
     .bind(json!({"email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z"}}))

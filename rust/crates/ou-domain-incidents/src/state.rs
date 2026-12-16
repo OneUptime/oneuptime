@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use uuid::Uuid;
@@ -4947,19 +4948,21 @@ pub struct IncidentsDomainState {
     /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
     /// (`set_server_products`).
     server_products: RwLock<Option<ServerProducts>>,
-    /// Shared Valkey/in-process cache backend (`set_cache`), used for setup-reminder
-    /// throttling and Twilio callback health.
+    /// The cache every replica shares ([`IncidentsSharedParts::cache`]), used for the
+    /// on-call calendar feeds' cached bodies, setup-reminder throttling and Twilio
+    /// callback health.
     cache_backend: RwLock<Option<Arc<dyn CacheBackend>>>,
     /// Atomic cache operations (`SET NX PX`, `delete_if_value`, `INCRBY`).
     atomic_cache_backend: RwLock<Option<Arc<dyn AtomicCacheBackend>>>,
+    /// Whether [`Self::cache_backend`] is Valkey, which every replica shares.
+    cache_in_valkey: AtomicBool,
     /// Short-TTL on-call readiness cache keyed by `"{project_id}:{scope}"`.
     pub readiness_cache: RwLock<HashMap<String, (DateTime<Utc>, Value)>>,
     /// In-process setup-reminder throttle fallback keyed by `"{project_id}:{user_id}"`.
     pub setup_reminder_throttle: RwLock<HashMap<String, (DateTime<Utc>, String)>>,
-    /// Optional external audit log emitter (`AuditLogService` / ClickHouse).
+    /// The audit log ([`IncidentsSharedParts::audit_log`]): the Enterprise Edition's
+    /// recorder; none in the Community Edition, which keeps no audit log.
     audit_emitter: RwLock<Option<Arc<dyn AuditEmitter>>>,
-    /// Recorded audit events (for tests & inspection alongside `audit_emitter`).
-    pub audit_events: RwLock<Vec<AuditEvent>>,
     /// Whether SaaS billing enforcement (`CallerPlan`) is enabled for plan-unknown checks.
     is_billing_enabled: RwLock<bool>,
     /// Per-user test page rate tracking for basic abuse protection.
@@ -4972,7 +4975,53 @@ impl fmt::Debug for IncidentsDomainState {
             .field("clock", &self.clock)
             .field("twilio_accounts", &self.twilio_accounts.read())
             .field("public_base_url", &self.public_base_url.read())
+            .field("has_audit_emitter", &self.audit_emitter.read().is_some())
+            .field(
+                "cache_in_valkey",
+                &self.cache_in_valkey.load(Ordering::Relaxed),
+            )
             .finish_non_exhaustive()
+    }
+}
+
+/// What a server shares with the incidents and on-call routes: the cache every replica
+/// sees, and the audit log. [`IncidentsDomainState::new`] takes them, so a server's state
+/// cannot be built without them.
+#[derive(Clone)]
+pub struct IncidentsSharedParts {
+    /// The cache every replica shares - Valkey, or the process's own in single-node mode
+    /// (Node's `GlobalCache`): the on-call calendar feeds' cached bodies, purged when a
+    /// schedule's layers change, the setup reminders' 24-hour claims, the Twilio callbacks'
+    /// health.
+    pub cache: Arc<dyn CacheBackend>,
+    /// The same cache's atomic operations (`SET NX PX`, `delete_if_value`).
+    pub atomic_cache: Arc<dyn AtomicCacheBackend>,
+    /// The audit log that a schedule's layers and a user's notification rules are written
+    /// to: the Enterprise Edition's recorder; `None` in the Community Edition, which keeps
+    /// no audit log.
+    pub audit_log: Option<Arc<dyn AuditEmitter>>,
+}
+
+impl fmt::Debug for IncidentsSharedParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncidentsSharedParts")
+            .field("cache_in_valkey", &self.cache.as_valkey().is_some())
+            .field("has_audit_log", &self.audit_log.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl IncidentsSharedParts {
+    /// A cache of the process's own, as a single-node server has, and no audit log: for
+    /// a test.
+    pub fn in_process() -> Self {
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(4096));
+        Self {
+            cache: Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            atomic_cache: cache,
+            audit_log: None,
+        }
     }
 }
 
@@ -4987,7 +5036,8 @@ pub type InMemoryIncidentsBundle = (
 );
 
 impl IncidentsDomainState {
-    /// Builds a complete domain state from explicit trait implementations.
+    /// Builds a complete domain state from explicit trait implementations, with what the
+    /// server shares with it (`shared`: its cache and its audit log).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         auth_resolver: Arc<dyn AuthResolver>,
@@ -4998,6 +5048,7 @@ impl IncidentsDomainState {
         notification_dispatcher: Arc<dyn NotificationDispatcher>,
         encryption_secret: impl Into<String>,
         clock: Arc<dyn DomainClock>,
+        shared: IncidentsSharedParts,
     ) -> Arc<Self> {
         let secret = encryption_secret.into();
         let timeline_engine = Arc::new(crate::state_timeline::StateTimelineEngine::new(
@@ -5044,18 +5095,20 @@ impl IncidentsDomainState {
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
             server_products: RwLock::new(None),
-            cache_backend: RwLock::new(None),
-            atomic_cache_backend: RwLock::new(None),
+            cache_in_valkey: AtomicBool::new(shared.cache.as_valkey().is_some()),
+            cache_backend: RwLock::new(Some(shared.cache)),
+            atomic_cache_backend: RwLock::new(Some(shared.atomic_cache)),
             readiness_cache: RwLock::new(HashMap::new()),
             setup_reminder_throttle: RwLock::new(HashMap::new()),
-            audit_emitter: RwLock::new(None),
-            audit_events: RwLock::new(Vec::new()),
+            audit_emitter: RwLock::new(shared.audit_log),
             is_billing_enabled: RwLock::new(false),
             extra_metadata: RwLock::new(BTreeMap::new()),
         })
     }
 
-    /// Convenience constructor wiring all in-memory reference stores & providers.
+    /// Convenience constructor wiring all in-memory reference stores & providers, for a
+    /// test.
+    #[cfg(any(test, feature = "testing"))]
     pub fn in_memory(
         auth_resolver: Arc<dyn AuthResolver>,
         encryption_secret: impl Into<String>,
@@ -5076,6 +5129,7 @@ impl IncidentsDomainState {
             dispatcher.clone(),
             encryption_secret,
             clock.clone(),
+            IncidentsSharedParts::in_process(),
         );
         (
             state,
@@ -5101,10 +5155,25 @@ impl IncidentsDomainState {
         })
     }
 
-    /// Attaches a shared cache / Valkey backend for cross-replica throttling and health tracking.
+    /// Replaces the shared cache / Valkey backend for cross-replica throttling and health
+    /// tracking.
     pub fn set_cache(&self, cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) {
+        self.cache_in_valkey
+            .store(cache.as_valkey().is_some(), Ordering::Relaxed);
         *self.cache_backend.write() = Some(cache);
         *self.atomic_cache_backend.write() = Some(atomic);
+    }
+
+    /// What this state was built with, for the server's start-up report: whether its
+    /// cache is Valkey, which every replica shares, and whether it writes the audit log.
+    pub fn wiring(&self) -> Vec<(&'static str, bool)> {
+        vec![
+            (
+                "cache_in_valkey",
+                self.cache_in_valkey.load(Ordering::Relaxed),
+            ),
+            ("has_audit_emitter", self.audit_emitter.read().is_some()),
+        ]
     }
 
     /// Returns the attached `CacheBackend`, if configured.
@@ -5128,14 +5197,14 @@ impl IncidentsDomainState {
         }
     }
 
-    /// Attaches an external audit log emitter (`AuditEmitter`).
+    /// Replaces the audit log emitter (`AuditEmitter`).
     pub fn set_audit_emitter(&self, emitter: Arc<dyn AuditEmitter>) {
         *self.audit_emitter.write() = Some(emitter);
     }
 
-    /// Records an audit event in `self.audit_events` and forwards it to any attached `AuditEmitter`.
+    /// Writes an audit event to the audit log, where the server keeps one (the Enterprise
+    /// Edition's); the Community Edition keeps none, and the event goes nowhere, as in Node.
     pub async fn record_audit_event(&self, event: AuditEvent) {
-        self.audit_events.write().push(event.clone());
         let emitter = self.audit_emitter.read().clone();
         if let Some(emitter) = emitter {
             emitter.emit_audit(event).await;

@@ -1,8 +1,9 @@
 //! ClickHouse `SETTINGS` clause builder and read-tier guardrails matching
 //! `packages/Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper.ts`.
 
-use ou_config::EnvSource;
+use ou_config::{ConfigWarning, EnvSource};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// Default maximum partitions allowed per single ClickHouse insert block
 /// (matches Node's `TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS` = 1,000 days, #12221 / #12509).
@@ -106,7 +107,86 @@ pub struct QueryGuardrailLimits {
     pub max_result_rows: u64,
 }
 
+/// The limits of each tier this process applies, once
+/// [`configure_query_guardrail_tiers`] has read them: the statements carry
+/// them in their own `SETTINGS`, so they are the process's, not a client's.
+static CONFIGURED_TIER_LIMITS: OnceLock<[QueryGuardrailLimits; 4]> = OnceLock::new();
+
 impl QueryGuardrailTier {
+    /// Every tier.
+    pub const ALL: [Self; 4] = [
+        Self::Interactive,
+        Self::Suggestion,
+        Self::Export,
+        Self::Background,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Interactive => 0,
+            Self::Suggestion => 1,
+            Self::Export => 2,
+            Self::Background => 3,
+        }
+    }
+
+    /// What this tier's settings are named with: `CLICKHOUSE_INTERACTIVE`
+    /// of `CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ`, and so on.
+    pub const fn setting_prefix(self) -> &'static str {
+        match self {
+            Self::Interactive => "CLICKHOUSE_INTERACTIVE",
+            Self::Suggestion => "CLICKHOUSE_SUGGESTION",
+            Self::Export => "CLICKHOUSE_EXPORT",
+            Self::Background => "CLICKHOUSE_BACKGROUND",
+        }
+    }
+
+    /// The limits `env` sets for this tier, each a whole number above 0
+    /// (`{prefix}_MAX_BYTES_TO_READ`, `{prefix}_MAX_ROWS_TO_READ`,
+    /// `{prefix}_MAX_RESULT_ROWS`), as the Node.js release read them; one
+    /// unset is the default, and one that is no such number is the default
+    /// with a warning.
+    pub fn limits_from_env(
+        self,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> QueryGuardrailLimits {
+        let defaults = self.default_limits();
+        let prefix = self.setting_prefix();
+        let mut limit = |name: String, default: u64| -> u64 {
+            let read = env.parse_int(
+                &name,
+                i64::try_from(default).unwrap_or(i64::MAX),
+                Some(1),
+                None,
+                warnings,
+            );
+            u64::try_from(read).unwrap_or(default)
+        };
+        QueryGuardrailLimits {
+            max_bytes_to_read: limit(
+                format!("{prefix}_MAX_BYTES_TO_READ"),
+                defaults.max_bytes_to_read,
+            ),
+            max_rows_to_read: limit(
+                format!("{prefix}_MAX_ROWS_TO_READ"),
+                defaults.max_rows_to_read,
+            ),
+            max_result_rows: limit(
+                format!("{prefix}_MAX_RESULT_ROWS"),
+                defaults.max_result_rows,
+            ),
+        }
+    }
+
+    /// The limits this process applies to the tier: those
+    /// [`configure_query_guardrail_tiers`] read, else the defaults.
+    pub fn limits(self) -> QueryGuardrailLimits {
+        CONFIGURED_TIER_LIMITS
+            .get()
+            .map_or_else(|| self.default_limits(), |all| all[self.index()])
+    }
+
     /// Default guardrail limits for this tier.
     pub const fn default_limits(self) -> QueryGuardrailLimits {
         match self {
@@ -132,6 +212,17 @@ impl QueryGuardrailTier {
             },
         }
     }
+}
+
+/// Has every query of this process apply the limits of each tier `env`
+/// sets (`CLICKHOUSE_{INTERACTIVE,SUGGESTION,EXPORT,BACKGROUND}_MAX_*`,
+/// #14400), and answers the warnings for values that are no limit. The
+/// first call decides: the process reads its settings once.
+pub fn configure_query_guardrail_tiers(env: &EnvSource) -> Vec<ConfigWarning> {
+    let mut warnings = Vec::new();
+    let limits = QueryGuardrailTier::ALL.map(|tier| tier.limits_from_env(env, &mut warnings));
+    let _ = CONFIGURED_TIER_LIMITS.set(limits);
+    warnings
 }
 
 /// Trusted setting literal emitted verbatim inside `SETTINGS ...`.
@@ -357,7 +448,7 @@ impl QuerySettings {
             }
         }
 
-        let tier_limits = self.tier.map(QueryGuardrailTier::default_limits);
+        let tier_limits = self.tier.map(QueryGuardrailTier::limits);
 
         let max_bytes = self
             .max_bytes_to_read
@@ -416,6 +507,65 @@ fn is_valid_setting_key(key: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// How an insert's body goes to ClickHouse: `CLICKHOUSE_INSERT_COMPRESSION`
+/// picks gzip (the default), zstd or none, and
+/// `CLICKHOUSE_COMPRESSION_REQUEST=false` sends every insert as it is, as
+/// the compose files do for the ClickHouse on their own host (#12228).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InsertCompression {
+    /// gzip, level 1.
+    #[default]
+    Gzip,
+    /// Zstandard, at its fastest level.
+    Zstd,
+    /// The body as it is.
+    None,
+}
+
+impl InsertCompression {
+    /// The compression `env` asks for: none when `CLICKHOUSE_COMPRESSION_REQUEST`
+    /// says false, 0 or no, as the Node.js release read it; else
+    /// `CLICKHOUSE_INSERT_COMPRESSION`'s gzip, zstd or none, in any case. Unset
+    /// is gzip; anything else is gzip, with a warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let read = |name: &str| {
+            env.get(name)
+                .map(|raw| raw.trim().to_ascii_lowercase())
+                .unwrap_or_default()
+        };
+        if matches!(
+            read("CLICKHOUSE_COMPRESSION_REQUEST").as_str(),
+            "false" | "0" | "no"
+        ) {
+            return Self::None;
+        }
+        match read("CLICKHOUSE_INSERT_COMPRESSION").as_str() {
+            "" | "gzip" => Self::Gzip,
+            "zstd" => Self::Zstd,
+            "none" => Self::None,
+            other => {
+                warnings.push(ConfigWarning {
+                    key: "CLICKHOUSE_INSERT_COMPRESSION".to_string(),
+                    message: format!(
+                        "CLICKHOUSE_INSERT_COMPRESSION=\"{other}\" is none of gzip, zstd and none: inserts go to ClickHouse as gzip."
+                    ),
+                });
+                Self::Gzip
+            }
+        }
+    }
+
+    /// The `Content-Encoding` of a body compressed this way; `None` for one
+    /// sent as it is.
+    pub const fn content_encoding(self) -> Option<&'static str> {
+        match self {
+            Self::Gzip => Some("gzip"),
+            Self::Zstd => Some("zstd"),
+            Self::None => None,
+        }
+    }
 }
 
 /// Per-insert ClickHouse HTTP settings sent with `INSERT INTO ... FORMAT JSONEachRow`

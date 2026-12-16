@@ -29,7 +29,7 @@ use axum::response::Response;
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
 use ou_admin::admin_configuration::AdminConfigSnapshot;
-use ou_admin::admin_log_level::DynamicLogLevelController;
+use ou_admin::admin_log_level::{DynamicLogLevelController, RaisedLogsOf};
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{
@@ -86,6 +86,7 @@ use ou_runbook::{
     PgRunbookServerState, RunbookStep, RunbookStepExecutionState, RunnerJobResult,
     ServerSecurityConfig, WorkerStepExecutor,
 };
+use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
@@ -149,6 +150,9 @@ pub struct Context<'a> {
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
     /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
     pub email_event_secrets: EmailEventSecrets,
+    /// The log levels raised for a while from the Admin Dashboard, read every 10
+    /// seconds and applied to this process's logs (#12835).
+    pub log_levels: &'a Arc<DynamicLogLevelController>,
     /// The pending migrations, run as this server's start runs them, where
     /// it applies them as it starts.
     pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
@@ -206,6 +210,9 @@ struct BackgroundHandles {
     worker_driver: Option<JoinHandle<Result<WorkerRunReport, WorkerError>>>,
     otlp_shutdown: Option<watch::Sender<bool>>,
     otlp_tasks: Vec<JoinHandle<()>>,
+    /// The raised log levels' refresh, every 10 seconds: stopped as the server
+    /// stops, since it has nothing to finish.
+    log_level_refresh: Option<JoinHandle<()>>,
 }
 
 impl Drop for BackgroundHandles {
@@ -214,6 +221,9 @@ impl Drop for BackgroundHandles {
         // tests), signal OTLP tasks to flush and exit rather than leaking.
         if let Some(tx) = self.otlp_shutdown.take() {
             let _ = tx.send(true);
+        }
+        if let Some(refresh) = self.log_level_refresh.take() {
+            refresh.abort();
         }
     }
 }
@@ -245,6 +255,9 @@ pub struct Started {
     background: Arc<Mutex<BackgroundHandles>>,
     /// One-time boot synchronization of custom role permission copies (`#14487`).
     custom_roles_synced: OnceCell<()>,
+    /// The log levels raised from the Admin Dashboard, read now and every 10
+    /// seconds from then on (Node's `RaisedLogLevelStore.start`).
+    log_levels: OnceCell<Arc<DynamicLogLevelController>>,
 }
 
 impl Composition {
@@ -311,6 +324,21 @@ impl Composition {
                 Ok::<_, String>(resolver)
             })
             .await?;
+        // The log level a master admin raised for a while for this kind of
+        // service (#12835): read now and every 10 seconds, so it takes effect
+        // without a restart, and goes back by itself.
+        let log_levels = self
+            .started
+            .log_levels
+            .get_or_init(|| async {
+                let controller = Arc::new(self.log_level_controller());
+                let refresh = tokio::spawn(
+                    Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
+                );
+                self.started.background.lock().await.log_level_refresh = Some(refresh);
+                controller
+            })
+            .await;
         let realtime = self
             .started
             .realtime
@@ -427,6 +455,7 @@ impl Composition {
             otlp: otlp.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
+            log_levels,
             migrations: self.migrations.as_ref(),
         };
         let _mqtt_broker = self
@@ -445,6 +474,11 @@ impl Composition {
             })
             .await?;
         Ok(mount(&context))
+    }
+
+    /// The raised log levels of this process ([`log_level_controller`]).
+    fn log_level_controller(&self) -> DynamicLogLevelController {
+        log_level_controller(&self.config, &self.env)
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -687,6 +721,9 @@ async fn drain_handles(
     let mut report = BackgroundDrainReport::default();
     let (worker_driver, otlp_shutdown, otlp_tasks) = {
         let mut bg = background.lock().await;
+        if let Some(refresh) = bg.log_level_refresh.take() {
+            refresh.abort();
+        }
         (
             bg.worker_driver.take(),
             bg.otlp_shutdown.take(),
@@ -786,6 +823,32 @@ pub struct NotMounted {
     pub lacks: &'static str,
 }
 
+/// What a mounted router's state was built with: each of the parts it
+/// shares with the rest of the server (a cache, an emitter, a callback), by
+/// name, and whether it holds the server's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wired {
+    /// The router, as [`Mounted::router`] names it.
+    pub router: &'static str,
+    /// Each part, and whether the state holds the server's own.
+    pub parts: WiredParts,
+}
+
+/// The parts a router's state was built with, and whether each is the server's own (see
+/// [`Wired`]).
+pub type WiredParts = Vec<(&'static str, bool)>;
+
+impl Wired {
+    /// Whether the state holds the server's own `part`; `None` when it
+    /// names no such part.
+    pub fn has(&self, part: &str) -> Option<bool> {
+        self.parts
+            .iter()
+            .find(|(name, _)| *name == part)
+            .map(|(_, held)| *held)
+    }
+}
+
 /// What a role mounted, and what it could not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeatureMounts {
@@ -796,6 +859,9 @@ pub struct FeatureMounts {
     /// What else `/api/runtime-info` says: the background jobs' queues, and
     /// the jobs they cannot run yet.
     pub runtime_info: serde_json::Map<String, Value>,
+    /// What the states of some mounted routers were built with, which the
+    /// start-up log says.
+    pub wiring: Vec<Wired>,
 }
 
 /// What the log says of a router a feature set cannot mount yet.
@@ -819,6 +885,20 @@ impl FeatureMounts {
             let (router, lacks) = (not_mounted.router, not_mounted.lacks);
             tracing::warn!(feature_set, router, lacks, "{}", NOT_MOUNTED);
         }
+        for wired in &self.wiring {
+            let parts = wired
+                .parts
+                .iter()
+                .map(|(name, held)| format!("{name}={held}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            tracing::info!(router = wired.router, parts, "wired");
+        }
+    }
+
+    /// What the state of `router` was built with, when it was reported.
+    pub fn wired(&self, router: &str) -> Option<&Wired> {
+        self.wiring.iter().find(|wired| wired.router == router)
     }
 
     /// The same, for `/api/runtime-info`.
@@ -951,6 +1031,11 @@ impl Builder {
         self.report.runtime_info.extend(fields.unwrap_or_default());
     }
 
+    /// Notes what the state of `router` was built with ([`Wired`]).
+    pub fn wired(&mut self, router: &'static str, parts: WiredParts) {
+        self.report.wiring.push(Wired { router, parts });
+    }
+
     /// Notes that `router` is not mounted: it lacks `lacks`.
     pub fn lacks(
         &mut self,
@@ -1016,6 +1101,23 @@ pub const FEATURE_SETS: &[(FeatureSet, MountFn)] = &[
     (FeatureSet::Workflow, workflow),
     (FeatureSet::Runbook, runbook),
 ];
+
+/// The raised log levels of a process with `config` on `env`: it is the kinds of service
+/// its role is (`raisedLogLevelServicesOf`), applied to its own logs, at `LOG_LEVEL` when
+/// none holds.
+pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLevelController {
+    let mut warnings = Vec::new();
+    let runs_queue_workers = config.enabled_features.contains(&FeatureSet::Workers)
+        && !env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+    let base_log_level = env
+        .get_non_empty("LOG_LEVEL")
+        .unwrap_or_else(|| "INFO".to_string());
+    DynamicLogLevelController::new(
+        base_log_level,
+        services_of(config.role.as_str(), runs_queue_workers),
+        RaisedLogsOf::ThisProcess,
+    )
+}
 
 /// Mounts what Node mounts for every role, then each feature set the role
 /// enables, in Node's order, then the Enterprise module's routers.
@@ -1138,9 +1240,6 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Arc::new(WrongClusterKeyLimit::new(Arc::clone(&limits))),
         client_ip,
     );
-    let base_log_level = env
-        .get_non_empty("LOG_LEVEL")
-        .unwrap_or_else(|| "INFO".to_string());
     let state = AdminState::new(
         context.datastores.postgres.clone(),
         AdminSettings {
@@ -1162,7 +1261,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
-    .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
+    .with_log_level_controller(Arc::clone(context.log_levels))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
     .with_monitored_queues(ou_admin::health_findings::MONITORED_QUEUES)
     // The role the server runs as, `--role` too: the one its process says
@@ -1199,6 +1298,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         None => state,
     };
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
+    builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
 
 /// The identity router's name in the report.
@@ -1503,40 +1603,42 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         .edition
         .module()
         .and_then(|module| module.billing_provider(&EnterpriseContext::of(context)));
-    builder.mount_built(
-        feature_set,
-        INCIDENTS_ROUTER,
-        crate::incidents::router(
-            context,
-            Arc::clone(&resolver),
-            Arc::clone(&ai_core.ai_service),
+    match crate::incidents::router(
+        context,
+        Arc::clone(&resolver),
+        Arc::clone(&ai_core.ai_service),
+    ) {
+        Ok((incidents, wiring)) => {
+            builder.mount(feature_set, INCIDENTS_ROUTER, incidents);
+            builder.wired(INCIDENTS_ROUTER, wiring);
+        }
+        Err(error) => builder.mount_built::<ou_domain_incidents::state::DomainError>(
+            feature_set,
+            INCIDENTS_ROUTER,
+            Err(error),
+            "its token signing key, set once as the server starts",
         ),
-        "its token signing key, set once as the server starts",
-    );
+    }
     let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
     ai(context, builder, Arc::clone(&resolver), ai_core);
     let app_cache = context.datastores.app_cache();
-    builder.mount(
-        feature_set,
-        PLATFORM_ROUTER,
-        not_served_yet(crate::platform::router(
-            context,
-            Arc::clone(&resolver),
-            Arc::clone(&app_cache),
-            Some(project_llm_for_platform),
-        )),
+    let (platform, platform_wiring) = crate::platform::router(
+        context,
+        Arc::clone(&resolver),
+        Arc::clone(&app_cache),
+        Some(project_llm_for_platform),
     );
-    builder.mount(
-        feature_set,
-        CORE_ROUTER,
-        crate::core_domain::router_with_providers(
-            context,
-            Arc::clone(&resolver),
-            app_cache,
-            billing_provider_for_core,
-            Some(ai_service_for_core),
-        ),
+    builder.mount(feature_set, PLATFORM_ROUTER, not_served_yet(platform));
+    builder.wired(PLATFORM_ROUTER, platform_wiring);
+    let (core, core_wiring) = crate::core_domain::router_with_providers(
+        context,
+        Arc::clone(&resolver),
+        app_cache,
+        billing_provider_for_core,
+        Some(ai_service_for_core),
     );
+    builder.mount(feature_set, CORE_ROUTER, core);
+    builder.wired(CORE_ROUTER, core_wiring);
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
 }
@@ -1709,7 +1811,13 @@ fn ai(
     )
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
-    )));
+    )))
+    // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
+    // each repository's connection, its server reached through the egress guard.
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        block_private,
+    ));
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
@@ -2364,15 +2472,13 @@ const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, F
 const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore and ou-blob";
 
 /// The workflow router's name in the report.
-const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /api/huntress/webhook) on PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore, ApprovalStorage, LiveIntegrationBackend and PgAuthResolver";
+const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /api/huntress/webhook) on PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore, ApprovalStorage, LiveIntegrationBackend, PgOAuth2TokenRefresher and PgAuthResolver";
 
 fn workflow(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Workflow);
-    builder.mount(
-        feature_set,
-        WORKFLOW_ROUTER,
-        crate::workflow::router(context),
-    );
+    let (router, wiring) = crate::workflow::router(context);
+    builder.mount(feature_set, WORKFLOW_ROUTER, router);
+    builder.wired(WORKFLOW_ROUTER, wiring);
 }
 
 /// The runbook router's name in the report.
@@ -2683,8 +2789,14 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         Some(context.auth.clone()),
         Some(limits),
         "runbook:",
+        context.datastores.cache_backend(),
     );
+    let wiring = vec![(
+        "answers_raised_log_levels",
+        pg_runbook.server_state().has_raised_log_levels(),
+    )];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
+    builder.wired(RUNBOOK_ROUTER, wiring);
 }
 
 #[cfg(test)]

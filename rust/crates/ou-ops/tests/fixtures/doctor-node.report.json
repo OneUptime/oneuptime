@@ -80,8 +80,17 @@
       "level": "warn",
       "source": "host",
       "component": null,
-      "title": "Non-integer numeric setting in config.env: DATABASE_STATEMENT_TIMEOUT_MS=30s. Timeouts and pool/worker limits must be plain integers without units.",
-      "fix": "Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in config.env, then run npm start.",
+      "title": "Non-integer numeric setting in config.env: DATABASE_CONNECTION_TIMEOUT_MS=30s. Timeouts and pool/worker limits must be plain integers without units.",
+      "fix": "Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_CONNECTION_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in config.env, then run npm start.",
+      "details": []
+    },
+    {
+      "id": "setting-no-longer-read",
+      "level": "warn",
+      "source": "host",
+      "component": "FLUENT_LOGS_CONCURRENCY",
+      "title": "FLUENT_LOGS_CONCURRENCY in config.env does nothing: Nothing in OneUptime read it. 18.4.0 was the last release with it.",
+      "fix": "Delete FLUENT_LOGS_CONCURRENCY from config.env.",
       "details": []
     },
     {
@@ -113,6 +122,6 @@
     }
   ],
   "skipped": [],
-  "summary": "4 things to fix, and 7 worth a look.",
+  "summary": "4 things to fix, and 8 worth a look.",
   "exitCode": 1
 }

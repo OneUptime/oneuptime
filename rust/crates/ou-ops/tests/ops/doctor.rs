@@ -290,7 +290,7 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
     assert!(human
         .said
         .contains("  \u{2717} Docker is installed but not running."));
-    assert!(human.said.ends_with("\n\n3 things to fix, and 7 worth a look.\nThe Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting\n"));
+    assert!(human.said.ends_with("\n\n3 things to fix, and 8 worth a look.\nThe Docker Compose guide has more: https://oneuptime.com/docs/installation/docker-compose#troubleshooting\n"));
     let quiet = doctor_with(
         &DoctorArgs {
             quiet: true,
@@ -304,7 +304,7 @@ async fn it_reports_what_npm_run_doctor_reports_for_the_same_config() -> TestRes
         .starts_with("What needs attention on this server:\n"));
     assert!(quiet
         .said
-        .ends_with("\n\n3 things to fix, and 7 worth a look.\n"));
+        .ends_with("\n\n3 things to fix, and 8 worth a look.\n"));
     let after_start = doctor_with(
         &DoctorArgs {
             after_start: true,

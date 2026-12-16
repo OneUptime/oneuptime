@@ -526,18 +526,15 @@ mod tests {
         );
         assert_eq!(
             wrap("line one\n  indented by hand", 80, 0),
-            [
-                "line one",
-                "  indented by hand",
-            ]
-            .join("\n")
+            ["line one", "  indented by hand",].join("\n")
         );
         assert_eq!(
-            wrap(&format!("{PAD}short text that would wrap if the column were wider"), 45, 10),
-            [
-                "          short text that would wrap if the column were wider",
-            ]
-            .join("\n")
+            wrap(
+                &format!("{PAD}short text that would wrap if the column were wider"),
+                45,
+                10
+            ),
+            ["          short text that would wrap if the column were wider",].join("\n")
         );
         assert_eq!(
             wrap(&format!("{PAD}first part\nsecond part that is long enough to wrap around the column here"), 60, 10),

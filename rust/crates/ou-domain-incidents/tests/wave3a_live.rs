@@ -41,11 +41,11 @@ use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, CallSummaryStatus,
     DomainError, DraftKind, DraftRequest, HolidayCalendarRecord, IncidentRecord,
-    IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, ManualClock, NoteAudience,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, ProviderTranscriptResult, ReadinessMethodRecord,
-    ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind, StoredUserOverride,
-    TranscriptProvider, UserReadinessProfile, WhoWasToldEntry,
+    IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, IncidentsStore,
+    ManualClock, NoteAudience, NotificationDispatcher, OnCallPolicyRecord, OnCallStore,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
+    ReadinessMethodRecord, ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind,
+    StoredUserOverride, TranscriptProvider, UserReadinessProfile, WhoWasToldEntry,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveAiDraftProvider, PgTranscriptProvider};
@@ -638,6 +638,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
         ),
         "test-secret",
         clock,
+        IncidentsSharedParts::in_process(),
     );
     let app = build_router(state);
 
@@ -1656,6 +1657,7 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
         ),
         "test-secret",
         clock,
+        IncidentsSharedParts::in_process(),
     );
 
     let sp = ServerProducts::new(pg_service(&pool), "", false);

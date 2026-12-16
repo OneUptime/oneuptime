@@ -19,6 +19,7 @@ use crate::server_api::{
 use crate::variables::{RunbookVariableRecord, RunbookVariableReference, RunbookVariableScope};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
@@ -61,12 +62,6 @@ pub const CLOUD_AI_AGENT_KEY_MAX_LENGTH: usize = 128;
 const CLOUD_AI_AGENT_KEY_SECRET_LENGTH: usize = 64;
 /// Lifetime of a pending Cloud AI Agent key before it expires (24 hours).
 const CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS: i64 = 24;
-/// Claim lease window for due Data Observability stores handed to a Database Agent (15 minutes).
-const TABLE_HEALTH_CLAIM_MINUTES: i64 = 15;
-/// Default interval until next Data Observability collection after a successful report (60 minutes).
-const TABLE_HEALTH_SUCCESS_INTERVAL_MINUTES: i64 = 60;
-/// Default cap on Data Observability stores claimed per poll.
-pub const DATABASE_AGENT_STORES_PER_POLL: i64 = 4;
 
 /// Successful authentication of a `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2565,322 +2560,6 @@ impl PgRunbookStore {
         }))
     }
 
-    /// Atomically claims due Data Observability `"DataStore"` rows for a Database Resource AI Agent
-    /// (`FOR NO KEY UPDATE SKIP LOCKED`, advancing `nextTableHealthCollectionAt` by 15 minutes).
-    pub async fn claim_due_data_observability_stores(
-        &self,
-        project_id: Uuid,
-        database_server_id: Uuid,
-        limit: i64,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<Value>, PgRunbookStoreError> {
-        if limit <= 0 {
-            return Ok(Vec::new());
-        }
-        let next_claim_at = now + ChronoDuration::minutes(TABLE_HEALTH_CLAIM_MINUTES);
-        let rows = sqlx::query(
-            r#"
-            WITH due AS (
-                SELECT ds."_id", ds."nextTableHealthCollectionAt" AS "dueAt"
-                FROM "DataStore" ds
-                INNER JOIN "Project" p ON ds."projectId" = p."_id"
-                WHERE ds."projectId" = $1
-                  AND (ds."tableHealthDatabaseServerId" = $2 OR ds."databaseServerId" = $2)
-                  AND ds."deletedAt" IS NULL
-                  AND ds."isTableHealthEnabled" = true
-                  AND ds."tableHealthRemovedAt" IS NULL
-                  AND ds."isArchived" = false
-                  AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $3)
-                  AND p."deletedAt" IS NULL
-                  AND p."isBlocked" = false
-                ORDER BY ds."nextTableHealthCollectionAt" ASC NULLS FIRST
-                LIMIT $5
-                FOR NO KEY UPDATE OF ds SKIP LOCKED
-            ),
-            claimed AS (
-                UPDATE "DataStore" AS ds
-                SET "tableHealthAttemptedAt" = $3,
-                    "nextTableHealthCollectionAt" = $4,
-                    "updatedAt" = NOW(),
-                    "version" = ds."version" + 1
-                FROM due
-                WHERE ds."_id" = due."_id"
-                RETURNING ds."_id", ds."name", ds."kind", ds."tableHealthDatabaseName",
-                          ds."scanExclusions", ds."tableHealthCollectedAt"
-            )
-            SELECT c."_id", c."name", c."kind", c."tableHealthDatabaseName",
-                   c."scanExclusions", c."tableHealthCollectedAt"
-            FROM claimed c
-            INNER JOIN due ON due."_id" = c."_id"
-            ORDER BY due."dueAt" ASC NULLS FIRST
-            "#,
-        )
-        .bind(project_id)
-        .bind(database_server_id)
-        .bind(now)
-        .bind(next_claim_at)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut stores = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id: Uuid = row.try_get("_id")?;
-            let name: String = row.try_get("name")?;
-            let kind: String = row.try_get("kind")?;
-            let db_name: Option<String> = row.try_get("tableHealthDatabaseName")?;
-            let exclusions: Vec<String> = row
-                .try_get::<Option<Value>, _>("scanExclusions")?
-                .and_then(|v| v.as_array().cloned())
-                .map(|arr| {
-                    arr.into_iter()
-                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let last_collected: Option<DateTime<Utc>> = row.try_get("tableHealthCollectedAt")?;
-            let reads_view_lineage = last_collected
-                .is_none_or(|ts| now.signed_duration_since(ts) >= ChronoDuration::hours(1));
-            let kind_lower = kind.trim().to_ascii_lowercase();
-            let engine = match kind_lower.as_str() {
-                "postgresql" | "postgres" => "postgres",
-                "mysql" => "mysql",
-                "mariadb" => "mariadb",
-                "mongodb" | "mongo" => "mongodb",
-                "clickhouse" => "clickhouse",
-                other => other,
-            };
-            stores.push(json!({
-                "dataStoreId": id,
-                "storeId": id,
-                "storeName": name,
-                "engine": engine,
-                "databaseName": db_name,
-                "maxTables": 500,
-                "maxColumns": 200,
-                "exclusions": exclusions,
-                "checks": [],
-                "freshnessReads": [],
-                "waitWhenBusy": false,
-                "readsViewLineage": reads_view_lineage,
-            }));
-        }
-        Ok(stores)
-    }
-
-    /// Persists a Data Observability collection report from a Database Resource AI Agent onto
-    /// `"DataStore"` and upserts reported table rows into `"DataAsset"`, scoped strictly to
-    /// `(project_id, database_server_id)`.
-    pub async fn record_data_observability_report(
-        &self,
-        project_id: Uuid,
-        database_server_id: Uuid,
-        report: &Value,
-        now: DateTime<Utc>,
-    ) -> Result<bool, PgRunbookStoreError> {
-        let Some(store_id) = report
-            .get("dataStoreId")
-            .or_else(|| report.get("storeId"))
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok())
-        else {
-            return Ok(false);
-        };
-
-        let store_row = sqlx::query(
-            r#"
-            SELECT "_id", "name", "kind"
-            FROM "DataStore"
-            WHERE "_id" = $1
-              AND "projectId" = $2
-              AND ("tableHealthDatabaseServerId" = $3 OR "databaseServerId" = $3)
-              AND "deletedAt" IS NULL
-            LIMIT 1
-            "#,
-        )
-        .bind(store_id)
-        .bind(project_id)
-        .bind(database_server_id)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        let Some(store_row) = store_row else {
-            return Ok(false);
-        };
-        let store_name: String = store_row.try_get("name")?;
-        let store_kind: String = store_row.try_get("kind")?;
-
-        let error_msg = report
-            .get("error")
-            .or_else(|| report.get("errorMessage"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let succeeded = report
-            .get("succeeded")
-            .and_then(Value::as_bool)
-            .unwrap_or(error_msg.is_none());
-        let tables = report
-            .get("tables")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        if succeeded {
-            let next_at = now + ChronoDuration::minutes(TABLE_HEALTH_SUCCESS_INTERVAL_MINUTES);
-            let asset_count = i32::try_from(tables.len()).unwrap_or(i32::MAX);
-            let status_text = report
-                .get("status")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Healthy");
-
-            sqlx::query(
-                r#"
-                UPDATE "DataStore"
-                SET "tableHealthAttemptedAt" = $2,
-                    "tableHealthCollectedAt" = $2,
-                    "tableHealthStatus" = $3,
-                    "tableHealthMessage" = NULL,
-                    "tableHealthAssetCount" = $4,
-                    "nextTableHealthCollectionAt" = $5,
-                    "lastSeenAt" = $2,
-                    "updatedAt" = NOW(),
-                    "version" = "version" + 1
-                WHERE "_id" = $1 AND "projectId" = $6 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(store_id)
-            .bind(now)
-            .bind(status_text)
-            .bind(asset_count)
-            .bind(next_at)
-            .bind(project_id)
-            .execute(&self.pool)
-            .await?;
-
-            for table in &tables {
-                let Some(table_name) = table
-                    .get("tableName")
-                    .or_else(|| table.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let schema_name = table
-                    .get("schemaName")
-                    .or_else(|| table.get("schema"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let asset_key = match schema_name {
-                    Some(sch) => format!("{sch}.{table_name}"),
-                    None => table_name.to_string(),
-                };
-                let row_count = table.get("rowCount").and_then(Value::as_i64);
-                let size_bytes = table
-                    .get("sizeInBytes")
-                    .or_else(|| table.get("totalBytes"))
-                    .and_then(Value::as_i64);
-
-                let existing_asset: Option<Uuid> = sqlx::query_scalar(
-                    r#"
-                    SELECT "_id"
-                    FROM "DataAsset"
-                    WHERE "projectId" = $1
-                      AND "dataStoreId" = $2
-                      AND "assetKey" = $3
-                      AND "deletedAt" IS NULL
-                    LIMIT 1
-                    "#,
-                )
-                .bind(project_id)
-                .bind(store_id)
-                .bind(&asset_key)
-                .fetch_optional(&self.pool)
-                .await?;
-
-                if let Some(asset_id) = existing_asset {
-                    sqlx::query(
-                        r#"
-                        UPDATE "DataAsset"
-                        SET "name" = $2,
-                            "schemaName" = COALESCE($3, "schemaName"),
-                            "rowCount" = COALESCE($4, "rowCount"),
-                            "sizeInBytes" = COALESCE($5, "sizeInBytes"),
-                            "lastCollectedAt" = $6,
-                            "dataStoreKind" = $7,
-                            "dataStoreName" = $8,
-                            "updatedAt" = NOW(),
-                            "version" = "version" + 1
-                        WHERE "_id" = $1
-                        "#,
-                    )
-                    .bind(asset_id)
-                    .bind(table_name)
-                    .bind(schema_name)
-                    .bind(row_count)
-                    .bind(size_bytes)
-                    .bind(now)
-                    .bind(&store_kind)
-                    .bind(&store_name)
-                    .execute(&self.pool)
-                    .await?;
-                } else {
-                    sqlx::query(
-                        r#"
-                        INSERT INTO "DataAsset" (
-                            "_id", "createdAt", "updatedAt", "version", "projectId",
-                            "dataStoreId", "dataStoreKind", "dataStoreName",
-                            "assetKey", "assetKind", "name", "schemaName",
-                            "rowCount", "sizeInBytes", "isDropped", "lastCollectedAt"
-                        )
-                        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, 'Table', $7, $8, $9, $10, FALSE, $11)
-                        "#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(store_id)
-                    .bind(&store_kind)
-                    .bind(&store_name)
-                    .bind(&asset_key)
-                    .bind(table_name)
-                    .bind(schema_name)
-                    .bind(row_count)
-                    .bind(size_bytes)
-                    .bind(now)
-                    .execute(&self.pool)
-                    .await?;
-                }
-            }
-        } else {
-            let retry_at = now + ChronoDuration::minutes(TABLE_HEALTH_CLAIM_MINUTES);
-            sqlx::query(
-                r#"
-                UPDATE "DataStore"
-                SET "tableHealthAttemptedAt" = $2,
-                    "tableHealthStatus" = 'Error',
-                    "tableHealthMessage" = $3,
-                    "nextTableHealthCollectionAt" = $4,
-                    "updatedAt" = NOW(),
-                    "version" = "version" + 1
-                WHERE "_id" = $1 AND "projectId" = $5 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(store_id)
-            .bind(now)
-            .bind(error_msg.unwrap_or("Data observability collection failed."))
-            .bind(retry_at)
-            .bind(project_id)
-            .execute(&self.pool)
-            .await?;
-        }
-
-        Ok(true)
-    }
-
     /// Loads ephemeral `"RunbookSecret"` values for `project_id` and `names` at claim time.
     /// When `is_global_runner` is `true`, only secrets with `"isAvailableToGlobalRunners" = true`
     /// are returned.
@@ -3236,8 +2915,9 @@ impl PgRunbookStore {
 
 /// Complete PostgreSQL + Valkey + `AuthResolver`-backed Runbook server state assembly.
 ///
-/// Wires [`PgRunbookStore`], [`PgRunbookQueueDispatcher`], `AuthResolver`, and `RateLimitStore`
-/// cleanly into [`RunbookServerState`] and [`crate::server_api::build_router`].
+/// Wires [`PgRunbookStore`], [`PgRunbookQueueDispatcher`], `AuthResolver`, `RateLimitStore`
+/// and the cache the raised log levels are kept in cleanly into [`RunbookServerState`] and
+/// [`crate::server_api::build_router`].
 #[derive(Debug, Clone)]
 pub struct PgRunbookServerState {
     store: Arc<PgRunbookStore>,
@@ -3252,6 +2932,7 @@ impl PgRunbookServerState {
         pool: PgPool,
         auth_resolver: Option<Arc<dyn AuthResolver>>,
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
+        raised_log_levels: Arc<dyn CacheBackend>,
     ) -> Self {
         Self::with_options(
             pool,
@@ -3260,6 +2941,7 @@ impl PgRunbookServerState {
             auth_resolver,
             rate_limit_store,
             "runbook:",
+            raised_log_levels,
         )
     }
 
@@ -3272,6 +2954,7 @@ impl PgRunbookServerState {
         auth_resolver: Option<Arc<dyn AuthResolver>>,
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
         rate_limit_prefix: impl Into<String>,
+        raised_log_levels: Arc<dyn CacheBackend>,
     ) -> Self {
         Self::with_store(
             Arc::new(PgRunbookStore::new(pool)),
@@ -3280,11 +2963,14 @@ impl PgRunbookServerState {
             auth_resolver,
             rate_limit_store,
             rate_limit_prefix,
+            raised_log_levels,
         )
     }
 
     /// Constructs a [`PgRunbookServerState`] around a caller-configured [`PgRunbookStore`]
-    /// (for example with explicit encryption secrets).
+    /// (for example with explicit encryption secrets). Global Runners' heartbeats are
+    /// answered with the log level a master admin raised for them, kept in
+    /// `raised_log_levels` (the cache every replica shares).
     pub fn with_store(
         store: Arc<PgRunbookStore>,
         worker_executor: Arc<dyn WorkerStepExecutor>,
@@ -3292,6 +2978,7 @@ impl PgRunbookServerState {
         auth_resolver: Option<Arc<dyn AuthResolver>>,
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
         rate_limit_prefix: impl Into<String>,
+        raised_log_levels: Arc<dyn CacheBackend>,
     ) -> Self {
         let queue = Arc::new(PgRunbookQueueDispatcher::new(PgJobQueue::new(
             store.pool().clone(),
@@ -3301,7 +2988,8 @@ impl PgRunbookServerState {
         );
 
         let mut state = RunbookServerState::with_security(engine.clone(), security)
-            .with_pg_store(store.clone());
+            .with_pg_store(store.clone())
+            .with_raised_log_levels(raised_log_levels);
         if let Some(resolver) = auth_resolver {
             state = state.with_auth_resolver(resolver);
         }
