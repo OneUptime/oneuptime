@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-如果 OneUptime 需要更多连接，请把 `config.env` 中的 `DATABASE_MAX_OPEN_CONNECTIONS` 设为高于其默认值 50，同时让每个容器的连接池都保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之内。然后运行 `npm start`。
+如果 OneUptime 需要更多连接，请把 `config.env` 中的 `DATABASE_MAX_OPEN_CONNECTIONS` 设为高于其默认值 20，同时让每个容器的连接池都保持在 PostgreSQL 的 `max_connections`（`POSTGRES_MAX_CONNECTIONS`）之内。然后运行 `npm start`。
 @tab Kubernetes
 查看哪些 Pod 持有连接、处于什么状态，以及运行时间最长的查询：
 
@@ -780,7 +780,7 @@ Pod 使用其节点的时钟。把 app 和每个数据存储的时钟与你的�
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -895,7 +895,7 @@ timedatectl status
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 在时钟不准的节点上开启时间同步。
@@ -1191,11 +1191,11 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 

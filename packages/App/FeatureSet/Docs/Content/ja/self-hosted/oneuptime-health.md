@@ -172,7 +172,7 @@ OneUptime の各プロセスは、PostgreSQL への接続を決まった数ま�
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-OneUptime にもっと接続が必要な場合は、すべてのコンテナーのプールが PostgreSQL の `max_connections` (`POSTGRES_MAX_CONNECTIONS`) に収まるようにしながら、`config.env` の `DATABASE_MAX_OPEN_CONNECTIONS` を既定の 50 より大きくします。その後 `npm start` を実行します。
+OneUptime にもっと接続が必要な場合は、すべてのコンテナーのプールが PostgreSQL の `max_connections` (`POSTGRES_MAX_CONNECTIONS`) に収まるようにしながら、`config.env` の `DATABASE_MAX_OPEN_CONNECTIONS` を既定の 20 より大きくします。その後 `npm start` を実行します。
 @tab Kubernetes
 どのポッドがどの状態で接続を保持しているか、そして最も長く実行されているクエリを確認します:
 
@@ -780,7 +780,7 @@ timedatectl status
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -895,7 +895,7 @@ timedatectl status
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 時計がずれているノードで時刻同期をオンにします。
@@ -1191,11 +1191,11 @@ OneUptime がサービスに到達できるかを確認するには、OneUptime 
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 

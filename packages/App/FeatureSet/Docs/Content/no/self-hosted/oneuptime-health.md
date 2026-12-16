@@ -172,7 +172,7 @@ Se hvilke containere som holder tilkoblinger, i hvilken tilstand, og spørringen
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Hvis OneUptime trenger flere tilkoblinger, setter du `DATABASE_MAX_OPEN_CONNECTIONS` i `config.env` høyere enn 50, standardverdien, og holder poolene til alle containerne innenfor `max_connections` i PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Kjør deretter `npm start`.
+Hvis OneUptime trenger flere tilkoblinger, setter du `DATABASE_MAX_OPEN_CONNECTIONS` i `config.env` høyere enn 20, standardverdien, og holder poolene til alle containerne innenfor `max_connections` i PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Kjør deretter `npm start`.
 @tab Kubernetes
 Se hvilke pods som holder tilkoblinger, i hvilken tilstand, og spørringene som har kjørt lengst:
 
@@ -780,7 +780,7 @@ Pods bruker klokken til noden sin. Sammenlign klokken til appen og til hvert dat
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -895,7 +895,7 @@ Podene til en sonde bruker klokken til noden sin. Sammenlign sondens klokke med 
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 Slå på tidssynkronisering på noden der klokken går feil.
@@ -1191,11 +1191,11 @@ For å se om OneUptime når tjenesten, spør du fra OneUptimes egen server. En h
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 

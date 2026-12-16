@@ -172,7 +172,7 @@ Sehen Sie nach, welche Container Verbindungen halten, in welchem Zustand, und we
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Braucht OneUptime mehr Verbindungen, setzen Sie `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` höher als 50, den Standardwert, sodass die Pools aller Container zusammen innerhalb von `max_connections` von PostgreSQL (`POSTGRES_MAX_CONNECTIONS`) bleiben. Führen Sie dann `npm start` aus.
+Braucht OneUptime mehr Verbindungen, setzen Sie `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` höher als 20, den Standardwert, sodass die Pools aller Container zusammen innerhalb von `max_connections` von PostgreSQL (`POSTGRES_MAX_CONNECTIONS`) bleiben. Führen Sie dann `npm start` aus.
 @tab Kubernetes
 Sehen Sie nach, welche Pods Verbindungen halten, in welchem Zustand, und welche Abfragen am längsten laufen:
 
@@ -780,7 +780,7 @@ Pods verwenden die Uhr ihres Knotens. Vergleichen Sie die der App und jedes Date
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -895,7 +895,7 @@ Die Pods einer Sonde verwenden die Uhr ihres Knotens. Vergleichen Sie die der So
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 Schalten Sie die Zeitsynchronisierung auf dem Knoten ein, dessen Uhr falsch geht.
@@ -1191,11 +1191,11 @@ Um zu sehen, ob OneUptime den Dienst erreicht, fragen Sie vom eigenen Server von
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 

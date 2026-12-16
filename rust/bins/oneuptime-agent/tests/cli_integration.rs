@@ -1,7 +1,7 @@
 //! Integration tests for `oneuptime-agent`.
 
 use std::io::{BufRead, BufReader, Lines};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -29,10 +29,16 @@ fn check_config_succeeds_and_bad_input_fails() -> TestResult {
     Ok(())
 }
 
+/// The agent's log file, in the test's directory next to its `config.json`.
+fn log_file(config: &Path) -> PathBuf {
+    config.with_file_name("agent.log")
+}
+
 /// Writes a host `config.json` at `path` and installs the systemd unit through `configure`.
 fn configure(path: &Path, unit_dir: &Path) -> TestResult {
     let out = Command::new(BIN)
         .env("ONEUPTIME_AGENT_CONFIG_PATH", path)
+        .env("ONEUPTIME_AGENT_LOG_PATH", log_file(path))
         .env("ONEUPTIME_AGENT_SYSTEMD_UNIT_DIR", unit_dir)
         .env("ONEUPTIME_AGENT_SYSTEMCTL_BIN", "echo")
         .args([
@@ -60,6 +66,14 @@ fn configure(path: &Path, unit_dir: &Path) -> TestResult {
     let unit_text = std::fs::read_to_string(&unit_file)?;
     assert!(unit_text.contains("WantedBy=multi-user.target"));
     assert!(unit_text.contains("RestartSec=120s"));
+    // What the command printed, the agent's log has too.
+    let log = std::fs::read_to_string(log_file(path))?;
+    assert!(
+        log.contains(
+            "configure: Service installed. Run the service using 'oneuptime-infrastructure-agent start'"
+        ),
+        "{log}"
+    );
     Ok(())
 }
 
@@ -71,6 +85,7 @@ type Daemon = (Child, Lines<BufReader<ChildStdout>>);
 fn start_daemon(config: &Path) -> Result<Daemon, Box<dyn std::error::Error>> {
     let mut child = Command::new(BIN)
         .env("ONEUPTIME_AGENT_CONFIG_PATH", config)
+        .env("ONEUPTIME_AGENT_LOG_PATH", log_file(config))
         .env("RUST_LOG", "info")
         .args([
             "--collector",
@@ -106,6 +121,18 @@ fn stop_daemon_with(signal: &str) -> TestResult {
     lines.for_each(drop);
     let status = child.wait()?;
     assert!(status.success(), "{signal}: {status}");
+    // The daemon's log file has what it logged after it started, as `logs`
+    // shows it: the console is the journal's, or no one's.
+    let log = std::fs::read_to_string(log_file(&config))?;
+    assert!(log.contains("starting oneuptime-agent version="), "{log}");
+    assert!(
+        log.contains("started oneuptime-agent health HTTP server"),
+        "{log}"
+    );
+    assert!(
+        !log.contains('\u{1b}'),
+        "no terminal colours in the log: {log}"
+    );
     Ok(())
 }
 

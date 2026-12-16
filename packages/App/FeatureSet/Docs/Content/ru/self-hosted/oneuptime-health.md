@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Если OneUptime нужно больше подключений, задайте в `config.env` значение `DATABASE_MAX_OPEN_CONNECTIONS` больше 50 (значения по умолчанию) так, чтобы пулы всех контейнеров укладывались в `max_connections` PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Затем выполните `npm start`.
+Если OneUptime нужно больше подключений, задайте в `config.env` значение `DATABASE_MAX_OPEN_CONNECTIONS` больше 20 (значения по умолчанию) так, чтобы пулы всех контейнеров укладывались в `max_connections` PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Затем выполните `npm start`.
 @tab Kubernetes
 Посмотрите, какие поды занимают подключения, в каком они состоянии и какие запросы выполняются дольше всего:
 
@@ -780,7 +780,7 @@ timedatectl status
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -895,7 +895,7 @@ timedatectl status
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 Включите синхронизацию времени на узле, где часы сбиты.
@@ -1191,11 +1191,11 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i -E 'whatsapp|telegram'
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 

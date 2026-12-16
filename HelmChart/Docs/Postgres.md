@@ -756,8 +756,8 @@ verification, rollback, and cleanup), lives in its own doc:
 ### Connection pooling with PgBouncer (optional)
 
 Every OneUptime process that talks to Postgres (the `app`, the `worker`, and the
-`nginx`/ingress gateway) keeps its own node-postgres pool — up to
-`DATABASE_MAX_OPEN_CONNECTIONS` (default **50**) server connections per pod. With
+`nginx`/ingress gateway) keeps its own PostgreSQL pool — up to
+`DATABASE_MAX_OPEN_CONNECTIONS` (default **20**) server connections per pod. With
 HPA/KEDA autoscaling, the fleet can open far more connections than Postgres's
 `max_connections` (the chart default is **500**). On a **managed/external**
 Postgres (RDS, Cloud SQL, Aurora, Neon, Azure) you usually cannot raise

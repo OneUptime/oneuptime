@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub fn run_settings(deps: &ExecutorDeps) -> RunSettings {
     RunSettings {
         encryption_secret: deps.service.encryption_secret().to_string(),
-        previous_encryption_secret: deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        previous_encryption_secret: deps.env.previous_encryption_secret(),
         billing_enabled: deps.billing_enabled,
         subscription_plans: subscription_plans_from_env(&deps.env),
     }

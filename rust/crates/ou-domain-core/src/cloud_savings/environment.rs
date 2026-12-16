@@ -65,6 +65,18 @@ pub enum Source {
     None,
 }
 
+impl Source {
+    /// The word the API sends (`CloudEnvironmentSource`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tag => "Tag",
+            Self::Account => "Account",
+            Self::Label => "Label",
+            Self::None => "None",
+        }
+    }
+}
+
 /// A resource's environment and the sign that decided it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {

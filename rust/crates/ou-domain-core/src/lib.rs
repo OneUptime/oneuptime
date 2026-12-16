@@ -3,6 +3,7 @@
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
 pub mod billing_projects;
+pub mod cloud_budgets;
 pub mod cloud_parity;
 pub mod cloud_savings;
 pub mod custom_domains;
@@ -27,6 +28,7 @@ pub mod reauthentication;
 pub mod server_config;
 pub mod shown_image_access;
 pub mod state;
+pub mod telemetry_ingestion_budget;
 pub mod telemetry_usage;
 pub mod users;
 pub mod welcome_checklist;
@@ -288,9 +290,11 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
         .merge(guided_setup_run::routes())
-        .merge(telemetry_usage::routes());
+        .merge(telemetry_usage::routes())
+        .merge(telemetry_ingestion_budget::routes());
     Router::new()
         .nest("/api", api)
         .merge(files_settings::root_routes())
@@ -304,9 +308,11 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
         .merge(guided_setup_run::routes())
         .merge(telemetry_usage::routes())
+        .merge(telemetry_ingestion_budget::routes())
 }
 
 // ============================================================================
@@ -730,12 +736,13 @@ pub(crate) fn generate_random_secret_uuid() -> String {
     Uuid::new_v4().to_string()
 }
 
-/// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`) and
-/// the cloud savings' (`cloud_savings`).
+/// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
+/// cloud budgets' and commitments' (`cloud_budgets`) and the cloud savings' (`cloud_savings`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
 ) {
     infra_jobs::register_executors(registry, deps);
+    cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
 }

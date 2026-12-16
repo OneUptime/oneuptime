@@ -1965,6 +1965,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-service",
 ]
 
 [[package]]
@@ -2027,6 +2028,7 @@ dependencies = [
  "axum",
  "bytes",
  "chrono",
+ "chrono-tz",
  "futures",
  "hex",
  "http",
@@ -2072,7 +2074,7 @@ dependencies = [
  "http-body-util",
  "ou-config",
  "ou-db-ch",
- "ou-runbook",
+ "ou-kubectl-policy",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -2145,6 +2147,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "chrono-tz",
+ "futures",
  "hex",
  "http",
  "http-body-util",
@@ -2164,6 +2168,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 
@@ -2378,10 +2383,13 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-platform",
  "ou-http-kit",
  "ou-ingest",
+ "ou-model-hooks",
  "ou-ops",
  "ou-schema-ir",
+ "ou-security",
  "ou-telemetry",
  "ou-testkit",
  "reqwest",
@@ -2407,8 +2415,10 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "ou-code-host",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-log-redaction",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
@@ -2551,6 +2561,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "http-body-util",
+ "md-5 0.10.6",
  "ou-auth",
  "ou-base-api",
  "ou-billing",
@@ -2559,12 +2570,15 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-incidents",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-wire",
  "ou-workers",
@@ -2660,6 +2674,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor",
  "ou-notifications",
  "ou-sandbox",
  "ou-schema-ir",
@@ -2683,6 +2698,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -2865,6 +2881,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-monitor",
+ "ou-runtime",
  "ou-security",
  "ou-telemetry",
  "ou-testkit",
@@ -2933,6 +2950,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-kubectl-policy"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
@@ -2967,9 +2991,11 @@ dependencies = [
  "http",
  "http-body-util",
  "moka",
+ "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
  "ou-crypto",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
  "ou-schema-ir",
@@ -3044,6 +3070,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-runtime",
  "ou-sandbox",
  "ou-testkit",
  "ou-wire",
@@ -3259,6 +3286,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-kubectl-policy",
  "ou-sandbox",
  "ou-security",
  "ou-testkit",
@@ -3501,6 +3529,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "http-body-util",
+ "ou-admin",
  "ou-cache",
  "ou-config",
  "ou-crypto",
@@ -5340,6 +5369,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5402,6 +5437,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

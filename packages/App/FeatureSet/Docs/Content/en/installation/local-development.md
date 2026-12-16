@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### Build the Rust server
+
+The server is written in Rust: its crates are in `rust/`, and the Enterprise Edition's in `ee/Rust/`. The development stack builds it from your checkout in a Linux container (`rust/Dockerfile.app`), on macOS too.
+
+To build it with `cargo` outside the containers, use Linux. On Debian or Ubuntu, install `build-essential`, `pkg-config` and `libssl-dev`, and Rust with rustup, which takes the version from `rust/rust-toolchain.toml`. On macOS, run `cargo` in a Linux VM or a Linux container: a native `cargo build` on macOS does not work yet ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### Database migrations
 
 | Database | How to add a migration |

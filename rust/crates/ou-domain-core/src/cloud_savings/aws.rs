@@ -374,6 +374,64 @@ async fn send(
     }
 }
 
+/// Who a key is on AWS (Node's `AwsCallerIdentity`): its account, and its ARN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwsCallerIdentity {
+    /// The account the key belongs to.
+    pub account: String,
+    /// The key's ARN: a user's, or a role session's.
+    pub arn: String,
+}
+
+impl AwsCallerIdentity {
+    /// The principal a customer's role trusts: this identity's whole account, in its
+    /// partition (Node's `getTrustedPrincipalArn`).
+    pub fn trusted_principal_arn(&self) -> String {
+        let partition = if self.arn.starts_with("arn:aws-us-gov:") {
+            "aws-us-gov"
+        } else if self.arn.starts_with("arn:aws-cn:") {
+            "aws-cn"
+        } else {
+            "aws"
+        };
+        format!("arn:{partition}:iam::{}:root", self.account)
+    }
+}
+
+/// Who `keys` are on AWS, asked of STS in `region` (sts:GetCallerIdentity, Node's
+/// `getCallerIdentity`).
+pub async fn caller_identity(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    region: &str,
+) -> Result<AwsCallerIdentity, CloudError> {
+    let text = send(
+        clouds,
+        &Query {
+            keys,
+            service: "sts",
+            region,
+            step: "sign-in check",
+            safe_to_repeat: true,
+        },
+        &[
+            ("Action", "GetCallerIdentity".to_string()),
+            ("Version", STS_VERSION.to_string()),
+        ],
+    )
+    .await?;
+    let account = read_tag(&text, "Account");
+    if account.is_empty() {
+        return Err(CloudError::settings(
+            "AWS did not say which account the credential belongs to.",
+        ));
+    }
+    Ok(AwsCallerIdentity {
+        account,
+        arn: read_tag(&text, "Arn"),
+    })
+}
+
 /// How a connection signs in, for its steps.
 #[derive(Debug)]
 pub struct AwsCall {

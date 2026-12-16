@@ -494,6 +494,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 這些由探測器記錄，但 `probe.scheduling.*`、`probe.dispatch.lag` 和 `probe.monitor_test.wait` 指標除外，它們由把工作交給探測器的 `app` 伺服器記錄。
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | 計數器 | `1` | `monitor.type`, `outcome` | 執行的監測器檢查，依 `monitor.type` 和 `outcome` 區分 |
@@ -504,6 +506,9 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | 目前正在執行的網路裝置輪詢 |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | 最多可同時執行的數量（`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`） |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | 目前正在等待名額的輪詢 |
+| `probe.certificate_revocation.cache.lookup.count` | 計數器 | `1` | `cache`, `result` | 憑證撤銷快取的查詢，依 `cache`（`ocsp` 或 `crl`）和 `result` 區分 |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | 目前保存的憑證撤銷清單 |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | 它們占用的記憶體，上限為 `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | 計數器 | `1` | `outcome` | 傳送到 OneUptime 的檢查結果批次，依 `outcome` 區分 |
 | `probe.ingest.batch.duration` | 直方圖 | `ms` | `outcome` | 每個批次傳送所花的時間 |
 | `probe.ingest.batch.size` | 直方圖 | `1` | `outcome` | 每個批次中的檢查結果 |

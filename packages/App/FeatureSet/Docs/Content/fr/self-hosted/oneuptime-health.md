@@ -172,7 +172,7 @@ Voyez quels conteneurs détiennent des connexions, dans quel état, et les requ�
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Si OneUptime a besoin de plus de connexions, définissez dans `config.env` un `DATABASE_MAX_OPEN_CONNECTIONS` supérieur à 50, sa valeur par défaut, en veillant à ce que les pools de tous les conteneurs tiennent dans le `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Exécutez ensuite `npm start`.
+Si OneUptime a besoin de plus de connexions, définissez dans `config.env` un `DATABASE_MAX_OPEN_CONNECTIONS` supérieur à 20, sa valeur par défaut, en veillant à ce que les pools de tous les conteneurs tiennent dans le `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Exécutez ensuite `npm start`.
 @tab Kubernetes
 Voyez quels pods détiennent des connexions, dans quel état, et les requêtes qui tournent depuis le plus longtemps :
 
@@ -780,7 +780,7 @@ Les pods utilisent l'horloge de leur nœud. Comparez celle de l'application et c
 
 ```bash
 date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- date -u
 kubectl exec my-oneuptime-clickhouse-shard0-0 -c clickhouse -- date -u
 kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
@@ -895,7 +895,7 @@ Les pods d'une sonde utilisent l'horloge de leur nœud. Comparez celle de la son
 
 ```bash
 kubectl exec deploy/my-oneuptime-probe-one -- date -u
-kubectl exec deploy/my-oneuptime-app -- date -u
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
 Activez la synchronisation de l'heure sur le nœud dont l'horloge est décalée.
@@ -1191,11 +1191,11 @@ Pour voir si OneUptime joint le service, interrogez-le depuis le serveur de OneU
 :::tabs
 @tab Docker Compose
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose exec -T app node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime in-container fetch '<channel URL>'
 ```
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node -e "fetch(process.argv[1]).then((r) => console.log(r.status), (e) => console.log(e.cause || e))" '<channel URL>'
+kubectl exec deploy/my-oneuptime-app -- oneuptime in-container fetch '<channel URL>'
 ```
 :::
 

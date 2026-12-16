@@ -44,7 +44,7 @@ pub fn router(
 ) -> Result<Router, DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
-    let previous = context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous = context.env.previous_encryption_secret();
     let server_twilio =
         ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names));
     let twilio_accounts = Arc::new(PgTwilioAccounts::new(

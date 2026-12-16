@@ -33,7 +33,9 @@ use crate::from_database::FromDatabase;
 use crate::status::{self, Readiness};
 use crate::{ConsoleLog, Env, Log, LogLevel, Paths, ServiceLog, SystemClock};
 
-/// The connections the database sidecar's jobs share.
+/// The connections the database sidecar's jobs share when
+/// `DATABASE_MAX_OPEN_CONNECTIONS` does not say. Docker Compose and the Helm
+/// chart give the ingress 5.
 const POSTGRES_POOL_SIZE: u32 = 4;
 
 /// Node's `EncryptionSecret` when `ENCRYPTION_SECRET` is unset.
@@ -202,24 +204,22 @@ async fn from_database(env: Env, stop: Wait) -> i32 {
             env.insert((*setting).to_string(), value.to_string());
         }
     }
-    let datastores = DatastoreConfig::from_env(&source);
+    let mut datastores = DatastoreConfig::from_env(&source);
+    let pool_size =
+        ou_config::postgres_pool_size(&source, POSTGRES_POOL_SIZE, &mut datastores.warnings);
     for warning in &datastores.warnings {
         log.say(LogLevel::Warn, &warning.message);
     }
     let options = postgres_options(&datastores.postgres);
     let connect_timeout = Duration::from_millis(datastores.postgres.connect_timeout_ms.max(1));
     let pool = PgPoolOptions::new()
-        .max_connections(POSTGRES_POOL_SIZE)
+        .max_connections(pool_size)
         .acquire_timeout(connect_timeout)
         .connect_lazy_with(options.clone());
-    let current = env
-        .get("ENCRYPTION_SECRET")
-        .filter(|secret| !secret.is_empty())
-        .map_or(DEFAULT_ENCRYPTION_SECRET, String::as_str);
-    let previous = env
-        .get("ENCRYPTION_SECRET_PREVIOUS")
-        .filter(|secret| !secret.is_empty())
-        .cloned();
+    let current = source
+        .encryption_secret()
+        .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string());
+    let previous = source.previous_encryption_secret();
     let rows = Arc::new(PgCertificateRows::new(
         pool.clone(),
         EncryptionSecrets::new(current, previous),
