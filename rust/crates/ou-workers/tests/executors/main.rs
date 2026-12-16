@@ -3,14 +3,18 @@
 //! installation has.
 
 mod audit_regression_fixes;
+mod container_host_counts;
 mod domains;
 mod fixtures;
 mod health_record;
 mod llm_connections;
 mod registry;
+mod retention;
 mod scheduled_maintenance;
+mod served_certificate;
 mod server_alerts;
 mod stored_checks;
 mod support;
 mod update_check;
 mod user_on_call_log;
+mod workspace_apps;

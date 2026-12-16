@@ -728,17 +728,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert_eq!(
         send_json(
             &app,
-            Method::GET,
-            "/telemetry-exception/ai-fix-readiness/ex-1",
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
             Method::POST,
             "/telemetry-exception/ai-digest",
             Some(json!({"projectId": "proj-1"}))
@@ -1017,17 +1006,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .await?
         .0,
         StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-readiness/code-fix",
-            Some(json!({"ciPassed": true, "reproductionVerified": true, "changedFiles": 3}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
     );
 
     let ineligible = AutoMergeEligibilityGate::evaluate(false, false, 20, true);

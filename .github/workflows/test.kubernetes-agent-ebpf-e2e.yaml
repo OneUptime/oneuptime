@@ -91,6 +91,11 @@ jobs:
       # ~2.3 GB of images (the profiler alone is 1 GB), loaded into two KinD
       # nodes on top of that.
       - uses: ./.github/actions/free-disk-space
+      # run.sh pulls every image on this runner's daemon, from Docker Hub and
+      # without an account: kind's node, by its digest, and third parties'
+      # by tag (the chart's OpenTelemetry images and the test's own apps).
+      # None is OneUptime's, so all of them can come through mirror.gcr.io.
+      - uses: ./.github/actions/docker-hub-mirror
       # ubuntu-latest ships kind; the arm64 image may not. Install the same
       # release where it is missing, verified against digests pinned here
       # (kind-linux-<arch>.sha256sum of the v0.33.0 release).

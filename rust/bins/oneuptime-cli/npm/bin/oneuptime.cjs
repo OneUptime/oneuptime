@@ -7,7 +7,6 @@ const path = require("path");
 const { spawn } = require("child_process");
 
 const {
-  MIN_GLIBC_VERSION,
   SUPPORTED_PLATFORMS_TEXT,
   binaryFileName,
 } = require("../lib/platform.cjs");
@@ -97,13 +96,18 @@ async function main() {
 
   if (result.error) {
     let reason = result.error.message;
-    // A binary that is there but cannot be started is one for another C library.
+    /*
+     * A binary that is there but cannot be started was built for another
+     * system: the release's Linux builds are static and start on any Linux,
+     * so it is one ONEUPTIME_CLI_BINARY_PATH names, built against a C library
+     * this Linux does not have.
+     */
     if (
       process.platform === "linux" &&
       result.error.code === "ENOENT" &&
       fs.existsSync(binaryPath)
     ) {
-      reason += `. The binary is there, but this Linux cannot start it: the CLI is built for ${SUPPORTED_PLATFORMS_TEXT}, and needs glibc ${MIN_GLIBC_VERSION} or newer on Linux`;
+      reason += `. The binary is there, but this Linux cannot start it: it was built for another system. The CLI's own builds are for ${SUPPORTED_PLATFORMS_TEXT}`;
     }
     console.error(`Failed to launch oneuptime-cli (${binaryPath}): ${reason}`);
     process.exit(1);
