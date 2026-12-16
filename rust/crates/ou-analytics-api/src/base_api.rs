@@ -863,6 +863,8 @@ async fn handle_create_item(
         );
     }
 
+    crate::created_rows::fill_columns_worked_out_on_create(table.table_name, &mut item);
+
     let mut row_val = Value::Object(item);
     let payload = format!("{row_val}\n");
     state

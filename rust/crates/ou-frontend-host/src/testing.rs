@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 pub mod docs;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_testkit::TestPgDatabase;
@@ -686,4 +688,10 @@ pub mod rows {
             .await?;
         Ok(())
     }
+}
+
+/// `LETS_ENCRYPT_ACCOUNT_KEY` set to the private key `pem` as `config.example.env` documents it:
+/// the PEM encoded in base64 (`LS0tLS...`).
+pub fn lets_encrypt_account_key_setting(pem: &str) -> String {
+    BASE64_STD.encode(pem)
 }
