@@ -70273,5 +70273,10 @@
   "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "输入 /incidents、/announcements 或 /scheduled-events 以添加标签页。请将链接留空。",
   "Use a status page path such as /incidents?category=security.": "使用状态页路径，例如 /incidents?category=security。",
   "Name shown to status page visitors": "向状态页访客显示的名称",
-  "Description shown to status page visitors": "向状态页访客显示的描述"
+  "Description shown to status page visitors": "向状态页访客显示的描述",
+  "Choose public incident categories for a status page": "为状态页选择公开事件类别",
+  "Status Page Incident Categories": "状态页事件类别",
+  "Status Page Incident Category": "状态页事件类别",
+  "Subscribed to All Incident Categories": "已订阅所有事件类别",
+  "Subscribed to Incident Categories": "已订阅事件类别"
 }

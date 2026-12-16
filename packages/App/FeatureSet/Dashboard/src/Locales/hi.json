@@ -70273,5 +70273,10 @@
   "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "टैब जोड़ने के लिए /incidents, /announcements या /scheduled-events दर्ज करें। लिंक खाली छोड़ें।",
   "Use a status page path such as /incidents?category=security.": "/incidents?category=security जैसा स्थिति पृष्ठ पाथ इस्तेमाल करें।",
   "Name shown to status page visitors": "स्थिति पृष्ठ के आगंतुकों को दिखाया जाने वाला नाम",
-  "Description shown to status page visitors": "स्थिति पृष्ठ के आगंतुकों को दिखाया जाने वाला विवरण"
+  "Description shown to status page visitors": "स्थिति पृष्ठ के आगंतुकों को दिखाया जाने वाला विवरण",
+  "Choose public incident categories for a status page": "स्थिति पृष्ठ के लिए सार्वजनिक घटना श्रेणियाँ चुनें",
+  "Status Page Incident Categories": "स्थिति पृष्ठ घटना श्रेणियाँ",
+  "Status Page Incident Category": "स्थिति पृष्ठ घटना श्रेणी",
+  "Subscribed to All Incident Categories": "सभी घटना श्रेणियों की सदस्यता ली गई",
+  "Subscribed to Incident Categories": "घटना श्रेणियों की सदस्यता ली गई"
 }

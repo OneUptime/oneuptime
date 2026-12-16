@@ -70273,5 +70273,10 @@
   "To add a tab, enter /incidents, /announcements, or /scheduled-events. Leave Link empty.": "Inserisci /incidents, /announcements o /scheduled-events per aggiungere una scheda. Lascia vuoto il campo Collegamento.",
   "Use a status page path such as /incidents?category=security.": "Usa un percorso della pagina di stato come /incidents?category=security.",
   "Name shown to status page visitors": "Nome mostrato ai visitatori della pagina di stato",
-  "Description shown to status page visitors": "Descrizione mostrata ai visitatori della pagina di stato"
+  "Description shown to status page visitors": "Descrizione mostrata ai visitatori della pagina di stato",
+  "Choose public incident categories for a status page": "Scegli le categorie pubbliche degli incidenti per una pagina di stato",
+  "Status Page Incident Categories": "Categorie di incidenti della pagina di stato",
+  "Status Page Incident Category": "Categoria di incidenti della pagina di stato",
+  "Subscribed to All Incident Categories": "Iscritto a tutte le categorie di incidenti",
+  "Subscribed to Incident Categories": "Iscritto alle categorie di incidenti"
 }
