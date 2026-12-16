@@ -97,6 +97,9 @@ hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
+# Unicode's general categories and scripts, as JavaScript's `\p{L}` and `\p{Script=Han}` read them
+# (the docs reader of ou-frontend-host; already built for url's IDNA).
+icu_properties = "2"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
 ruzstd = "0.8"

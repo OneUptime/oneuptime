@@ -1505,3 +1505,107 @@ async fn a_document_that_cannot_be_read_is_a_failure(world: &World) -> TestResul
     );
     Ok(())
 }
+
+/// A postmortem switched on to show on status pages shows once its note says something. When
+/// that note is first written from the postmortem editor, its subscribers are told, as Node's
+/// write-back (`IncidentService.updateOneById`) queued them: the notification goes back to
+/// Pending once the document is settled (`PostmortemDocument:Settle`). Editing a postmortem
+/// already shown, or one not switched on, tells nobody; a notification still on its way is left
+/// to go.
+#[tokio::test]
+async fn a_postmortem_first_published_from_the_editor_queues_its_subscriber_notification(
+) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new(Backend::Postgres).await?);
+    let pool = world.pool.clone().ok_or("a database")?;
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    const NOT_SHOWN: &str = "The postmortem has no note, so the status page does not show it. Skipping notifications to subscribers.";
+
+    // (note, Publish on Status Page, where its notification stands)
+    let cases = [
+        ("", true, "Skipped"),
+        ("", false, "Skipped"),
+        ("Published already.", true, "Success"),
+        ("", true, "Pending"),
+    ];
+    let mut incidents = Vec::new();
+    for (note, show, status) in cases {
+        let incident = documents.incident(note).await?;
+        sqlx::query(
+            r#"UPDATE "Incident" SET "showPostmortemOnStatusPage" = $2,
+                      "subscriberNotificationStatusOnPostmortemPublished" = $3,
+                      "subscriberNotificationStatusMessageOnPostmortemPublished" = $4
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&incident)?)
+        .bind(show)
+        .bind(status)
+        .bind(NOT_SHOWN)
+        .execute(&pool)
+        .await?;
+        let page = documents.page(&incident).await?;
+        let edit = page.write(" Root cause: an expired certificate.")?;
+        assert_eq!(
+            documents
+                .edit(&incident, &edit, Some(&Uuid::new_v4().to_string()))
+                .await,
+            Ok(true)
+        );
+        documents
+            .rewind_last_edited_at(&incident, Utc::now() - ChronoDuration::minutes(5))
+            .await?;
+        incidents.push(incident);
+    }
+
+    let now = Utc::now();
+    let settled = documents
+        .store
+        .settle_due_documents(
+            now - ChronoDuration::seconds(20),
+            now - ChronoDuration::minutes(2),
+            200,
+        )
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert_eq!(settled.len(), incidents.len());
+
+    let mut notifications = Vec::new();
+    for incident in &incidents {
+        let (status, message): (String, Option<String>) = sqlx::query_as(
+            r#"SELECT "subscriberNotificationStatusOnPostmortemPublished",
+                      "subscriberNotificationStatusMessageOnPostmortemPublished"
+               FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(incident)?)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            documents
+                .read_incident_note(incident)
+                .await?
+                .contains("Root cause: an expired certificate."),
+            "the note is written back"
+        );
+        notifications.push((status, message.unwrap_or_default()));
+    }
+    let queued = (
+        "Pending".to_string(),
+        "Postmortem published. Subscribers will be notified shortly.".to_string(),
+    );
+    assert_eq!(notifications[0], queued, "published by the editor");
+    assert_eq!(
+        notifications[1],
+        ("Skipped".to_string(), NOT_SHOWN.to_string()),
+        "not switched on: nothing to show"
+    );
+    assert_eq!(
+        notifications[2],
+        ("Success".to_string(), NOT_SHOWN.to_string()),
+        "shown already: told once"
+    );
+    assert_eq!(
+        notifications[3],
+        ("Pending".to_string(), NOT_SHOWN.to_string()),
+        "on its way already: left to go"
+    );
+    Ok(())
+}

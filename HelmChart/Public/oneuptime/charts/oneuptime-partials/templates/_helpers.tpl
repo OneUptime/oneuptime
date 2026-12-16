@@ -2376,8 +2376,6 @@ notes and OneUptime Health say so where it hides the level these values give
   value: {{ include "oneuptime.envValue" $.Values.vapid.publicKey }}
 - name: VAPID_SUBJECT
   value: {{ include "oneuptime.envValue" $.Values.vapid.subject }}
-- name: INBOUND_EMAIL_PROVIDER
-  value: {{ default "SendGrid" $.Values.inboundEmail.provider | quote }}
 - name: INBOUND_EMAIL_DOMAIN
   value: {{ default "" $.Values.inboundEmail.domain | quote }}
 {{- if not $.WithoutIntegrations }}
@@ -4577,12 +4575,6 @@ project's owners about its custom domains' certificates (#12983).
 - name: SESSION_REPLAY_TRUSTED_GEO_HEADER
   value: {{ include "oneuptime.envValue" (dig "trustedGeoHeader" "" $sessionReplay) }}
 
-- name: SESSION_REPLAY_INLINE_STAGING_MAX_BYTES
-  value: {{ dig "inlineStagingMaxBytes" 65536 $sessionReplay | int64 | squote }}
-
-- name: SESSION_REPLAY_WORKER_CONCURRENCY
-  value: {{ dig "workerConcurrency" 20 $sessionReplay | int64 | squote }}
-
 {{- /*
   The products every project offers as the server starts (#6815): a starting
   value for Admin Dashboard > Settings > Products, which wins once saved.
@@ -6257,20 +6249,14 @@ through `dig` so a values file written before a knob existed still renders, and
 {{- $cfg := (. | default dict) -}}
 - name: TELEMETRY_FANIN_MAX_BATCH_ROWS
   value: {{ dig "telemetryFanInMaxBatchRows" 100000 $cfg | int64 | squote }}
-- name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
-  value: {{ dig "telemetryFanInMaxBatchRowsSessionReplay" 2000 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_WAIT_MS
   value: {{ dig "telemetryFanInMaxWaitMs" 5000 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
   value: {{ dig "telemetryFanInMaxConcurrentInserts" 4 $cfg | int64 | squote }}
-- name: TELEMETRY_FANIN_MAX_PENDING_ROWS
-  value: {{ dig "telemetryFanInMaxPendingRows" 200000 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_BATCH_BYTES
   value: {{ dig "telemetryFanInMaxBatchBytes" 33554432 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_MAX_PENDING_BYTES
   value: {{ dig "telemetryFanInMaxPendingBytes" 134217728 $cfg | int64 | squote }}
-- name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
-  value: {{ dig "telemetryFanInRetryMaxAttempts" 6 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
   value: {{ dig "telemetryFanInRetryBaseDelayMs" 250 $cfg | int64 | squote }}
 - name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
