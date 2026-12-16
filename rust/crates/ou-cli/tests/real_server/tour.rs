@@ -543,16 +543,21 @@ async fn edge_cases_error_branches_and_alternate_formats() -> TestResult {
     );
     assert!(server.sent().is_empty(), "{:?}", server.sent());
 
-    // dsym as JSON: what OneUptime stored.
+    // dsym as JSON: what OneUptime stored, as it answered it.
     let bin_file = dir.path().join("App2.bin");
     fs::write(&bin_file, crate::telemetry::app_binary())?;
     let bin_text = bin_file.display().to_string();
-    let dsym_j: Value = serde_json::from_str(
-        &server
-            .cli_with(&["dsym", "upload", &bin_text, "--json"], &rt)
-            .await
-            .stdout,
-    )?;
+    server.forget_sent();
+    let dsym_out = server
+        .cli_with(&["dsym", "upload", &bin_text, "--json"], &rt)
+        .await;
+    let uploaded = server.answers("POST", "/dsyms/v1/upload");
+    let stored = raw_field(uploaded.first().ok_or("the dSYM was uploaded")?, "dsyms")?;
+    assert_eq!(
+        dsym_out.stdout,
+        pretty_json(&format!("{{\"dsyms\":{stored}}}"))
+    );
+    let dsym_j: Value = serde_json::from_str(&dsym_out.stdout)?;
     assert_eq!(
         dsym_j["dsyms"][0]["debugId"],
         json!(crate::telemetry::APP_DEBUG_ID)

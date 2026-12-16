@@ -5,12 +5,13 @@
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use ou_domain_incidents::schedule_math::{
-    apply_restrictions, group_events_into_timeline_shifts, parse_timezone, schedule_on_call_hours,
-    step_rotation, subtract_holidays, DailyRestriction, DayOfWeek, HolidayDates, LayerConfig,
-    LayerInput, LayerUtil, RestrictionTimes, RestrictionType, RotationCheckpoint, RotationInterval,
-    RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
-    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
-    TimeLogStint, UserOverrideRecord, WallClockTime, WeeklyRestriction,
+    apply_restrictions, group_events_into_timeline_shifts, is_turn_pausing, is_turn_resuming,
+    parse_timezone, roster_turn_key, schedule_on_call_hours, step_rotation, subtract_holidays,
+    DailyRestriction, DayOfWeek, HolidayDates, LayerConfig, LayerInput, LayerUtil,
+    RestrictionTimes, RestrictionType, RotationCheckpoint, RotationInterval, RotationUnit,
+    ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState, ScheduleLayersStateLayer,
+    ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps, TimeLogStint,
+    UserOverrideRecord, WallClockTime, WeeklyRestriction,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -1921,5 +1922,97 @@ fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -
             (utc(2026, 6, 1, 22, 0, 0)?, utc(2026, 6, 2, 6, 0, 0)?),
         ]
     );
+    Ok(())
+}
+
+/// A turn of active hours is one turn on the roster (Node's `ScheduleRoster`, #11270): each
+/// of its windows is a shift of its own, but the roster says which turn each is part of and
+/// when the turn's last window ends, and keeps the turn between its windows - so its person
+/// is told when it starts and when it ends, not at every window of it.
+#[test]
+fn a_turn_of_active_hours_is_kept_between_its_windows_and_ends_with_its_last() -> TestResult {
+    let mut layer = rotating(
+        "L1",
+        1,
+        &["ana", "bob"],
+        "2026-06-01T09:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    layer.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let layers = [layer];
+    let at = |text: &str| -> Result<_, AnyError> {
+        Ok(ScheduleResolution::roster_snapshot(
+            &layers,
+            &[],
+            None,
+            false,
+            t(text)?,
+        ))
+    };
+
+    // Monday's window: Ana's turn runs to Sunday's last window, and her next shift is
+    // Tuesday's window of the same turn.
+    let monday = at("2026-06-01T10:00:00Z")?;
+    assert_eq!(monday.current_user_id.as_deref(), Some("ana"));
+    assert_eq!(monday.roster_handoff_at, Some(t("2026-06-01T17:00:00Z")?));
+    assert_eq!(
+        monday.current_turn_ends_at,
+        Some(t("2026-06-07T17:00:00Z")?)
+    );
+    assert_eq!(monday.next_user_id.as_deref(), Some("ana"));
+    assert_eq!(
+        monday.roster_next_start_at,
+        Some(t("2026-06-02T09:00:00Z")?)
+    );
+    assert_eq!(monday.next_turn_key, monday.roster_turn_key);
+    let ana_turn = monday.roster_turn_key.clone().ok_or("Ana's turn")?;
+
+    // Monday evening, between two of her windows: nobody is on call, the turn is kept, and
+    // Ana is only pausing - she is not told her shift ended.
+    let evening = at("2026-06-01T18:00:00Z")?;
+    assert_eq!(evening.current_user_id, None);
+    assert_eq!(evening.next_turn_key.as_deref(), Some(ana_turn.as_str()));
+    let kept = roster_turn_key(Some(&ana_turn), None, evening.next_turn_key.as_deref());
+    assert_eq!(kept.as_deref(), Some(ana_turn.as_str()));
+    assert!(is_turn_pausing(
+        Some("ana"),
+        Some(&ana_turn),
+        None,
+        evening.next_turn_key.as_deref()
+    ));
+
+    // Tuesday's window: she resumes her own turn - she is not told she is on call again.
+    let tuesday = at("2026-06-02T10:00:00Z")?;
+    assert_eq!(tuesday.roster_turn_key.as_deref(), Some(ana_turn.as_str()));
+    assert!(is_turn_resuming(
+        None,
+        kept.as_deref(),
+        tuesday.roster_turn_key.as_deref()
+    ));
+
+    // Sunday evening, after her turn's last window: Bob's turn comes next - Ana is told her
+    // shift ended, and the turn is not kept.
+    let sunday = at("2026-06-07T18:00:00Z")?;
+    assert_eq!(sunday.current_user_id, None);
+    assert_eq!(sunday.next_user_id.as_deref(), Some("bob"));
+    assert!(!is_turn_pausing(
+        Some("ana"),
+        Some(&ana_turn),
+        None,
+        sunday.next_turn_key.as_deref()
+    ));
+    assert_eq!(
+        roster_turn_key(Some(&ana_turn), None, sunday.next_turn_key.as_deref()),
+        None
+    );
+    // Bob's first window starts his turn: he is told, even with nobody on call before him.
+    let monday_after = at("2026-06-08T10:00:00Z")?;
+    assert_eq!(monday_after.current_user_id.as_deref(), Some("bob"));
+    assert!(!is_turn_resuming(
+        None,
+        None,
+        monday_after.roster_turn_key.as_deref()
+    ));
     Ok(())
 }
