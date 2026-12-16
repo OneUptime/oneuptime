@@ -169,15 +169,15 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
         requires_sso: false,
     });
     auth.set_user_global_permissions(
-        &owner.to_string(),
+        owner.to_string(),
         UserGlobalAccessPermission {
             project_ids: vec![project.to_string()],
             global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
         },
     );
     auth.set_user_tenant_permissions(
-        &owner.to_string(),
-        &project.to_string(),
+        owner.to_string(),
+        project.to_string(),
         UserTenantAccessPermission {
             permissions: vec![UserPermission::allow("ProjectOwner")],
             is_sso_sign_in_awaited: false,

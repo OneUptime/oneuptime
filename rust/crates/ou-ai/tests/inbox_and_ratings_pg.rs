@@ -329,7 +329,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         (outsider, None),
     ] {
         auth.set_user_global_permissions(
-            &user.to_string(),
+            user.to_string(),
             UserGlobalAccessPermission {
                 project_ids: role.map(|_| vec![project.to_string()]).unwrap_or_default(),
                 global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
@@ -337,8 +337,8 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         );
         if let Some(role) = role {
             auth.set_user_tenant_permissions(
-                &user.to_string(),
-                &project.to_string(),
+                user.to_string(),
+                project.to_string(),
                 UserTenantAccessPermission {
                     permissions: vec![UserPermission::allow(role)],
                     is_sso_sign_in_awaited: false,
