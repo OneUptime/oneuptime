@@ -369,11 +369,20 @@ PY
 # The build says nothing while it works. When it fails, its last lines say
 # why - apt's or dnf's own error - where a quiet build gave only "exit code:
 # 100" (2026-11-11, twice, on Ubuntu 24.04).
+#
+# apt's indexes are read up to four times, 15, 30 and 45 s apart: while an
+# Ubuntu mirror syncs, it serves an index whose size its Release file does
+# not give ("File has unexpected size ... Mirror sync in progress?"), and
+# that failed the Ops Config Test on main (run 49866302480, 2026-12-16).
 IMAGE_BUILD_LOG="${WORK_DIR}/image-build.log"
 if ! docker build --progress=plain -t "${IMAGE_TAG}" - >"${IMAGE_BUILD_LOG}" 2>&1 <<DOCKERFILE
 FROM ${BASE_IMAGE}
 RUN if command -v apt-get >/dev/null; then \\
-      apt-get update \\
+      for attempt in 1 2 3 4; do \\
+        apt-get update && break; \\
+        [ "\$attempt" -lt 4 ] || exit 1; \\
+        sleep "\$((attempt * 15))"; \\
+      done \\
       && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
            systemd systemd-sysv dbus sudo curl ca-certificates python3 tar gzip procps diffutils \\
       && rm -rf /var/lib/apt/lists/*; \\

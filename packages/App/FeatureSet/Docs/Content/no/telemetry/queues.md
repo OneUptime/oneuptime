@@ -90,7 +90,7 @@ Alle messaging-attributter i OpenTelemetry er fortsatt merket som under utviklin
 - **Destinasjonen**: den første av nøklene `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` og `message_bus.destination` som spanet bærer. Et span uten noen av dem faller tilbake på systemets egne nøkler: SQS-kø-URL-en (`aws.sqs.queue.url`, `aws.queue_url`, eller en kø-URL i `messaging.url`, `server.address` eller `net.peer.name`), SNS-topic-ARN-et (`aws.sns.topic.arn`) og, for RabbitMQ, routing-nøkkelen (`messaging.rabbitmq.destination.routing_key` eller `messaging.rabbitmq.routing_key`), som er navnet på køen når en melding går gjennom standard-exchangen.
 - **Retningen**: først `messaging.operation.type`, så spantypen (PRODUCER publiserer, CONSUMER konsumerer), så den eldre `messaging.operation`, så `messaging.operation.name` og, for SQS og SNS, AWS-SDK-operasjonen i `rpc.method` (`SendMessage`, `ReceiveMessage`, …). Typen går foran de eldre nøklene fordi noen instrumenteringer fylte dem ut feil: confluent-kafka for Python skrev `receive` på produsentspanene sine.
 
-En kø **opprettes** fra spor så snart spanene dens i 15-minuttersvinduet som en kjøring ser på, utgjør minst 3 (`MESSAGE_QUEUE_MIN_SPANS`), så et engangsskript ikke oppretter en, og bare så lenge prosjektet er under [budsjettet for automatisk oppretting](#budsjettet-for-automatisk-oppretting). Span som ikke oppretter en kø, teller likevel for en som finnes.
+En kø **opprettes** fra spor så snart spanene dens i 15-minuttersvinduet som en kjøring ser på, utgjør minst 3, så et engangsskript ikke oppretter en, og bare så lenge prosjektet er under [budsjettet for automatisk oppretting](#budsjettet-for-automatisk-oppretting). Span som ikke oppretter en kø, teller likevel for en som finnes.
 
 Hvert messaging-span merkes også med køen sin når det tas inn, så fanen **Spor** for køen viser hvert span som navngir den, også span som ble sendt før køen ble opprettet.
 
@@ -156,7 +156,7 @@ OneUptime heller mot ingen kø: et navn som lages per forespørsel eller per kon
 
 ### Budsjettet for automatisk oppretting
 
-Spor og brokermålinger oppretter bare køer selv så lenge prosjektet har færre enn 500 aktive, ikke-arkiverte oppdagede køer (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, se [Justering for selvhosting](#justering-for-selvhosting)). Køer du oppretter manuelt, teller aldri og blokkeres aldri; arkiverte køer teller ikke, så [automatisk arkivering](#livssyklus-og-arkivering) frigjør budsjett; og køer som allerede finnes, fortsetter å bli matchet og oppdatert.
+Spor og brokermålinger oppretter bare køer selv så lenge prosjektet har færre enn 500 aktive, ikke-arkiverte oppdagede køer. Køer du oppretter manuelt, teller aldri og blokkeres aldri; arkiverte køer teller ikke, så [automatisk arkivering](#livssyklus-og-arkivering) frigjør budsjett; og køer som allerede finnes, fortsetter å bli matchet og oppdatert.
 
 ### Livssyklus og arkivering
 
@@ -1047,8 +1047,6 @@ Selvhostede installasjoner kan justere oppdagelsen med disse miljøvariablene p�
 
 | Variabel | Standard | Hva den styrer |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Span som en destinasjon trenger innenfor 15-minuttersvinduet som hver 10-minutterskjøring ser på, før spor oppretter en kø for den |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Aktive, ikke-arkiverte oppdagede køer et prosjekt kan ha før spor og brokermålinger slutter å opprette nye. Bare køer som er opprettet manuelt, er unntatt; `0` slår av automatisk oppretting |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Dager uten observasjon før en urørt oppdaget kø arkiveres (minst 1) |
 
 ## Feilsøking
