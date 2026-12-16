@@ -1,0 +1,864 @@
+//! What an AWS account costs per day, from Cost Explorer (Node's `Aws/AwsCosts.ts` and the
+//! AWS connector's `readCosts`).
+//!
+//! Cost Explorer `GetCostAndUsage` (AWS JSON 1.1, target
+//! `AWSInsightsIndexService.GetCostAndUsage`, in us-east-1 - cn-northwest-1 for China), twice
+//! for a window: billed (`UnblendedCost`) and amortized (`AmortizedCost`) from a request that
+//! leaves credits and refunds out, and net (`NetAmortizedCost`) from one that counts them - by
+//! service and Region for one account, by account and service from an organization's
+//! management account, one call for every account. Cost Explorer charges $0.01 a request, so a
+//! read asks for its window twice, a few pages at most, and only twice a day.
+//!
+//! An organization's accounts are listed from its management account once a day (AWS
+//! Organizations `ListAccounts`, Node's `AwsOrganizations.ts`) and kept in the read state.
+//!
+//! GovCloud accounts are billed through a standard account, whose Cost Explorer reads them:
+//! there is nothing to read in the GovCloud partition.
+
+use super::records::{
+    AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
+    BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY,
+};
+use crate::cloud_budgets::words::to_day;
+use crate::cloud_savings::aws::{caller_identity, error_code, error_message, sign_in, AwsKeys};
+use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::clouds::Clouds;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_model_hooks::js;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+const PROVIDER_TITLE: &str = "AWS";
+const COST_TARGET: &str = "AWSInsightsIndexService.GetCostAndUsage";
+const ORGANIZATIONS_TARGET: &str = "AWSOrganizationsV20161128.ListAccounts";
+
+/// Pages of one window at most: each is $0.01 (`AWS_COST_MAX_PAGES`).
+pub const AWS_COST_MAX_PAGES: usize = 10;
+/// Pages of an organization's accounts at most.
+const ORGANIZATION_MAX_PAGES: usize = 50;
+/// The most accounts of an organization one connection reads (`AWS_MAX_ORGANIZATION_ACCOUNTS`).
+pub const AWS_MAX_ORGANIZATION_ACCOUNTS: usize = 50;
+
+/// Cost Explorer's metric of each basis.
+pub const AWS_BILLED_METRIC: &str = "UnblendedCost";
+/// Amortized.
+pub const AWS_AMORTIZED_METRIC: &str = "AmortizedCost";
+/// Net.
+pub const AWS_NET_METRIC: &str = "NetAmortizedCost";
+
+/// The setting that reads what each resource costs (`RESOURCE_COSTS_FIELD_KEY`).
+pub const RESOURCE_COSTS_FIELD_KEY: &str = "resourceCosts";
+
+/// What an account whose Costs per resource setting is on is told: this server reads its
+/// costs by service and Region, and keeps what each resource was split into before.
+pub const RESOURCE_COSTS_NOT_READ: &str = "This OneUptime server does not read the costs of each resource from Cost Explorer yet (https://github.com/OneUptime/oneuptime/issues/14468): the account's costs are read by service and Region, and what each resource cost before is kept.";
+
+/// The error codes that mean the credential or its signature was refused (the same as the
+/// savings changes').
+const AUTHENTICATION_CODES: [&str; 12] = [
+    "UnrecognizedClientException",
+    "InvalidClientTokenId",
+    "InvalidSignatureException",
+    "SignatureDoesNotMatch",
+    "IncompleteSignature",
+    "IncompleteSignatureException",
+    "ExpiredToken",
+    "ExpiredTokenException",
+    "MissingAuthenticationToken",
+    "MissingAuthenticationTokenException",
+    "RequestExpired",
+    "AuthFailure",
+];
+
+const PERMISSION_CODES: [&str; 4] = [
+    "AccessDenied",
+    "AccessDeniedException",
+    "UnauthorizedOperation",
+    "AuthorizationError",
+];
+
+const THROTTLING_CODES: [&str; 8] = [
+    "Throttling",
+    "ThrottlingException",
+    "ThrottledException",
+    "RequestThrottledException",
+    "TooManyRequestsException",
+    "LimitExceededException",
+    "RequestLimitExceeded",
+    "SlowDown",
+];
+
+const TRANSIENT_CODES: [&str; 7] = [
+    "RequestTimeout",
+    "RequestTimeoutException",
+    "InternalError",
+    "InternalFailure",
+    "ServiceUnavailable",
+    "InternalServerException",
+    "InternalServiceException",
+];
+
+/// `getAwsPartition`.
+fn partition(region: &str) -> &'static str {
+    let region = region.trim().to_lowercase();
+    if region.starts_with("cn-") {
+        "aws-cn"
+    } else if region.starts_with("us-gov-") {
+        "aws-us-gov"
+    } else {
+        "aws"
+    }
+}
+
+/// The partition the connection's Regions are in: its first Region's.
+fn connection_partition(settings: &ConnectionSettings) -> &'static str {
+    let first = split_list(&settings.config_text("regions"))
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    partition(&first)
+}
+
+/// The home Region of the connection's partition, where STS is asked who a key is.
+fn sts_region(settings: &ConnectionSettings) -> &'static str {
+    match connection_partition(settings) {
+        "aws-cn" => "cn-north-1",
+        "aws-us-gov" => "us-gov-west-1",
+        _ => "us-east-1",
+    }
+}
+
+/// `getAwsCostRegion`: where Cost Explorer answers for the partition; `None` for GovCloud.
+pub fn cost_region(settings: &ConnectionSettings) -> Option<&'static str> {
+    match connection_partition(settings) {
+        "aws-us-gov" => None,
+        "aws-cn" => Some("cn-northwest-1"),
+        _ => Some("us-east-1"),
+    }
+}
+
+/// `getAwsOrganizationsRegion`.
+fn organizations_region(settings: &ConnectionSettings) -> &'static str {
+    match connection_partition(settings) {
+        "aws-us-gov" => "us-gov-west-1",
+        "aws-cn" => "cn-northwest-1",
+        _ => "us-east-1",
+    }
+}
+
+fn is_role(settings: &ConnectionSettings) -> bool {
+    settings.config_text("authMethod") != "aws-access-key"
+}
+
+/// Whether the connection reads every account of an AWS Organization.
+pub fn is_organization(settings: &ConnectionSettings) -> bool {
+    settings.config_text("readScope") == "organization" && is_role(settings)
+}
+
+/// Whether the connection reads what each resource costs (its Costs per resource setting).
+pub fn is_resource_costs_on(settings: &ConnectionSettings) -> bool {
+    settings.config_text(RESOURCE_COSTS_FIELD_KEY) == "on"
+}
+
+/// One AWS JSON API call's failure, with the code AWS named.
+fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError {
+    let code = error_code(body);
+    let message = error_message(body);
+    let detail = if !message.is_empty() {
+        if code.is_empty() {
+            message
+        } else {
+            format!("{code}: {message}")
+        }
+    } else if !code.is_empty() {
+        code.clone()
+    } else {
+        body.chars().take(500).collect()
+    };
+    let mut error = CloudError::from_status(
+        scrub(
+            &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+            secrets,
+        ),
+        status,
+        scrub(body, secrets),
+    );
+    if AUTHENTICATION_CODES.contains(&code.as_str()) {
+        error.kind = FailureKind::Authentication;
+    } else if PERMISSION_CODES.contains(&code.as_str()) {
+        error.kind = FailureKind::Permission;
+    } else if THROTTLING_CODES.contains(&code.as_str()) {
+        error.kind = FailureKind::RateLimited;
+    }
+    error
+}
+
+/// Which AWS JSON 1.1 operation is called, where, and what the person reads if it fails.
+#[derive(Debug, Clone, Copy)]
+struct JsonCall<'a> {
+    service: &'a str,
+    region: &'a str,
+    target: &'a str,
+    step: &'a str,
+}
+
+/// A call of an AWS JSON 1.1 API (`sendAwsRequest`): signed when it is sent, every try a
+/// request of the read's budget, sent again when AWS asks to slow down or fails for now.
+async fn send_json(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    call: JsonCall<'_>,
+    body: &Value,
+    budget: &ReadBudget,
+) -> Result<Value, ReadError> {
+    let JsonCall {
+        service,
+        region,
+        target,
+        step,
+    } = call;
+    let url = clouds.endpoints.aws(service, region);
+    let payload = body.to_string();
+    let secrets: Vec<&str> = std::iter::once(keys.secret_access_key.as_str())
+        .chain(keys.session_token.as_deref())
+        .collect();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        budget.spend()?;
+        let headers = ou_notifications::sign_aws_sigv4(
+            "POST",
+            &url,
+            region,
+            service,
+            keys.access_key_id.trim(),
+            &keys.secret_access_key,
+            keys.session_token.as_deref(),
+            payload.as_bytes(),
+            Utc::now(),
+        )
+        .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
+        let sent = clouds
+            .http
+            .post(&url)
+            .headers(headers)
+            .header("x-amz-target", target)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-amz-json-1.1")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(payload.clone())
+            .send()
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                if attempt < clouds.attempts {
+                    clouds.pause(attempt).await;
+                    continue;
+                }
+                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error).into());
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        if (200..300).contains(&status) {
+            return Ok(serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})));
+        }
+        let code = error_code(&text);
+        let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
+        let transient =
+            TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
+        if (throttled || transient) && attempt < clouds.attempts {
+            clouds.pause(attempt).await;
+            continue;
+        }
+        return Err(classify(step, status, &text, &secrets).into());
+    }
+}
+
+fn text_of(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn array_of(value: Option<&Value>) -> &[Value] {
+    value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// Cost Explorer's Regions that are none: a global service, a fee.
+fn read_cost_region(value: &str) -> String {
+    let region = value.trim();
+    if region == "global" || region == "NoRegion" {
+        String::new()
+    } else {
+        region.to_string()
+    }
+}
+
+/// One group of one day, keyed by what tells it apart, with each metric read.
+#[derive(Debug, Clone, Default)]
+struct CostGroup {
+    account_id: String,
+    day: String,
+    service: String,
+    region: String,
+    currency: String,
+    metrics: HashMap<String, f64>,
+}
+
+/// The groups of a read, in the order they were first met.
+#[derive(Debug, Default)]
+struct Groups {
+    order: Vec<String>,
+    groups: HashMap<String, CostGroup>,
+}
+
+/// What one window of costs is read with.
+#[derive(Debug, Clone, Copy)]
+pub struct CostAsk<'a> {
+    /// Cost Explorer's Region.
+    pub region: &'a str,
+    /// The account the costs are of, when they are not grouped by account.
+    pub account_id: &'a str,
+    /// From an organization's management account: by account and service.
+    pub group_by_account: bool,
+    /// The days.
+    pub window: Window,
+}
+
+/// `readAwsCostMetrics`: every group of a window for one request's metrics, followed to its
+/// last page. `false` when it stopped at `AWS_COST_MAX_PAGES`.
+async fn read_cost_metrics(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    ask: &CostAsk<'_>,
+    metrics: &[&str],
+    filtered: bool,
+    budget: &ReadBudget,
+    groups: &mut Groups,
+) -> Result<bool, ReadError> {
+    let mut token = String::new();
+    for _ in 0..AWS_COST_MAX_PAGES {
+        let mut body = json!({
+            "TimePeriod": {"Start": to_day(ask.window.start), "End": to_day(ask.window.end)},
+            "Granularity": "DAILY",
+            "Metrics": metrics,
+            "GroupBy": if ask.group_by_account {
+                json!([
+                    {"Type": "DIMENSION", "Key": "LINKED_ACCOUNT"},
+                    {"Type": "DIMENSION", "Key": "SERVICE"},
+                ])
+            } else {
+                json!([
+                    {"Type": "DIMENSION", "Key": "SERVICE"},
+                    {"Type": "DIMENSION", "Key": "REGION"},
+                ])
+            },
+        });
+        if filtered {
+            body["Filter"] = json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}});
+        }
+        if !token.is_empty() {
+            body["NextPageToken"] = json!(token);
+        }
+        let call = JsonCall {
+            service: "ce",
+            region: ask.region,
+            target: COST_TARGET,
+            step: "cost request",
+        };
+        let answer = send_json(clouds, keys, call, &body, budget).await?;
+        for period in array_of(answer.get("ResultsByTime")) {
+            let day = text_of(period.get("TimePeriod").and_then(|p| p.get("Start")));
+            if day.is_empty() {
+                continue;
+            }
+            for group in array_of(period.get("Groups")) {
+                let keys: Vec<String> = array_of(group.get("Keys"))
+                    .iter()
+                    .map(|key| text_of(Some(key)))
+                    .collect();
+                let key_at = |index: usize| keys.get(index).cloned().unwrap_or_default();
+                let account_id = if ask.group_by_account {
+                    key_at(0)
+                } else {
+                    ask.account_id.to_string()
+                };
+                let service = if ask.group_by_account {
+                    key_at(1)
+                } else {
+                    key_at(0)
+                };
+                let region = if ask.group_by_account {
+                    String::new()
+                } else {
+                    read_cost_region(&key_at(1))
+                };
+                for metric in metrics {
+                    let figure = group.get("Metrics").and_then(|m| m.get(*metric));
+                    let amount = figure
+                        .and_then(|f| f.get("Amount"))
+                        .map_or(0.0, js::to_number);
+                    let amount = if amount.is_finite() { amount } else { 0.0 };
+                    if amount == 0.0 {
+                        continue;
+                    }
+                    let currency = {
+                        let unit = text_of(figure.and_then(|f| f.get("Unit")));
+                        if unit.is_empty() {
+                            CLOUD_COST_DEFAULT_CURRENCY.to_string()
+                        } else {
+                            unit
+                        }
+                    };
+                    let key = json!([account_id, day, service, region, currency]).to_string();
+                    if !groups.groups.contains_key(&key) {
+                        groups.order.push(key.clone());
+                    }
+                    let entry = groups.groups.entry(key).or_insert_with(|| CostGroup {
+                        account_id: account_id.clone(),
+                        day: day.clone(),
+                        service: service.clone(),
+                        region: region.clone(),
+                        currency,
+                        metrics: HashMap::new(),
+                    });
+                    *entry.metrics.entry((*metric).to_string()).or_insert(0.0) += amount;
+                }
+            }
+        }
+        let next = text_of(answer.get("NextPageToken"));
+        if next.is_empty() || next == token {
+            return Ok(true);
+        }
+        token = next;
+    }
+    Ok(false)
+}
+
+/// `readAwsCostAndUsage`: one window's daily costs on each basis. A group one request answered
+/// and the other did not is a cost on the bases that saw it and nothing on the others. The
+/// second figure is `false` when a request stopped at its last page.
+pub async fn read_cost_and_usage(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    ask: &CostAsk<'_>,
+    budget: &ReadBudget,
+) -> Result<(Vec<CostRecord>, bool), ReadError> {
+    let mut groups = Groups::default();
+    let billed = read_cost_metrics(
+        clouds,
+        keys,
+        ask,
+        &[AWS_BILLED_METRIC, AWS_AMORTIZED_METRIC],
+        true,
+        budget,
+        &mut groups,
+    )
+    .await?;
+    let net = read_cost_metrics(
+        clouds,
+        keys,
+        ask,
+        &[AWS_NET_METRIC],
+        false,
+        budget,
+        &mut groups,
+    )
+    .await?;
+    let records = groups
+        .order
+        .iter()
+        .filter_map(|key| groups.groups.get(key))
+        .map(|group| {
+            let metric = |name: &str| group.metrics.get(name).copied().unwrap_or(0.0);
+            CostRecord {
+                account_id: group.account_id.clone(),
+                day: group.day.clone(),
+                service: group.service.clone(),
+                region: group.region.clone(),
+                resource_id: String::new(),
+                currency: group.currency.clone(),
+                amount: metric(AWS_BILLED_METRIC),
+                amortized_amount: Some(metric(AWS_AMORTIZED_METRIC)),
+                net_amount: Some(metric(AWS_NET_METRIC)),
+                ..CostRecord::default()
+            }
+        })
+        .collect();
+    Ok((records, billed && net))
+}
+
+/// `listAwsOrganizationAccounts`: the organization's active accounts, in the order AWS lists
+/// them. An account's lifecycle is its `State`, else its older `Status`: only an ACTIVE one
+/// has a role to sign in to.
+pub async fn list_organization_accounts(
+    clouds: &Clouds,
+    keys: &AwsKeys,
+    region: &str,
+    budget: &ReadBudget,
+) -> Result<Vec<(String, String)>, ReadError> {
+    let mut accounts = Vec::new();
+    let mut token = String::new();
+    for _ in 0..ORGANIZATION_MAX_PAGES {
+        let body = if token.is_empty() {
+            json!({})
+        } else {
+            json!({"NextToken": token})
+        };
+        let call = JsonCall {
+            service: "organizations",
+            region,
+            target: ORGANIZATIONS_TARGET,
+            step: "organization accounts request",
+        };
+        let answer = send_json(clouds, keys, call, &body, budget).await?;
+        for account in array_of(answer.get("Accounts")) {
+            let id = text_of(account.get("Id"));
+            let state = {
+                let state = text_of(account.get("State"));
+                if state.is_empty() {
+                    text_of(account.get("Status"))
+                } else {
+                    state
+                }
+            }
+            .to_uppercase();
+            if !id.is_empty() && (state.is_empty() || state == "ACTIVE") {
+                accounts.push((id, text_of(account.get("Name"))));
+            }
+        }
+        let next = text_of(answer.get("NextToken"));
+        if next.is_empty() || next == token {
+            break;
+        }
+        token = next;
+    }
+    Ok(accounts)
+}
+
+/// `describeAwsCostFailure`: why costs could not be read, in words the person can act on.
+pub fn describe_cost_failure(error: &ReadError) -> (CostState, String) {
+    let ReadError::Cloud(error) = error else {
+        return (CostState::Failed, BUDGET_SPENT_MESSAGE.to_string());
+    };
+    let body = if error.body.is_empty() {
+        error.message.as_str()
+    } else {
+        error.body.as_str()
+    };
+    let code = error_code(body);
+    if code == "DataUnavailableException"
+        || body
+            .to_lowercase()
+            .contains("not enabled for cost explorer")
+    {
+        return (
+            CostState::NotSetUp,
+            "Cost Explorer is not turned on for this account yet. Open Cost Explorer once in the AWS Billing and Cost Management console; its data arrives within a day.".to_string(),
+        );
+    }
+    if error.kind == FailureKind::Permission {
+        return (
+            CostState::NotAllowed,
+            "The role may not read Cost Explorer (ce:GetCostAndUsage). Run the setup command again to allow it.".to_string(),
+        );
+    }
+    (CostState::Failed, error.message.chars().take(500).collect())
+}
+
+fn state_text(state: &Map<String, Value>, key: &str) -> Option<String> {
+    state
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// The organization's accounts as the read state keeps them: id and name.
+pub fn organization_accounts(state: &Map<String, Value>) -> Vec<(String, String)> {
+    array_of(state.get("organizationAccounts"))
+        .iter()
+        .filter_map(|account| {
+            let id = text_of(account.get("id"));
+            (!id.is_empty()).then(|| (id, text_of(account.get("name"))))
+        })
+        .collect()
+}
+
+/// `getCostAccounts`: the accounts a read of costs is about - the one account, or every
+/// account of the organization the last read listed, with the management account itself.
+pub fn cost_accounts(settings: &ConnectionSettings, state: &Map<String, Value>) -> Vec<String> {
+    let reached: Vec<String> = array_of(state.get("accounts"))
+        .iter()
+        .map(|account| text_of(Some(account)))
+        .collect();
+    if !is_organization(settings) {
+        return vec![reached.first().cloned().unwrap_or_default()];
+    }
+    let mut accounts: Vec<String> = Vec::new();
+    for account in reached
+        .into_iter()
+        .chain(organization_accounts(state).into_iter().map(|(id, _)| id))
+    {
+        if !account.is_empty() && !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    accounts
+}
+
+/// `getOrganizationAccounts`: the organization's accounts, listed from its management account
+/// once a day (or when none are known), and kept in the read state between.
+async fn refresh_organization_accounts(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    keys: &AwsKeys,
+    state: &mut Map<String, Value>,
+    now: DateTime<Utc>,
+    budget: &ReadBudget,
+) -> Result<(), ReadError> {
+    let known = organization_accounts(state);
+    let listed_at = state_text(state, "organizationListedAt")
+        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+        .map(|at| at.with_timezone(&Utc));
+    let fresh = listed_at.is_some_and(|at| now - at < ChronoDuration::days(1));
+    if !known.is_empty() && fresh {
+        return Ok(());
+    }
+    let listed =
+        list_organization_accounts(clouds, keys, organizations_region(settings), budget).await?;
+    let kept: Vec<Value> = listed
+        .iter()
+        .take(AWS_MAX_ORGANIZATION_ACCOUNTS)
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    state.insert("organizationAccounts".to_string(), Value::Array(kept));
+    state.insert("organizationAccountCount".to_string(), json!(listed.len()));
+    state.insert(
+        "organizationListedAt".to_string(),
+        json!(super::summary::iso(now)),
+    );
+    Ok(())
+}
+
+/// The AWS connector's `readCosts`: what the connection's accounts cost per day, from Cost
+/// Explorer. A refused credential is the error that fails the read; anything else is the
+/// accounts' outcome, said in words they can act on, or - when not even the sign-in got that
+/// far - an error the lane keeps as a warning and tries again within the hour.
+pub async fn read_costs(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    window: Window,
+    now: DateTime<Utc>,
+    budget: &ReadBudget,
+) -> Result<CostsRead, CloudError> {
+    let Some(region) = cost_region(settings) else {
+        return Ok(CostsRead {
+            accounts: AccountOutcome::all(
+                &cost_accounts(settings, state),
+                CostState::NotSetUp,
+                Some("A GovCloud account's costs are read from the standard AWS account it is billed through. Connect that account to see them."),
+            ),
+            complete: true,
+            ..CostsRead::default()
+        });
+    };
+    let organization = is_organization(settings);
+    let call = sign_in(clouds, settings, region, "").await?;
+    let keys = call.keys();
+    let mut warnings = Vec::new();
+    if organization {
+        match refresh_organization_accounts(clouds, settings, keys, state, now, budget).await {
+            Ok(()) => {}
+            Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
+                return Err(error)
+            }
+            Err(error) => warnings.push(format!(
+                "The organization's accounts could not be listed: {error}"
+            )),
+        }
+    }
+    let mut accounts = cost_accounts(settings, state);
+    if !organization && accounts.first().is_none_or(String::is_empty) {
+        accounts = vec![
+            caller_identity(clouds, keys, sts_region(settings))
+                .await?
+                .account,
+        ];
+    }
+    let ask = CostAsk {
+        region,
+        account_id: accounts.first().map_or("", String::as_str),
+        group_by_account: organization,
+        window,
+    };
+    let read = match read_cost_and_usage(clouds, keys, &ask, budget).await {
+        Ok(read) => read,
+        Err(ReadError::Cloud(error)) if error.kind == FailureKind::Authentication => {
+            return Err(error)
+        }
+        Err(error) => {
+            let (state, message) = describe_cost_failure(&error);
+            warnings.push(message.clone());
+            return Ok(CostsRead {
+                accounts: AccountOutcome::all(&accounts, state, Some(&message)),
+                warnings,
+                complete: false,
+                ..CostsRead::default()
+            });
+        }
+    };
+    let (mut records, complete) = read;
+    if !complete {
+        warnings.push(
+            "The accounts' costs had more pages than one read takes: they are read again shortly."
+                .to_string(),
+        );
+        return Ok(CostsRead {
+            accounts: AccountOutcome::all(
+                &accounts,
+                CostState::Failed,
+                Some("The costs had more pages than one read takes: they are read again shortly."),
+            ),
+            warnings,
+            complete: false,
+            ..CostsRead::default()
+        });
+    }
+    let mut seen = accounts.clone();
+    for record in &records {
+        if !seen.contains(&record.account_id) {
+            seen.push(record.account_id.clone());
+        }
+    }
+    let mut result = CostsRead {
+        accounts: AccountOutcome::all(&seen, CostState::Reading, None),
+        warnings,
+        complete: true,
+        ..CostsRead::default()
+    };
+    if is_resource_costs_on(settings) {
+        // Not read here: every day keeps the resources it was split into, and the rest is
+        // brought in line (Node's keepSplits).
+        for record in &mut records {
+            record.is_service_total = true;
+        }
+        result.resource_costs = Some(AccountOutcome::all(
+            &seen,
+            CostState::Failed,
+            Some(RESOURCE_COSTS_NOT_READ),
+        ));
+    }
+    result.records = records;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn settings(config: Value) -> ConnectionSettings {
+        ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "aws".to_string(),
+            config: config.as_object().cloned().unwrap_or_default(),
+            secrets: Map::new(),
+        }
+    }
+
+    #[test]
+    fn cost_explorer_answers_where_the_partition_says() {
+        assert_eq!(cost_region(&settings(json!({}))), Some("us-east-1"));
+        assert_eq!(
+            cost_region(&settings(json!({"regions": "cn-north-1, cn-northwest-1"}))),
+            Some("cn-northwest-1")
+        );
+        assert_eq!(
+            cost_region(&settings(json!({"regions": "us-gov-west-1"}))),
+            None
+        );
+        assert_eq!(
+            organizations_region(&settings(json!({"regions": "us-gov-east-1"}))),
+            "us-gov-west-1"
+        );
+        assert_eq!(
+            sts_region(&settings(json!({"regions": "cn-north-1"}))),
+            "cn-north-1"
+        );
+    }
+
+    #[test]
+    fn the_accounts_of_a_read_are_the_one_or_the_organizations() {
+        let state = json!({
+            "accounts": ["111111111111"],
+            "organizationAccounts": [{"id": "222222222222", "name": "Dev"}, {"id": "111111111111"}],
+        });
+        let state = state.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            cost_accounts(&settings(json!({})), &state),
+            vec!["111111111111".to_string()]
+        );
+        assert_eq!(
+            cost_accounts(&settings(json!({"readScope": "organization"})), &state),
+            vec!["111111111111".to_string(), "222222222222".to_string()]
+        );
+        // An access key never reads an organization.
+        assert!(!is_organization(&settings(
+            json!({"readScope": "organization", "authMethod": "aws-access-key"})
+        )));
+        assert_eq!(
+            cost_accounts(&settings(json!({})), &Map::new()),
+            vec![String::new()]
+        );
+        assert!(is_resource_costs_on(&settings(
+            json!({"resourceCosts": "on"})
+        )));
+        assert!(!is_resource_costs_on(&settings(
+            json!({"resourceCosts": "off"})
+        )));
+    }
+
+    #[test]
+    fn a_failure_is_said_in_words_the_person_can_act_on() {
+        let unavailable = ReadError::Cloud(CloudError::from_status(
+            "AWS cost request failed with HTTP 400: DataUnavailableException",
+            400,
+            r#"{"__type":"DataUnavailableException","Message":"Data is not available."}"#
+                .to_string(),
+        ));
+        assert_eq!(describe_cost_failure(&unavailable).0, CostState::NotSetUp);
+        let mut denied = CloudError::from_status("denied", 400, String::new());
+        denied.kind = FailureKind::Permission;
+        let (state, message) = describe_cost_failure(&ReadError::Cloud(denied));
+        assert_eq!(state, CostState::NotAllowed);
+        assert!(message.contains("ce:GetCostAndUsage"));
+        assert_eq!(
+            describe_cost_failure(&ReadError::BudgetSpent),
+            (CostState::Failed, BUDGET_SPENT_MESSAGE.to_string())
+        );
+        let other = ReadError::Cloud(CloudError::settings("x".repeat(600)));
+        assert_eq!(describe_cost_failure(&other).1.len(), 500);
+        let classified = classify(
+            "cost request",
+            400,
+            r#"{"__type":"com.amazon#UnrecognizedClientException","message":"bad"}"#,
+            &[],
+        );
+        assert_eq!(classified.kind, FailureKind::Authentication);
+        assert!(classified
+            .message
+            .contains("UnrecognizedClientException: bad"));
+        assert_eq!(read_cost_region("NoRegion"), "");
+        assert_eq!(read_cost_region(" eu-west-1 "), "eu-west-1");
+    }
+}
