@@ -495,6 +495,7 @@ fn parse_minutes(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> i64 {
             _ => "integer is out of safe range",
         }
     };
+    ou_config::record_invalid_setting(key);
     warnings.push(ConfigWarning {
         key: key.to_string(),
         message: format!(

@@ -2886,6 +2886,26 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     ))
     .execute(&pool)
     .await?;
+    // OneUptime Health says so, and offers to adopt the key it runs with
+    // (`runtimeConfigFindings`, `InstallationHealthFindingActions`).
+    let mismatch_of = |body: &Value| -> Option<Value> {
+        body["findings"]
+            .as_array()
+            .and_then(|findings| {
+                findings
+                    .iter()
+                    .find(|found| found["id"] == "encryption-secret-mismatch")
+            })
+            .cloned()
+    };
+    let (st, _, health) = send(&router, Method::GET, "/api/admin/health", &as_master, None).await?;
+    assert_eq!(st, StatusCode::OK, "{health}");
+    assert!(health["checked"]
+        .as_array()
+        .is_some_and(|checked| checked.iter().any(|check| check == "runtime-config")));
+    let mismatch = mismatch_of(&health).ok_or("expected encryption-secret-mismatch")?;
+    assert_eq!(mismatch["level"], "fix");
+    assert_eq!(mismatch["action"]["kind"], "adopt-encryption-secret");
     let (st, _, body) = send(
         &router,
         Method::POST,
@@ -2897,6 +2917,8 @@ async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["isDone"], true);
     assert_eq!(body["values"], json!({ "seconds": "20" }));
+    let (_, _, health) = send(&router, Method::GET, "/api/admin/health", &as_master, None).await?;
+    assert_eq!(mismatch_of(&health), None, "{health}");
     assert_eq!(body["adoption"]["isWritten"], true);
     assert_eq!(body["adoption"]["isComplete"], true);
     assert!(body["adoption"]["undecryptable"].is_array());

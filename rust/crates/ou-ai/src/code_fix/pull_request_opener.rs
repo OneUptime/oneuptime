@@ -4,14 +4,27 @@
 //! the OneUptime GitHub App, with a token for that one repository that never leaves the
 //! server.
 //!
-//! Nothing is opened but what the host opened: a repository on a host this server cannot
-//! open one on yet - a merge request on GitLab, a pull request on Forgejo or Gitea, which
-//! Node opens through the repository's connection (#14464) - is refused, saying so, as is a
-//! GitHub repository on a server with no GitHub App. A Git repository gets a pushed branch,
-//! never a pull request, as in Node.
+//! On GitLab, Forgejo and Gitea it is opened through the repository's connection, with the
+//! connection's token, which stays on the server - a merge request on GitLab, a pull request
+//! on the others - while OneUptime's server reaches the host
+//! ([`CodeHostConnectionApi`]).
+//!
+//! Nothing is opened but what the host opened: where the host cannot be reached through the
+//! connection now, or the server has nothing to reach it with, it is refused, saying so, as
+//! is a GitHub repository on a server with no GitHub App. A Git repository gets a pushed
+//! branch, never a pull request, as in Node.
+
+use std::fmt;
+use std::sync::Arc;
 
 use ou_code_host::github::app::{FixPullRequest, GitHubApp, OpenedPullRequest};
+use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport, GuardedTransport,
+};
+use ou_code_host::hosts::types::CodeHostOpenedPullRequest;
 use ou_code_host::kind::CodeRepositoryType;
+use ou_db_pg::PgService;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -181,17 +194,62 @@ pub fn truncate_body(body: &str) -> String {
     )
 }
 
-/// What a person reads when this server cannot open a pull request on the repository's
-/// host yet: none was opened, and none is recorded.
+/// What a person reads when this server has nothing to reach the repository's host with
+/// (no [`CodeHosts`]): none was opened, and none is recorded.
 pub fn host_not_served_message(kind: CodeRepositoryType) -> String {
-    let term = match kind {
-        CodeRepositoryType::GitLab => "merge request",
-        _ => "pull request",
-    };
     format!(
-        "This OneUptime server cannot open a {term} on {} yet, so it opened none and recorded none for this task.",
+        "This OneUptime server cannot open a {} on {} yet, so it opened none and recorded none for this task.",
+        kind.pull_request_term(),
         kind.as_str()
     )
+}
+
+/// What this server reaches GitLab, Forgejo and Gitea with: the database the repositories'
+/// connections are read from, and the transport - the egress guard - every request goes
+/// through.
+#[derive(Clone)]
+pub struct CodeHosts {
+    db: Arc<PgService>,
+    transport: Arc<dyn CodeHostTransport>,
+}
+
+impl CodeHosts {
+    /// Reads connections with `db`, reaches their servers through `transport`.
+    pub fn new(db: Arc<PgService>, transport: Arc<dyn CodeHostTransport>) -> Self {
+        Self { db, transport }
+    }
+
+    /// What the server reaches them with in production: the egress guard, which keeps out
+    /// private addresses where `block_private` (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, and
+    /// always on OneUptime Cloud).
+    pub fn guarded(db: Arc<PgService>, block_private: bool) -> Self {
+        Self::new(db, Arc::new(GuardedTransport::new(block_private)))
+    }
+
+    /// The server of repository `repository_id`, through its connection - or none while it
+    /// cannot be reached that way (`CodeHostAccess.getConnectionApi`).
+    pub async fn connection_api(
+        &self,
+        repository_id: &str,
+    ) -> Result<Option<CodeHostConnectionApi>, AiError> {
+        let Ok(repository_id) = Uuid::parse_str(repository_id) else {
+            return Ok(None);
+        };
+        Ok(CodeHostConnectionApi::for_repository(
+            Arc::clone(&self.db),
+            Arc::clone(&self.transport),
+            repository_id,
+        )
+        .await?)
+    }
+}
+
+impl fmt::Debug for CodeHosts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeHosts")
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Opens the fix's pull request on the repository's host (`CodeFixPullRequestOpener.open`),
@@ -199,6 +257,7 @@ pub fn host_not_served_message(kind: CodeRepositoryType) -> String {
 pub async fn open(
     store: &dyn AiPipelineStore,
     github_app: Option<&GitHubApp>,
+    code_hosts: Option<&CodeHosts>,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
 ) -> Result<OpenedPullRequest, AiError> {
@@ -207,8 +266,111 @@ pub async fn open(
         CodeRepositoryType::Git => Err(AiError::BadData(
             GIT_REPOSITORY_GETS_NO_PULL_REQUEST_MESSAGE.to_string(),
         )),
-        kind => Err(AiError::BadData(host_not_served_message(kind))),
+        kind => match code_hosts {
+            Some(code_hosts) => open_on_code_host(code_hosts, kind, repository, request).await,
+            None => Err(AiError::BadData(host_not_served_message(kind))),
+        },
     }
+}
+
+/// Why it was not opened on GitLab, Forgejo or Gitea, in the host's words.
+fn could_not_open(term: &str, error: &CodeHostHttpError) -> AiError {
+    AiError::BadData(format!(
+        "OneUptime could not open the {term}. {}",
+        error.message
+    ))
+}
+
+/// Opens it on GitLab, Forgejo or Gitea through the repository's connection; one open for
+/// the branch already (a conflict) is answered as the one it opened (`open`).
+async fn open_on_code_host(
+    code_hosts: &CodeHosts,
+    kind: CodeRepositoryType,
+    repository: &CodeFixRepositoryRecord,
+    request: &FixPullRequestRequest,
+) -> Result<OpenedPullRequest, AiError> {
+    let term = kind.pull_request_term();
+    let Some(mut api) = code_hosts.connection_api(&repository.id).await? else {
+        return Err(AiError::BadData(format!(
+            "OneUptime cannot reach this repository's {} server through its connection now, so it cannot open the {term}. Check the repository's connection in Code.",
+            kind.as_str()
+        )));
+    };
+    let created = match (&api.gitlab, &api.forgejo) {
+        (Some(gitlab), _) => {
+            gitlab
+                .create_merge_request(
+                    &api.gitlab_project,
+                    &request.head_ref_name,
+                    &request.base_ref_name,
+                    &request.title,
+                    &request.body,
+                )
+                .await
+        }
+        (None, Some(forgejo)) => {
+            forgejo
+                .create_pull_request(
+                    &api.owner,
+                    &api.name,
+                    &request.head_ref_name,
+                    &request.base_ref_name,
+                    &request.title,
+                    &request.body,
+                )
+                .await
+        }
+        (None, None) => {
+            return Err(AiError::BadData(format!(
+                "OneUptime cannot open a {term} on this repository's server."
+            )));
+        }
+    };
+    let (opened, is_new): (CodeHostOpenedPullRequest, bool) = match api.settle(created).await {
+        Ok(opened) => (opened, true),
+        Err(error) if error.kind == CodeHostHttpErrorKind::Conflict => {
+            let found = match (&api.gitlab, &api.forgejo) {
+                (Some(gitlab), _) => {
+                    gitlab
+                        .find_open_merge_request(
+                            &api.gitlab_project,
+                            &request.head_ref_name,
+                            &request.base_ref_name,
+                        )
+                        .await
+                }
+                (None, Some(forgejo)) => {
+                    forgejo
+                        .find_open_pull_request(
+                            &api.owner,
+                            &api.name,
+                            &request.head_ref_name,
+                            &request.base_ref_name,
+                        )
+                        .await
+                }
+                (None, None) => Ok(None),
+            };
+            match api.settle(found).await {
+                Ok(Some(existing)) => (existing, false),
+                Ok(None) => return Err(could_not_open(term, &error)),
+                Err(found_error) => return Err(AiError::BadData(found_error.message)),
+            }
+        }
+        Err(error) => return Err(could_not_open(term, &error)),
+    };
+    let html_url = if opened.html_url.is_empty() {
+        api.pull_request_url(opened.number)
+    } else {
+        opened.html_url
+    };
+    Ok(OpenedPullRequest {
+        id: opened.id,
+        number: opened.number,
+        html_url,
+        title: request.title.clone(),
+        is_new,
+    })
 }
 
 /// Opens it on GitHub through the installation the repository's project is bound to - the

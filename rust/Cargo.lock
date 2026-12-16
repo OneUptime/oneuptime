@@ -2026,6 +2026,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "chrono-tz",
@@ -2048,6 +2049,7 @@ dependencies = [
  "ou-testkit",
  "ou-wire",
  "parking_lot",
+ "rcgen",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2058,6 +2060,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
