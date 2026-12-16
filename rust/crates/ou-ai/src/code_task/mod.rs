@@ -16,12 +16,12 @@
 //! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
 //! refusal is answered as Node's error handler answers it (`error`).
 
-mod access;
+pub(crate) mod access;
 mod filter;
 mod fix_runs;
 mod gate;
 mod present;
-mod pull_requests;
+pub(crate) mod pull_requests;
 mod reads;
 mod routes;
 

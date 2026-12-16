@@ -185,6 +185,18 @@ impl UnifiedApprovalEngine {
         }
     }
 
+    /// How the overview names the engine (`UNIFIED_APPROVAL_ENGINE_LABELS`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AutoRemediation => "Auto-Remediation",
+            Self::RunbookStep => "Runbook Step",
+            Self::SecurityPlaybook => "Security Playbook",
+            Self::PublicNote => "Public Note",
+            Self::AskAi => "Ask AI",
+            Self::Workflow => "Workflow",
+        }
+    }
+
     /// The engine a wire value names (`isUnifiedApprovalEngine`).
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL
