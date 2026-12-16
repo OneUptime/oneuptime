@@ -867,6 +867,19 @@ impl ModelHooks for RecordHooks {
                         .or(on_update.update_by.props.tenant_id.as_deref());
                     if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
                         if affects_on_call_or_owner_rules {
+                            if self.record == Record::Incident
+                                && data
+                                    .get("incidentSeverityId")
+                                    .and_then(read_id)
+                                    .is_some_and(|id| severity_before.get(&rec_id_str) != Some(&id))
+                            {
+                                // A new severity can match a rule that opened no run before.
+                                or_logged(
+                                    schedule_on_call_policies_for_record(pool, kind, proj_uuid, rec_id).await.map(|_| ()),
+                                    (),
+                                    "On-call policy scheduling failed after incident severity changed",
+                                );
+                            }
                             if let Err(err) = reevaluate_waiting_runs_on_record_change(
                                 pool, kind, proj_uuid, rec_id,
                             )
