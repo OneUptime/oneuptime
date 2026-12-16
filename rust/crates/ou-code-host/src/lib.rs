@@ -10,6 +10,8 @@
 //!   (`CodeRepositoryConnectionService`).
 //! - [`github`]: GitHub, reached through the OneUptime GitHub App: which project an
 //!   installation is bound to, and what the server asks GitHub as the App.
+//! - [`hosts`]: GitLab, Forgejo and Gitea, and any Git server over HTTPS, reached through
+//!   the guarded transport with a repository's own credentials.
 //!
 //! What reads and writes OneUptime's database is built only with the `server` feature,
 //! on by default. Without it, only the Git-server clients are built, as the Runner links
@@ -27,6 +29,9 @@ pub mod connections;
 
 #[cfg(feature = "server")]
 pub mod github;
+
+#[cfg(feature = "server")]
+pub mod hosts;
 
 /// The table `name`, which is in the schema this release carries.
 #[cfg(feature = "server")]

@@ -1,0 +1,811 @@
+//! THE ONLY WAY OneUptime'S SERVER TALKS TO A GIT SERVER A PERSON NAMED (Node's
+//! `CodeHostHttp`).
+//!
+//! A GitLab, Forgejo, Gitea or plain Git server is an address a project member typed, so
+//! every request to one goes through OneUptime's egress guard, as every other address a
+//! project member chooses does:
+//!
+//! - never loopback, link-local (the 169.254.169.254 cloud metadata address), reserved or
+//!   multicast addresses, on any installation;
+//! - never a private network address where the server keeps off them
+//!   (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, and always on OneUptime Cloud): a Git server
+//!   only a private network reaches is reached by a Runner of the project's own on that
+//!   network, never by OneUptime's server;
+//! - the host is resolved and checked before every request, and the socket dials exactly
+//!   the addresses that were checked (no DNS rebinding), never through a proxy;
+//! - no redirects, so a checked host cannot send the request elsewhere;
+//! - plain http only where private addresses are allowed: OneUptime Cloud sends a token
+//!   over https only;
+//! - answers are capped in size and every request in time.
+//!
+//! The transport is handed to the clients ([`super::gitlab`], [`super::forgejo`],
+//! [`super::smart_http`]) - the guarded one in production, a fake Git server's in tests -
+//! and they never see a socket.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ou_http_kit::egress::{check_address, ip_literal};
+use ou_http_kit::{
+    CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
+    Unanswered,
+};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Method, Url};
+use serde_json::Value;
+
+use super::address::host_of;
+
+/// A request to a Git server: one answer, within this (`CODE_HOST_REQUEST_TIMEOUT_MS`).
+pub const CODE_HOST_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The largest answer read (`CODE_HOST_MAX_RESPONSE_BYTES`).
+pub const CODE_HOST_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// The largest request body sent (`CODE_HOST_MAX_REQUEST_BYTES`): a pull request's
+/// description is the largest one.
+pub const CODE_HOST_MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
+/// Tries of a request that failed for the server's own reasons: 5xx, no answer
+/// (`CODE_HOST_MAX_FAILURE_RETRIES`).
+pub const CODE_HOST_MAX_FAILURE_RETRIES: u32 = 2;
+
+/// What the egress guard calls a Git server in its messages (`targetLabel`).
+pub const GIT_SERVER_LABEL: &str = "Git server";
+
+/// What a refusal of a private address adds (`privateNetworkHint`).
+pub const GIT_SERVER_PRIVATE_NETWORK_HINT: &str = " A Git server on a private network is reached by one of your own Runners on that network: connect it as a Git repository and pick that Runner for it.";
+
+/// What OneUptime names itself as, to a Git server that is not told otherwise
+/// (`OutboundUserAgent`; the version left out, as Node leaves out one it does not know).
+pub const OUTBOUND_USER_AGENT: &str = "OneUptime (+https://oneuptime.com)";
+
+/// The longest message kept of what a Git server said (`MAX_MESSAGE_EXCERPT_LENGTH`).
+const MAX_MESSAGE_EXCERPT_LENGTH: usize = 300;
+
+/// What a request asks of a Git server (`CodeHostHttpMethod`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeHostHttpMethod {
+    /// A read.
+    Get,
+    /// A pull request opened, a token made.
+    Post,
+    /// A file written.
+    Put,
+    /// A comment changed.
+    Patch,
+    /// A token OneUptime made revoked.
+    Delete,
+}
+
+impl CodeHostHttpMethod {
+    fn as_method(self) -> Method {
+        match self {
+            Self::Get => Method::GET,
+            Self::Post => Method::POST,
+            Self::Put => Method::PUT,
+            Self::Patch => Method::PATCH,
+            Self::Delete => Method::DELETE,
+        }
+    }
+}
+
+/// One request (`CodeHostHttpRequest`).
+#[derive(Clone)]
+pub struct CodeHostHttpRequest {
+    /// What it asks.
+    pub method: CodeHostHttpMethod,
+    /// Where.
+    pub url: String,
+    /// Its headers, a token's among them.
+    pub headers: Vec<(String, String)>,
+    /// A JSON body, already serialised.
+    pub body: Option<String>,
+    /// How long it may take.
+    pub timeout: Duration,
+}
+
+/// Headers carry the token: none of them is printed.
+impl fmt::Debug for CodeHostHttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeHostHttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One answer, as the server wrote it (`CodeHostHttpResponse`).
+#[derive(Debug, Clone, Default)]
+pub struct CodeHostHttpResponse {
+    /// Its status.
+    pub status: u16,
+    /// Its body.
+    pub body_text: String,
+    /// Its body read as JSON, or `None` when it is empty or not JSON.
+    pub body_json: Option<Value>,
+    /// Its headers, by lowercased name.
+    pub headers: BTreeMap<String, String>,
+}
+
+impl CodeHostHttpResponse {
+    /// The answer `status` with `body`, read as the transport reads one.
+    pub fn new(status: u16, body_text: String, headers: BTreeMap<String, String>) -> Self {
+        let body_json = if body_text.is_empty() {
+            None
+        } else {
+            serde_json::from_str(&body_text).ok()
+        };
+        Self {
+            status,
+            body_text,
+            body_json,
+            headers,
+        }
+    }
+}
+
+/// Why a request to a Git server did not get what it asked (`CodeHostHttpErrorKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeHostHttpErrorKind {
+    /// The token was refused (401).
+    Unauthorized,
+    /// The token may not do this (403).
+    Forbidden,
+    /// Nothing is there (404).
+    NotFound,
+    /// It is there already (409).
+    Conflict,
+    /// The server kept failing, or could not be reached.
+    Unavailable,
+    /// Too many requests: the server asked OneUptime to slow down.
+    RateLimited,
+    /// The answer was more than OneUptime reads at once.
+    TooLarge,
+    /// The server refused the request for another reason (4xx).
+    Rejected,
+    /// The answer was not what the server's API documents.
+    BadResponse,
+    /// OneUptime may not reach the address at all: the egress guard refused it, or it is
+    /// not an address.
+    NotAllowed,
+}
+
+/// A request to a Git server that did not get what it asked, in words a person can act
+/// on (`CodeHostHttpError`, a `BadDataException`): it never carries the token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostHttpError {
+    /// Why.
+    pub kind: CodeHostHttpErrorKind,
+    /// What a person reads.
+    pub message: String,
+    /// The server's status, when it answered.
+    pub status: Option<u16>,
+}
+
+impl CodeHostHttpError {
+    /// The error `kind`, saying `message`.
+    pub fn new(kind: CodeHostHttpErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            status: None,
+        }
+    }
+
+    /// The error, with the status the server answered.
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    /// Whether the server said the credentials are no good - not a hiccup
+    /// (`isCredentialRefusal`).
+    pub fn is_credential_refusal(&self) -> bool {
+        self.kind == CodeHostHttpErrorKind::Unauthorized
+    }
+}
+
+impl fmt::Display for CodeHostHttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CodeHostHttpError {}
+
+/// How a request reaches a Git server (`CodeHostTransport`).
+#[async_trait]
+pub trait CodeHostTransport: Send + Sync + fmt::Debug {
+    /// Sends `request`, and hands back the answer as is - a refusal and a redirect too -
+    /// or why none came back.
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError>;
+}
+
+/// Where host names are looked up: the system's resolver, or a test's.
+#[async_trait]
+pub trait HostLookup: Send + Sync + fmt::Debug {
+    /// Every address `host` resolves to, or why it does not.
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, String>;
+}
+
+/// The system's resolver (`getaddrinfo`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemLookup;
+
+#[async_trait]
+impl HostLookup for SystemLookup {
+    async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        let found = tokio::net::lookup_host((host, 0))
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut addresses: Vec<IpAddr> = Vec::new();
+        for address in found {
+            if !addresses.contains(&address.ip()) {
+                addresses.push(address.ip());
+            }
+        }
+        Ok(addresses)
+    }
+}
+
+/// The transport the server uses (`CodeHostHttp.createTransport`): every request checked
+/// by the egress guard and pinned to the addresses it checked, no redirects, no proxy,
+/// answers capped.
+#[derive(Debug, Clone)]
+pub struct GuardedTransport {
+    block_private_addresses: bool,
+    allow_http: bool,
+    lookup: Arc<dyn HostLookup>,
+}
+
+impl GuardedTransport {
+    /// The transport of a server that keeps off private networks
+    /// (`shouldBlockPrivateAddresses`) or not; http is allowed where they are not kept
+    /// off (`isHttpAllowed`).
+    pub fn new(block_private_addresses: bool) -> Self {
+        Self {
+            block_private_addresses,
+            allow_http: !block_private_addresses,
+            lookup: Arc::new(SystemLookup),
+        }
+    }
+
+    /// The transport, looking host names up with `lookup`.
+    pub fn with_lookup(mut self, lookup: Arc<dyn HostLookup>) -> Self {
+        self.lookup = lookup;
+        self
+    }
+
+    /// Whether a Git server may be named by an http address (`isHttpAllowed`).
+    pub fn is_http_allowed(&self) -> bool {
+        self.allow_http
+    }
+
+    /// The addresses `url`'s host may be reached at, or why it may not be, in the egress
+    /// guard's words (`assertUrlAllowedAndPin` with the Git server's label and hint).
+    async fn allowed_addresses(&self, url: &Url) -> Result<Vec<IpAddr>, String> {
+        let label = GIT_SERVER_LABEL;
+        let raw = url.host_str().unwrap_or_default();
+        if raw.is_empty() {
+            return Err(format!("{label} host is required."));
+        }
+        let bare = raw.strip_prefix('[').unwrap_or(raw);
+        let bare = bare.strip_suffix(']').unwrap_or(bare);
+        let block = self.block_private_addresses;
+        let hint = |is_private_network: bool| {
+            if is_private_network {
+                GIT_SERVER_PRIVATE_NETWORK_HINT
+            } else {
+                ""
+            }
+        };
+        if let Some(ip) = ip_literal(bare) {
+            return match check_address(ip, block) {
+                Some(blocked) => Err(format!(
+                    "{label} host {bare} is not allowed: {}.{}",
+                    blocked.reason,
+                    hint(blocked.is_private_network)
+                )),
+                None => Ok(vec![ip]),
+            };
+        }
+        // What a host resolved to is said only where private networks are not kept off
+        // (`shouldIncludeResolutionDetail`).
+        let detail = !block;
+        let unreachable = format!("{label} host {bare} could not be reached.");
+        let lower = label.to_lowercase();
+        let addresses = match self.lookup.lookup(bare).await {
+            Ok(addresses) => addresses,
+            Err(error) => {
+                tracing::debug!("EgressGuard: could not resolve {bare} - {error}");
+                return Err(if detail {
+                    format!("Could not resolve {lower} host {bare}: {error}")
+                } else {
+                    unreachable
+                });
+            }
+        };
+        if addresses.is_empty() {
+            return Err(if detail {
+                format!("Could not resolve {lower} host {bare}.")
+            } else {
+                unreachable
+            });
+        }
+        let blocked = addresses
+            .iter()
+            .find_map(|ip| check_address(*ip, block).map(|blocked| (ip, blocked)));
+        match blocked {
+            None => Ok(addresses),
+            Some((ip, blocked)) if detail => Err(format!(
+                "{label} host {bare} resolves to {ip}, which is not allowed: {}.{}",
+                blocked.reason,
+                hint(blocked.is_private_network)
+            )),
+            Some((ip, blocked)) => {
+                tracing::debug!(
+                    "EgressGuard: {bare} resolved to a blocked address {ip} - {}.",
+                    blocked.reason
+                );
+                Err(unreachable)
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl CodeHostTransport for GuardedTransport {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let not_allowed =
+            |message: &str| CodeHostHttpError::new(CodeHostHttpErrorKind::NotAllowed, message);
+        let Ok(url) = Url::parse(&request.url) else {
+            return Err(not_allowed("That is not a web address."));
+        };
+        let is_web = url.scheme() == "https" || (url.scheme() == "http" && self.allow_http);
+        if !is_web {
+            return Err(not_allowed(
+                "OneUptime reaches Git servers over https only. Use the server's https address.",
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(not_allowed(
+                "A Git server's address cannot carry a username or password.",
+            ));
+        }
+        let addresses = self
+            .allowed_addresses(&url)
+            .await
+            .map_err(|message| not_allowed(&message))?;
+        let policy = SsrfPolicy {
+            allowed_protocols: vec!["http".to_string(), "https".to_string()],
+            allow_private_networks: !self.block_private_addresses,
+            allowlist: Vec::new(),
+            opaque_errors: true,
+        };
+        let retry = RetryConfig {
+            max_attempts: 1,
+            request_timeout: request.timeout,
+            max_response_bytes: CODE_HOST_MAX_RESPONSE_BYTES,
+            ..RetryConfig::default()
+        };
+        let host = host_of(&url);
+        let body = checked_body(&request, &host)?;
+        let pinned = PinnedRequest {
+            method: request.method.as_method(),
+            url: url.as_str(),
+            resolved_ips: addresses,
+            headers: header_map(&request.headers),
+            body: body.map(Into::into),
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        // The whole request, held to its time: the pinned client's own limit counts each
+        // address it dials apart.
+        let sent = tokio::time::timeout(request.timeout, pinned.send_direct(&policy, &retry)).await;
+        let answer = match sent {
+            Err(_) => return Err(did_not_answer_in_time(&host)),
+            Ok(Err(error)) => return Err(transport_error(&error, &host)),
+            Ok(Ok(answer)) => answer,
+        };
+        let mut headers = BTreeMap::new();
+        for name in answer.headers.keys() {
+            let values: Vec<&str> = answer
+                .headers
+                .get_all(name)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .collect();
+            headers.insert(name.as_str().to_lowercase(), values.join(", "));
+        }
+        Ok(CodeHostHttpResponse::new(
+            answer.status.as_u16(),
+            String::from_utf8_lossy(&answer.body).into_owned(),
+            headers,
+        ))
+    }
+}
+
+/// The request's body, or why it is not sent: more than a Git server is sent at once.
+pub(crate) fn checked_body(
+    request: &CodeHostHttpRequest,
+    host: &str,
+) -> Result<Option<String>, CodeHostHttpError> {
+    match &request.body {
+        Some(body) if body.len() > CODE_HOST_MAX_REQUEST_BYTES => Err(CodeHostHttpError::new(
+            CodeHostHttpErrorKind::Rejected,
+            format!("{host} could not be reached (ERR_BAD_REQUEST)."),
+        )),
+        body => Ok(body.clone()),
+    }
+}
+
+/// The request's headers, with OneUptime's name where it gives none
+/// (`OutboundUserAgent.withDefault`).
+pub(crate) fn header_map(headers: &[(String, String)]) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) else {
+            continue;
+        };
+        map.insert(name, value);
+    }
+    if !map.contains_key(reqwest::header::USER_AGENT) {
+        map.insert(
+            reqwest::header::USER_AGENT,
+            HeaderValue::from_static(OUTBOUND_USER_AGENT),
+        );
+    }
+    map
+}
+
+fn did_not_answer_in_time(host: &str) -> CodeHostHttpError {
+    CodeHostHttpError::new(
+        CodeHostHttpErrorKind::Unavailable,
+        format!("{host} did not answer in time. Try again in a moment."),
+    )
+}
+
+/// Why no answer came back, in words that quote nothing but the host
+/// (`describeTransportError`).
+fn transport_error(error: &PinnedRequestError, host: &str) -> CodeHostHttpError {
+    let unavailable =
+        |message: String| CodeHostHttpError::new(CodeHostHttpErrorKind::Unavailable, message);
+    let unreached = |code: Option<&str>| {
+        unavailable(match code {
+            Some(code) => format!("{host} could not be reached ({code})."),
+            None => format!("{host} could not be reached."),
+        })
+    };
+    match error {
+        PinnedRequestError::Ssrf(_) => CodeHostHttpError::new(
+            CodeHostHttpErrorKind::NotAllowed,
+            format!("OneUptime cannot reach {host}."),
+        ),
+        PinnedRequestError::TooLarge { .. } => CodeHostHttpError::new(
+            CodeHostHttpErrorKind::TooLarge,
+            format!("{host} answered with more than OneUptime reads at once."),
+        ),
+        PinnedRequestError::Aborted { .. } | PinnedRequestError::DecodeFailed { .. } => {
+            unreached(None)
+        }
+        PinnedRequestError::Unanswered { reason, detail } => {
+            let said = format!("{reason} {detail}").to_lowercase();
+            if said.contains("timed out") || said.contains("etimedout") || said.contains("timeout")
+            {
+                return did_not_answer_in_time(host);
+            }
+            match reason {
+                Unanswered::Refused(_) => unavailable(format!(
+                    "{host} refused the connection. Check the address and that the server is running."
+                )),
+                Unanswered::Certificate(problem) => certificate_error(host, problem.code()),
+                Unanswered::NameMismatch(_) => {
+                    certificate_error(host, "ERR_TLS_CERT_ALTNAME_INVALID")
+                }
+                Unanswered::HungUp | Unanswered::Reset => unreached(Some("ECONNRESET")),
+                Unanswered::Aggregate(attempts) => {
+                    // "connect EHOSTUNREACH 10.0.0.1:443": the code of the first.
+                    let code = attempts
+                        .first()
+                        .and_then(|attempt| attempt.strip_prefix("connect "))
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .filter(|code| code.starts_with('E'));
+                    unreached(code)
+                }
+                _ => unreached(None),
+            }
+        }
+    }
+}
+
+/// A certificate refused: the ones Node names as not trusted, or any other by its code.
+fn certificate_error(host: &str, code: &str) -> CodeHostHttpError {
+    let is_not_trusted = matches!(
+        code,
+        "CERT_HAS_EXPIRED"
+            | "DEPTH_ZERO_SELF_SIGNED_CERT"
+            | "SELF_SIGNED_CERT_IN_CHAIN"
+            | "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+            | "ERR_TLS_CERT_ALTNAME_INVALID"
+    );
+    CodeHostHttpError::new(
+        CodeHostHttpErrorKind::Unavailable,
+        if is_not_trusted {
+            format!("{host}'s certificate is not trusted ({code}). OneUptime only talks to a Git server whose certificate it can verify.")
+        } else {
+            format!("{host} could not be reached ({code}).")
+        },
+    )
+}
+
+/// A message with every secret cut out, redacted for logs, and short: what a Git server
+/// said is shown to people and stored on runs (`CodeHostHttp.clean`).
+pub fn clean(text: &str, secrets: &[&str]) -> String {
+    let mut cleaned = text.to_string();
+    for secret in secrets {
+        if crate::js::length(secret) >= 4 {
+            cleaned = cleaned.replace(secret, "[REDACTED]");
+        }
+    }
+    let redacted = ou_log_redaction::redact_log_string(&cleaned);
+    let collapsed = redacted
+        .split(crate::js::is_space)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let units: Vec<u16> = collapsed.encode_utf16().collect();
+    if units.len() > MAX_MESSAGE_EXCERPT_LENGTH {
+        format!(
+            "{}…",
+            String::from_utf16_lossy(&units[..MAX_MESSAGE_EXCERPT_LENGTH])
+        )
+    } else {
+        collapsed
+    }
+}
+
+/// How long to wait before retry `retry` of a request the server failed for itself
+/// (`CodeHostHttp.backOff`).
+pub fn back_off_delay(retry: u32) -> Duration {
+    let factor = 1u64.checked_shl(retry.min(16)).unwrap_or(u64::MAX);
+    Duration::from_millis(500u64.saturating_mul(factor).min(4000))
+}
+
+/// The transport of a fake Git server a test runs on 127.0.0.1, which the guard refuses on
+/// every installation (`createUnguardedTransportForTests`): no egress guard, the rest of
+/// the rules kept - no redirects, no proxy, answers capped.
+#[cfg(feature = "testing")]
+#[derive(Debug, Clone, Default)]
+pub struct UnguardedTransportForTests;
+
+#[cfg(feature = "testing")]
+#[async_trait]
+impl CodeHostTransport for UnguardedTransportForTests {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let url = Url::parse(&request.url).map_err(|_| {
+            CodeHostHttpError::new(
+                CodeHostHttpErrorKind::NotAllowed,
+                "That is not a web address.",
+            )
+        })?;
+        let host = host_of(&url);
+        let body = checked_body(&request, &host)?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(request.timeout)
+            .build()
+            .map_err(|_| did_not_answer_in_time(&host))?;
+        let mut sent = client
+            .request(request.method.as_method(), url)
+            .headers(header_map(&request.headers));
+        if let Some(body) = body {
+            sent = sent.body(body);
+        }
+        let answer = sent.send().await.map_err(|error| {
+            CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Unavailable,
+                if error.is_timeout() {
+                    format!("{host} did not answer in time. Try again in a moment.")
+                } else {
+                    format!("{host} could not be reached.")
+                },
+            )
+        })?;
+        let status = answer.status().as_u16();
+        let mut headers = BTreeMap::new();
+        for (name, value) in answer.headers() {
+            if let Ok(value) = value.to_str() {
+                headers.insert(name.as_str().to_lowercase(), value.to_string());
+            }
+        }
+        let bytes = answer.bytes().await.map_err(|_| {
+            CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Unavailable,
+                format!("{host} could not be reached."),
+            )
+        })?;
+        if bytes.len() > CODE_HOST_MAX_RESPONSE_BYTES {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::TooLarge,
+                format!("{host} answered with more than OneUptime reads at once."),
+            ));
+        }
+        Ok(CodeHostHttpResponse::new(
+            status,
+            String::from_utf8_lossy(&bytes).into_owned(),
+            headers,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Names(Vec<(&'static str, Vec<IpAddr>)>);
+
+    #[async_trait]
+    impl HostLookup for Names {
+        async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+            self.0
+                .iter()
+                .find(|(name, _)| *name == host)
+                .map(|(_, addresses)| addresses.clone())
+                .ok_or_else(|| format!("getaddrinfo ENOTFOUND {host}"))
+        }
+    }
+
+    fn request(url: &str) -> CodeHostHttpRequest {
+        CodeHostHttpRequest {
+            method: CodeHostHttpMethod::Get,
+            url: url.to_string(),
+            headers: vec![("PRIVATE-TOKEN".to_string(), "glpat-secret".to_string())],
+            body: None,
+            timeout: Duration::from_secs(1),
+        }
+    }
+
+    fn transport(block_private: bool) -> GuardedTransport {
+        let ip = |text: &str| text.parse::<IpAddr>().ok().into_iter().collect::<Vec<_>>();
+        GuardedTransport::new(block_private).with_lookup(Arc::new(Names(vec![
+            ("inside.example.com", ip("10.1.2.3")),
+            ("loop.example.com", ip("127.0.0.1")),
+            ("empty.example.com", Vec::new()),
+        ])))
+    }
+
+    async fn refusal(transport: &GuardedTransport, url: &str) -> Option<CodeHostHttpError> {
+        transport.send(request(url)).await.err()
+    }
+
+    #[tokio::test]
+    async fn the_guard_refuses_what_oneuptime_may_not_reach_saying_why() {
+        let cloud = transport(true);
+        let self_hosted = transport(false);
+        let not_allowed = |message: &str| {
+            Some(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::NotAllowed,
+                message,
+            ))
+        };
+
+        assert_eq!(
+            refusal(&cloud, "not an address").await,
+            not_allowed("That is not a web address.")
+        );
+        assert_eq!(
+            refusal(&cloud, "http://gitlab.example.com/api/v4/user").await,
+            not_allowed("OneUptime reaches Git servers over https only. Use the server's https address.")
+        );
+        assert_eq!(
+            refusal(&cloud, "https://ada:pw@gitlab.example.com/api/v4/user").await,
+            not_allowed("A Git server's address cannot carry a username or password.")
+        );
+        // Loopback and the metadata address are never reached.
+        assert_eq!(
+            refusal(&self_hosted, "https://127.0.0.1/api/v4/user").await,
+            not_allowed("Git server host 127.0.0.1 is not allowed: loopback address.")
+        );
+        assert_eq!(
+            refusal(&self_hosted, "http://169.254.169.254/latest").await,
+            not_allowed("Git server host 169.254.169.254 is not allowed: link-local address (cloud metadata range).")
+        );
+        assert_eq!(
+            refusal(&self_hosted, "https://[::1]:8443/x").await,
+            not_allowed("Git server host ::1 is not allowed: loopback address.")
+        );
+        // A private address is refused where private networks are kept off, with the hint.
+        assert_eq!(
+            refusal(&cloud, "https://10.0.0.5/api/v4/user").await,
+            not_allowed(&format!(
+                "Git server host 10.0.0.5 is not allowed: private network address.{GIT_SERVER_PRIVATE_NETWORK_HINT}"
+            ))
+        );
+        // A name that resolves to one says only that it could not be reached, there...
+        assert_eq!(
+            refusal(&cloud, "https://inside.example.com/x").await,
+            not_allowed("Git server host inside.example.com could not be reached.")
+        );
+        assert_eq!(
+            refusal(&cloud, "https://nowhere.example.com/x").await,
+            not_allowed("Git server host nowhere.example.com could not be reached.")
+        );
+        // ...and what it resolved to where they are not.
+        assert_eq!(
+            refusal(&self_hosted, "https://loop.example.com/x").await,
+            not_allowed("Git server host loop.example.com resolves to 127.0.0.1, which is not allowed: loopback address.")
+        );
+        assert_eq!(
+            refusal(&self_hosted, "https://nowhere.example.com/x").await,
+            not_allowed("Could not resolve git server host nowhere.example.com: getaddrinfo ENOTFOUND nowhere.example.com")
+        );
+        assert_eq!(
+            refusal(&self_hosted, "https://empty.example.com/x").await,
+            not_allowed("Could not resolve git server host empty.example.com.")
+        );
+        assert!(!cloud.is_http_allowed() && self_hosted.is_http_allowed());
+    }
+
+    #[tokio::test]
+    async fn a_body_larger_than_a_git_server_is_sent_is_not_sent() {
+        let mut large = request("https://gitlab.example.com/x");
+        large.body = Some("x".repeat(CODE_HOST_MAX_REQUEST_BYTES + 1));
+        assert_eq!(
+            checked_body(&large, "gitlab.example.com").map_err(|error| error.kind),
+            Err(CodeHostHttpErrorKind::Rejected)
+        );
+    }
+
+    #[test]
+    fn what_a_server_said_is_cleaned_of_secrets_and_cut_short() {
+        assert_eq!(
+            clean("token glpat-secret\n  was   refused", &["glpat-secret", "abc"]),
+            "token [REDACTED] was refused"
+        );
+        let long = clean(&"word ".repeat(100), &[]);
+        assert_eq!(long.encode_utf16().count(), 301);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn retries_wait_longer_each_time_up_to_four_seconds() {
+        assert_eq!(back_off_delay(0), Duration::from_millis(500));
+        assert_eq!(back_off_delay(1), Duration::from_millis(1000));
+        assert_eq!(back_off_delay(3), Duration::from_millis(4000));
+        assert_eq!(back_off_delay(40), Duration::from_millis(4000));
+    }
+
+    #[test]
+    fn oneuptime_names_itself_where_a_request_does_not() {
+        let headers = header_map(&[("Accept".to_string(), "application/json".to_string())]);
+        assert_eq!(
+            headers.get(reqwest::header::USER_AGENT).and_then(|v| v.to_str().ok()),
+            Some(OUTBOUND_USER_AGENT)
+        );
+        let git = header_map(&[("User-Agent".to_string(), "git/2.47.0 (OneUptime)".to_string())]);
+        assert_eq!(
+            git.get(reqwest::header::USER_AGENT).and_then(|v| v.to_str().ok()),
+            Some("git/2.47.0 (OneUptime)")
+        );
+    }
+}
