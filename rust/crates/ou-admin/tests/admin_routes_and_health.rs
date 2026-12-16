@@ -1052,6 +1052,390 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     Ok(())
 }
 
+/// The rows of OneUptime Health > Instance Logs of `event_type`, as the Admin Dashboard
+/// reads them (`GET /api/admin/health/instance-health-logs`), newest first.
+async fn instance_logs_of(
+    router: &Router,
+    headers: &[(&str, &str)],
+    event_type: &str,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let (st, _, body) = send(
+        router,
+        Method::GET,
+        "/api/admin/health/instance-health-logs",
+        headers,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    Ok(body["logs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|log| log["eventType"] == event_type)
+        .collect())
+}
+
+/// A master admin, signed in: the `authorization` header of their session.
+async fn signed_in_master_admin(
+    pool: &PgPool,
+    auth: &InMemoryAuthResolver,
+) -> Result<(Uuid, String), Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "slug", "isMasterAdmin")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, true)"#,
+    )
+    .bind(id)
+    .bind(format!("admin-{id}@example.test"))
+    .bind(format!("admin-{id}"))
+    .execute(pool)
+    .await?;
+    let token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: id.to_string(),
+        session_id: Some(format!("sess-{id}")),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    Ok((id, format!("Bearer {token}")))
+}
+
+/// A process of `services` whose raises are kept under `prefix`, recording the raises it
+/// sees run out in the Instance Logs of `pool`, as every app process does.
+fn raises_process(
+    services: Vec<&'static str>,
+    prefix: &str,
+    pool: &PgPool,
+) -> (
+    Arc<DynamicLogLevelController>,
+    impl Sized, // the layer its logs are filtered through
+) {
+    let (logs, layer) = LogLevelSwitch::new("info");
+    let controller = DynamicLogLevelController::new("INFO", services, RaisedLogsOf::Switch(logs))
+        .with_key_prefix(prefix)
+        .with_instance_logs(pool.clone());
+    (Arc::new(controller), layer)
+}
+
+/// What a raised log level writes to OneUptime Health > Instance Logs (#12835, Node's
+/// `RaisedLogLevelAudit`), as the Admin Dashboard reads it: who raised which service's
+/// level, to what and until when; who ended one early; and a raise that ran out - once
+/// whichever processes saw it go, and not at all when it was ended early.
+#[tokio::test]
+async fn raised_log_levels_are_written_to_instance_logs_once_each() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let cache = Arc::clone(&valkey) as Arc<dyn CacheBackend>;
+    let auth = Arc::new(InMemoryAuthResolver::new("raise-audit-jwt-secret"));
+    let (master_id, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let as_master = [("authorization", bearer.as_str())];
+    let master = master_id.to_string();
+
+    // The raises and the claims on how they went back, under a prefix of this test's own.
+    let prefix = format!("test-raise-audit-{}-", Uuid::new_v4().simple());
+    // The app process that serves the Admin Dashboard, and a telemetry writer's.
+    let (app, _app_logs) = raises_process(vec!["app", "worker"], &prefix, &pool);
+    let (writer, _writer_logs) = raises_process(vec!["telemetry-writer"], &prefix, &pool);
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&cache))
+            .with_log_level_controller(Arc::clone(&app)),
+    );
+
+    // --- A raise: who raised which service's level, to what, and until when. ---
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/log-level",
+        &as_master,
+        Some(json!({ "service": "worker", "level": "DEBUG", "minutes": 15 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let until = body["raise"]["until"]
+        .as_str()
+        .ok_or("no until")?
+        .to_string();
+    let raised_at = body["raise"]["raisedAt"].as_str().ok_or("no raisedAt")?;
+    let raised = instance_logs_of(&router, &as_master, "LogLevelRaised").await?;
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert_eq!(raised[0]["status"], "Succeeded");
+    assert_eq!(
+        raised[0]["message"],
+        format!("Master admin {master} raised the log level of the worker to DEBUG until {until}. It goes back to LOG_LEVEL by itself then.")
+    );
+    // The words the page writes in its reader's language, as Node keeps them.
+    assert_eq!(
+        raised[0]["messageTemplate"],
+        "{{who}} raised the log level of {{service}} to {{level}} until {{until}}. It goes back to LOG_LEVEL by itself then."
+    );
+    assert_eq!(
+        raised[0]["messageValues"],
+        json!({
+            "service": { "translatableTerm": "the worker", "inSentence": true },
+            "level": "DEBUG",
+            "until": until,
+            "who": { "template": "Master admin {{userId}}", "values": { "userId": master } },
+        })
+    );
+    assert_eq!(
+        raised[0]["metadata"],
+        json!({
+            "service": "worker",
+            "level": "DEBUG",
+            "raisedAt": raised_at,
+            "until": until,
+            "raisedByUserId": master,
+        })
+    );
+    assert_eq!(raised[0]["completedAt"], Value::Null);
+
+    // --- The raise ended early, by whom; ending it again ends and records nothing. ---
+    // The telemetry writer holds it too, and no longer finds it at its next read.
+    writer.refresh(Some(&cache)).await;
+    assert!(writer.known("worker").is_some());
+    for ends_it in [true, false] {
+        let (st, _, body) = send(
+            &router,
+            Method::POST,
+            "/api/admin/log-level/end",
+            &as_master,
+            Some(json!({ "service": "worker" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["ended"].is_null(), !ends_it, "{body}");
+    }
+    let ended = instance_logs_of(&router, &as_master, "LogLevelRaiseEnded").await?;
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["status"], "Succeeded");
+    assert_eq!(
+        ended[0]["message"],
+        format!("Master admin {master} ended the raise of the log level of the worker to DEBUG before {until}: back to LOG_LEVEL.")
+    );
+    assert_eq!(
+        ended[0]["messageTemplate"],
+        "{{who}} ended the raise of the log level of {{service}} to {{level}} before {{until}}: back to LOG_LEVEL."
+    );
+    assert_eq!(ended[0]["metadata"]["endedByUserId"], master.as_str());
+    assert_eq!(ended[0]["metadata"]["raisedByUserId"], master.as_str());
+    assert!(ended[0]["completedAt"].is_string(), "{:?}", ended[0]);
+    writer.refresh(Some(&cache)).await;
+    assert_eq!(writer.known("worker"), None);
+
+    // --- Raises that run out, kept as the server keeps them, seconds from their end:
+    // the telemetry writer's runs out, the global Runner's is ended early. ---
+    let ends_at = Utc::now() + ChronoDuration::seconds(5);
+    let mut short_raises = Vec::new();
+    for service in ["telemetry-writer", "runner"] {
+        let raise = RaisedLogLevel::new(
+            service,
+            "INFO",
+            ends_at - ChronoDuration::minutes(1),
+            1,
+            Some(master.clone()),
+        );
+        cache
+            .set(
+                &format!("{prefix}{service}"),
+                serde_json::to_string(&raise)?,
+                Duration::from_secs(5),
+            )
+            .await?;
+        short_raises.push(raise);
+    }
+    // Both processes read them.
+    for process in [&app, &writer] {
+        process.refresh(Some(&cache)).await;
+        assert!(process.known("telemetry-writer").is_some());
+        assert!(process.known("runner").is_some());
+    }
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/log-level/end",
+        &as_master,
+        Some(json!({ "service": "runner" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["ended"]["until"], short_raises[1].until.as_str());
+
+    // Their time is up: both processes see them go, at once, and again.
+    let left = (ends_at - Utc::now()).to_std().unwrap_or_default();
+    tokio::time::sleep(left + Duration::from_millis(250)).await;
+    for _ in 0..2 {
+        tokio::join!(app.refresh(Some(&cache)), writer.refresh(Some(&cache)));
+    }
+
+    let ran_out = instance_logs_of(&router, &as_master, "LogLevelRaiseRanOut").await?;
+    assert_eq!(ran_out.len(), 1, "{ran_out:?}");
+    let writers = &short_raises[0];
+    assert_eq!(ran_out[0]["status"], "Succeeded");
+    assert_eq!(
+        ran_out[0]["message"],
+        format!(
+            "The raise of the log level of the telemetry writer to INFO ran out at {}: back to LOG_LEVEL.",
+            writers.until
+        )
+    );
+    assert_eq!(
+        ran_out[0]["messageTemplate"],
+        "The raise of the log level of {{service}} to {{level}} ran out at {{until}}: back to LOG_LEVEL."
+    );
+    assert_eq!(
+        ran_out[0]["messageValues"],
+        json!({
+            "service": { "translatableTerm": "the telemetry writer", "inSentence": true },
+            "level": "INFO",
+            "until": writers.until,
+        })
+    );
+    assert_eq!(ran_out[0]["metadata"]["service"], "telemetry-writer");
+    // Over when the raise was over.
+    let completed_at = ran_out[0]["completedAt"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    assert_eq!(
+        completed_at,
+        Some(chrono::DateTime::parse_from_rfc3339(&writers.until)?)
+    );
+    // The Runner's raise was ended early: recorded as such, and not as run out.
+    let ended = instance_logs_of(&router, &as_master, "LogLevelRaiseEnded").await?;
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(
+        ended[0]["message"],
+        format!(
+            "Master admin {master} ended the raise of the log level of the global runner to INFO before {}: back to LOG_LEVEL.",
+            short_raises[1].until
+        )
+    );
+
+    for service in ou_admin::admin_log_level::RAISED_LOG_LEVEL_SERVICES {
+        let _ = valkey.delete(&format!("{prefix}{service}")).await;
+    }
+    for (service, until) in [
+        ("worker", until.as_str()),
+        ("telemetry-writer", short_raises[0].until.as_str()),
+        ("runner", short_raises[1].until.as_str()),
+    ] {
+        let _ = valkey
+            .delete(&format!("{prefix}ran-out-{service}-{until}"))
+            .await;
+    }
+    Ok(())
+}
+
+/// A cache that keeps the raises but takes no claim on how one went back: Valkey failing
+/// between the two.
+struct ClaimlessCache(ou_cache::LocalCacheBackend);
+
+#[async_trait::async_trait]
+impl CacheBackend for ClaimlessCache {
+    async fn get(&self, key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+        self.0.get(key).await
+    }
+
+    async fn set(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<(), ou_cache::CacheError> {
+        if key.contains("ran-out-") {
+            return Err(ou_cache::CacheError::Backend(
+                "Cache is not connected".to_string(),
+            ));
+        }
+        self.0.set(key, value, ttl).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), ou_cache::CacheError> {
+        self.0.delete(key).await
+    }
+}
+
+/// A raise ended early is recorded when Valkey takes no claim (Node's `recordEnded`),
+/// and one that ran out is recorded by no process that could not claim it.
+#[tokio::test]
+async fn a_raise_ended_early_is_recorded_when_valkey_takes_no_claim() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn CacheBackend> =
+        Arc::new(ClaimlessCache(ou_cache::LocalCacheBackend::new(100)));
+    let auth = Arc::new(InMemoryAuthResolver::new("raise-claimless-jwt-secret"));
+    let (master_id, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    let as_master = [("authorization", bearer.as_str())];
+    let (app, _app_logs) = raises_process(vec!["app"], "log-level-", &pool);
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&cache))
+            .with_log_level_controller(Arc::clone(&app)),
+    );
+
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/log-level",
+        &as_master,
+        Some(json!({ "service": "probe", "level": "WARN", "minutes": 30 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/log-level/end",
+        &as_master,
+        Some(json!({ "service": "probe" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let ended = instance_logs_of(&router, &as_master, "LogLevelRaiseEnded").await?;
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(
+        ended[0]["message"],
+        format!(
+            "Master admin {master_id} ended the raise of the log level of the global probes to WARN before {}: back to LOG_LEVEL.",
+            body["ended"]["until"].as_str().ok_or("no until")?
+        )
+    );
+
+    // A raise this process saw run out, which it cannot claim: not recorded.
+    let ends_at = Utc::now() + ChronoDuration::seconds(2);
+    let raise = RaisedLogLevel::new(
+        "app",
+        "DEBUG",
+        ends_at - ChronoDuration::minutes(1),
+        1,
+        None,
+    );
+    cache
+        .set(
+            "log-level-app",
+            serde_json::to_string(&raise)?,
+            Duration::from_secs(2),
+        )
+        .await?;
+    app.refresh(Some(&cache)).await;
+    assert!(app.known("app").is_some());
+    let left = (ends_at - Utc::now()).to_std().unwrap_or_default();
+    tokio::time::sleep(left + Duration::from_millis(250)).await;
+    app.refresh(Some(&cache)).await;
+    assert!(instance_logs_of(&router, &as_master, "LogLevelRaiseRanOut")
+        .await?
+        .is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check() -> TestResult {
     let Some((_db, pool)) = fresh_pg().await? else {

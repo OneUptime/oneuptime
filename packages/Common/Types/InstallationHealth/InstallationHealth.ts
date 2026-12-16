@@ -4398,8 +4398,7 @@ export interface InstallationHealthFacts {
    */
   queueWaits?: Array<QueueWaitReading> | null | undefined;
   /*
-   * How long a telemetry batch's body waits in Valkey for its job
-   * (TELEMETRY_BODY_TTL_SECONDS, readTelemetryBodyLifetimeSeconds): a
+   * How long a telemetry batch's body waits in Valkey for its job: a
    * Telemetry queue whose oldest batch waited longer is losing telemetry,
    * and its finding says so (#12768). Left out:
    * TELEMETRY_BODY_LIFETIME_SECONDS.

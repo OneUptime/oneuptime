@@ -1242,6 +1242,14 @@
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
+    "raisedLogLevelAudit.ended": "{{who}} ended the raise of the log level of {{service}} to {{level}} before {{until}}: back to LOG_LEVEL.",
+    "raisedLogLevelAudit.raised": "{{who}} raised the log level of {{service}} to {{level}} until {{until}}. It goes back to LOG_LEVEL by itself then.",
+    "raisedLogLevelAudit.ranOut": "The raise of the log level of {{service}} to {{level}} ran out at {{until}}: back to LOG_LEVEL.",
+    "raisedLogLevelAuditServices.app": "the app",
+    "raisedLogLevelAuditServices.probe": "the global probes",
+    "raisedLogLevelAuditServices.runner": "the global Runner",
+    "raisedLogLevelAuditServices.telemetry-writer": "the telemetry writer",
+    "raisedLogLevelAuditServices.worker": "the worker",
     "servedCertificate.unnamedIssuer": "an unnamed issuer"
   },
   "sentences": {

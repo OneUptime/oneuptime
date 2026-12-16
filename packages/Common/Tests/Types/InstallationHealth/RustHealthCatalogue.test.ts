@@ -44,6 +44,8 @@ import {
 import {
   INSTALLATION_HEALTH_ACTION_AUDIT_WORDS,
   INSTANCE_HEALTH_LOG_WHO,
+  RAISED_LOG_LEVEL_AUDIT_SERVICES,
+  RAISED_LOG_LEVEL_AUDIT_WORDS,
 } from "../../../Types/InstallationHealth/InstanceHealthLogWords";
 import {
   INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
@@ -200,6 +202,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
         globalProbeDisconnected:
           INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
         instanceHealthLogWho: INSTANCE_HEALTH_LOG_WHO,
+        // A raised log level's entries in Instance Logs, and the services they name (#12835).
+        raisedLogLevelAudit: RAISED_LOG_LEVEL_AUDIT_WORDS,
+        raisedLogLevelAuditServices: RAISED_LOG_LEVEL_AUDIT_SERVICES,
         // The issuer a TLS finding names for a certificate whose issuer names itself not.
         servedCertificate: { unnamedIssuer: SERVED_CERTIFICATE_UNNAMED_ISSUER },
       }).flatMap(
