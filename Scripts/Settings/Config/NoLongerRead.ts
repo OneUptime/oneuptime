@@ -71,7 +71,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters security event usage from each event's message length plus a fixed 512 bytes, not from an average row size (#14517).",
+      why: "OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set.",
       lastShippedIn: "18.7.0",
     },
     {
@@ -415,7 +415,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN",
-      why: "OneUptime meters each day's usage from fixed formulas over ClickHouse, with no byteSize(*) scan to skip, and does not count usage as telemetry arrives yet (#14517).",
+      why: "OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead.",
       lastShippedIn: "18.7.0",
     },
     {
