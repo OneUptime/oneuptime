@@ -86,6 +86,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production orders with PgAcmeSslOrderer",
     ),
     (
+        "Posting a report in a Microsoft Teams channel is not served by this OneUptime server yet.",
+        "the cost report job's reason for a Microsoft Teams channel it skips, kept in the report's last result (#14598)",
+    ),
+    (
         "Querying a data source is not served by this OneUptime server yet.",
         "production queries with LiveDataSourceExecutor",
     ),
