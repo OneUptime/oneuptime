@@ -1177,7 +1177,8 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
         .await?;
     let app = build_pipelines_router(Arc::clone(&state));
 
-    // 1. Insight triage emits `insight.code_fault`.
+    // 1. Polling the insight triage panel reads the insight's run: it starts no model call and
+    //    sends no event (an insight that is not there is not found).
     let triage_resp = app
         .clone()
         .oneshot(
@@ -1196,7 +1197,7 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
                 ))?,
         )
         .await?;
-    assert_eq!(triage_resp.status(), StatusCode::OK);
+    assert_eq!(triage_resp.status(), StatusCode::NOT_FOUND);
 
     // 2. Deploy regression revert emits `deploy.regressed`.
     let deploy_resp = app
@@ -1248,7 +1249,6 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
     assert_eq!(
         types,
         vec![
-            "insight.code_fault",
             "deploy.regressed",
             "fix.verified",
             "fix.regressed",

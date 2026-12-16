@@ -791,6 +791,9 @@ async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResul
             ("Authorization".to_string(), "Bearer t-1".to_string()),
             ("X-Unset".to_string(), String::new()),
         ]),
+        oauth: None,
+        secret_values: vec!["t-1".to_string()],
+        is_enabled: true,
     };
     let own = server(operator.project_id);
     let foreign = server(Uuid::new_v4());
@@ -817,13 +820,21 @@ async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResul
         .await?;
         assert_eq!(status, StatusCode::OK);
         let job = &body["job"];
-        assert_eq!(job["stepType"], "McpProxy", "{server_id:?}");
         if handed {
-            assert_eq!(job["credential"]["endpoint"], "https://mcp.internal/sse");
-            assert_eq!(job["secretValues"], json!(["Bearer t-1"]));
+            assert_eq!(job["stepType"], "McpProxy", "{server_id:?}");
+            // Node's credential: the headers to sign in with, never the server's address.
+            assert_eq!(
+                job["credential"],
+                json!({
+                    "credentialType": "McpProxyHeaders",
+                    "headers": { "Authorization": "Bearer t-1" },
+                })
+            );
+            assert_eq!(job["secretValues"], json!(["t-1"]));
         } else {
-            assert_eq!(job["credential"], Value::Null, "{server_id:?}");
-            assert_eq!(job["secretValues"], json!([]), "{server_id:?}");
+            // Another project's server, an unknown one, or none: the job is failed, never
+            // handed to the Runner (`prepareMcpProxyClaim`).
+            assert_eq!(job, &Value::Null, "{server_id:?}");
         }
     }
     Ok(())

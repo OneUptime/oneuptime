@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The in-memory stand-ins written for tests (`InMemoryObservabilityExecutor`): never in a
+# server build, so the server cannot run on them (#14408).
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -40,6 +45,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+ou-ai = { path = ".", features = ["testkit"] }
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

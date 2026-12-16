@@ -98,7 +98,7 @@ pub use oauth::{
 };
 pub use pg_store::{
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
-    PgProjectDirectory,
+    PgProjectDirectory, PgProjectEventAccessGuard,
 };
 pub use server::{
     build_mcp_router, decode_bounded_body, mcp_server_version, negotiate_protocol_version,
