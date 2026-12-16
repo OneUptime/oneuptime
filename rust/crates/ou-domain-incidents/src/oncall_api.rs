@@ -1145,6 +1145,17 @@ async fn run_after_save_schedule_layers(
             // Reconcile OnCallDutyPolicyTimeLog when the active on-call responder changes (#14397 F4).
             let next_user = snapshot.current_user_id.as_deref().map(str::to_lowercase);
             if prev_user != next_user {
+                // The on-call user groups that follow the schedule take them.
+                if let (Some(pool), Ok(id)) = (
+                    state.incidents_store.pg_pool(),
+                    Uuid::parse_str(schedule_id),
+                ) {
+                    ou_notifications::workspace_user_groups::request_sync_for_schedules(
+                        pool,
+                        &[id],
+                    )
+                    .await;
+                }
                 if let Ok(existing_logs) = state.oncall_store.list_time_logs(project_id).await {
                     if let Some(ref outgoing) = prev_user {
                         for mut tl in existing_logs {

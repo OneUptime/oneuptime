@@ -100,6 +100,12 @@ pub async fn refresh_one_schedule_roster(
 
     // Reconcile OnCallDutyPolicyTimeLog whenever the on-call responder changes (#14397 Finding 4).
     if prev_current != snapshot.current_user_id {
+        // Somebody else is on call now: the Slack user groups and Microsoft
+        // Teams tags that follow this schedule take them, at the user group
+        // job's next minute (Node's `requestSyncForSchedules`).
+        if let Ok(id) = Uuid::parse_str(&schedule.id) {
+            ou_notifications::workspace_user_groups::request_sync_for_schedules(pool, &[id]).await;
+        }
         if let Some(ref outgoing_uid) = prev_current {
             close_open_schedule_time_logs(
                 pool,

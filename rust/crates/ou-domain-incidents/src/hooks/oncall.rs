@@ -1638,6 +1638,12 @@ impl ModelHooks for ScheduleHooks {
                     );
                 }
             }
+            // The on-call user groups that followed them are looked at once
+            // they are gone: each keeps the people of the schedules it still
+            // follows, and one that followed only these stops being kept in
+            // step (Node's onDeleteSuccess `requestSync`).
+            ou_notifications::workspace_user_groups::request_sync_for_schedules(pool, deleted_ids)
+                .await;
             if let Err(err) = sqlx::query(
                 r#"DELETE FROM "WorkspaceUserGroupOnCallDutyPolicySchedule"
                    WHERE "onCallDutyPolicyScheduleId" = ANY($1)"#,
