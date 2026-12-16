@@ -105,7 +105,7 @@ oneuptime resources
 | `oneuptime whoami` | 次のコマンドが使う URL と API キーを表示し、`--check` を付けると OneUptime がキーを受け付けるかも表示します | [認証](/docs/cli/authentication#cli-が使う値を確認する) |
 | `oneuptime doctor` | 認証情報、サーバーへの到達性、CLI バージョンの一致を確認し、マスター API キーがあればサーバー自身のチェックが検出したものを一覧表示します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | サービス、重大度、期間で絞り込んでアプリケーション ログを検索または追跡します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | `bash`、`zsh`、`fish` 用のシェル補完スクリプトを出力します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | `bash`、`zsh`、`fish`、`powershell` 用のシェル補完スクリプトを出力します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | グラフと OneUptime AI のために、デプロイやその他の変更を記録します | [デプロイと変更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | プロジェクトのデータチェックを、リポジトリ内のファイルに一致させます | [コマンド リファレンス](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | ビルドの後に、dbt プロジェクトのアーティファクトをデータオブザーバビリティに送ります | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-dbt-upload) |
