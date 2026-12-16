@@ -5,6 +5,11 @@ type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 const MIGRATION: &str =
     include_str!("../migrations/1809353779101-AddStatusPageNavigationViews.sql");
 
+#[test]
+fn navigation_migration_uses_online_ddl() {
+    assert!(ou_db_pg::validate_online_ddl(MIGRATION).is_empty());
+}
+
 #[tokio::test]
 async fn navigation_migration_preserves_external_links_and_rejects_invalid_destinations(
 ) -> TestResult {
