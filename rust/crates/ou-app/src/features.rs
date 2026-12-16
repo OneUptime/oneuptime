@@ -1487,6 +1487,17 @@ fn ai(
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
     }
+    // Code fixes' pull requests are opened, and AI reviews posted, as the OneUptime GitHub
+    // App; with none configured, both are refused, saying so.
+    if let Some(github_app) = ou_ai::GitHubApp::from_settings(
+        context.env.get_non_empty("GITHUB_APP_ID").as_deref(),
+        context
+            .env
+            .get_non_empty("GITHUB_APP_PRIVATE_KEY")
+            .as_deref(),
+    ) {
+        state_builder = state_builder.with_github_app(Arc::new(github_app));
+    }
     let pipeline_state = Arc::new(state_builder);
     builder.mount(
         feature_set,
