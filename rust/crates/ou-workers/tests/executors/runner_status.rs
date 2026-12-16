@@ -94,7 +94,25 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     let (deps, _cache) = deps(&pool, Vec::new());
     let project = create_project(&pool).await?;
     let owner = person(&pool, project, "runner-owner@example.com").await?;
-    person(&pool, project, "bystander@example.com").await?;
+    let bystander = person(&pool, project, "bystander@example.com").await?;
+    // Both are members of the project, as the people a Runner's owners are picked from are.
+    let members: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug) VALUES (1, $1, 'Members', 'members') RETURNING _id"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    for user in [owner, bystander] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES (1, $1, $2, $3, TRUE)"#,
+        )
+        .bind(project)
+        .bind(members)
+        .bind(user)
+        .execute(&pool)
+        .await?;
+    }
     let now = Utc::now();
     let edge = runner(
         &pool,
