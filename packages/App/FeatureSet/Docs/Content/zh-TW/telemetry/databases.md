@@ -711,7 +711,6 @@ SQL Server 的 `sqlserver.*.rate` 指標（批次要求、編譯、鎖定等候�
 
 | 變數 | 預設值 | 控制的內容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 在每次 10 分鐘執行所查看的 15 分鐘視窗內，一個端點需要收到多少個查詢，追蹤才會為它建立資料庫（`pg.connect` 之類的連線 span 不計入） |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 在追蹤、Kubernetes、Docker、Podman 和 Collector 停止建立新資料庫之前，一個專案可以擁有的作用中且未封存的已偵測資料庫數量。只有手動建立的資料庫不受此限制；`0` 關閉自動建立 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 未經改動的已偵測資料庫在多少天未被看到後被封存（最少 1） |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector 沉默多少分鐘後 Engine metrics 顯示已中斷（最少 10）：距離最後的資料至少這麼久，而且最多再多約 12 分鐘（請參閱 [生命週期](#生命週期封存和保留)） |

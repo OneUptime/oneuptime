@@ -103,6 +103,13 @@ an hour is let go, and the next search builds it again
 `DocsIndexRealDocs.test.ts` fails an index that holds more than three
 times its pages' Markdown.
 
+The Rust server's MCP tools `search_docs` and `read_docs` read the docs
+through a port of this reader (`rust/crates/ou-frontend-host/src/docs/ai_reader.rs`).
+Its word lists are a copy of `Utils/DocsSearchWords.ts`'s
+(`src/docs/search_words/data.rs`): a list changed in one is changed in the
+other. Its tests (`tests/docs_ai_reader_suite.rs`) ask Ask AI's questions
+of the docs in every language, as `AskAiHowDoIRetrieval.test.ts` does.
+
 ## What a page looks like
 
 Every page answers, in this order: what is this, why would I use it, how do I

@@ -85,7 +85,6 @@ Hver påmelding sender kontakten sin en melding med en gang, en bekreftelses-e-p
 | Hva som er begrenset | Grense |
 | --- | --- |
 | Påmeldinger fra ett nettverk | 60 på 15 minutter |
-| Påmeldinger og administrasjonslenker via SMS fra ett nettverk, til sammen | 10 på 15 minutter |
 | Administrasjonslenker som bes om fra ett nettverk | 30 på 15 minutter |
 | Påmeldinger av én e-postadresse, ett telefonnummer, én Slack- eller Microsoft Teams-kanal eller én webhook, på alle statussider til sammen | 10 på en time |
 | Administrasjonslenker for én e-postadresse eller ett telefonnummer på alle statussider til sammen, eller for ett Slack- eller Microsoft Teams-arbeidsområdenavn på én statusside | 5 på en time |
@@ -98,7 +97,7 @@ Hver grense per nettverk teller også adressene i ett IPv6 /64 sammen, med ti ga
 
 **Det teamet ditt sender, teller også.** Ingenting begrenser hvor raskt teamet ditt legger til abonnenter, på dashbordet, i bulk, via API-et eller med en arbeidsflyt. Men meldingen en tillagt abonnent får, e-posten som ber om bekreftelse eller meldingen om at den abonnerer, teller med i kontaktens 10 påmeldinger i timen, og utover dem avvises tillegget med `429`. En abonnent som legges til uten melding, telles aldri: **Abonner dem nå** for en e-postadresse, eller **Send en velkomstmelding** slått av for de andre kanalene. Hvis hastighetsbegrenseren ikke kan nås, fortsetter teamets tillegg uten å telles.
 
-Å be om en lenke for å tilbakestille passordet på statussidens påloggingsside er begrenset på samme måte, og telles uansett om adressen tilhører en privat bruker av siden eller ikke: 5 tilbakestillings-e-poster til én adresse på en time, på alle statussider til sammen, og 30 fra ett nettverk på 15 minutter. En invitasjon, til en privat statusside eller til et prosjekt, telles per adresse i prosjektet som sender den: 10 fra ett prosjekt til én adresse på en time, begge typer til sammen, og 50 til én adresse fra alle prosjekter til sammen. Å be om en innloggingslenke på påloggingssiden er også begrenset, og telles enten adressen tilhører en privat bruker av siden eller ikke: 10 e-poster til én adresse på en time, på alle statussider til sammen, og 30 fra ett nettverk på 15 minutter.
+Å be om en lenke for å tilbakestille passordet på statussidens påloggingsside er begrenset på samme måte, og telles uansett om adressen tilhører en privat bruker av siden eller ikke: 5 tilbakestillings-e-poster til én adresse på en time, på alle statussider til sammen, og 30 fra ett nettverk på 15 minutter. Å be om en innloggingslenke på påloggingssiden er også begrenset, og telles enten adressen tilhører en privat bruker av siden eller ikke: 10 e-poster til én adresse på en time, på alle statussider til sammen, og 30 fra ett nettverk på 15 minutter.
 
 På en selvdriftet installasjon endrer disse miljøvariablene i OneUptime-appen grensene:
 
@@ -107,7 +106,6 @@ På en selvdriftet installasjon endrer disse miljøvariablene i OneUptime-appen 
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | Tidsvinduet for grensene per nettverk, i sekunder. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | Tidsvinduet for grensene per kontakt, i sekunder. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Påmeldinger fra én adresse per tidsvindu. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Påmeldinger og administrasjonslenker via SMS fra én adresse per tidsvindu, til sammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Administrasjonslenker som bes om fra én adresse per tidsvindu. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Påmeldinger av én kontakt per tidsvindu. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Administrasjonslenker for én kontakt per tidsvindu. |
@@ -115,8 +113,6 @@ På en selvdriftet installasjon endrer disse miljøvariablene i OneUptime-appen 
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Tilbakestillings-e-poster for private brukere til én adresse per tidsvindu. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Innloggingslenker for private brukere som bes om fra én adresse per tidsvindu. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Innloggingslenke-e-poster for private brukere til én adresse per tidsvindu. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitasjoner fra ett prosjekt til én adresse per tidsvindu, til prosjektets private statussider og team til sammen. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitasjoner til én adresse per tidsvindu, fra alle prosjekter til sammen. |
 
 På Docker Compose setter du dem i `config.env` og kjører `npm start` på nytt. Helm-chartets verdier sender dem ikke videre: Legg dem selv til i miljøet til containeren `app`, med `app.extraEnv`, eller den felles `extraEnv` for hele chartet. `TRUSTED_PROXY_HOPS` bestemmer hvilken adresse grensene per nettverk teller.
 
