@@ -21,6 +21,7 @@ use ou_ingest::probe_ingest::{
     INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
     UNREADABLE_SYSLOG_BATCH_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
 };
+use ou_ingest::probe_scheduling::KeyedLimits;
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
@@ -48,26 +49,58 @@ async fn send(
 }
 
 #[tokio::test]
-async fn the_requests_running_in_each_lane_are_read_as_oneuptime_s_own_metrics(
+async fn the_requests_running_and_waiting_in_each_lane_are_read_as_oneuptime_s_own_metrics(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use ou_runtime::app_metrics::probe;
     let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    let state = state.with_scheduling_limiter(ProbeSchedulingLimiter::new(1, 1, 1));
     let held = state
         .scheduling_limiter
         .try_acquire(ProbeSchedulingLane::MonitorTest)
         .ok_or("expected slot")?;
-    let lanes = |running: [f64; 3]| {
-        ["work", "monitor-list", "monitor-tests"]
+    let lanes = |values: [f64; 4]| {
+        ["work", "monitor-list", "network-devices", "monitor-tests"]
             .iter()
-            .zip(running)
+            .zip(values)
             .map(|(lane, value)| (value, vec![("lane".to_string(), (*lane).to_string())]))
             .collect::<Vec<_>>()
     };
-    assert_eq!(probe::SCHEDULING_RUNNING.read_now(), lanes([0.0, 0.0, 1.0]));
-    // A request finds a slot or is answered busy at once: none waits.
-    assert_eq!(probe::SCHEDULING_WAITING.read_now(), lanes([0.0, 0.0, 0.0]));
+    assert_eq!(
+        probe::SCHEDULING_RUNNING.read_now(),
+        lanes([0.0, 0.0, 0.0, 1.0])
+    );
+    // A request that finds the lane full waits for its slot, in the lane's queue.
+    let limiter = Arc::clone(&state.scheduling_limiter);
+    let waiting = tokio::spawn(async move {
+        limiter
+            .acquire(ProbeSchedulingLane::MonitorTest, "probe-1")
+            .await
+    });
+    for _ in 0..200 {
+        if state
+            .scheduling_limiter
+            .waiting_count(ProbeSchedulingLane::MonitorTest)
+            == 1
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        probe::SCHEDULING_WAITING.read_now(),
+        lanes([0.0, 0.0, 0.0, 1.0])
+    );
     drop(held);
-    assert_eq!(probe::SCHEDULING_RUNNING.read_now(), lanes([0.0, 0.0, 0.0]));
+    let slot = waiting.await??;
+    assert_eq!(
+        probe::SCHEDULING_WAITING.read_now(),
+        lanes([0.0, 0.0, 0.0, 0.0])
+    );
+    drop(slot);
+    assert_eq!(
+        probe::SCHEDULING_RUNNING.read_now(),
+        lanes([0.0, 0.0, 0.0, 0.0])
+    );
     Ok(())
 }
 
@@ -104,8 +137,19 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
         Some((Some("probe-1".to_string()), Some("my+key/1=".to_string())))
     );
 
-    let (mut state, jobs, _buf) = ProbeIngestState::in_memory();
-    state.scheduling_limiter = Arc::new(ProbeSchedulingLimiter::new(1, 1, 1));
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    // One slot a lane, and no queue: a request that finds the slot taken is answered busy
+    // at once.
+    let one_slot = KeyedLimits {
+        max_running: 1,
+        max_running_per_key: 1,
+        max_waiting: 0,
+        max_waiting_per_key: 0,
+        max_wait: Duration::from_secs(5),
+    };
+    let state = state.with_scheduling_limiter(ProbeSchedulingLimiter::with_limits(
+        one_slot, one_slot, one_slot, one_slot,
+    ));
     let _ = format!("{state:?}");
     state.register_probe(ProbeRecord {
         id: "probe-1".to_string(),
