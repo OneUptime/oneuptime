@@ -22,8 +22,7 @@
 //! walked again.
 
 use super::catalog::{
-    allowed_component_type, forbidden_component_settings, is_forbidden_file_setting,
-    ComponentKind,
+    allowed_component_type, forbidden_component_settings, is_forbidden_file_setting, ComponentKind,
 };
 use super::{
     HOST_COLLECTOR_CONFIG_MAX_BYTES, HOST_COLLECTOR_EXPORTER_ENDPOINT,
@@ -145,9 +144,9 @@ pub fn is_environment_variable_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 128 {
         return false;
     }
-    name.bytes()
-        .enumerate()
-        .all(|(index, byte)| is_letter(byte) || byte == b'_' || (index > 0 && byte.is_ascii_digit()))
+    name.bytes().enumerate().all(|(index, byte)| {
+        is_letter(byte) || byte == b'_' || (index > 0 && byte.is_ascii_digit())
+    })
 }
 
 /// A `${...}` (or bare `$NAME`) a collector would expand.
@@ -531,7 +530,10 @@ fn check_components(document: &Node, checker: &mut Checker) -> DefinedIds {
             defined.entry(kind).or_default().insert(id.clone());
 
             if ou_config::js::trim(id) != id || id.is_empty() {
-                checker.add(&path, "A component's name may not start or end with a space.");
+                checker.add(
+                    &path,
+                    "A component's name may not start or end with a space.",
+                );
                 continue;
             }
 
@@ -703,8 +705,10 @@ fn check_service(document: &Node, defined: &DefinedIds, checker: &mut Checker) {
         );
         for exporter in exporters {
             if defined_in(defined, &[ComponentKind::Exporter], &exporter)
-                && allowed_component_type(ComponentKind::Exporter, component_type_from_id(&exporter))
-                    == Some("otlp_http")
+                && allowed_component_type(
+                    ComponentKind::Exporter,
+                    component_type_from_id(&exporter),
+                ) == Some("otlp_http")
             {
                 sends_to_oneuptime = true;
             }
@@ -728,7 +732,11 @@ struct PipelineList<'a> {
 }
 
 /// The component ids a pipeline list names, after checking each.
-fn check_pipeline_list(data: PipelineList<'_>, defined: &DefinedIds, checker: &mut Checker) -> Vec<String> {
+fn check_pipeline_list(
+    data: PipelineList<'_>,
+    defined: &DefinedIds,
+    checker: &mut Checker,
+) -> Vec<String> {
     let Some(list) = data.list.filter(|l| !l.is_null()) else {
         if data.is_required {
             checker.add(&data.path, "This list is required.");
@@ -763,7 +771,11 @@ fn check_pipeline_list(data: PipelineList<'_>, defined: &DefinedIds, checker: &m
     ids
 }
 
-fn check_service_extensions(extensions: Option<&Node>, defined: &DefinedIds, checker: &mut Checker) {
+fn check_service_extensions(
+    extensions: Option<&Node>,
+    defined: &DefinedIds,
+    checker: &mut Checker,
+) {
     let Some(extensions) = extensions.filter(|e| !e.is_null()) else {
         return;
     };
@@ -801,7 +813,10 @@ fn check_service_telemetry(telemetry: Option<&Node>, checker: &mut Checker) {
     for (key, value) in telemetry.entries() {
         let is_level_only = (key == "logs" || key == "metrics")
             && value.is_map()
-            && value.entries().iter().all(|(setting, _)| setting == "level");
+            && value
+                .entries()
+                .iter()
+                .all(|(setting, _)| setting == "level");
         if !is_level_only {
             checker.add(
                 &format!("service.telemetry.{key}"),
@@ -859,10 +874,7 @@ fn is_core_null(text: &str) -> bool {
 }
 
 fn is_core_bool(text: &str) -> bool {
-    matches!(
-        text,
-        "true" | "True" | "TRUE" | "false" | "False" | "FALSE"
-    )
+    matches!(text, "true" | "True" | "TRUE" | "false" | "False" | "FALSE")
 }
 
 /// js-yaml's `resolveYamlInteger`: decimal, `0b`, `0x` and `0o`, with `_` between digits.
@@ -878,9 +890,7 @@ fn is_core_int(text: &str) -> bool {
     let digits_of = |from: usize, is_digit: &dyn Fn(u8) -> bool| -> bool {
         let rest = bytes.get(from..).unwrap_or_default();
         let has_digits = rest.iter().any(|b| *b != b'_');
-        has_digits
-            && rest.iter().all(|b| *b == b'_' || is_digit(*b))
-            && rest.last() != Some(&b'_')
+        has_digits && rest.iter().all(|b| *b == b'_' || is_digit(*b)) && rest.last() != Some(&b'_')
     };
     if first == b'0' {
         if index + 1 == bytes.len() {
@@ -906,8 +916,18 @@ fn is_core_float(text: &str) -> bool {
     }
     if matches!(
         text,
-        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" | "-.inf" | "-.Inf" | "-.INF"
-            | ".nan" | ".NaN" | ".NAN"
+        ".inf"
+            | ".Inf"
+            | ".INF"
+            | "+.inf"
+            | "+.Inf"
+            | "+.INF"
+            | "-.inf"
+            | "-.Inf"
+            | "-.INF"
+            | ".nan"
+            | ".NaN"
+            | ".NAN"
     ) {
         return true;
     }
@@ -954,9 +974,17 @@ fn is_core_float(text: &str) -> bool {
 }
 
 /// A scalar as the core schema resolves it, and the text a key made of it reads as.
-fn resolve_scalar(text: String, style: TScalarStyle, tag: TagKind) -> Result<(Node, String), String> {
+fn resolve_scalar(
+    text: String,
+    style: TScalarStyle,
+    tag: TagKind,
+) -> Result<(Node, String), String> {
     let plain = style == TScalarStyle::Plain;
+    // A node with only a tag or an anchor arrives as an empty plain scalar: it has no content,
+    // which js-yaml hands its tag as `null`.
+    let empty = plain && text.is_empty();
     let node = match tag {
+        TagKind::NonSpecific if empty => Node::Null,
         TagKind::Str | TagKind::NonSpecific => Node::Str(text.clone()),
         TagKind::Implicit if !plain => Node::Str(text.clone()),
         TagKind::Implicit => {
@@ -968,14 +996,22 @@ fn resolve_scalar(text: String, style: TScalarStyle, tag: TagKind) -> Result<(No
                 Node::Str(text.clone())
             }
         }
-        TagKind::Null if is_core_null(&text) => Node::Null,
+        TagKind::Null if empty || matches!(text.as_str(), "~" | "null" | "Null" | "NULL") => {
+            Node::Null
+        }
         TagKind::Bool if is_core_bool(&text) => Node::Other,
         TagKind::Int if is_core_int(&text) => Node::Other,
         TagKind::Float if is_core_float(&text) || is_core_int(&text) => Node::Other,
+        TagKind::Seq if empty => Node::Seq(Vec::new()),
+        TagKind::Map if empty => Node::Map(Vec::new()),
         TagKind::Seq | TagKind::Map => {
             return Err("a scalar cannot carry a collection's tag".to_string());
         }
-        _ => return Err(format!("cannot resolve the value {text:?} with its explicit tag")),
+        _ => {
+            return Err(format!(
+                "cannot resolve the value {text:?} with its explicit tag"
+            ))
+        }
     };
     let key = match &node {
         Node::Null => "null".to_string(),
@@ -1005,6 +1041,35 @@ enum Frame {
     },
 }
 
+/// js-yaml's `PATTERN_NON_PRINTABLE`, for text that has no lone surrogates.
+fn is_non_printable(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0}'..='\u{8}'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{e}'..='\u{1f}'
+            | '\u{7f}'..='\u{84}'
+            | '\u{86}'..='\u{9f}'
+            | '\u{fffe}'
+            | '\u{ffff}'
+    )
+}
+
+/// `(line:column)` of the byte at `index`.
+fn position_of(text: &str, index: usize) -> String {
+    let before = &text[..index];
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + 1;
+    format!("({line}:{column})")
+}
+
 fn at(mark: &Marker) -> String {
     format!("({}:{})", mark.line(), mark.col() + 1)
 }
@@ -1012,6 +1077,21 @@ fn at(mark: &Marker) -> String {
 /// The single document of `text` as js-yaml's `load` with `CORE_SCHEMA` reads it, or `None`
 /// for an empty stream; the reason it is not valid YAML otherwise.
 fn load_core_yaml(text: &str) -> Result<Option<Rc<Node>>, String> {
+    // js-yaml drops a leading byte order mark, refuses a null byte anywhere, and refuses the
+    // characters YAML does not print (js-yaml in a scalar's text; here anywhere).
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if let Some(index) = text.find('\0') {
+        return Err(format!(
+            "null byte is not allowed in input {}",
+            position_of(text, index)
+        ));
+    }
+    if let Some(index) = text.find(is_non_printable) {
+        return Err(format!(
+            "the stream contains non-printable characters {}",
+            position_of(text, index)
+        ));
+    }
     let mut parser = Parser::new_from_str(text);
     let mut stack: Vec<Frame> = Vec::new();
     let mut anchors: HashMap<usize, Rc<Node>> = HashMap::new();
@@ -1050,10 +1130,7 @@ fn load_core_yaml(text: &str) -> Result<Option<Rc<Node>>, String> {
                     _ => false,
                 };
                 if !fits {
-                    return Err(format!(
-                        "unacceptable node kind for its tag {}",
-                        at(&mark)
-                    ));
+                    return Err(format!("unacceptable node kind for its tag {}", at(&mark)));
                 }
                 if let Some(Frame::Map { key: None, .. }) = stack.last() {
                     return Err(format!(
@@ -1221,14 +1298,23 @@ service:
             problems("  \n"),
             vec![(String::new(), "The config is empty.".to_string())]
         );
-        let large = format!("receivers: {{}}\n#{}", "x".repeat(HOST_COLLECTOR_CONFIG_MAX_BYTES));
+        let large = format!(
+            "receivers: {{}}\n#{}",
+            "x".repeat(HOST_COLLECTOR_CONFIG_MAX_BYTES)
+        );
         assert_eq!(
             problems(&large),
-            vec![(String::new(), "The config is larger than 128\u{a0}KB.".to_string())]
+            vec![(
+                String::new(),
+                "The config is larger than 128\u{a0}KB.".to_string()
+            )]
         );
         let broken = problems("receivers: [\n");
         assert_eq!(broken.len(), 1);
-        assert!(broken[0].1.starts_with("The config is not valid YAML: "), "{broken:?}");
+        assert!(
+            broken[0].1.starts_with("The config is not valid YAML: "),
+            "{broken:?}"
+        );
         assert_eq!(
             problems("- a\n- b\n"),
             vec![(
@@ -1284,7 +1370,10 @@ service:
 
     #[test]
     fn only_env_references_and_the_key_only_in_the_token_header() {
-        let file = VALID.replace("collection_interval: 30s", "collection_interval: ${file:/etc/passwd}");
+        let file = VALID.replace(
+            "collection_interval: 30s",
+            "collection_interval: ${file:/etc/passwd}",
+        );
         assert_eq!(
             problems(&file),
             vec![(
@@ -1304,7 +1393,10 @@ service:
                     .to_string()
             )]
         );
-        let bare = VALID.replace("collection_interval: 30s", "collection_interval: $HOME and $$literal");
+        let bare = VALID.replace(
+            "collection_interval: 30s",
+            "collection_interval: $HOME and $$literal",
+        );
         assert_eq!(problems(&bare), Vec::<(String, String)>::new());
         let with_default = VALID.replace(
             "collection_interval: 30s",
@@ -1318,7 +1410,8 @@ service:
         assert_eq!(paths(&nested_default).len(), 1);
         let unclosed = VALID.replace("collection_interval: 30s", "collection_interval: ${env:A");
         assert_eq!(paths(&unclosed), Vec::<String>::new());
-        let unclosed_file = VALID.replace("collection_interval: 30s", "collection_interval: ${file:/a");
+        let unclosed_file =
+            VALID.replace("collection_interval: 30s", "collection_interval: ${file:/a");
         assert_eq!(paths(&unclosed_file).len(), 1);
     }
 
@@ -1394,7 +1487,10 @@ service:
         let spaced = VALID.replace("  batch: {}", "  \"batch \": {}");
         assert_eq!(
             paths(&spaced),
-            vec!["processors.batch ".to_string(), "service.pipelines.metrics.processors[0]".to_string()]
+            vec![
+                "processors.batch ".to_string(),
+                "service.pipelines.metrics.processors[0]".to_string()
+            ]
         );
     }
 
@@ -1404,8 +1500,14 @@ service:
             "      level: warn\n",
             "      level: warn\n      output_paths: [/tmp/collector.log]\n",
         );
-        assert_eq!(paths(&telemetry), vec!["service.telemetry.logs".to_string()]);
-        let unknown = VALID.replace("    metrics:\n      receivers", "    metric:\n      receivers");
+        assert_eq!(
+            paths(&telemetry),
+            vec!["service.telemetry.logs".to_string()]
+        );
+        let unknown = VALID.replace(
+            "    metrics:\n      receivers",
+            "    metric:\n      receivers",
+        );
         assert_eq!(
             problems(&unknown),
             vec![(
@@ -1423,8 +1525,14 @@ service:
             )]
         );
         let no_exporter = VALID
-            .replace("      exporters: [otlphttp]\n", "      exporters: [debug]\n")
-            .replace("exporters:\n  otlphttp:", "exporters:\n  debug: {}\n  otlphttp:");
+            .replace(
+                "      exporters: [otlphttp]\n",
+                "      exporters: [debug]\n",
+            )
+            .replace(
+                "exporters:\n  otlphttp:",
+                "exporters:\n  debug: {}\n  otlphttp:",
+            );
         assert_eq!(
             problems(&no_exporter),
             vec![(
@@ -1444,10 +1552,7 @@ service:
         let section = "receivers: [otlp]\nservice: {}\nextras: 1\n";
         assert_eq!(
             paths(section),
-            vec![
-                "extras".to_string(),
-                "receivers".to_string(),
-            ]
+            vec!["extras".to_string(), "receivers".to_string(),]
         );
     }
 
@@ -1484,9 +1589,18 @@ service:
         assert_eq!(
             found,
             vec![
-                ConfigReference { body: "env:C".to_string(), is_braced: true },
-                ConfigReference { body: "D_1".to_string(), is_braced: false },
-                ConfigReference { body: "unclosed".to_string(), is_braced: true },
+                ConfigReference {
+                    body: "env:C".to_string(),
+                    is_braced: true
+                },
+                ConfigReference {
+                    body: "D_1".to_string(),
+                    is_braced: false
+                },
+                ConfigReference {
+                    body: "unclosed".to_string(),
+                    is_braced: true
+                },
             ]
         );
         let env = |body: &str| {
@@ -1509,7 +1623,11 @@ service:
     fn many_problems_are_described_five_at_a_time() {
         let problems: Vec<ConfigProblem> = (0..7)
             .map(|i| ConfigProblem {
-                path: if i == 0 { String::new() } else { format!("p{i}") },
+                path: if i == 0 {
+                    String::new()
+                } else {
+                    format!("p{i}")
+                },
                 message: format!("m{i}."),
             })
             .collect();
