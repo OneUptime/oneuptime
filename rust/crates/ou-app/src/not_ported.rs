@@ -160,6 +160,31 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Checking whether the people on your on-call policies can be paged is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/setup-health",
+            "GET /api/setup-health/summary",
+        ],
+        issue: 14672,
+    },
+    NotPortedRoute {
+        answer: "Checking whether this server can send email is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/setup-health",
+            "GET /api/setup-health/summary",
+        ],
+        issue: 14672,
+    },
+    NotPortedRoute {
+        answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/setup-health",
+            "GET /api/setup-health/record",
+            "GET /api/setup-health/summary",
+        ],
+        issue: 14672,
+    },
+    NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block-cloud-waf/:cloudWafId/check",
@@ -307,13 +332,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/status-page/listing-monitors",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",
@@ -333,15 +351,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-event-connection/:connectionId/crowdsec/lift-ban",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Making a change of this kind from OneUptime is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-savings/action/:actionId/approve",
-            "POST /api/cloud-savings/action/:actionId/undo",
-            "POST /api/cloud-savings/apply",
-        ],
-        issue: 14468,
     },
     NotPortedRoute {
         answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",

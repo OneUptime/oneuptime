@@ -711,7 +711,6 @@ Le installazioni self-hosted possono regolare il rilevamento con queste variabil
 
 | Variabile | Predefinito | Che cosa controlla |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Le query di cui un endpoint ha bisogno nella finestra di 15 minuti esaminata da ogni esecuzione di 10 minuti prima che le tracce creino un database per esso (gli span di connessione come `pg.connect` non contano) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | I database rilevati attivi e non archiviati che un progetto può avere prima che tracce, Kubernetes, Docker, Podman e collector smettano di crearne di nuovi. Sono esenti solo i database creati a mano; `0` disattiva la creazione automatica |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | I giorni senza avvistamenti prima che un database rilevato intatto venga archiviato (minimo 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | I minuti di silenzio del collector prima che Engine metrics indichi Disconnesso (minimo 10): almeno questo tempo dopo gli ultimi dati, e fino a circa 12 minuti in più (vedi [Ciclo di vita](#ciclo-di-vita-archiviazione-e-conservazione)) |
