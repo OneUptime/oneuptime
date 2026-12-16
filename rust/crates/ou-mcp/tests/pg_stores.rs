@@ -11,6 +11,7 @@
 //!   verification)
 //! - `PgMcpAuditStore`: audit persistence over `ou_mcp_audit_log` + full HTTP router end-to-end
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
@@ -19,7 +20,10 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
     McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter,
@@ -28,6 +32,7 @@ use ou_mcp::{
     TokenEndpointParams, ToolExecutionContext, WritePolicy, HEADER_X_API_KEY,
     REFRESH_REUSE_GRACE_SECS,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -645,7 +650,7 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         .header(header::ACCEPT, "application/json")
         .header(HEADER_X_API_KEY, api_key_val.to_string())
         .body(Body::from(rpc.to_string()))?;
-    let resp = app.oneshot(req).await?;
+    let resp = app.clone().oneshot(req).await?;
     assert_eq!(resp.status(), StatusCode::OK);
     let body_bytes = resp.into_body().collect().await?.to_bytes();
     let parsed: Value = serde_json::from_slice(&body_bytes)?;
@@ -656,6 +661,47 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
     assert_eq!(persisted.len(), 1);
     assert_eq!(persisted[0].tool_name, "count_labels");
     assert!(persisted[0].success);
+
+    // A tool this server does not offer yet answers an error the agent reads: nothing is
+    // written, and nothing is recorded as done (#14465).
+    let ack = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "acknowledge_incident",
+            "arguments": { "incidentId": Uuid::new_v4().to_string() }
+        }
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(HEADER_X_API_KEY, api_key_val.to_string())
+                .body(Body::from(ack.to_string()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let parsed: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(parsed["result"]["isError"], true, "{parsed}");
+    assert!(parsed["result"]["structuredContent"]["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("not available on this OneUptime server yet")));
+    let timelines: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentStateTimeline""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(timelines, 0);
+    let persisted: Vec<McpAuditEntry> = audit_store.list(Some(&project_id.to_string()), 10).await?;
+    assert!(
+        persisted
+            .iter()
+            .all(|e| e.tool_name != "acknowledge_incident" || !e.success),
+        "a refused call is never recorded as done"
+    );
 
     // Revocation endpoint on a freshly issued token revokes cleanly
     let code2 = oauth
@@ -694,5 +740,176 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         .await
         .is_err());
 
+    Ok(())
+}
+
+/// What an incident's create was handed beside its record, as its hooks see it: the stand-in
+/// for `ou-domain-incidents`' hooks, which add the owners it names, filling in the state those
+/// hooks fill in.
+#[derive(Debug, Default)]
+struct RecordsOwnersPicked {
+    initial_state: Mutex<Option<Uuid>>,
+    misc: Mutex<Vec<Map<String, Value>>>,
+}
+
+#[async_trait]
+impl ModelHooks for RecordsOwnersPicked {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.misc.lock().push(create_by.misc_data_props.clone());
+        if let Some(state) = *self.initial_state.lock() {
+            create_by.data.insert(
+                "currentIncidentStateId".to_owned(),
+                Value::String(state.to_string()),
+            );
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+#[tokio::test]
+async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_create() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, team_id) =
+        seed_project_and_user(&pool, "Gamma", "gamma", "carol@gamma.test").await?;
+    let state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version")
+           VALUES ($1, $2, 'Identified', $3, '#dc2626', 1, true, 1)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .bind(format!("identified-{}", state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+           VALUES ($1, $2, 'Critical', $3, '#dc2626', 1, 1)"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .bind(format!("critical-{}", severity_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let picked = Arc::new(RecordsOwnersPicked::default());
+    *picked.initial_state.lock() = Some(state_id);
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::clone(&picked) as Arc<dyn ModelHooks>)?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "mcp-test-encryption-secret".to_owned(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(service, resolver);
+    let catalog = McpCatalog::build_from_schema_ir();
+    let ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        can_write: true,
+        ..ToolExecutionContext::default()
+    };
+    let args = |value: Value| -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
+        Ok(value.as_object().cloned().ok_or("object")?)
+    };
+
+    // An update with its fields at the top level, as Node's update tools took them, changes the
+    // row: no "data object is required".
+    let create_label = catalog.find_tool("create_label").ok_or("create_label")?;
+    let update_label = catalog.find_tool("update_label").ok_or("update_label")?;
+    let created = backend
+        .execute_tool(
+            &catalog,
+            create_label,
+            &args(json!({ "name": "Staging", "color": "#2563eb" }))?,
+            &ctx,
+        )
+        .await?;
+    let label_id = Uuid::parse_str(created["_id"].as_str().ok_or("_id")?)?;
+    backend
+        .execute_tool(
+            &catalog,
+            update_label,
+            &args(json!({ "id": label_id.to_string(), "name": "Staging-EU" }))?,
+            &ctx,
+        )
+        .await?;
+    let name: String = sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1"#)
+        .bind(label_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(name, "Staging-EU");
+
+    // An incident's create takes its owners beside its fields and hands them to the create as
+    // its misc data, where the incident's hooks add them; they are not written as columns.
+    let create_incident = catalog
+        .find_tool("create_incident")
+        .ok_or("create_incident")?;
+    let incident = backend
+        .execute_tool(
+            &catalog,
+            create_incident,
+            &args(json!({
+                "title": "Checkout is down",
+                "incidentSeverityId": severity_id.to_string(),
+                "ownerUsers": [user_id.to_string()],
+                "ownerTeams": [team_id.to_string()],
+            }))?,
+            &ctx,
+        )
+        .await?;
+    let incident_id = Uuid::parse_str(incident["_id"].as_str().ok_or("_id")?)?;
+    let title: String = sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "_id" = $1"#)
+        .bind(incident_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(title, "Checkout is down");
+    assert_eq!(
+        picked.misc.lock().last().cloned().map(Value::Object),
+        Some(json!({
+            "ownerUsers": [user_id.to_string()],
+            "ownerTeams": [team_id.to_string()],
+        }))
+    );
+
+    // An owner that is not an ID is refused before anything is written.
+    let before: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident""#)
+        .fetch_one(&pool)
+        .await?;
+    let refused = backend
+        .execute_tool(
+            &catalog,
+            create_incident,
+            &args(json!({
+                "data": { "title": "Second", "incidentSeverityId": severity_id.to_string() },
+                "ownerUsers": ["alice@gamma.test"],
+            }))?,
+            &ctx,
+        )
+        .await
+        .err()
+        .ok_or("an owner that is no ID was taken")?;
+    assert!(refused.contains("Invalid ownerUsers entry 'alice@gamma.test'"));
+    let after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(before, after);
     Ok(())
 }
