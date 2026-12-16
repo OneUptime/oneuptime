@@ -304,6 +304,51 @@ impl ApprovalStore {
             .await
     }
 
+    /// The project's requests a person can still decide, newest first, at
+    /// most `limit` (at least one, at most [`MAX_PENDING_PER_PROJECT`]): the
+    /// Approval Inbox's read (`listPendingApprovals`). A request that is no
+    /// longer kept, was decided or expired is taken off the project's list
+    /// as it is read.
+    pub async fn list_pending(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<ApprovalRecord>, WorkflowError> {
+        let project_id = js::js_trim(project_id);
+        let now = to_millis(now);
+        let limit = limit.clamp(1, MAX_PENDING_PER_PROJECT);
+        let indexed = self.storage.get_pending_ids(project_id).await?;
+        if indexed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut active = Vec::new();
+        let mut still_active_ids = Vec::new();
+        for approval_id in &indexed {
+            let Some(entry) = self.storage.get_entry(project_id, approval_id).await? else {
+                continue;
+            };
+            let record = entry.record;
+            // A request kept under one project's key that names another is
+            // not one of its requests.
+            if record.project_id.to_lowercase() != project_id.to_lowercase()
+                || !record.status.is_actionable()
+                || record.is_expired(now)
+            {
+                continue;
+            }
+            still_active_ids.push(record.approval_id.clone());
+            active.push(record);
+        }
+        if still_active_ids.len() != indexed.len() {
+            self.storage
+                .set_pending_ids(project_id, &still_active_ids, INDEX_TTL_SECONDS)
+                .await?;
+        }
+        active.truncate(limit);
+        Ok(active)
+    }
+
     /// Writes `next` over the request `approval_id` of `project_id`, kept for
     /// `ttl_seconds`, if it is still `read`.
     async fn swap(
