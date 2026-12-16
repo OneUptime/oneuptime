@@ -16,6 +16,7 @@ pub mod live_notifications;
 pub mod live_transcripts;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
+pub mod node_dates;
 pub mod oncall_api;
 pub mod owner_reminders;
 pub mod page_links;
@@ -29,6 +30,7 @@ pub mod schedule_layers_save;
 pub mod schedule_math;
 pub mod sla;
 pub mod sla_breach_notice;
+pub mod sla_note_reminder;
 pub mod state;
 pub mod state_timeline;
 #[cfg(feature = "testing")]

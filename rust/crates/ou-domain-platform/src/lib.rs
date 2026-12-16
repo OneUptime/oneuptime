@@ -38,12 +38,14 @@ mod pg_topology;
 pub mod privacy_erasure;
 pub mod public_dashboard;
 pub mod public_form;
+pub mod receiving_gaps;
 pub mod request_transport;
 pub mod rule_run_permission;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
 pub mod security_playbook_blocklist;
+pub mod service_map_details;
 pub mod slo;
 pub mod slo_evaluator;
 pub mod state;
@@ -57,6 +59,7 @@ pub mod tool_import;
 pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
+pub mod workspace_routes;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -566,6 +569,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(security_data::routes())
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
+        .merge(workspace_routes::routes())
 }
 
 fn routes(

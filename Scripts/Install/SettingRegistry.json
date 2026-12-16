@@ -261,7 +261,7 @@
     {"name":"DATABASE_IDLE_TIMEOUT_MS","group":"datastores","type":"duration","default":"30000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_KEEPALIVE_INITIAL_DELAY_MS","group":"datastores","type":"duration","default":"10000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_LOCK_TIMEOUT_MS","group":"datastores","type":"duration","default":"3000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
-    {"name":"DATABASE_MAX_OPEN_CONNECTIONS","group":"datastores","type":"integer","default":"50","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"DATABASE_MAX_OPEN_CONNECTIONS","group":"datastores","type":"integer","default":"20","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_MAX_QUEUE_JOB_CONNECTIONS","group":"datastores","type":"integer","min":0,"isMinExcluded":true,"isAnyNumberForm":true,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES","group":"datastores","type":"integer","default":"60","min":1,"restart":"process","readBy":["app"],"helm":"migrate.preUpgradeBackup.timeoutMinutes","owner":"oneuptime"},
     {"name":"DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS","group":"datastores","type":"duration","default":"600000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},

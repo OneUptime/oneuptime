@@ -90,6 +90,14 @@ pub struct PgColumnDescriptor {
     pub many_to_one_relation_column: Option<&'static str>,
     /// Human-readable column description (`@TableColumn({ description })`), if any.
     pub description: Option<&'static str>,
+    /// The column's title (`@TableColumn({ title })`), if the model gives one.
+    pub title: Option<&'static str>,
+    /// Whether the API reference leaves the column out, and the API's documented create and
+    /// update schemas with it (`@TableColumn({ hideColumnInDocumentation })`).
+    pub hide_column_in_documentation: bool,
+    /// Whether a create that leaves it out gets a value (`isDefaultValueColumn`, or a
+    /// `defaultValue`), so a create need not give it.
+    pub default_on_create: bool,
     /// Whether OneUptime rewrites this column as the record runs (`@TableColumn({ volatile: true })`).
     pub volatile: bool,
     /// Companion column required when changing this column (`@TableColumn({ changesOnlyWith })`).
@@ -167,6 +175,13 @@ pub struct PgRelationDescriptor {
     pub on_delete: Option<&'static str>,
     /// Human-readable relation description (`@TableColumn({ description })`), if any.
     pub description: Option<&'static str>,
+    /// The relation's title (`@TableColumn({ title })`), if the model gives one.
+    pub title: Option<&'static str>,
+    /// Whether a create must give the relation (`@TableColumn({ required: true })`).
+    pub required: bool,
+    /// The column holding the related record's ID that the relation's `@TableColumn` names
+    /// (`manyToOneRelationColumn`), if it names one.
+    pub many_to_one_relation_column: Option<&'static str>,
     /// Optional `ServerOwned` policy on a `many-to-many` relation (e.g. `"shared"`).
     pub server_owned: Option<&'static str>,
     /// Whether a `many-to-many` relation is read-only (no create or update permissions).
@@ -327,6 +342,7 @@ pub struct PgTableDescriptor {
     /// Plural record name formatted for the middle of an English sentence
     /// (`PermissionRefusalUtil.getRecordsInSentence`).
     pub records_in_sentence: &'static str,
+    field_order_id: u32,
     create_perms_id: u32,
     read_perms_id: u32,
     update_perms_id: u32,
@@ -365,6 +381,13 @@ impl PgTableDescriptor {
     /// All indexes declared on this table.
     pub fn indexes(&self) -> &'static [PgIndexDescriptor] {
         &PG_INDEXES[self.indexes_start..self.indexes_start + self.indexes_len]
+    }
+
+    /// The names of every column and relation, in the order the model declares them, the
+    /// base model's first (the Schema IR's `fieldOrder`; name order, columns then
+    /// relations, where it records none).
+    pub fn field_order(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.field_order_id as usize]
     }
 
     /// Table-level create permissions.
@@ -444,6 +467,10 @@ pub struct ChColumnDescriptor {
     pub default_expression: Option<&'static str>,
     /// Whether this ClickHouse column explicitly declared `accessControl`.
     pub has_declared_access_control: bool,
+    /// The column's title (`AnalyticsTableColumn`'s `title`), if the model gives one.
+    pub title: Option<&'static str>,
+    /// What the column holds (`AnalyticsTableColumn`'s `description`), if the model says.
+    pub description: Option<&'static str>,
     create_perms_id: u32,
     read_perms_id: u32,
     update_perms_id: u32,
@@ -524,6 +551,7 @@ pub struct ChTableDescriptor {
     pub is_exported: bool,
     columns_start: usize,
     columns_len: usize,
+    column_order_id: u32,
     projections_id: u32,
     materialized_views_id: u32,
     create_perms_id: u32,
@@ -541,6 +569,11 @@ impl ChTableDescriptor {
     /// Finds a column by exact key.
     pub fn find_column(&self, key: &str) -> Option<&'static ChColumnDescriptor> {
         self.columns().iter().find(|c| c.key == key)
+    }
+
+    /// The column keys in the order the model declares them (`columns` is sorted by key).
+    pub fn column_order(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.column_order_id as usize]
     }
 
     /// ClickHouse `PRIMARY KEY` column list.
@@ -1458,6 +1491,148 @@ mod tests {
             find_pg_table("Monitor")
                 .ok_or("Monitor")?
                 .table_permissions()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_fields_keep_their_titles_and_the_order_the_models_declare_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A column's and a relation's title, and the base model's columns first.
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let title = incident.find_column("title").ok_or("Incident.title")?;
+        assert_eq!(title.title, Some("Title"));
+        assert_eq!(
+            incident.find_column("_id").ok_or("_id")?.description,
+            Some("ID of this object")
+        );
+        let order = incident.field_order();
+        assert_eq!(&order[..3], &["_id", "createdAt", "updatedAt"]);
+        let position = |name: &str| order.iter().position(|field| *field == name);
+        assert!(position("project") < position("projectId"));
+        assert!(position("title") < position("description"));
+        let names = incident.columns().len() + incident.relations().len();
+        assert_eq!(order.len(), names);
+
+        // A column the API reference leaves out.
+        let project = find_pg_table("Project").ok_or("Project")?;
+        assert!(
+            project
+                .find_column("utmSource")
+                .ok_or("Project.utmSource")?
+                .hide_column_in_documentation
+        );
+        assert!(
+            !project
+                .find_column("name")
+                .ok_or("name")?
+                .hide_column_in_documentation
+        );
+
+        // ClickHouse columns keep their titles and the order they are declared in.
+        let logs = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+        assert_eq!(logs.column_order().len(), logs.columns().len());
+        assert_eq!(logs.column_order().first(), Some(&"projectId"));
+        assert_eq!(
+            logs.find_column("projectId").ok_or("projectId")?.title,
+            Some("Project ID")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_field_order_is_kept_to_the_models_own_fields() -> Result<(), Box<dyn std::error::Error>> {
+        let mut doc = minimal_valid_document()?;
+        // Recorded with a name the model no longer has, one twice, and one left out.
+        doc.postgres_models[0].field_order = ["slug", "gone", "_id", "slug", "labels", "name"]
+            .map(String::from)
+            .to_vec();
+        let mut unordered = doc.clone();
+        let issues = validate_document(&unordered)
+            .err()
+            .ok_or("expected fieldOrder issues")?;
+        let messages: Vec<&str> = issues.iter().map(|i| i.message.as_str()).collect();
+        assert!(messages
+            .contains(&"fieldOrder names \"gone\", which is neither a column nor a relation"));
+        assert!(messages.contains(&"fieldOrder names \"slug\" twice"));
+        assert!(messages.contains(&"fieldOrder leaves out \"projectId\""));
+
+        unordered.canonicalize()?;
+        assert_eq!(
+            unordered.postgres_models[0].field_order,
+            ["slug", "_id", "labels", "name", "projectId"].map(String::from)
+        );
+        validate_document_or_err(&unordered)?;
+
+        // An order never recorded stays empty, and is valid.
+        doc.postgres_models[0].field_order.clear();
+        doc.canonicalize()?;
+        assert!(doc.postgres_models[0].field_order.is_empty());
+        validate_document_or_err(&doc)?;
+
+        // A relation's column is one of the model's.
+        doc.postgres_models[0].relations[0].many_to_one_relation_column =
+            Some("labelId".to_string());
+        doc.canonicalize()?;
+        let issues = validate_document(&doc)
+            .err()
+            .ok_or("expected a relation column issue")?;
+        let messages: Vec<&str> = issues.iter().map(|i| i.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["relation \"labels\" names \"labelId\" as its column, which the model does not have"]
+        );
+        doc.postgres_models[0].relations[0].many_to_one_relation_column =
+            Some("projectId".to_string());
+        doc.canonicalize()?;
+        validate_document_or_err(&doc)?;
+        Ok(())
+    }
+
+    /// What a create need not give, and the column a relation names, are kept from the models.
+    #[test]
+    fn create_defaults_and_relation_columns_are_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        // The database fills in the first state; nothing gives the severity.
+        assert!(
+            incident
+                .find_column("currentIncidentStateId")
+                .ok_or("currentIncidentStateId")?
+                .default_on_create
+        );
+        assert!(
+            !incident
+                .find_column("incidentSeverityId")
+                .ok_or("incidentSeverityId")?
+                .default_on_create
+        );
+        let relation = |table: &str, property: &str| {
+            find_pg_table(table)
+                .and_then(|t| t.relations().iter().find(|r| r.property_name == property))
+        };
+        assert_eq!(
+            relation("Incident", "project")
+                .ok_or("Incident.project")?
+                .many_to_one_relation_column,
+            Some("projectId")
+        );
+        // A global AI agent's project names no column of its own.
+        assert_eq!(
+            relation("AIAgent", "project")
+                .ok_or("AIAgent.project")?
+                .many_to_one_relation_column,
+            None
+        );
+        // The many-to-many relations a create must give.
+        assert!(
+            relation("NetworkDeviceLinkRule", "childDeviceLabels")
+                .ok_or("rule")?
+                .required
+        );
+        assert!(
+            !relation("Incident", "monitors")
+                .ok_or("Incident.monitors")?
+                .required
         );
         Ok(())
     }

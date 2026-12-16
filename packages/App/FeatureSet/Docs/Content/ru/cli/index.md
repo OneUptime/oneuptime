@@ -105,7 +105,7 @@ oneuptime resources
 | `oneuptime whoami` | Показывает URL и API-ключ, которые использует следующая команда, а с `--check` — принимает ли OneUptime ключ | [Аутентификация](/docs/cli/authentication#проверьте-что-будет-использовать-cli) |
 | `oneuptime doctor` | Проверяет учетные данные, доступность сервера и соответствие версий CLI, а с главным API-ключом показывает, что нашли собственные проверки сервера | [Справочник команд](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Запрашивает или отслеживает журналы приложений с фильтрами по сервису, уровню или времени | [Справочник команд](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Выводит скрипт автодополнения оболочки для `bash`, `zsh` или `fish` | [Справочник команд](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Выводит скрипт автодополнения оболочки для `bash`, `zsh`, `fish` или `powershell` | [Справочник команд](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Записывает развёртывание или другое изменение для графиков и OneUptime AI | [Развёртывания и изменения](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Приводит проверки данных проекта в соответствие с файлом в вашем репозитории | [Справочник команд](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Отправляет артефакты проекта dbt после сборки в «Наблюдаемость данных» | [Справочник команд](/docs/cli/command-reference#oneuptime-dbt-upload) |

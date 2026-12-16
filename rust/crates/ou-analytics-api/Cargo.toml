@@ -12,6 +12,8 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
+futures.workspace = true
 hex.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
@@ -28,6 +30,7 @@ sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

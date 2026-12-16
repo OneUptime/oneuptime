@@ -39,6 +39,8 @@ pub const STATUS_APPLIED: &str = "Applied";
 pub const STATUS_APPLIED_WITHOUT_ASKING: &str = "AppliedWithoutAsking";
 /// Could not be made.
 pub const STATUS_FAILED: &str = "Failed";
+/// Not to be made: a person said no, and why.
+pub const STATUS_DISMISSED: &str = "Dismissed";
 /// Being taken back.
 pub const STATUS_UNDOING: &str = "Undoing";
 /// Taken back.
@@ -136,10 +138,16 @@ pub struct ActionRow {
     pub undo_progress: Option<Value>,
     /// What was done, in a sentence.
     pub summary: Option<String>,
+    /// Who asked for it.
+    pub requested_by_user_id: Option<Uuid>,
+    /// The first of the two approvals a change that cannot be undone takes.
+    pub first_approved_by_user_id: Option<Uuid>,
     /// Who approved it.
     pub approved_by_user_id: Option<Uuid>,
     /// Who asked for it to be undone.
     pub undone_by_user_id: Option<Uuid>,
+    /// Why a person dismissed it.
+    pub dismiss_reason: Option<String>,
     /// The AI rule that made it.
     pub auto_remediation_rule_name: Option<String>,
     /// When it was made.
@@ -149,8 +157,9 @@ pub struct ActionRow {
 const ACTION_COLUMNS: &str = r#""_id", "projectId", "cloudAccountId", "cloudConnectionId",
     "cloudResourceId", "cloudOffHoursScheduleId", "provider", "kind", "status", "origin",
     "resourceId", "resourceName", "undo", "monthlySavings"::float8 AS "monthlySavings",
-    "currency", "target", "progress", "undoProgress", "summary", "approvedByUserId",
-    "undoneByUserId", "autoRemediationRuleName", "appliedAt""#;
+    "currency", "target", "progress", "undoProgress", "summary", "requestedByUserId",
+    "firstApprovedByUserId", "approvedByUserId", "undoneByUserId", "dismissReason",
+    "autoRemediationRuleName", "appliedAt""#;
 
 impl ActionRow {
     fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
@@ -176,8 +185,11 @@ impl ActionRow {
             progress: row.try_get("progress")?,
             undo_progress: row.try_get("undoProgress")?,
             summary: row.try_get("summary")?,
+            requested_by_user_id: row.try_get("requestedByUserId")?,
+            first_approved_by_user_id: row.try_get("firstApprovedByUserId")?,
             approved_by_user_id: row.try_get("approvedByUserId")?,
             undone_by_user_id: row.try_get("undoneByUserId")?,
+            dismiss_reason: row.try_get("dismissReason")?,
             auto_remediation_rule_name: row.try_get("autoRemediationRuleName")?,
             applied_at: row.try_get("appliedAt")?,
         })
@@ -251,6 +263,23 @@ impl Engine {
             previous_encryption_secret,
             mail,
         }
+    }
+
+    /// The change of `project_id`, as a person's approve, dismiss or undo reads it.
+    pub async fn load_in_project(
+        pool: &PgPool,
+        id: Uuid,
+        project_id: Uuid,
+    ) -> Result<Option<ActionRow>, sqlx::Error> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {ACTION_COLUMNS} FROM "CloudSavingsAction"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+        )))
+        .bind(id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+        row.as_ref().map(ActionRow::from_row).transpose()
     }
 
     /// The change, as its steps read it.

@@ -1,22 +1,23 @@
 //! Kubectl command guard, policy, and write-scope enforcement for `ou-agent`.
 //!
-//! Delegates directly to `ou-runbook`'s [`KubectlArgvGuard`], [`ou_runbook::kubectl_policy`],
-//! and [`ou_runbook::kubectl_write_scope`] so `oneuptime-agent --collector=k8s-ai` enforces
+//! Delegates directly to `ou-kubectl-policy`'s [`KubectlArgvGuard`], [`kubectl_policy`](ou_kubectl_policy::kubectl_policy)
+//! and [`kubectl_write_scope`](ou_kubectl_policy::kubectl_write_scope), the code
+//! `oneuptime-runner` enforces too, so `oneuptime-agent --collector=k8s-ai` enforces
 //! the exact same security policy (including duplicate-key-preserving `JsJson` patch parsing,
 //! probe SSRF host blocking, `--type=merge` wholesale container list blocking, null/non-object
 //! pod-spec replacement blocking, and JSON patch `from`/`add` checks) and exact Node refusal
 //! messages as `oneuptime-runner`.
 
-pub use ou_runbook::kubectl_policy::{
+pub use ou_kubectl_policy::kubectl_policy::{
     evaluate_args, render_display_command, KubectlCommandTier, KubectlPolicyResult,
 };
-pub use ou_runbook::kubectl_write_scope::{
+pub use ou_kubectl_policy::kubectl_write_scope::{
     get_cluster_scoped_kind, get_flag_arity, get_refusal, resolve_namespaces, resolve_targets,
     KubectlFlagArity, KubectlNamespaceResolution, KubectlWriteScopeInput,
     KubectlWriteScopeNamespaceSource, KubectlWriteScopeRefusal, KubectlWriteScopeRefusalCode,
     KubectlWriteTargets,
 };
-pub use ou_runbook::{KubectlArgvGuard, KUBECTL_DENIED_LONG_FLAGS};
+pub use ou_kubectl_policy::{KubectlArgvGuard, KUBECTL_DENIED_LONG_FLAGS};
 
 /// Alias for [`KubectlWriteScopeInput`] kept for callers in `ou-agent`.
 pub type WriteScopeInput<'a> = KubectlWriteScopeInput<'a>;
@@ -24,23 +25,23 @@ pub type WriteScopeInput<'a> = KubectlWriteScopeInput<'a>;
 /// Alias for [`KubectlWriteScopeRefusalCode`] kept for callers in `ou-agent`.
 pub type WriteScopeRefusalCode = KubectlWriteScopeRefusalCode;
 
-/// Namespace-scoped thin facade around [`ou_runbook::kubectl_policy::evaluate_args`].
+/// Namespace-scoped thin facade around [`evaluate_args`].
 #[derive(Debug, Clone, Copy)]
 pub struct KubectlPolicy;
 
 impl KubectlPolicy {
-    /// Evaluates a kubectl argv using `ou-runbook`'s exact port of Node's `KubectlPolicy.evaluateArgs`.
+    /// Evaluates a kubectl argv using `ou-kubectl-policy`'s exact port of Node's `KubectlPolicy.evaluateArgs`.
     pub fn evaluate_args(raw_args: &[String]) -> KubectlPolicyResult {
         evaluate_args(raw_args)
     }
 }
 
-/// Thin facade around [`ou_runbook::kubectl_write_scope::get_refusal`].
+/// Thin facade around [`get_refusal`].
 #[derive(Debug, Clone, Copy)]
 pub struct KubectlWriteScope;
 
 impl KubectlWriteScope {
-    /// Evaluates write scope using `ou-runbook`'s exact port of Node's `KubectlWriteScope.getRefusal`.
+    /// Evaluates write scope using `ou-kubectl-policy`'s exact port of Node's `KubectlWriteScope.getRefusal`.
     pub fn get_refusal(input: &KubectlWriteScopeInput<'_>) -> Option<KubectlWriteScopeRefusal> {
         get_refusal(input)
     }
@@ -95,35 +96,69 @@ mod tests {
         items.iter().map(|item| (*item).to_string()).collect()
     }
 
+    /// The tier and reason Node's `KubectlPolicy.evaluateArgs` gave each argv
+    /// (`ou-runbook/fixtures/node_kubectl_policy.json`), and the argv guard's
+    /// refusals: the collector judges an argv as the Runner does.
     #[test]
-    fn delegates_identically_to_ou_runbook_policy_and_guard() {
-        let cases: &[&[&str]] = &[
-            &["get", "pods", "-n", "app"],
-            &["get", "secret", "db-creds", "-n", "app"],
-            &["delete", "pod", "web-1", "-n", "app"],
-            &["rollout", "restart", "deployment/web", "-n", "app"],
-            &["drain", "node-1", "--ignore-daemonsets"],
-            &["get", "pods", "--kubeconfig=/etc/shadow"],
-            &["get", "pods", "-o", "jsonpath-file=/var/run/secrets/token"],
-            &["explain", "pod", "--recursive"],
-            &["delete", "namespace", "app"],
-            &[
-                "label",
-                "ns/app",
-                "pod-security.kubernetes.io/enforce=privileged",
-            ],
+    fn judges_an_argv_as_nodes_policy_and_argv_guard_do() {
+        let nodes: &[(&[&str], KubectlCommandTier, &str)] = &[
+            (
+                &["get", "pods", "-A", "-n", "web"],
+                KubectlCommandTier::Read,
+                "kubectl get only reads the cluster",
+            ),
+            (
+                &["delete", "po", "x", "-n", "web"],
+                KubectlCommandTier::SafeWrite,
+                "deleting one named pod is a bounded change: its controller recreates it",
+            ),
+            (
+                &["drain"],
+                KubectlCommandTier::RiskyWrite,
+                "kubectl drain evicts every pod on the node, in every namespace (kube-system and the OneUptime agent's own included), so a human always approves it",
+            ),
+            (
+                &["delete", "pods", "--all", "-n", "web"],
+                KubectlCommandTier::Denied,
+                "kubectl delete --all is not allowed",
+            ),
+            (
+                &["get", "secret"],
+                KubectlCommandTier::Denied,
+                "kubectl get on Secret objects is never allowed for OneUptime AI: it never reads, changes or deletes Secrets, whose values would otherwise reach the model and the job record (describe the workload that uses the Secret instead)",
+            ),
         ];
-        for argv in cases {
-            let args = s(argv);
+        for (argv, tier, reason) in nodes {
+            let judged = KubectlPolicy::evaluate_args(&s(argv));
             assert_eq!(
-                KubectlArgvGuard::get_refusal_reason(&args),
-                ou_runbook::KubectlArgvGuard::get_refusal_reason(&args),
-            );
-            assert_eq!(
-                KubectlPolicy::evaluate_args(&args),
-                ou_runbook::kubectl_policy::evaluate_args(&args),
+                (judged.tier, judged.reason.as_str()),
+                (*tier, *reason),
+                "{argv:?}"
             );
         }
+
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&s(&["get", "pods", "--kubeconfig=/etc/shadow"])),
+            Some("the --kubeconfig flag is not allowed on this Runner (OneUptime AI may only use the cluster access this Runner was given, and kubectl may never read or write files on the Runner's host, use another identity, or issue raw API requests)".to_string())
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&s(&[
+                "get",
+                "pods",
+                "-o",
+                "jsonpath-file=/var/run/secrets/token"
+            ])),
+            Some("the output format \"jsonpath-file=/var/run/secrets/token\" reads a template file from the Runner's host and echoes its contents; only inline output formats (json, yaml, wide, name, jsonpath=..., custom-columns=..., go-template=...) are allowed".to_string())
+        );
+        // kubectl explain --recursive reads no file: Node lets it through.
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&s(&["explain", "pod", "--recursive"])),
+            None
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&s(&["get", "pods", "-n", "app"])),
+            None
+        );
     }
 
     #[test]
@@ -241,7 +276,7 @@ mod tests {
         assert_eq!(secret.tier, KubectlCommandTier::Denied);
         assert_eq!(
             secret.reason,
-            ou_runbook::kubectl_policy::evaluate_args(&s(&["get", "secret", "s1"])).reason
+            "kubectl get on Secret objects is never allowed for OneUptime AI: it never reads, changes or deletes Secrets, whose values would otherwise reach the model and the job record (describe the workload that uses the Secret instead)"
         );
 
         let own_ns_cmd =

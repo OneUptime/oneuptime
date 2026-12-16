@@ -965,6 +965,7 @@ async fn a_datastore_the_role_cannot_use_stops_it() -> TestResult {
         datastore_wait: Duration::from_millis(10),
         health_interval: Duration::from_secs(5),
         enterprise: None,
+        migrations: None,
     };
     assert!(format!("{inputs:?}").contains("ServerInputs"));
     let refused = ou_app::compose(inputs).await;
@@ -1018,6 +1019,7 @@ async fn billing_enabled_mounts_all_telemetry_ingest_routers_and_enforces_payg_a
         datastore_wait: Duration::from_secs(5),
         health_interval: Duration::from_millis(50),
         enterprise: None,
+        migrations: None,
     })
     .await?;
     let mounts = mounted(&server).await?;

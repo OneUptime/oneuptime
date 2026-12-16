@@ -2341,19 +2341,24 @@ impl SslOrderer for InMemorySslOrderer {
     }
 }
 
-/// Pluggable AI natural-language-to-query converter for `MonitorAPI`.
+/// OneUptime AI's conversion of one query of an import to PromQL (Node's
+/// `ImportQueryConversion`), for `MonitorAPI`'s `/import/convert-query-with-ai`.
 #[async_trait]
 pub trait AiQueryConverter: Send + Sync + std::fmt::Debug {
-    /// Converts a prompt or foreign monitor query into a OneUptime monitor query.
+    /// Converts the query the import's preview sent in `body` (its `language`, `query` and
+    /// `variableNames`) for `project_id`, asked by `user_id`; `is_for_monitor` for an alert
+    /// rule's query. Answers `{ promQL, explanation }`.
     async fn convert_query(
         &self,
         project_id: &str,
-        source_query: &str,
-        source_format: &str,
+        user_id: Option<&str>,
+        body: &Value,
+        is_for_monitor: bool,
     ) -> Result<Value, DomainError>;
 }
 
-/// Reference in-memory `AiQueryConverter`.
+/// An in-memory `AiQueryConverter` for tests: it answers with the query it was sent, as it
+/// was sent.
 #[derive(Debug, Default)]
 pub struct InMemoryAiQueryConverter;
 
@@ -2361,15 +2366,14 @@ pub struct InMemoryAiQueryConverter;
 impl AiQueryConverter for InMemoryAiQueryConverter {
     async fn convert_query(
         &self,
-        project_id: &str,
-        source_query: &str,
-        source_format: &str,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        body: &Value,
+        _is_for_monitor: bool,
     ) -> Result<Value, DomainError> {
         Ok(json!({
-            "projectId": project_id,
-            "sourceFormat": source_format,
-            "convertedQuery": format!("oneuptime_metric({source_query})"),
-            "confidence": 0.95,
+            "promQL": body.get("query").cloned().unwrap_or(Value::Null),
+            "explanation": "The query as it was sent.",
         }))
     }
 }
@@ -3264,12 +3268,27 @@ pub trait SettingsStore: Send + Sync {
         self.get_custom_field_record(project_id, record_kind, record_id)
             .await
     }
-    /// Fetches a custom field definition entry for `option-usage`.
+    /// Fetches a custom field definition entry for `option-usage`, its
+    /// options counted on the project's records.
     async fn get_custom_field_definition(
         &self,
         table_path: &str,
         field_id: &str,
     ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError>;
+    /// The project of the custom field `field_id` of `table_path`'s
+    /// definitions, as `option-usage` finds the field before it counts
+    /// anything (Node's `findOneById`): none for a field that is deleted or
+    /// has no name. A store that counts as it reads overrides it.
+    async fn get_custom_field_definition_project(
+        &self,
+        table_path: &str,
+        field_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        Ok(self
+            .get_custom_field_definition(table_path, field_id)
+            .await?
+            .map(|definition| definition.project_id))
+    }
     /// Fetches a custom domain by kind and ID.
     async fn get_custom_domain(
         &self,
@@ -6984,6 +7003,9 @@ pub struct CoreDomainState {
     pub identity_rate_limit: Arc<IdentityRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
+    /// The clouds a savings change is made in, and this OneUptime's own AWS identity
+    /// (the IAM role way of connecting AWS). `None` on a server that reaches none.
+    pub clouds: Option<crate::cloud_savings::clouds::Clouds>,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7105,6 +7127,7 @@ impl CoreDomainState {
                 IdentityRateLimitConfig::default(),
             )),
             client_ip: ClientIpResolver::default(),
+            clouds: None,
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7191,6 +7214,15 @@ impl CoreDomainState {
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let clouds = match crate::cloud_savings::clouds::Clouds::new(Arc::new(env.clone())) {
+            Ok(clouds) => Some(clouds),
+            Err(error) => {
+                tracing::error!(
+                    "Cloud savings: no client for the clouds could be built, so no change is made in one and the IAM role way of connecting AWS is not offered: {error}"
+                );
+                None
+            }
+        };
         let (controller_prober, cloud_client): (
             Arc<dyn ControllerProber>,
             Arc<dyn CloudConnectionClient>,
@@ -7244,6 +7276,7 @@ impl CoreDomainState {
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
+            clouds,
         }
     }
 

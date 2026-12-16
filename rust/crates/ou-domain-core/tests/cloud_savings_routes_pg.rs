@@ -1,0 +1,1560 @@
+//! The savings routes behind the Dashboard's buttons (`/api/cloud-savings/*`) on a test
+//! database, against a fake cloud on 127.0.0.1, and the AWS role setup
+//! (`GET /api/cloud-connection/aws-role-setup`) against a fake STS. Each test checks what
+//! was answered, what was written - the change's row, its transitions, the timelines'
+//! lines - what the cloud was asked, and who is refused.
+
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+use chrono::{DateTime, Utc};
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_config::EnvSource;
+use ou_db_pg::server_products::{
+    product_off_message, OffProduct, ProductKey, ServerProductOffReason,
+};
+use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::cloud_savings::actions::{
+    CHANGE_NOT_SERVED_MESSAGE, DISMISS_REASON_REQUIRED, PULL_REQUEST_NOT_SERVED_MESSAGE,
+};
+use ou_domain_core::cloud_savings::api::ROUTE_REFUSED_MESSAGE;
+use ou_domain_core::cloud_savings::aws::{external_id_for_project, AwsKeys};
+use ou_domain_core::cloud_savings::clouds::{AwsIdentity, Clouds};
+use ou_domain_core::network_inventory::OPERATE_CLOUD_REFUSED_MESSAGE;
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::state::InMemoryCoreStore;
+use ou_domain_core::{
+    build_router, CoreDomainConfig, CoreDomainState, CoreStore, AUTHENTICATION_REQUIRED_MESSAGE,
+};
+use ou_notifications::aws_sts::{AwsCredentials, AwsStsClient};
+use ou_security::ManualClock;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
+type TestResult = Result<(), AnyError>;
+
+const SECRET: &str = "cloud-savings-routes-test-secret";
+const JWT_SECRET: &str = "cloud-savings-routes-jwt-secret";
+const AWS_ACCOUNT: &str = "123456789012";
+const INSTANCE: &str = "i-0aaaaaaaaaaaaaaa1";
+/// A Wednesday, in the schedule's working hours.
+const NOW: &str = "2026-12-16T12:00:00Z";
+const ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
+
+fn at(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------------------
+// The fake cloud: AWS's STS and EC2
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct Seen {
+    path: String,
+    fields: HashMap<String, String>,
+}
+
+#[derive(Default)]
+struct FakeCloud {
+    seen: Mutex<Vec<Seen>>,
+    /// Who a key is, as GetCallerIdentity answers: `(account, arn)`; `None` refuses.
+    identity: Mutex<Option<(String, String)>>,
+    /// The external id the customer's role trusts.
+    trusted_external_id: Mutex<Option<String>>,
+    ec2: Mutex<HashMap<String, String>>,
+}
+
+impl FakeCloud {
+    /// The AWS actions asked, in order: "sts:AssumeRole", "ec2:StopInstances", ...
+    fn aws_actions(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .iter()
+            .filter_map(|s| {
+                let service = s.path.strip_prefix("/aws/")?.split('/').next()?.to_string();
+                Some(format!("{service}:{}", s.fields.get("Action")?))
+            })
+            .collect()
+    }
+
+    /// The paths GetCallerIdentity was asked at.
+    fn identity_asks(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|s| s.fields.get("Action").map(String::as_str) == Some("GetCallerIdentity"))
+            .map(|s| s.path.clone())
+            .collect()
+    }
+
+    fn instance_state(&self, id: &str) -> Option<String> {
+        self.ec2.lock().get(id).cloned()
+    }
+}
+
+fn xml(status: StatusCode, body: String) -> Response {
+    (status, [("content-type", "text/xml")], body).into_response()
+}
+
+fn aws_error(status: StatusCode, code: &str, message: &str) -> Response {
+    xml(
+        status,
+        format!("<ErrorResponse><Error><Type>Sender</Type><Code>{code}</Code><Message>{message}</Message></Error><RequestId>r</RequestId></ErrorResponse>"),
+    )
+}
+
+async fn handle(State(fake): State<Arc<FakeCloud>>, uri: Uri, body: Bytes) -> Response {
+    let path = uri.path().to_string();
+    let fields: HashMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
+    fake.seen.lock().push(Seen {
+        path: path.clone(),
+        fields: fields.clone(),
+    });
+    let action = fields.get("Action").cloned().unwrap_or_default();
+    if path.starts_with("/aws/sts/") {
+        if action == "GetCallerIdentity" {
+            return match fake.identity.lock().clone() {
+                Some((account, arn)) => xml(
+                    StatusCode::OK,
+                    format!("<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>{arn}</Arn><UserId>AIDAEXAMPLE</UserId><Account>{account}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>"),
+                ),
+                None => aws_error(
+                    StatusCode::FORBIDDEN,
+                    "InvalidClientTokenId",
+                    "The security token included in the request is invalid.",
+                ),
+            };
+        }
+        let external_id = fields.get("ExternalId").cloned().unwrap_or_default();
+        let trusted = fake.trusted_external_id.lock().clone();
+        if trusted.is_some_and(|id| id != external_id) {
+            return aws_error(
+                StatusCode::FORBIDDEN,
+                "AccessDenied",
+                "User is not authorized to perform: sts:AssumeRole",
+            );
+        }
+        return xml(
+            StatusCode::OK,
+            "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIASESSION</AccessKeyId><SecretAccessKey>session-secret</SecretAccessKey><SessionToken>session-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
+        );
+    }
+    if path.starts_with("/aws/ec2/") {
+        let id = fields.get("InstanceId.1").cloned().unwrap_or_default();
+        let mut ec2 = fake.ec2.lock();
+        let Some(state) = ec2.get(&id).cloned() else {
+            return aws_error(
+                StatusCode::BAD_REQUEST,
+                "InvalidInstanceID.NotFound",
+                "The instance ID does not exist",
+            );
+        };
+        return match action.as_str() {
+            "DescribeInstances" => xml(
+                StatusCode::OK,
+                format!("<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>{id}</instanceId><instanceState><code>16</code><name>{state}</name></instanceState><instanceType>t3.micro</instanceType></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"),
+            ),
+            "StopInstances" => {
+                ec2.insert(id, "stopped".to_string());
+                xml(StatusCode::OK, "<StopInstancesResponse/>".to_string())
+            }
+            "StartInstances" => {
+                ec2.insert(id, "running".to_string());
+                xml(StatusCode::OK, "<StartInstancesResponse/>".to_string())
+            }
+            _ => aws_error(StatusCode::BAD_REQUEST, "InvalidAction", "unknown"),
+        };
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn start_fake_cloud() -> Result<(Arc<FakeCloud>, String), AnyError> {
+    let fake = Arc::new(FakeCloud::default());
+    let app = Router::new().fallback(handle).with_state(Arc::clone(&fake));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((fake, format!("http://{address}")))
+}
+
+fn server_keys() -> AwsKeys {
+    AwsKeys {
+        access_key_id: "AKIASERVER".to_string(),
+        secret_access_key: "server-secret".to_string(),
+        session_token: None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// People and requests
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct Person {
+    id: Uuid,
+    jwt: Option<String>,
+}
+
+/// Signs in the people of a project: each with the permissions given.
+fn resolver_of(
+    project_id: Uuid,
+    people: &[(Uuid, &[&str])],
+) -> Result<(Arc<InMemoryAuthResolver>, Vec<Person>), AnyError> {
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let mut signed_in = Vec::new();
+    for (id, permissions) in people {
+        resolver.set_user_global_permissions(
+            id.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["User".to_string()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: permissions
+                    .iter()
+                    .copied()
+                    .map(UserPermission::allow)
+                    .collect(),
+            },
+            Vec::new(),
+        );
+        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: id.to_string(),
+            is_master_admin: false,
+            session_id: None,
+            exp: None,
+        })?;
+        signed_in.push(Person {
+            id: *id,
+            jwt: Some(jwt),
+        });
+    }
+    Ok((resolver, signed_in))
+}
+
+async fn send(
+    app: &Router,
+    method: Method,
+    path: &str,
+    who: &Person,
+    project_id: Uuid,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), AnyError> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(HEADER_PROJECT_ID, project_id.to_string());
+    if let Some(jwt) = &who.jwt {
+        builder = builder.header("cookie", format!("user-token={jwt}"));
+    }
+    let request = match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))?,
+        None => builder.body(Body::empty())?,
+    };
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, value))
+}
+
+fn message_of(answer: &Value) -> String {
+    answer
+        .get("message")
+        .or_else(|| answer.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+// ---------------------------------------------------------------------------------------
+// The world
+// ---------------------------------------------------------------------------------------
+
+struct World {
+    pool: PgPool,
+    app: Router,
+    fake: Arc<FakeCloud>,
+    project_id: Uuid,
+    owner: Person,
+    member: Person,
+    viewer: Person,
+    account: Uuid,
+    connection: Uuid,
+    /// The server's clock: moved on between one press and the next.
+    clock: Arc<ManualClock>,
+}
+
+async fn world(pool: PgPool) -> Result<World, AnyError> {
+    world_with(pool, |_| {}).await
+}
+
+/// A project with an AWS account read through a role whose Savings actions are "clean-up",
+/// its owner (Project Owner), a member (Project Member) and a viewer (Viewer); the server
+/// reads `NOW` off its clock and reaches the fake cloud.
+async fn world_with(
+    pool: PgPool,
+    customize: impl FnOnce(&mut CoreDomainState),
+) -> Result<World, AnyError> {
+    let (fake, base) = start_fake_cloud().await?;
+    let project_id = Uuid::new_v4();
+    *fake.trusted_external_id.lock() = Some(external_id_for_project(&project_id.to_string()));
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Savings', $2, NOW(), NOW(), 1)"#,
+    )
+    .bind(project_id)
+    .bind(format!("savings-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for (id, name) in ids
+        .iter()
+        .zip(["Olivia Owner", "Max Member", "Vera Viewer"])
+    {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified",
+                   "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(id)
+        .bind(format!("{}@example.com", id.simple()))
+        .bind(name)
+        .bind(format!("usr-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let (resolver, people) = resolver_of(
+        project_id,
+        &[
+            (ids[0], &["ProjectOwner"]),
+            (ids[1], &["ProjectMember"]),
+            (ids[2], &["Viewer"]),
+        ],
+    )?;
+    let [owner, member, viewer] =
+        <[Person; 3]>::try_from(people).map_err(|_| "three people were signed in")?;
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        resolver,
+        Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>,
+    );
+    let clock = Arc::new(ManualClock::new(
+        u64::try_from(at(NOW).timestamp_millis()).unwrap_or_default(),
+    ));
+    state.clock = clock.clone();
+    state.clouds = Some(Clouds::local(&base, server_keys())?);
+    customize(&mut state);
+    let app = build_router(Arc::new(state));
+    let connection = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "createdAt", "updatedAt", "version",
+               "projectId", "name", "provider", "config", "secrets", "isEnabled")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'AWS', 'aws', $3, $4, TRUE)"#,
+    )
+    .bind(connection)
+    .bind(project_id)
+    .bind(json!({
+        "authMethod": "aws-role",
+        "roleArn": format!("arn:aws:iam::{AWS_ACCOUNT}:role/OneUptimeReadOnly"),
+        "savingsActions": "clean-up",
+    }))
+    .bind(ou_crypto::encrypt(&json!({}).to_string(), SECRET))
+    .execute(&pool)
+    .await?;
+    let account = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "createdAt", "updatedAt", "version",
+               "projectId", "name", "provider", "accountId", "cloudConnectionId", "environment")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, 'aws', $3, $4, 'Unknown')"#,
+    )
+    .bind(account)
+    .bind(project_id)
+    .bind(AWS_ACCOUNT)
+    .bind(connection)
+    .execute(&pool)
+    .await?;
+    Ok(World {
+        pool,
+        app,
+        fake,
+        project_id,
+        owner,
+        member,
+        viewer,
+        account,
+        connection,
+        clock,
+    })
+}
+
+impl World {
+    async fn post(
+        &self,
+        who: &Person,
+        path: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), AnyError> {
+        send(
+            &self.app,
+            Method::POST,
+            path,
+            who,
+            self.project_id,
+            Some(body),
+        )
+        .await
+    }
+
+    /// An EC2 instance in the account, running in the fake cloud.
+    async fn instance(&self, name: &str, id: &str, tags: Value) -> Result<Uuid, AnyError> {
+        let resource = self.resource(name, "AWS::EC2::Instance", id, tags).await?;
+        self.fake
+            .ec2
+            .lock()
+            .insert(id.to_string(), "running".to_string());
+        Ok(resource)
+    }
+
+    async fn resource(
+        &self,
+        name: &str,
+        resource_type: &str,
+        provider_resource_id: &str,
+        tags: Value,
+    ) -> Result<Uuid, AnyError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "createdAt", "updatedAt", "version",
+                   "projectId", "name", "slug", "resourceIdentifier", "cloudProvider",
+                   "cloudResourceType", "cloudAccountId", "cloudRegion", "providerResourceId",
+                   "cloudTags")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $4, 'aws', $5, $6, 'us-east-1', $7, $8)"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(name)
+        .bind(format!("{name}-{}", id.simple()))
+        .bind(resource_type)
+        .bind(AWS_ACCOUNT)
+        .bind(provider_resource_id)
+        .bind(tags)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A saving the recommender made about a resource.
+    #[allow(clippy::too_many_arguments)]
+    async fn saving(
+        &self,
+        resource: Option<Uuid>,
+        resource_id: &str,
+        kind: &str,
+        action: &str,
+        current: Option<&str>,
+        recommended: Option<&str>,
+        monthly_savings: f64,
+    ) -> Result<Uuid, AnyError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudCostRecommendation" ("_id", "createdAt", "updatedAt", "version",
+                   "projectId", "cloudAccountId", "cloudResourceId", "provider",
+                   "recommendationId", "region", "resourceId", "resourceType", "resourceName",
+                   "kind", "action", "currentConfiguration", "recommendedConfiguration",
+                   "monthlySavings", "currency", "source")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, 'aws', $5, 'us-east-1', $6,
+                       'AWS::EC2::Instance', $6, $7, $8, $9, $10, $11, 'USD',
+                       'aws-cost-optimization-hub')"#,
+        )
+        .bind(id)
+        .bind(self.project_id)
+        .bind(self.account)
+        .bind(resource)
+        .bind(format!("rec-{}", id.simple()))
+        .bind(resource_id)
+        .bind(kind)
+        .bind(action)
+        .bind(current)
+        .bind(recommended)
+        .bind(monthly_savings)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Makes `person` an owner of the resource.
+    async fn owned_by(&self, resource: Uuid, person: &Person) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceOwnerUser" ("_id", "createdAt", "updatedAt", "version",
+                   "projectId", "userId", "cloudResourceId")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project_id)
+        .bind(person.id)
+        .bind(resource)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn row(&self, id: Uuid) -> Result<Value, AnyError> {
+        let row: Option<Value> = sqlx::query_scalar(
+            r#"SELECT jsonb_build_object(
+                   'status', "status", 'origin', "origin", 'kind', "kind",
+                   'environment', "environment", 'resourceName', "resourceName",
+                   'resourceId', "resourceId", 'monthlySavings', "monthlySavings"::float8,
+                   'undo', "undo", 'requestedByUserId', "requestedByUserId",
+                   'firstApprovedByUserId', "firstApprovedByUserId",
+                   'approvedByUserId', "approvedByUserId", 'undoneByUserId', "undoneByUserId",
+                   'dismissedByUserId', "dismissedByUserId", 'dismissReason', "dismissReason",
+                   'cloudConnectionId', "cloudConnectionId", 'target', "target",
+                   'undoProgress', "undoProgress")
+               FROM "CloudSavingsAction" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.ok_or_else(|| format!("no change {id}").into())
+    }
+
+    async fn changes(&self) -> Result<i64, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "CloudSavingsAction" WHERE "projectId" = $1"#,
+        )
+        .bind(self.project_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// The resource's timeline: (event type, line, who), oldest first.
+    async fn feed(&self, resource: Uuid) -> Result<Vec<(String, String, Option<Uuid>)>, AnyError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "cloudResourceFeedEventType", "feedInfoInMarkdown", "userId"
+               FROM "CloudResourceFeed"
+               WHERE "cloudResourceId" = $1 ORDER BY "createdAt", "_id""#,
+        )
+        .bind(resource)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The account's timeline: its event types, oldest first.
+    async fn account_feed(&self) -> Result<Vec<String>, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "cloudAccountFeedEventType" FROM "CloudAccountFeed"
+               WHERE "cloudAccountId" = $1 ORDER BY "createdAt", "_id""#,
+        )
+        .bind(self.account)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// A change made before, as the strip reads it.
+struct Past<'a> {
+    status: &'a str,
+    origin: &'a str,
+    measurement: Option<&'a str>,
+    monthly: f64,
+    realised: Option<f64>,
+    currency: &'a str,
+    applied: Option<&'a str>,
+    undone: Option<&'a str>,
+    ended: Option<&'a str>,
+    updated: &'a str,
+    resource: Option<Uuid>,
+}
+
+impl Default for Past<'_> {
+    fn default() -> Self {
+        Self {
+            status: "Applied",
+            origin: "Person",
+            measurement: None,
+            monthly: 0.0,
+            realised: None,
+            currency: "USD",
+            applied: None,
+            undone: None,
+            ended: None,
+            updated: "2026-12-10T00:00:00Z",
+            resource: None,
+        }
+    }
+}
+
+impl World {
+    async fn past(&self, row: &Past<'_>) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "CloudSavingsAction" ("_id", "createdAt", "updatedAt", "version",
+                   "projectId", "cloudAccountId", "cloudResourceId", "provider", "kind",
+                   "status", "origin", "resourceId", "undo", "monthlySavings", "currency",
+                   "measurement", "realisedMonthlySavings", "appliedAt", "undoneAt", "endedAt")
+               VALUES ($1, $2, $2, 1, $3, $4, $5, 'aws', 'StopInstance', $6, $7, $8,
+                       'Undoable', $9, $10, $11, $12, $13, $14, $15)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(at(row.updated))
+        .bind(self.project_id)
+        .bind(self.account)
+        .bind(row.resource)
+        .bind(row.status)
+        .bind(row.origin)
+        .bind(INSTANCE)
+        .bind(row.monthly)
+        .bind(row.currency)
+        .bind(row.measurement)
+        .bind(row.realised)
+        .bind(row.applied.map(at))
+        .bind(row.undone.map(at))
+        .bind(row.ended.map(at))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+fn id_of(answer: &Value, key: &str) -> Result<Uuid, AnyError> {
+    let text = answer
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("no {key} in {answer}"))?;
+    Ok(Uuid::parse_str(text)?)
+}
+
+// ---------------------------------------------------------------------------------------
+// Apply, approve, undo
+// ---------------------------------------------------------------------------------------
+
+/// A project owner presses Apply on an idle instance nobody owns: the dialog offers the
+/// stop, the stop is made at once in the cloud through the role, and Undo starts it again.
+#[tokio::test]
+async fn an_owner_applies_a_stop_at_once_and_undoes_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let resource = w
+        .instance("dev-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    let saving = w
+        .saving(Some(resource), INSTANCE, "idle", "Stop", None, None, 42.5)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+
+    let (status, offer) = w
+        .post(&w.owner, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{offer}");
+    assert_eq!(
+        offer,
+        json!({
+            "cloudCostRecommendationId": saving.to_string(),
+            "provider": "aws",
+            "resourceName": "dev-api",
+            "resourceId": INSTANCE,
+            "resourceType": "AWS::EC2::Instance",
+            "region": "us-east-1",
+            "cloudResourceId": resource.to_string(),
+            "monthlySavings": 42.5,
+            "currency": "USD",
+            "kind": "StopInstance",
+            "restarts": false,
+            "undo": "Undoable",
+            "connectionState": "Ready",
+            "cloudConnectionId": w.connection.to_string(),
+            "savingsActionsAccess": "clean-up",
+            "environment": "NonProduction",
+            "environmentSource": "Tag",
+            "owners": [],
+            "ownerTeams": [],
+            "approvedBy": "admins",
+            "canApprove": true,
+            "canRequest": true,
+            "needsTwoApprovals": false,
+        })
+    );
+
+    let (status, applied) = w
+        .post(&w.owner, "/api/cloud-savings/apply", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let change = id_of(&applied, "actionId")?;
+    assert_eq!(
+        applied,
+        json!({
+            "actionId": change.to_string(),
+            "status": "Applied",
+            "summary": format!("Stopped instance {INSTANCE}. Its disks are kept, and it can be started again."),
+        })
+    );
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("stopped"));
+    let actions = w.fake.aws_actions();
+    assert!(
+        actions.contains(&"sts:AssumeRole".to_string()),
+        "{actions:?}"
+    );
+    assert_eq!(
+        actions.iter().filter(|a| *a == "ec2:StopInstances").count(),
+        1,
+        "{actions:?}"
+    );
+    let row = w.row(change).await?;
+    assert_eq!(row["status"], "Applied");
+    assert_eq!(row["origin"], "Person");
+    assert_eq!(row["kind"], "StopInstance");
+    assert_eq!(row["environment"], "NonProduction");
+    assert_eq!(row["resourceName"], "dev-api");
+    assert_eq!(row["monthlySavings"], 42.5);
+    assert_eq!(row["requestedByUserId"], w.owner.id.to_string());
+    assert_eq!(row["approvedByUserId"], w.owner.id.to_string());
+    assert_eq!(row["cloudConnectionId"], w.connection.to_string());
+    assert_eq!(row["target"]["id"], INSTANCE);
+    // An approver's own request is made, not proposed: its timeline says it was made.
+    let feed = w.feed(resource).await?;
+    assert_eq!(
+        feed.iter()
+            .map(|(kind, _, _)| kind.as_str())
+            .collect::<Vec<_>>(),
+        ["SavingsActionApplied"]
+    );
+    assert_eq!(w.account_feed().await?, ["SavingsActionApplied"]);
+    // Nothing is open any more: the dialog offers it again, with no change under way.
+    let (_, again) = w
+        .post(&w.owner, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert!(again.get("openActionId").is_none(), "{again}");
+
+    // An hour later, the owner takes it back.
+    w.clock.advance_ms(60 * 60 * 1000);
+    let path = format!("/api/cloud-savings/action/{change}/undo");
+    let (status, undone) = w.post(&w.owner, &path, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{undone}");
+    assert_eq!(undone["actionId"], change.to_string());
+    assert_eq!(undone["status"], "Undone", "{undone}");
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("running"));
+    let row = w.row(change).await?;
+    assert_eq!(row["status"], "Undone");
+    assert_eq!(row["undoneByUserId"], w.owner.id.to_string());
+    assert_eq!(row["undoProgress"]["from"], "Applied");
+    let feed = w.feed(resource).await?;
+    assert_eq!(
+        feed.iter()
+            .map(|(kind, _, _)| kind.as_str())
+            .collect::<Vec<_>>(),
+        ["SavingsActionApplied", "SavingsActionUndone"]
+    );
+
+    let (status, twice) = w.post(&w.owner, &path, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&twice),
+        "Only a change that was made and stands can be undone. Refresh the page."
+    );
+    Ok(())
+}
+
+/// A member asks for a stop of a resource someone owns: it waits for the owner, nobody
+/// else may approve it, and the owner's approval makes it.
+#[tokio::test]
+async fn a_members_request_waits_for_the_resources_owner() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let resource = w
+        .instance("dev-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    w.owned_by(resource, &w.owner).await?;
+    let saving = w
+        .saving(Some(resource), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+
+    let (_, offer) = w
+        .post(&w.member, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(offer["approvedBy"], "owners");
+    assert_eq!(
+        offer["owners"],
+        json!([{ "userId": w.owner.id.to_string(), "name": "Olivia Owner" }])
+    );
+    assert_eq!(offer["canApprove"], false);
+    assert_eq!(offer["canRequest"], true);
+
+    let (status, asked) = w
+        .post(&w.member, "/api/cloud-savings/apply", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let change = id_of(&asked, "actionId")?;
+    assert_eq!(
+        asked,
+        json!({ "actionId": change.to_string(), "status": "Proposed" })
+    );
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("running"));
+    assert!(w.fake.aws_actions().is_empty());
+    let feed = w.feed(resource).await?;
+    assert_eq!(feed.len(), 1);
+    assert_eq!(feed[0].0, "SavingsActionProposed");
+    assert_eq!(feed[0].2, Some(w.member.id));
+    // Asked again, the change waiting is answered: no second one.
+    let (_, again) = w
+        .post(&w.member, "/api/cloud-savings/apply", body.clone())
+        .await?;
+    assert_eq!(again, asked);
+    assert_eq!(w.changes().await?, 1);
+    let (_, offer) = w
+        .post(&w.member, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(offer["openActionId"], change.to_string());
+    assert_eq!(offer["openActionStatus"], "Proposed");
+
+    // A viewer may not ask; the member and the viewer may not approve.
+    let (status, refused) = w
+        .post(&w.viewer, "/api/cloud-savings/apply", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&refused), ROUTE_REFUSED_MESSAGE);
+    let approve = format!("/api/cloud-savings/action/{change}/approve");
+    for who in [&w.viewer, &w.member] {
+        let (status, refused) = w.post(who, &approve, json!({})).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(
+            message_of(&refused),
+            "Only an owner of the resource can approve or undo this change."
+        );
+    }
+    assert_eq!(w.row(change).await?["status"], "Proposed");
+
+    let (status, approved) = w.post(&w.owner, &approve, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "Applied");
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("stopped"));
+    let row = w.row(change).await?;
+    assert_eq!(row["requestedByUserId"], w.member.id.to_string());
+    assert_eq!(row["approvedByUserId"], w.owner.id.to_string());
+
+    let (status, twice) = w.post(&w.owner, &approve, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&twice),
+        "This change is no longer waiting for an approval. Refresh the page."
+    );
+    let (status, bad) = w
+        .post(
+            &w.owner,
+            "/api/cloud-savings/action/not-an-id/approve",
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&bad), "Name the change as its id.");
+    let (status, missing) = w
+        .post(
+            &w.owner,
+            &format!("/api/cloud-savings/action/{}/approve", Uuid::new_v4()),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&missing), "This change was not found.");
+    Ok(())
+}
+
+/// The one who asked dismisses the change with a reason: the timelines say why.
+#[tokio::test]
+async fn a_dismissal_says_why_on_the_timeline() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let resource = w
+        .instance("dev-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    w.owned_by(resource, &w.owner).await?;
+    let saving = w
+        .saving(Some(resource), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let (_, asked) = w
+        .post(
+            &w.member,
+            "/api/cloud-savings/apply",
+            json!({ "cloudCostRecommendationId": saving.to_string() }),
+        )
+        .await?;
+    let change = id_of(&asked, "actionId")?;
+    let dismiss = format!("/api/cloud-savings/action/{change}/dismiss");
+    w.clock.advance_ms(60 * 1000);
+
+    let (status, refused) = w
+        .post(&w.member, &dismiss, json!({ "reason": "  " }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&refused), DISMISS_REASON_REQUIRED);
+    let (status, refused) = w
+        .post(&w.viewer, &dismiss, json!({ "reason": "Not mine" }))
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&refused),
+        "Only an owner of the resource can approve or undo this change."
+    );
+
+    let (status, dismissed) = w
+        .post(
+            &w.member,
+            &dismiss,
+            json!({ "reason": " We need it for the demo " }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{dismissed}");
+    assert_eq!(
+        dismissed,
+        json!({ "actionId": change.to_string(), "status": "Dismissed" })
+    );
+    let row = w.row(change).await?;
+    assert_eq!(row["status"], "Dismissed");
+    assert_eq!(row["dismissedByUserId"], w.member.id.to_string());
+    assert_eq!(row["dismissReason"], "We need it for the demo");
+    let feed = w.feed(resource).await?;
+    assert_eq!(
+        feed.iter()
+            .map(|(kind, _, _)| kind.as_str())
+            .collect::<Vec<_>>(),
+        ["SavingsActionProposed", "SavingsActionDismissed"]
+    );
+    assert!(
+        feed[1]
+            .1
+            .ends_with("was dismissed: We need it for the demo"),
+        "{}",
+        feed[1].1
+    );
+    assert_eq!(feed[1].2, Some(w.member.id));
+    assert_eq!(
+        w.account_feed().await?,
+        ["SavingsActionProposed", "SavingsActionDismissed"]
+    );
+    assert!(w.fake.aws_actions().is_empty());
+
+    let (status, twice) = w
+        .post(&w.owner, &dismiss, json!({ "reason": "Again" }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&twice),
+        "This change is no longer waiting for an approval. Refresh the page."
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// What this server does not do: said, never pretended
+// ---------------------------------------------------------------------------------------
+
+/// A clean-up or a resize is offered as Node offered it, and asking for it, or approving
+/// one Node left waiting, is refused before anything is written or asked of the cloud.
+#[tokio::test]
+async fn a_change_this_server_does_not_make_is_offered_and_refused_honestly() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "requireTwoApprovalsForRiskierFixes" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(w.project_id)
+    .execute(&w.pool)
+    .await?;
+    let snapshot = w
+        .resource(
+            "old-backup",
+            "AWS::EC2::Snapshot",
+            "snap-0bbbbbbbbbbbbbbb1",
+            json!({"env": "dev"}),
+        )
+        .await?;
+    let saving = w
+        .saving(
+            Some(snapshot),
+            "snap-0bbbbbbbbbbbbbbb1",
+            "idle",
+            "Delete",
+            None,
+            None,
+            3.0,
+        )
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+    let (_, offer) = w
+        .post(&w.owner, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(offer["kind"], "DeleteSnapshot");
+    assert_eq!(offer["undo"], "Never");
+    assert_eq!(offer["needsTwoApprovals"], true);
+    assert_eq!(offer["connectionState"], "Ready");
+
+    let (status, refused) = w.post(&w.owner, "/api/cloud-savings/apply", body).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        format!("{CHANGE_NOT_SERVED_MESSAGE} Make the Delete Snapshot change in your cloud's console; {ISSUE} tracks it.")
+    );
+    assert_eq!(w.changes().await?, 0);
+
+    // A resize: offered with what it changes, but the connection does not grant resizing.
+    let instance = w
+        .instance("big-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    let resize = w
+        .saving(
+            Some(instance),
+            INSTANCE,
+            "rightsize",
+            "Rightsize",
+            Some("m5.2xlarge"),
+            Some("m5.xlarge"),
+            80.0,
+        )
+        .await?;
+    let (_, offer) = w
+        .post(
+            &w.owner,
+            "/api/cloud-savings/offer",
+            json!({ "cloudCostRecommendationId": resize.to_string() }),
+        )
+        .await?;
+    assert_eq!(offer["kind"], "ResizeInstance");
+    assert_eq!(offer["from"], "m5.2xlarge");
+    assert_eq!(offer["to"], "m5.xlarge");
+    assert_eq!(offer["restarts"], true);
+    assert_eq!(offer["connectionState"], "ResizeNotGranted");
+
+    // A resize Node left waiting for an approval: the approval is refused, the change waits.
+    let waiting = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudSavingsAction" ("_id", "createdAt", "updatedAt", "version",
+               "projectId", "cloudAccountId", "cloudConnectionId", "cloudResourceId",
+               "recommendationId", "provider", "kind", "status", "origin", "environment",
+               "resourceId", "resourceName", "fromConfiguration", "toConfiguration", "undo",
+               "monthlySavings", "currency", "target", "progress", "undoProgress",
+               "requestedByUserId")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'rec-resize', 'aws', 'ResizeInstance',
+                   'Proposed', 'Person', 'NonProduction', $6, 'big-api', 'm5.2xlarge',
+                   'm5.xlarge', 'Undoable', 80, 'USD', $7, '{}'::jsonb, '{}'::jsonb, $8)"#,
+    )
+    .bind(waiting)
+    .bind(w.project_id)
+    .bind(w.account)
+    .bind(w.connection)
+    .bind(instance)
+    .bind(INSTANCE)
+    .bind(json!({"provider": "aws", "type": "instance", "id": INSTANCE, "location": "us-east-1", "account": AWS_ACCOUNT}))
+    .bind(w.member.id)
+    .execute(&w.pool)
+    .await?;
+    let (status, refused) = w
+        .post(
+            &w.owner,
+            &format!("/api/cloud-savings/action/{waiting}/approve"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        format!("{CHANGE_NOT_SERVED_MESSAGE} Make the Resize Instance change in your cloud's console; {ISSUE} tracks it.")
+    );
+    let row = w.row(waiting).await?;
+    assert_eq!(row["status"], "Proposed");
+    assert_eq!(row["approvedByUserId"], Value::Null);
+    assert!(w.fake.aws_actions().is_empty());
+    Ok(())
+}
+
+/// A pull request for a resource declared in code is refused honestly: OneUptime AI's Code
+/// tasks are not ported. Node's own refusals come first.
+#[tokio::test]
+async fn a_pull_request_is_refused_honestly() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let declared = w
+        .instance(
+            "tf-api",
+            INSTANCE,
+            json!({"env": "dev", "terraform": "true"}),
+        )
+        .await?;
+    let saving = w
+        .saving(Some(declared), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+    let (_, offer) = w
+        .post(&w.member, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(offer["declaredInCode"], json!({ "managedAs": "Terraform" }));
+
+    let (status, refused) = w
+        .post(&w.member, "/api/cloud-savings/fix-in-code", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        format!("{PULL_REQUEST_NOT_SERVED_MESSAGE} Make the change in the code that declares the resource; {ISSUE} tracks it.")
+    );
+
+    let plain = w
+        .instance("plain-api", "i-0aaaaaaaaaaaaaaa2", json!({"env": "dev"}))
+        .await?;
+    let other = w
+        .saving(
+            Some(plain),
+            "i-0aaaaaaaaaaaaaaa2",
+            "idle",
+            "Stop",
+            None,
+            None,
+            10.0,
+        )
+        .await?;
+    let (status, refused) = w
+        .post(
+            &w.member,
+            "/api/cloud-savings/fix-in-code",
+            json!({ "cloudCostRecommendationId": other.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        "Nothing says this resource is declared in code, so there is no code to change. Apply it in the cloud instead."
+    );
+    let (status, refused) = w
+        .post(&w.viewer, "/api/cloud-savings/fix-in-code", body)
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&refused), ROUTE_REFUSED_MESSAGE);
+    let (status, refused) = w
+        .post(
+            &w.member,
+            "/api/cloud-savings/fix-in-code",
+            json!({ "cloudCostRecommendationId": "nope" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&refused), "Name the saving as its id.");
+    assert_eq!(w.changes().await?, 0);
+    Ok(())
+}
+
+/// While Cloud is switched off on the server, a change is refused and a read is not; a
+/// request from nobody is refused before either.
+#[tokio::test]
+async fn changes_are_refused_while_cloud_is_off() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world_with(pool, |state| {
+        state.server_products_env = "monitors".to_string();
+    })
+    .await?;
+    let resource = w
+        .instance("dev-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    let saving = w
+        .saving(Some(resource), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+    let (status, refused) = w
+        .post(&w.owner, "/api/cloud-savings/apply", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(
+        message_of(&refused),
+        product_off_message(OffProduct {
+            product: ProductKey::Cloud,
+            reason: ServerProductOffReason::SwitchedOff,
+        })
+    );
+    let (status, _) = w
+        .post(&w.owner, "/api/cloud-savings/offer", body.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = w
+        .post(&w.owner, "/api/cloud-savings/summary", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let nobody = Person {
+        id: Uuid::nil(),
+        jwt: None,
+    };
+    let (status, refused) = w.post(&nobody, "/api/cloud-savings/apply", body).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(message_of(&refused), AUTHENTICATION_REQUIRED_MESSAGE);
+    assert_eq!(w.changes().await?, 0);
+    assert!(w.fake.aws_actions().is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The strip and a schedule's preview
+// ---------------------------------------------------------------------------------------
+
+/// The Savings page's strip: realised savings this month in the most common currency,
+/// what is still measured, the hours schedules stopped, and what waits - for the reader.
+#[tokio::test]
+async fn the_strip_counts_what_the_bill_shows_and_what_waits() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let owned = w.instance("owned", INSTANCE, json!({})).await?;
+    w.owned_by(owned, &w.owner).await?;
+    let unowned = w
+        .instance("unowned", "i-0aaaaaaaaaaaaaaa2", json!({}))
+        .await?;
+    let rows = [
+        // Realised since the 4th: twelve days at 10 a day.
+        Past {
+            measurement: Some("Realised"),
+            monthly: 50.0,
+            realised: Some(304.375),
+            currency: "usd",
+            applied: Some("2026-12-03T15:00:00Z"),
+            ..Past::default()
+        },
+        // Still measured: what it promises counts.
+        Past {
+            measurement: Some("Measuring"),
+            monthly: 20.5,
+            applied: Some("2026-12-14T00:00:00Z"),
+            ..Past::default()
+        },
+        // Undone while measured: counts for nothing.
+        Past {
+            status: "Undone",
+            measurement: Some("Measuring"),
+            monthly: 99.0,
+            applied: Some("2026-12-01T00:00:00Z"),
+            undone: Some("2026-12-02T00:00:00Z"),
+            ..Past::default()
+        },
+        // In another currency.
+        Past {
+            measurement: Some("Realised"),
+            monthly: 70.0,
+            realised: Some(304.375),
+            currency: "EUR",
+            applied: Some("2026-12-01T00:00:00Z"),
+            ..Past::default()
+        },
+        // A schedule's stops: one ended after 13 hours, one standing for 12.
+        Past {
+            status: "Ended",
+            origin: "Schedule",
+            applied: Some("2026-12-15T19:00:00Z"),
+            ended: Some("2026-12-16T08:00:00Z"),
+            updated: "2026-12-16T08:00:00Z",
+            ..Past::default()
+        },
+        Past {
+            origin: "Schedule",
+            applied: Some("2026-12-16T00:00:00Z"),
+            updated: "2026-12-16T00:00:00Z",
+            ..Past::default()
+        },
+        // Waiting: one for the resource's owner, one for the project's admins.
+        Past {
+            status: "Proposed",
+            monthly: 5.0,
+            resource: Some(owned),
+            ..Past::default()
+        },
+        Past {
+            status: "Proposed",
+            monthly: 5.0,
+            resource: Some(unowned),
+            ..Past::default()
+        },
+    ];
+    for row in &rows {
+        w.past(row).await?;
+    }
+    let (status, strip) = w
+        .post(&w.owner, "/api/cloud-savings/summary", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{strip}");
+    assert_eq!(
+        strip,
+        json!({
+            "currency": "USD",
+            "savedThisMonth": 120.0,
+            "realisedCount": 1,
+            "measuringCount": 1,
+            "promisedMonthly": 20.5,
+            "scheduledHoursThisMonth": 25.0,
+            "changesCount": 4,
+            "waitingCount": 2,
+            "waitingForYouCount": 2,
+        })
+    );
+    let (_, theirs) = w
+        .post(&w.member, "/api/cloud-savings/summary", json!({}))
+        .await?;
+    assert_eq!(theirs["waitingCount"], 2);
+    assert_eq!(theirs["waitingForYouCount"], 0);
+    Ok(())
+}
+
+/// A schedule's preview: what its tag picks, what it leaves running and why, and when its
+/// hours next turn.
+#[tokio::test]
+async fn a_schedule_preview_says_what_it_stops_and_what_it_leaves() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let dev = w
+        .instance(
+            "dev-api",
+            INSTANCE,
+            json!({"Schedule": "office-hours", "env": "dev"}),
+        )
+        .await?;
+    let prod = w
+        .instance(
+            "prod-api",
+            "i-0aaaaaaaaaaaaaaa2",
+            json!({"Schedule": "office-hours", "env": "prod"}),
+        )
+        .await?;
+    w.instance(
+        "other",
+        "i-0aaaaaaaaaaaaaaa3",
+        json!({"Schedule": "always-on", "env": "dev"}),
+    )
+    .await?;
+    let schedule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudOffHoursSchedule" ("_id", "createdAt", "updatedAt", "version",
+               "projectId", "name", "isEnabled", "tagKey", "tagValue", "timezone",
+               "workingDays", "startTime", "stopTime")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Office hours', TRUE, 'Schedule', 'office-hours',
+                   'UTC', '[1,2,3,4,5]'::jsonb, '08:00', '19:00')"#,
+    )
+    .bind(schedule)
+    .bind(w.project_id)
+    .execute(&w.pool)
+    .await?;
+    let (status, preview) = w
+        .post(
+            &w.viewer,
+            &format!("/api/cloud-savings/schedule/{schedule}/preview"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let mut resources = preview["resources"].as_array().cloned().unwrap_or_default();
+    resources.sort_by_key(|r| r["name"].as_str().unwrap_or_default().to_string());
+    assert_eq!(
+        resources,
+        [
+            json!({
+                "cloudResourceId": dev.to_string(),
+                "name": "dev-api",
+                "resourceType": "AWS::EC2::Instance",
+                "provider": "aws",
+                "environment": "NonProduction",
+            }),
+            json!({
+                "cloudResourceId": prod.to_string(),
+                "name": "prod-api",
+                "resourceType": "AWS::EC2::Instance",
+                "provider": "aws",
+                "environment": "Production",
+                "skipReason": "Production",
+            }),
+        ]
+    );
+    assert_eq!(preview["runningNow"], true);
+    assert_eq!(preview["nextChangeAt"], "2026-12-16T19:00:00.000Z");
+    assert_eq!(preview["isCapped"], false);
+
+    let (status, missing) = w
+        .post(
+            &w.viewer,
+            &format!("/api/cloud-savings/schedule/{}/preview", Uuid::new_v4()),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&missing), "This schedule was not found.");
+    let (status, bad) = w
+        .post(
+            &w.viewer,
+            "/api/cloud-savings/schedule/x/preview",
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&bad), "Name the schedule as its id.");
+    assert!(w.fake.aws_actions().is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The AWS role setup
+// ---------------------------------------------------------------------------------------
+
+/// A server whose clouds are `clouds`, with an owner and a member signed in: no database.
+fn role_setup_app(clouds: Clouds) -> Result<(Router, Uuid, Person, Person), AnyError> {
+    let project_id = Uuid::new_v4();
+    let (resolver, people) = resolver_of(
+        project_id,
+        &[
+            (Uuid::new_v4(), &["ProjectOwner"]),
+            (Uuid::new_v4(), &["ProjectMember"]),
+        ],
+    )?;
+    let [owner, member] =
+        <[Person; 2]>::try_from(people).map_err(|_| "two people were signed in")?;
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        resolver,
+        Arc::new(InMemoryCoreStore::new()) as Arc<dyn CoreStore>,
+    );
+    state.clouds = Some(clouds);
+    Ok((build_router(Arc::new(state)), project_id, owner, member))
+}
+
+const ROLE_SETUP: &str = "/api/cloud-connection/aws-role-setup";
+
+/// The Cloud Connect key's account is the principal customers' roles trust; STS is asked
+/// once in us-east-1, and the answer kept.
+#[tokio::test]
+async fn the_role_setup_names_the_cloud_connect_keys_account() -> TestResult {
+    let (fake, base) = start_fake_cloud().await?;
+    *fake.identity.lock() = Some((
+        "210987654321".to_string(),
+        "arn:aws:iam::210987654321:user/oneuptime-connect".to_string(),
+    ));
+    let env = EnvSource::from_pairs([
+        ("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIACONNECT"),
+        ("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "connect-secret"),
+    ]);
+    let mut sts = AwsStsClient::default();
+    sts.probe_instance_metadata = false;
+    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), Arc::new(sts)))?;
+    let (app, project_id, owner, member) = role_setup_app(clouds)?;
+    let external_id = external_id_for_project(&project_id.to_string());
+    for _ in 0..2 {
+        let (status, setup) = send(&app, Method::GET, ROLE_SETUP, &owner, project_id, None).await?;
+        assert_eq!(status, StatusCode::OK, "{setup}");
+        assert_eq!(
+            setup,
+            json!({
+                "isAvailable": true,
+                "trustedPrincipalArn": "arn:aws:iam::210987654321:root",
+                "externalId": external_id,
+            })
+        );
+    }
+    assert_eq!(fake.identity_asks(), ["/aws/sts/us-east-1/"]);
+    let asked = fake
+        .seen
+        .lock()
+        .first()
+        .cloned()
+        .ok_or("STS was not asked")?;
+    assert_eq!(
+        asked.fields.get("Version").map(String::as_str),
+        Some("2011-06-15")
+    );
+    let (status, refused) = send(&app, Method::GET, ROLE_SETUP, &member, project_id, None).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&refused), OPERATE_CLOUD_REFUSED_MESSAGE);
+    Ok(())
+}
+
+/// Without a Cloud Connect key, the server's own credentials are asked about in the home
+/// Region of its partition, and the principal named in that partition.
+#[tokio::test]
+async fn the_role_setup_names_the_servers_own_account_in_its_partition() -> TestResult {
+    let (fake, base) = start_fake_cloud().await?;
+    *fake.identity.lock() = Some((
+        "345678901234".to_string(),
+        "arn:aws-us-gov:sts::345678901234:assumed-role/oneuptime/pod".to_string(),
+    ));
+    let env = EnvSource::from_pairs([("AWS_REGION", "us-gov-east-1")]);
+    let sts = AwsStsClient::with_override(
+        "http://127.0.0.1:9",
+        AwsCredentials {
+            access_key_id: "ASIAPOD".to_string(),
+            secret_access_key: "pod-secret".to_string(),
+            session_token: Some("pod-token".to_string()),
+            expires_at: None,
+        },
+    );
+    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), Arc::new(sts)))?;
+    let (app, project_id, owner, _) = role_setup_app(clouds)?;
+    let (status, setup) = send(&app, Method::GET, ROLE_SETUP, &owner, project_id, None).await?;
+    assert_eq!(status, StatusCode::OK, "{setup}");
+    assert_eq!(
+        setup["trustedPrincipalArn"],
+        "arn:aws-us-gov:iam::345678901234:root"
+    );
+    assert_eq!(setup["isAvailable"], true);
+    assert_eq!(fake.identity_asks(), ["/aws/sts/us-gov-west-1/"]);
+    Ok(())
+}
+
+/// When AWS refuses this OneUptime's identity, the IAM role way is not offered - and AWS
+/// is not asked again for five minutes.
+#[tokio::test]
+async fn the_role_setup_is_not_offered_when_aws_refuses_the_identity() -> TestResult {
+    let (fake, base) = start_fake_cloud().await?;
+    let env = EnvSource::from_pairs([
+        ("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIAREVOKED"),
+        ("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "revoked-secret"),
+    ]);
+    let mut sts = AwsStsClient::default();
+    sts.probe_instance_metadata = false;
+    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), Arc::new(sts)))?;
+    let (app, project_id, owner, _) = role_setup_app(clouds)?;
+    for _ in 0..2 {
+        let (status, setup) = send(&app, Method::GET, ROLE_SETUP, &owner, project_id, None).await?;
+        assert_eq!(status, StatusCode::OK, "{setup}");
+        assert_eq!(
+            setup,
+            json!({
+                "isAvailable": false,
+                "externalId": external_id_for_project(&project_id.to_string()),
+            })
+        );
+    }
+    assert_eq!(fake.identity_asks(), ["/aws/sts/us-east-1/"]);
+    Ok(())
+}

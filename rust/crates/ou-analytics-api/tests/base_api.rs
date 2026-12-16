@@ -803,12 +803,10 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
 async fn a_csv_never_hands_a_spreadsheet_a_formula_or_a_browser_a_page(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
-        if req.contains("groupKey") {
+        if req.contains("group_service") {
             return (
                 200,
-                ndjson(&[
-                    json!({"groupKey": "@SUM(A1)", "billedCost": -60.5, "effectiveCost": "7"}),
-                ]),
+                ndjson(&[json!({"group_service": "@SUM(A1)", "value": -60.5})]),
             );
         }
         (
@@ -883,11 +881,16 @@ async fn a_csv_never_hands_a_spreadsheet_a_formula_or_a_browser_a_page(
         Method::POST,
         "/cloud-cost/breakdown",
         &hdrs,
-        Some(json!({"by": "service", "period": "last-30-days", "format": "csv"})),
+        Some(
+            json!({"by": "service", "period": "last-30-days", "format": "csv",
+            "basis": "billed", "currency": "USD", "compareWithPrevious": false}),
+        ),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{csv}");
-    assert!(csv.contains("'@SUM(A1),-60.5,7"), "{csv}");
+    let row = csv.lines().nth(1).ok_or("no row")?;
+    assert!(row.starts_with("\"'@SUM(A1)\",\"'@SUM(A1)\","), "{csv}");
+    assert!(row.ends_with(",\"USD\",\"billed\",\"-60.5\""), "{csv}");
     Ok(())
 }
 
@@ -907,21 +910,13 @@ async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
                 ndjson(&[json!({"_id": BLANK_TYPE, "resourceType": "", "resourceId": "r-1"})]),
             );
         }
-        if req.contains("groupKey") {
+        if req.contains("group_service") {
             return (
                 200,
-                ndjson(&[json!({"groupKey": "EC2", "billedCost": "12.5", "effectiveCost": null})]),
-            );
-        }
-        if req.contains("CloudCostV1") {
-            return (
-                200,
-                ndjson(&[json!({
-                    "day": "2026-05-01",
-                    "billedCost": 3,
-                    "tags": {"team": "core"},
-                    "cloudAccountId": ACCOUNT
-                })]),
+                ndjson(&[
+                    json!({"group_service": "EC2", "value": "12.5"}),
+                    json!({"group_service": "S3", "value": null}),
+                ]),
             );
         }
         (200, ndjson(&[json!({"count": "4"})]))
@@ -949,38 +944,28 @@ async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
         assert_eq!(serde_json::from_str::<Value>(&body)?, json!({"fields": {}}));
     }
 
-    // Figures ClickHouse sends as text are read as numbers, and none as 0.
+    // Figures ClickHouse sends as text are read as numbers, and none as 0:
+    // a share that comes to nothing is not listed.
     let (status, body) = send_json(
         &router,
         Method::POST,
         "/cloud-cost/breakdown",
         &hdrs,
-        Some(json!({"cloudAccountIds": null})),
+        Some(
+            json!({"cloudAccountIds": [ACCOUNT], "basis": "billed", "currency": "usd",
+            "compareWithPrevious": false}),
+        ),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let breakdown: Value = serde_json::from_str(&body)?;
     assert_eq!(
-        breakdown["items"],
-        json!([{"key": "EC2", "billedCost": 12.5, "effectiveCost": 0.0}])
+        breakdown["shares"],
+        json!([{"key": "EC2", "name": "EC2", "amount": 12.5}])
     );
-    assert_eq!(breakdown["totalBilledCost"], json!(12.5));
-
-    // The export, of the accounts asked for, with each row's tags.
-    let (status, headers, csv) = send_json_with_headers(
-        &router,
-        Method::POST,
-        "/cloud-cost/export",
-        &hdrs,
-        Some(json!({"period": "this-month", "cloudAccountIds": [ACCOUNT]})),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{csv}");
-    assert_eq!(
-        headers.get("x-focus-version").and_then(|v| v.to_str().ok()),
-        Some("1.2")
-    );
-    assert!(csv.contains("\"{\"\"team\"\":\"\"core\"\"}\""), "{csv}");
+    assert_eq!(breakdown["total"], json!(12.5));
+    assert_eq!(breakdown["currency"], json!("USD"));
+    assert!(breakdown.get("previousTotal").is_none(), "{breakdown}");
     assert!(mock.last_request().is_some_and(|r| r.contains(ACCOUNT)));
 
     // cloudAccountIds must be a list of IDs.
@@ -1101,12 +1086,14 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         if req.contains("44444444-4444-4444-4444-444444444444") {
             return (200, String::new());
         }
-        if req.contains("GROUP BY groupKey") {
+        if req.contains("AS value") {
             return (
                 200,
                 ndjson(&[
-                    json!({"groupKey": "AmazonEC2", "billedCost": 120.5, "effectiveCost": 100.0}),
-                    json!({"groupKey": "AmazonS3", "billedCost": 30.0, "effectiveCost": 28.0}),
+                    json!({"group_service": "AmazonEC2", "group_region": "us-east-1",
+                        "group_resourceId": "i-1", "group_tag": "prod", "value": 120.5}),
+                    json!({"group_service": "AmazonS3", "group_region": "eu-west-1",
+                        "group_resourceId": "b-1", "group_tag": "", "value": 30.0}),
                 ]),
             );
         }
@@ -1160,12 +1147,22 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
     .await?;
     assert_eq!(st_al_404, StatusCode::NOT_FOUND);
 
-    // 2. CloudCost breakdown across all dimensions, presets, custom range, JSON & CSV, bad dimension -> 400
-    for dim in ["service", "account", "region", "resource", "tag"] {
+    // 2. CloudCost breakdown by each column and by tag, with the period
+    // before; presets, custom range, JSON & CSV, bad dimension -> 400. (By
+    // account, environment and app the accounts and platforms are read from
+    // Postgres: tests/cloud_cost.rs reads those.)
+    for (dim, keys) in [
+        ("service", vec!["AmazonEC2", "AmazonS3"]),
+        ("region", vec!["us-east-1", "eu-west-1"]),
+        ("resource", vec!["i-1", "b-1"]),
+        ("tag", vec!["prod"]),
+    ] {
         let mut req_body = json!({
             "by": dim,
             "period": "last-30-days",
-            "cloudAccountIds": ["55555555-5555-5555-5555-555555555555"]
+            "cloudAccountIds": ["55555555-5555-5555-5555-555555555555"],
+            "basis": "amortized",
+            "currency": "EUR"
         });
         if dim == "tag" {
             req_body["tagKey"] = json!("env");
@@ -1180,23 +1177,48 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         .await?;
         assert_eq!(st, StatusCode::OK, "breakdown {dim} failed: {body}");
         let parsed: Value = serde_json::from_str(&body)?;
-        assert_eq!(parsed["items"].as_array().map(Vec::len), Some(2));
+        let shares: Vec<&str> = parsed["shares"]
+            .as_array()
+            .ok_or("shares")?
+            .iter()
+            .filter_map(|share| share["key"].as_str())
+            .collect();
+        assert_eq!(shares, keys, "{body}");
+        assert_eq!(
+            parsed["shares"][0]["previousAmount"],
+            json!(120.5),
+            "{body}"
+        );
+        assert_eq!(parsed["previousTotal"], json!(150.5), "{body}");
+        if dim == "tag" {
+            assert_eq!(
+                parsed["rest"],
+                json!([{"kind": "without-tag", "name": "Without the tag", "amount": 30.0,
+                    "previousAmount": 30.0}])
+            );
+        }
     }
 
     // Period presets & custom dates & CSV output
-    for period in ["this-month", "last-month", "last-week"] {
-        let (st, _) = send_json(
+    for period in [
+        "this-month",
+        "last-month",
+        "last-week",
+        "month-to-date",
+        "mtd",
+    ] {
+        let (st, body) = send_json(
             &router,
             Method::POST,
             "/cloud-cost/breakdown",
             &hdrs,
-            Some(json!({"by": "service", "period": period})),
+            Some(json!({"by": "service", "period": period, "basis": "net", "currency": "USD"})),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st, StatusCode::OK, "{period}: {body}");
     }
 
-    let (st_csv, body_csv) = send_json(
+    let (st_csv, headers_csv, body_csv) = send_json_with_headers(
         &router,
         Method::POST,
         "/cloud-cost/breakdown",
@@ -1204,13 +1226,23 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         Some(json!({
             "by": "service",
             "startDate": "2026-04-01T00:00:00Z",
-            "endDate": "2026-05-01T00:00:00Z",
-            "format": "csv"
+            "endDate": "2026-04-30T00:00:00Z",
+            "format": "csv",
+            "basis": "billed",
+            "currency": "USD"
         })),
     )
     .await?;
     assert_eq!(st_csv, StatusCode::OK);
-    assert!(body_csv.contains("AmazonEC2"));
+    assert_eq!(
+        body_csv.lines().next(),
+        Some("\"service\",\"key\",\"period_start\",\"period_end\",\"previous_period_start\",\"previous_period_end\",\"currency\",\"cost_basis\",\"amount\",\"previous_amount\",\"change_percent\"")
+    );
+    assert!(body_csv.contains("\"AmazonEC2\",\"AmazonEC2\",\"2026-04-01\",\"2026-04-30\",\"2026-03-01\",\"2026-03-31\",\"USD\",\"billed\",\"120.5\",\"120.5\",\"0\""), "{body_csv}");
+    assert_eq!(
+        headers_csv.get("content-disposition").and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"cloud-costs-by-service-billed-2026-04-01-to-2026-04-30.csv\"; filename*=UTF-8''cloud-costs-by-service-billed-2026-04-01-to-2026-04-30.csv")
+    );
 
     let (st_bad_dim, _) = send_json(
         &router,
@@ -1222,23 +1254,24 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
     .await?;
     assert_eq!(st_bad_dim, StatusCode::BAD_REQUEST);
 
-    // 3. CloudCost FOCUS 1.2 CSV export
+    // 3. A FOCUS export covers a quarter at most (tests/cloud_cost.rs reads
+    // one from ClickHouse).
     let (st_exp, body_exp) = send_json(
         &router,
         Method::POST,
         "/cloud-cost/export",
         &hdrs,
         Some(json!({
-            "startDate": "2026-05-01T00:00:00Z",
-            "endDate": "2026-05-02T00:00:00Z",
-            "providerName": "AWS",
-            "serviceName": "AmazonEC2"
+            "startDate": "2026-01-01T00:00:00Z",
+            "endDate": "2026-05-02T00:00:00Z"
         })),
     )
     .await?;
-    assert_eq!(st_exp, StatusCode::OK, "export failed: {body_exp}");
-    assert!(body_exp.contains("ChargePeriodStart"));
-    assert!(body_exp.contains("AmazonEC2"));
+    assert_eq!(st_exp, StatusCode::BAD_REQUEST, "{body_exp}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_exp)?["error"],
+        "A FOCUS export covers at most 93 days. Export a month or a quarter at a time."
+    );
 
     // Additional validation & edge cases across base_api (GET aggregate, sort/groupBy/interval/timezone, create bad payload, AuditLog update/delete, CloudCost validation errors)
     let (st_get_agg, _) = send_json(&router, Method::GET, "/logs/aggregate", &hdrs, None).await?;
@@ -1793,13 +1826,9 @@ async fn audit_log_entries_are_served_to_project_members_held_to_their_record_re
 /// raw SQL, neutralizing backslash and quote-escape SQL injection payloads.
 #[tokio::test]
 async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn std::error::Error>> {
-    let mock = MockClickHouse::start(|_| {
-        (
-            200,
-            ndjson(&[json!({"groupKey": "prod", "billedCost": 10.0, "effectiveCost": 9.0})]),
-        )
-    })
-    .await?;
+    let mock =
+        MockClickHouse::start(|_| (200, ndjson(&[json!({"group_tag": "prod", "value": 10.0})])))
+            .await?;
     let router = mock.router()?;
     let hdrs = owner_headers();
 
@@ -1813,7 +1842,9 @@ async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn s
             Some(json!({
                 "by": "tag",
                 "tagKey": payload,
-                "period": "last-30-days"
+                "period": "last-30-days",
+                "basis": "billed",
+                "currency": "USD"
             })),
         )
         .await?;
@@ -1833,8 +1864,8 @@ async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn s
             "hostile SQL payload leaked into statement body for {payload:?}: {sql_body}"
         );
         assert!(
-            sql_body.contains("SELECT tags[{p0:String}] AS groupKey")
-                || sql_body.contains("SELECT tags[unhex({p0:String})] AS groupKey"),
+            sql_body.contains("SELECT tags[{p0:String}] AS group_tag")
+                || sql_body.contains("SELECT tags[unhex({p0:String})] AS group_tag"),
             "expected bound parameter in tags[...] expression for {payload:?}, got: {sql_body}"
         );
     }
