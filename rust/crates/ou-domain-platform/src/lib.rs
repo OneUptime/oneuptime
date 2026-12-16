@@ -48,6 +48,7 @@ pub mod security_data_hooks;
 pub mod security_detection;
 pub mod security_event_alerting;
 pub mod security_event_rows;
+pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_signals;
 pub mod service_map_details;

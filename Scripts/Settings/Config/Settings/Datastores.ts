@@ -515,16 +515,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "VALKEY_IP_FAMILY",
-      type: SettingType.Enum,
-      values: ["4", "6", "0"],
-      defaultValue: "4",
-      helm: "externalValkey.ipFamily",
-      template: {
-        value: "",
-      },
-    },
-    {
       name: "VALKEY_TLS_CA",
       type: SettingType.String,
       isSecret: true,
@@ -842,11 +832,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "REDIS_HOST",
       type: SettingType.String,
       replacedBy: "VALKEY_HOST",
-    },
-    {
-      name: "REDIS_IP_FAMILY",
-      type: SettingType.String,
-      replacedBy: "VALKEY_IP_FAMILY",
     },
     {
       name: "REDIS_PASSWORD",
