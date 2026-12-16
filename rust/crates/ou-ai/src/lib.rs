@@ -192,8 +192,8 @@ pub use remediation::{
     REMEDIATION_PLAN_FINGERPRINT_LENGTH,
 };
 pub use run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
-pub use run_queue::{queued_run_must_wait, QueuedAiRun};
-pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
+pub use run_queue::{queued_run_must_wait, QueuedAiRun, QueueingSkip};
+pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm, ProjectLlmRelay};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
     AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,

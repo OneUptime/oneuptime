@@ -20,7 +20,7 @@ use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
-use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::support::{failed, ExecutorDeps, InvestigationAdmission};
 use crate::executors::{finding_alerts, health_record, instance_capacity};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -779,8 +779,13 @@ async fn process_queued_investigations(
 }
 
 /// Inserts a new `'Queued'` investigation `AIRun` and dispatches it on `AIInvestigation`.
+/// First, `admission` (the project's AI service, where the server set one) answers the cost
+/// gates of Node's `InvestigationQueue.enqueue`. If the lane's daily budget is used up, or the
+/// project has reached its own daily AI limit, nothing is queued, and a record without a
+/// decision says why (`InvestigationEligibility.recordSkipped`).
 async fn queue_subject_investigation(
     pool: &sqlx::PgPool,
+    admission: Option<&dyn InvestigationAdmission>,
     project_id: Uuid,
     incident_id: Option<Uuid>,
     alert_id: Option<Uuid>,
@@ -823,6 +828,16 @@ async fn queue_subject_investigation(
         return Ok(false);
     }
 
+    if let Some(admission) = admission {
+        if let Some((code, reason)) = admission
+            .queueing_must_skip(project_id, incident_id, alert_id)
+            .await
+        {
+            record_investigation_skipped(pool, incident_id, alert_id, &code, &reason, now).await?;
+            return Ok(false);
+        }
+    }
+
     let run_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun" (
@@ -854,6 +869,53 @@ async fn queue_subject_investigation(
         );
     }
     Ok(true)
+}
+
+/// Records why the incident's or alert's investigation was not queued, as its
+/// `aiInvestigationDecision`, unless it already has one (`InvestigationEligibility.recordSkipped`).
+async fn record_investigation_skipped(
+    pool: &sqlx::PgPool,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    code: &str,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<(), HandlerError> {
+    let decision = json!({
+        "code": code,
+        "reason": reason,
+        "at": now.to_rfc3339(),
+    });
+    let (statement, subject_id) = match (incident_id, alert_id) {
+        (Some(incident_id), _) => (
+            sqlx::query(
+                r#"UPDATE "Incident"
+                      SET "aiInvestigationDecision" = $2
+                    WHERE "_id" = $1
+                      AND "aiInvestigationDecision" IS NULL
+                      AND "deletedAt" IS NULL"#,
+            ),
+            incident_id,
+        ),
+        (None, Some(alert_id)) => (
+            sqlx::query(
+                r#"UPDATE "Alert"
+                      SET "aiInvestigationDecision" = $2
+                    WHERE "_id" = $1
+                      AND "aiInvestigationDecision" IS NULL
+                      AND "deletedAt" IS NULL"#,
+            ),
+            alert_id,
+        ),
+        (None, None) => return Ok(()),
+    };
+    statement
+        .bind(subject_id)
+        .bind(&decision)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 /// Releases incidents and alerts whose `aiInvestigationWaitUntil` elapsed (`InvestigationRuleWait.ts`):
@@ -946,6 +1008,7 @@ async fn investigate_after_rule_wait(
             .flatten();
             let _ = queue_subject_investigation(
                 &deps.pool,
+                deps.investigation_admission.as_deref(),
                 project_id,
                 Some(inc_id),
                 None,
@@ -1024,6 +1087,7 @@ async fn investigate_after_rule_wait(
         if !is_resolved && enable_ai && auto_investigate {
             let _ = queue_subject_investigation(
                 &deps.pool,
+                deps.investigation_admission.as_deref(),
                 project_id,
                 None,
                 Some(alert_id),
@@ -1158,6 +1222,7 @@ async fn investigate_after_daily_limit_reset(
                         .flatten();
                         if queue_subject_investigation(
                             &deps.pool,
+                            deps.investigation_admission.as_deref(),
                             project_id,
                             Some(inc_id),
                             None,
@@ -1238,6 +1303,7 @@ async fn investigate_after_daily_limit_reset(
                     if cleared.rows_affected() > 0
                         && queue_subject_investigation(
                             &deps.pool,
+                            deps.investigation_admission.as_deref(),
                             project_id,
                             None,
                             Some(alert_id),
@@ -4868,6 +4934,92 @@ mod tests {
         .await?;
         assert_eq!(status_d, "Failed");
 
+        Ok(())
+    }
+
+    /// An admission that says the project's daily AI limit is reached, and counts its asks.
+    #[derive(Debug, Default)]
+    struct LimitReached {
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl InvestigationAdmission for LimitReached {
+        async fn queueing_must_skip(
+            &self,
+            _project_id: Uuid,
+            incident_id: Option<Uuid>,
+            alert_id: Option<Uuid>,
+        ) -> Option<(String, String)> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (incident_id.is_some() != alert_id.is_some()).then(|| {
+                (
+                    "project_daily_limit_reached".to_string(),
+                    "The project reached its daily AI limit.".to_string(),
+                )
+            })
+        }
+    }
+
+    /// When a rule's wait ends while the project's daily AI limit is reached, nothing is
+    /// queued: the incident says why, so the limit catch-up finds it after midnight UTC.
+    #[tokio::test]
+    async fn pg_a_wait_that_ends_past_the_daily_limit_queues_nothing_and_says_why() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let admission = Arc::new(LimitReached::default());
+        let deps =
+            test_deps(&pool).with_investigation_admission(
+                Arc::clone(&admission) as Arc<dyn InvestigationAdmission>
+            );
+        let now = Utc::now();
+        let project_id = insert_project(&pool, "InvLimit", true, true).await?;
+        let open_state: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState", "isResolvedState")
+               VALUES (1, $1, 'Open', 'open-limit', '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let sev_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+               VALUES (1, $1, 'Sev1', 'sev1-limit', '#ef4444', 1) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let waited: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Incident" (
+                   version, "projectId", title, slug, "currentIncidentStateId",
+                   "incidentSeverityId", "aiInvestigationWaitUntil"
+               )
+               VALUES (1, $1, 'Waited Inc', 'waited-inc', $2, $3, $4) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .bind(open_state)
+        .bind(sev_id)
+        .bind(now - ChronoDuration::minutes(2))
+        .fetch_one(&pool)
+        .await?;
+
+        run_spec(&deps, "AIChat:InvestigateAfterRuleWait").await?;
+
+        assert_eq!(admission.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let runs: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIRun" WHERE "triggeredByIncidentId" = $1"#,
+        )
+        .bind(waited)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(runs, 0, "nothing is queued past the daily limit");
+        let (code, wait_until): (Option<String>, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "aiInvestigationDecision"->>'code', "aiInvestigationWaitUntil"
+                 FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(waited)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(code.as_deref(), Some("project_daily_limit_reached"));
+        assert_eq!(wait_until, None, "the wait is over");
         Ok(())
     }
 

@@ -16,6 +16,33 @@ use uuid::Uuid;
 
 use crate::service::ProjectLlm;
 
+/// The code a record keeps when its investigation was not queued because the lane's daily
+/// autonomous token budget was used up (`daily_budget_exhausted`).
+pub const DAILY_BUDGET_EXHAUSTED: &str = "daily_budget_exhausted";
+
+/// The code a record keeps when that budget could not be read (`budget_check_failed`):
+/// nothing is queued that might go over it.
+pub const BUDGET_CHECK_FAILED: &str = "budget_check_failed";
+
+/// The code a record keeps when the project had reached one of its own daily AI limits
+/// (`project_daily_limit_reached`). After midnight UTC, the limit catch-up queues the record
+/// if it is still open.
+pub const PROJECT_DAILY_LIMIT_REACHED: &str = "project_daily_limit_reached";
+
+/// Node's words for a budget that could not be read, as the record keeps them.
+pub const BUDGET_CHECK_FAILED_REASON: &str = "The system could not check the daily AI token limit, so it did not queue an investigation that might go over it.";
+
+/// Why automatic AI work about a record is not queued at all (an
+/// `InvestigationNotStartedCode` of Node's `InvestigationQueue.enqueue`). The record keeps it
+/// as its `aiInvestigationDecision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueingSkip {
+    /// The code, such as [`PROJECT_DAILY_LIMIT_REACHED`].
+    pub code: &'static str,
+    /// What the record says about it.
+    pub reason: String,
+}
+
 /// The fewest investigations a cap lets a lane run at once
 /// (`MIN_AI_MAX_CONCURRENT_INVESTIGATIONS`). Pausing has its own switches, so a cap of 0 reads
 /// as 1 rather than as "never run".
