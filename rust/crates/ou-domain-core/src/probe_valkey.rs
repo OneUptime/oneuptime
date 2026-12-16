@@ -10,7 +10,7 @@
 use crate::state::ProbeRecord;
 use chrono::{DateTime, Utc};
 use fred::interfaces::LuaInterface;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::CacheBackend;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -46,14 +46,16 @@ const MAX_SHORTFALL_MULTIPLIER: f64 = 100.0;
 
 const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
 
-/// Reads all field->value pairs of a Redis HASH key via Valkey (`HGETALL`), or
-/// falls back to a JSON object stored under `key` in `CacheBackend` (single-node / tests).
+/// Reads all field->value pairs of a Redis HASH key (`HGETALL`) when `cache`
+/// is Valkey ([`CacheBackend::as_valkey`]: the server's shared cache, where
+/// the probe ingest and Node write those hashes), or else a JSON object
+/// stored under `key` in `cache` (single-node / tests).
 pub async fn read_hash_all(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
     cache: Option<&Arc<dyn CacheBackend>>,
     key: &str,
 ) -> Option<HashMap<String, String>> {
-    if let Some(vk) = valkey {
+    let cache = cache?;
+    if let Some(vk) = cache.as_valkey() {
         let client = vk.client();
         let fut = client.eval::<Vec<String>, _, _, _>(
             HGETALL_LUA,
@@ -71,7 +73,6 @@ pub async fn read_hash_all(
         return None;
     }
 
-    let cache = cache?;
     let raw = match tokio::time::timeout(VALKEY_READ_TIMEOUT, cache.get(key)).await {
         Ok(Ok(Some(v))) => v,
         Ok(Ok(None)) => return Some(HashMap::new()),
@@ -90,18 +91,8 @@ pub async fn read_hash_all(
     Some(map)
 }
 
-/// Reads a plain string key from Valkey or `CacheBackend` with a 250ms timeout.
-pub async fn read_string(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
-    cache: Option<&Arc<dyn CacheBackend>>,
-    key: &str,
-) -> Option<String> {
-    if let Some(vk) = valkey {
-        if let Ok(Ok(val)) = tokio::time::timeout(VALKEY_READ_TIMEOUT, vk.get(key)).await {
-            return val;
-        }
-        return None;
-    }
+/// Reads a plain string key from `cache` (Valkey, or in-process) with a 250ms timeout.
+pub async fn read_string(cache: Option<&Arc<dyn CacheBackend>>, key: &str) -> Option<String> {
     let cache = cache?;
     match tokio::time::timeout(VALKEY_READ_TIMEOUT, cache.get(key)).await {
         Ok(Ok(val)) => val,
@@ -128,11 +119,10 @@ fn iso_from_ms(ms: i64) -> String {
 /// Evaluates `GET /probe/work-status` from `"probe-scheduling-metrics"`.
 /// Returns `(is_known, refused_since_iso)`.
 pub async fn read_probe_work_status(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
     cache: Option<&Arc<dyn CacheBackend>>,
     now_ms: i64,
 ) -> (bool, Option<String>) {
-    let Some(entries) = read_hash_all(valkey, cache, PROBE_SCHEDULING_METRICS_KEY).await else {
+    let Some(entries) = read_hash_all(cache, PROBE_SCHEDULING_METRICS_KEY).await else {
         return (false, None);
     };
     let mut fresh_replicas = 0usize;
@@ -191,7 +181,6 @@ pub async fn read_probe_work_status(
 
 /// Reads `probe-refusal-<probeId>` (hyphenated `GlobalCache` key) matching Node's `ProbeKeyRefusalStore`.
 pub async fn read_probe_key_refusal(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
     cache: Option<&Arc<dyn CacheBackend>>,
     probe_id: &str,
 ) -> Option<Value> {
@@ -199,7 +188,7 @@ pub async fn read_probe_key_refusal(
         "{PROBE_REFUSAL_PREFIX}{}",
         probe_id.trim().to_ascii_lowercase()
     );
-    let raw = read_string(valkey, cache, &key).await?;
+    let raw = read_string(cache, &key).await?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
     let obj = parsed.as_object()?;
     let refused_at = obj.get("refusedAt")?.as_str()?.trim();
@@ -222,7 +211,6 @@ pub async fn read_probe_key_refusal(
 /// Reads `probe-recent-problems:<probeId>` matching Node's `ProbeRecentProblemsStore`:
 /// fresh within 24h, sorted by `receivedAt DESC, hostname ASC`.
 pub async fn read_probe_recent_problems(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
     cache: Option<&Arc<dyn CacheBackend>>,
     probe_id: &str,
     now_ms: i64,
@@ -231,7 +219,7 @@ pub async fn read_probe_recent_problems(
         "{PROBE_RECENT_PROBLEMS_PREFIX}{}",
         probe_id.trim().to_ascii_lowercase()
     );
-    let Some(entries) = read_hash_all(valkey, cache, &key).await else {
+    let Some(entries) = read_hash_all(cache, &key).await else {
         return Vec::new();
     };
     let mut rows: Vec<(i64, String, Value)> = Vec::new();
@@ -278,7 +266,6 @@ pub async fn read_probe_recent_problems(
 /// Reads `probe-replica-diagnostics:<probeId>` and `probe-agreement:<probeId>:<minute>`
 /// matching Node's `ProbeSelfChecks` answer: `{ replicas, disagreement? }`.
 pub async fn read_probe_self_checks(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
     cache: Option<&Arc<dyn CacheBackend>>,
     probe_id: &str,
     now_ms: i64,
@@ -287,7 +274,7 @@ pub async fn read_probe_self_checks(
     let diag_key = format!("{PROBE_REPLICA_DIAGNOSTICS_PREFIX}{pid_lower}");
     let mut replicas_with_sort: Vec<(String, String, Value)> = Vec::new();
 
-    if let Some(entries) = read_hash_all(valkey, cache, &diag_key).await {
+    if let Some(entries) = read_hash_all(cache, &diag_key).await {
         for (instance_id, raw) in entries {
             let Ok(val) = serde_json::from_str::<Value>(&raw) else {
                 continue;
@@ -365,7 +352,7 @@ pub async fn read_probe_self_checks(
     for offset in 0..DISAGREEMENT_WINDOW_MINUTES {
         let minute = current_minute - offset;
         let agree_key = format!("{PROBE_AGREEMENT_PREFIX}{pid_lower}:{minute}");
-        if let Some(map) = read_hash_all(valkey, cache, &agree_key).await {
+        if let Some(map) = read_hash_all(cache, &agree_key).await {
             if let Some(c) = map.get("c").and_then(|s| s.parse::<u64>().ok()) {
                 check_count = check_count.saturating_add(c);
             }
@@ -410,7 +397,6 @@ fn round_up_step(val: u64, step: u64) -> u64 {
 
 /// Computes `GET /probe/:id/device-poll-capacity` matching Node's `ProbeDevicePollCapacity`.
 pub async fn compute_probe_device_poll_capacity(
-    valkey: Option<&Arc<ValkeyCacheBackend>>,
     cache: Option<&Arc<dyn CacheBackend>>,
     probe: &ProbeRecord,
     device_count: u64,
@@ -434,7 +420,7 @@ pub async fn compute_probe_device_poll_capacity(
     let Some(behind_since_ms) = probe.device_polls_late_since_ms else {
         return unknown(device_count, polls_due_per_minute, 0.0);
     };
-    let (_, refused_since) = read_probe_work_status(valkey, cache, now_ms).await;
+    let (_, refused_since) = read_probe_work_status(cache, now_ms).await;
     if refused_since.is_some() {
         return unknown(device_count, polls_due_per_minute, 0.0);
     }
@@ -454,7 +440,7 @@ pub async fn compute_probe_device_poll_capacity(
     let mut minutes_counted = 0usize;
     for minute in first_minute..=last_minute {
         let key = format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid_lower}:{minute}");
-        if let Some(raw) = read_string(valkey, cache, &key).await {
+        if let Some(raw) = read_string(cache, &key).await {
             if let Ok(n) = raw.trim().parse::<u64>() {
                 total_claimed = total_claimed.saturating_add(n);
             }
@@ -490,7 +476,7 @@ pub async fn compute_probe_device_poll_capacity(
     let mut live_copies = 0u64;
     let mut total_slots = 0u64;
     let mut any_saturated = false;
-    if let Some(entries) = read_hash_all(valkey, cache, &diag_key).await {
+    if let Some(entries) = read_hash_all(cache, &diag_key).await {
         for raw in entries.values() {
             let Ok(val) = serde_json::from_str::<Value>(raw) else {
                 continue;

@@ -26,7 +26,7 @@ pub use users::{
 use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
-use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, RehashOnUse};
 use parking_lot::Mutex;
@@ -91,8 +91,6 @@ pub struct PgCoreStore {
     /// Atomic cache view (`GETDEL`) paired with `cache` when the backend
     /// supports single-use atomic consumption.
     atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
-    /// Optional raw Valkey backend for Redis HASH reads (`#14074`).
-    valkey: Option<Arc<ValkeyCacheBackend>>,
     /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
     clickhouse: Option<Arc<ClickHouseClient>>,
     /// Fallback in-process store for GitHub connect states when no shared
@@ -120,7 +118,6 @@ impl PgCoreStore {
             access_changes: None,
             cache: None,
             atomic_cache: None,
-            valkey: None,
             clickhouse: None,
             github_connect_states: Arc::default(),
         }
@@ -137,7 +134,8 @@ impl PgCoreStore {
 
     /// This store, keeping GitHub connect states in `cache` (Valkey) with TTL
     /// and consuming each state atomically (`GETDEL`) so a state can be spent
-    /// at most once across replicas.
+    /// at most once across replicas; when `cache` is Valkey, the probes it
+    /// lists carry the status the probe ingest writes there (`#14074`).
     #[must_use]
     pub fn with_atomic_cache<C>(mut self, cache: Arc<C>) -> Self
     where
@@ -147,16 +145,6 @@ impl PgCoreStore {
         let atomic: Arc<dyn AtomicCacheBackend> = cache;
         self.cache = Some(backend);
         self.atomic_cache = Some(atomic);
-        self
-    }
-
-    /// Attaches a raw `ValkeyCacheBackend` for Redis HASH telemetry reads (`#14074`)
-    /// as well as cache/atomic-cache storage.
-    #[must_use]
-    pub fn with_valkey(mut self, valkey: Arc<ValkeyCacheBackend>) -> Self {
-        self.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
-        self.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
-        self.valkey = Some(valkey);
         self
     }
 

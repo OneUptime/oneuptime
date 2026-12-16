@@ -5,6 +5,8 @@ use clap::error::ErrorKind;
 use clap::Parser;
 use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime, RunnerSandboxDriver, SandboxRuntimeMode};
+use ou_runtime::log_level::level_name;
+use ou_runtime::{init_tracing_with, LogStream};
 use serde_json::json;
 use std::ffi::OsString;
 use std::future::Future;
@@ -185,13 +187,11 @@ async fn run_runner_cli(
 
 /// Logs from here on at `LOG_LEVEL`, as text or as JSON lines (`LOG_FORMAT`), on standard
 /// output, as Node's Runner logs. Once per process: a later call changes nothing.
+/// Sets up the Runner's logs at `LOG_LEVEL`, on standard output, through the switch a
+/// raise for the global Runner changes while it lasts (#12835).
 fn init_logging(cfg: &RunnerConfig) {
-    let logs = tracing_subscriber::fmt().with_max_level(cfg.log_level_filter());
-    let _ = if cfg.json_logs {
-        logs.json().try_init()
-    } else {
-        logs.try_init()
-    };
+    let directives = level_name(cfg.log_level_filter()).to_ascii_lowercase();
+    init_tracing_with(cfg.json_logs, LogStream::Stdout, &directives);
 }
 
 /// Runs `work` to completion unless a signal asks the runner to stop first. A signal that
