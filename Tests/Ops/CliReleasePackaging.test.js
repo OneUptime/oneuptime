@@ -1179,7 +1179,7 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
           `#!/usr/bin/env bash\ncat "${path.join(fakeBin, "readelf.out")}"\n`,
           { mode: 0o755 },
         );
-        const ran = spawnSync("bash", ["-c", script], {
+        const ran = spawnSync("bash", ["--norc", "-c", script], {
           cwd: REPO_ROOT,
           env: {
             ...process.env,
