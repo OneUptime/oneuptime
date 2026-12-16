@@ -1243,8 +1243,34 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
 
     sqlx::query(
         r#"
+        INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "checkCount", "worstFinding", "lastFinding")
+        VALUES ($1, NOW(), NOW(), 1, 'clickhouse-disk', 'clickhouse-disk', 'warn', 'warn', NOW() - INTERVAL '10 minutes', NOW(), 3, $2, $2)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(serde_json::json!({
+        "id": "clickhouse-disk",
+        "level": "warn",
+        "title": "ClickHouse disk",
+        "words": "ClickHouse's disk is 85% full.",
+        "sentence": "ClickHouse's disk is 85% full.",
+    }))
+    .execute(&pool)
+    .await?;
+    // A row the record cannot read - no finding with an id - is left out.
+    sqlx::query(
+        r#"
         INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "worstFinding", "lastFinding")
         VALUES ($1, NOW(), NOW(), 1, 'disk-warn', 'disk-warn', 'warn', 'warn', NOW(), NOW(), '{}'::jsonb, '{}'::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO "InstanceHealthCheckRun" ("_id", "createdAt", "updatedAt", "version", "checkedAt", "fixCount", "warnCount", "isComplete")
+        VALUES ($1, NOW(), NOW(), 1, NOW(), 0, 1, FALSE)
         "#,
     )
     .bind(Uuid::new_v4())
@@ -1418,9 +1444,40 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         None,
     )
     .await?;
+    // Node's answer (`InstallationHealthHistoryAnswer`).
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(hist["openCount"], 1);
-    assert_eq!(hist["periods"][0]["findingKey"], "disk-warn");
+    assert_eq!(hist["timezone"], "UTC");
+    assert_eq!(hist["isRecording"], true);
+    assert!(hist["firstCheckAt"].is_string());
+    assert!(hist["lastCheckAt"].is_string());
+    assert_eq!(hist["periods"].as_array().map(Vec::len), Some(1));
+    assert_eq!(hist["periods"][0]["findingKey"], "clickhouse-disk");
+    assert_eq!(hist["periods"][0]["kind"], "clickhouse-disk");
+    assert_eq!(hist["periods"][0]["level"], "warn");
+    assert_eq!(hist["periods"][0]["checkCount"], 3);
+    assert_eq!(hist["periods"][0]["closedAt"], Value::Null);
+    assert_eq!(hist["periods"][0]["finding"]["title"], "ClickHouse disk");
+    let days = hist["days"].as_array().ok_or("days")?;
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[6]["checkCount"], 1);
+    assert_eq!(days[6]["scorePercent"], 100);
+    assert_eq!(days[0]["scorePercent"], Value::Null);
+    assert!(hist["gaps"].is_array());
+    assert!(hist["changes"].is_array());
+    assert!(hist.get("openCount").is_none());
+
+    // Days counted in the reader's zone, named as asked.
+    let (st, _, zoned) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/findings-history?days=2&timezone=europe/berlin",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(zoned["timezone"], "europe/berlin");
+    assert_eq!(zoned["days"].as_array().map(Vec::len), Some(2));
 
     let (st, _, jf) = send(
         &router,
@@ -2138,5 +2195,239 @@ async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners(
     assert_eq!(runners[0].hostname, "runner-7c9d");
     assert_eq!(runners[0].version.as_deref(), Some("18.8.0"));
     assert_eq!(runners[0].started_at, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_process_says_in_valkey_that_it_runs_until_it_stops() -> TestResult {
+    use ou_admin::fleet_processes::{
+        fleet_process_field, forget_fleet_process, forget_invalid_fleet_processes,
+        prune_fleet_processes, record_fleet_process, report_fleet_process, FleetProcessReport,
+    };
+
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    // A key of this test's own, taken out at the end.
+    let key = format!("ou-admin-test:{}:fleet-processes", Uuid::new_v4());
+    let now = Utc::now();
+    let started_at = now - ChronoDuration::hours(1);
+    let worker = FleetProcessReport {
+        role: "worker".to_string(),
+        hostname: " oneuptime-worker-7c9d ".to_string(),
+        version: Some("19.0.0".to_string()),
+        git_sha: Some("unknown".to_string()),
+        started_at: Some(started_at),
+    };
+    let worker_field = fleet_process_field("worker", "oneuptime-worker-7c9d");
+    record_fleet_process(&valkey, &key, &worker, now).await?;
+    let entries = valkey.hash_entries(&key).await?;
+    let written: Value = serde_json::from_str(entries.get(&worker_field).ok_or("the worker")?)?;
+    let iso = |at: chrono::DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(
+        written,
+        json!({
+            "role": "worker",
+            "hostname": "oneuptime-worker-7c9d",
+            "version": "19.0.0",
+            "gitSha": null,
+            "startedAt": iso(started_at),
+            "lastSeenAt": iso(now),
+        })
+    );
+    // What a day unseen, or no process, leaves is taken out by a prune.
+    let gone = FleetProcessReport {
+        hostname: "oneuptime-worker-old".to_string(),
+        ..worker.clone()
+    };
+    record_fleet_process(&valkey, &key, &gone, now - ChronoDuration::days(2)).await?;
+    valkey
+        .hash_set_with_expiry(&key, "not-a-process", "{", Duration::from_secs(60))
+        .await?;
+    assert_eq!(valkey.hash_entries(&key).await?.len(), 3);
+    assert_eq!(prune_fleet_processes(&valkey, &key, now).await?, 2);
+    assert_eq!(
+        valkey
+            .hash_entries(&key)
+            .await?
+            .into_keys()
+            .collect::<Vec<_>>(),
+        vec![worker_field.clone()]
+    );
+
+    // A read takes them out too, but the reader's own field, which it says itself.
+    valkey
+        .hash_set_with_expiry(&key, "not-a-process", "{", Duration::from_secs(60))
+        .await?;
+    let own_field = fleet_process_field("app", "oneuptime-app-7c9d");
+    valkey
+        .hash_set_with_expiry(&key, &own_field, "{", Duration::from_secs(60))
+        .await?;
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(
+        forget_invalid_fleet_processes(&valkey, &key, &entries, Some(own_field.as_str()), now)
+            .await?,
+        1
+    );
+    let mut left: Vec<String> = valkey.hash_entries(&key).await?.into_keys().collect();
+    left.sort();
+    let mut expected = vec![worker_field.clone(), own_field.clone()];
+    expected.sort();
+    assert_eq!(left, expected);
+
+    // A process that stops takes itself out.
+    forget_fleet_process(&valkey, &key, &worker).await?;
+    assert!(!valkey.hash_entries(&key).await?.contains_key(&worker_field));
+
+    // The reporter says at once that it runs, and takes itself out as it stops.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let reporter = tokio::spawn(report_fleet_process(
+        Arc::clone(&valkey),
+        key.clone(),
+        worker.clone(),
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    let mut said = false;
+    for _ in 0..50 {
+        if valkey.hash_entries(&key).await?.contains_key(&worker_field) {
+            said = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(said, "the reporter said that the worker runs");
+    let _ = stop.send(());
+    tokio::time::timeout(Duration::from_secs(10), reporter).await??;
+    assert!(!valkey.hash_entries(&key).await?.contains_key(&worker_field));
+
+    let fields: Vec<String> = valkey.hash_entries(&key).await?.into_keys().collect();
+    valkey.hash_delete(&key, &fields).await?;
+    assert!(valkey.hash_entries(&key).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_process_that_starts_writes_its_start_and_a_new_version_to_the_change_log() -> TestResult
+{
+    use ou_admin::instance_changes::{
+        process_started_changes, read_last_version, record_process_started,
+        write_instance_change_event, PROCESS_STARTED, VERSION_CHANGED,
+    };
+
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    // The first process: nothing to compare its version with.
+    assert_eq!(
+        record_process_started(&pool, "all", "oneuptime-7c9d", "18.8.0", now).await,
+        vec![PROCESS_STARTED]
+    );
+    // Another of the same version.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "worker",
+            "oneuptime-worker-7c9d",
+            "18.8.0",
+            now + ChronoDuration::seconds(1)
+        )
+        .await,
+        vec![PROCESS_STARTED]
+    );
+    // One that runs no known version says nothing of a change.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "all",
+            "oneuptime-dev",
+            "unknown",
+            now + ChronoDuration::seconds(2)
+        )
+        .await,
+        vec![PROCESS_STARTED]
+    );
+    let last = read_last_version(&pool).await?.ok_or("a last version")?;
+    assert_eq!(last.app_version, "18.8.0");
+
+    // The upgrade.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "all",
+            "oneuptime-8d2e",
+            "19.0.0",
+            now + ChronoDuration::seconds(3)
+        )
+        .await,
+        vec![PROCESS_STARTED, VERSION_CHANGED]
+    );
+    let started: Value = sqlx::query_scalar(
+        "SELECT row_to_json(e) FROM \"InstanceChangeEvent\" e \
+          WHERE \"kind\" = 'process-started' AND \"appVersion\" = '19.0.0'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        started["summary"],
+        "A all process started on oneuptime-8d2e, running 19.0.0."
+    );
+    assert_eq!(
+        started["metadata"],
+        json!({ "role": "all", "hostname": "oneuptime-8d2e" })
+    );
+    assert_eq!(started["dedupeKey"], Value::Null);
+    let changed: Value = sqlx::query_scalar(
+        "SELECT row_to_json(e) FROM \"InstanceChangeEvent\" e WHERE \"kind\" = 'version-changed'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        changed["summary"],
+        "The version changed from 18.8.0 to 19.0.0."
+    );
+    assert_eq!(changed["appVersion"], "19.0.0");
+    assert_eq!(changed["actorUserId"], Value::Null);
+    assert_eq!(changed["version"], 1);
+    assert_eq!(
+        changed["metadata"],
+        json!({ "fromVersion": "18.8.0", "role": "all", "hostname": "oneuptime-8d2e" })
+    );
+    assert_eq!(
+        changed["dedupeKey"],
+        format!("version-changed:{}:19.0.0", last.event_id)
+    );
+    // The next process of 19.0.0 compares with what the upgrade recorded.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "worker",
+            "oneuptime-worker-8d2e",
+            "19.0.0",
+            now + ChronoDuration::seconds(4)
+        )
+        .await,
+        vec![PROCESS_STARTED]
+    );
+
+    // Two processes that read the same last version write the change once.
+    let last = read_last_version(&pool).await?.ok_or("a last version")?;
+    let first = process_started_changes("all", "a", "19.1.0", Some(&last), now);
+    let second = process_started_changes("all", "b", "19.1.0", Some(&last), now);
+    assert!(write_instance_change_event(&pool, first.last().ok_or("a change")?).await?);
+    assert!(!write_instance_change_event(&pool, second.last().ok_or("a change")?).await?);
+
+    // Without the change log, nothing is written and nothing fails.
+    sqlx::query("DROP TABLE \"InstanceChangeEvent\"")
+        .execute(&pool)
+        .await?;
+    assert!(
+        record_process_started(&pool, "all", "oneuptime-7c9d", "19.2.0", now)
+            .await
+            .is_empty()
+    );
+    pool.close().await;
     Ok(())
 }

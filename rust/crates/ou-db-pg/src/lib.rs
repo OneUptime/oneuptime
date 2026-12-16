@@ -9,6 +9,7 @@ pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod hooks;
+pub mod instance_change_events;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;

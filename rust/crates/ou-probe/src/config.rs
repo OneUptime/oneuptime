@@ -147,6 +147,9 @@ pub struct ProbeConfig {
     /// Whether SSL checks verify certificate revocation via OCSP/CRL
     /// (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`, default `true`).
     pub certificate_revocation_check_enabled: bool,
+    /// Memory, in megabytes, the certificate revocation check keeps CRLs in
+    /// (`PROBE_CRL_CACHE_MAX_MB`, default `64`, at least `1`).
+    pub crl_cache_max_mb: u64,
     /// Operator-configured host IP addresses for containerized probes without host networking
     /// (`PROBE_HOST_IP_ADDRESSES`, `#10633`, `#14222`).
     pub host_ip_addresses: Vec<String>,
@@ -458,6 +461,14 @@ impl ProbeConfig {
             false,
             &mut warnings,
         );
+        let crl_cache_max_mb = u64::try_from(env.parse_int(
+            "PROBE_CRL_CACHE_MAX_MB",
+            64,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(crate::monitors::revocation_cache::DEFAULT_CRL_CACHE_MAX_MB);
 
         let parsed_host_ips =
             read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
@@ -795,6 +806,7 @@ impl ProbeConfig {
             api_slow_request_threshold_ms,
             send_recent_logs,
             certificate_revocation_check_enabled,
+            crl_cache_max_mb,
             host_ip_addresses,
             config_env_prefix,
             helm_deployment,
@@ -1009,10 +1021,6 @@ fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
 /// set one.
 const SETTINGS_THIS_PROBE_IGNORES: &[(&str, &str)] = &[
     (
-        "PROBE_CRL_CACHE_MAX_MB",
-        "PROBE_CRL_CACHE_MAX_MB is set, but this probe keeps no certificate revocation list cache yet: it downloads a CRL each time a check needs one, and ignores this setting.",
-    ),
-    (
         "SQL_SERVER_ODBC_DRIVER",
         "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it. Windows Integrated Authentication is not available in this probe build; give SQL Server monitors a SQL Server login.",
     ),
@@ -1142,17 +1150,52 @@ mod tests {
             quiet.warnings
         );
         let env = EnvSource::from_pairs(base.into_iter().chain([
-            ("PROBE_CRL_CACHE_MAX_MB", "64"),
+            ("PROBE_FLOW_NAME_LOOKUP_ENABLED", "true"),
             ("PROBE_FLOW_NAME_DNS_SERVERS", "10.0.0.2"),
         ]));
         let cfg = ProbeConfig::from_env(&env, None)?;
         let warned: Vec<&str> = cfg.warnings.iter().map(|w| w.key.as_str()).collect();
-        assert!(warned.contains(&"PROBE_CRL_CACHE_MAX_MB"), "{warned:?}");
+        assert!(
+            warned.contains(&"PROBE_FLOW_NAME_LOOKUP_ENABLED"),
+            "{warned:?}"
+        );
         assert!(
             warned.contains(&"PROBE_FLOW_NAME_DNS_SERVERS"),
             "{warned:?}"
         );
         assert!(!warned.contains(&"SQL_SERVER_ODBC_DRIVER"), "{warned:?}");
+        Ok(())
+    }
+
+    /// #14534: the CRLs are held to `PROBE_CRL_CACHE_MAX_MB`, 64 unless it is set, and at
+    /// least 1, as the TS probe held them.
+    #[test]
+    fn the_crls_are_held_to_probe_crl_cache_max_mb() -> Result<(), Box<dyn std::error::Error>> {
+        let base = [
+            ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+            ("PROBE_ID", "11111111-2222-3333-4444-555555555555"),
+            ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+        ];
+        let read = |value: Option<&'static str>| {
+            let env = EnvSource::from_pairs(
+                base.into_iter()
+                    .chain(value.map(|value| ("PROBE_CRL_CACHE_MAX_MB", value))),
+            );
+            ProbeConfig::from_env(&env, None)
+        };
+        let unset = read(None)?;
+        assert_eq!(unset.crl_cache_max_mb, 64);
+        assert!(!unset
+            .warnings
+            .iter()
+            .any(|w| w.key == "PROBE_CRL_CACHE_MAX_MB"));
+        assert_eq!(read(Some("256"))?.crl_cache_max_mb, 256);
+        let too_small = read(Some("0"))?;
+        assert_eq!(too_small.crl_cache_max_mb, 64);
+        assert!(too_small
+            .warnings
+            .iter()
+            .any(|w| w.key == "PROBE_CRL_CACHE_MAX_MB"));
         Ok(())
     }
 

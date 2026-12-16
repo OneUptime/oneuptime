@@ -4439,6 +4439,12 @@ pub struct PlatformDomainState {
     pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
     /// Whether [`Self::oauth_state_cache`] is Valkey, which every replica shares.
     oauth_states_in_valkey: bool,
+    /// The server's database service, with every table's hooks: what a route
+    /// that saves records as its caller - through each table's own checks and
+    /// hooks, as Node's services do - writes with. `None` where no server
+    /// composed it; those routes then refuse as they did before they were
+    /// served.
+    pub hooked_service: Option<Arc<PgService>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4507,6 +4513,7 @@ impl PlatformDomainState {
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             oauth_states_in_valkey: false,
+            hooked_service: None,
             receiving_coverage,
         }
     }
@@ -4606,6 +4613,13 @@ impl PlatformDomainState {
             ("has_workflow_emitter", self.workflow_emitter.is_some()),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
         ]
+    }
+
+    /// Saves records through `service`, the server's database service with
+    /// every table's hooks.
+    pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
+        self.hooked_service = Some(service);
+        self
     }
 
     /// Reads when OneUptime was not receiving data through `coverage` (a

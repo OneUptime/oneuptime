@@ -494,6 +494,8 @@ Die Logs, Metriken, Traces und das Übrige, das OneUptime für seine Projekte an
 
 Die Sonden zeichnen diese auf, außer den Metriken `probe.scheduling.*`, `probe.dispatch.lag` und `probe.monitor_test.wait`, die die `app`-Server aufzeichnen, die den Sonden ihre Arbeit zuteilen.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Zähler | `1` | `monitor.type`, `outcome` | Ausgeführte Monitorprüfungen, nach `monitor.type` und `outcome` |
@@ -504,6 +506,9 @@ Die Sonden zeichnen diese auf, außer den Metriken `probe.scheduling.*`, `probe.
 | `probe.network_device.poll.slots.in_use` | Gauge | `1` | — | Gerade laufende Abfragen von Netzwerkgeräten |
 | `probe.network_device.poll.slots.capacity` | Gauge | `1` | — | Wie viele höchstens gleichzeitig laufen dürfen (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Gauge | `1` | — | Abfragen, die gerade auf einen Slot warten |
+| `probe.certificate_revocation.cache.lookup.count` | Zähler | `1` | `cache`, `result` | Abfragen der Caches für Zertifikatssperrungen, nach `cache` (`ocsp` oder `crl`) und `result` |
+| `probe.certificate_revocation.crl_cache.size` | Gauge | `1` | — | Gerade gespeicherte Zertifikatssperrlisten |
+| `probe.certificate_revocation.crl_cache.bytes` | Gauge | `By` | — | Der Speicher, den sie belegen, begrenzt durch `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Zähler | `1` | `outcome` | An OneUptime gesendete Stapel von Prüfergebnissen, nach `outcome` |
 | `probe.ingest.batch.duration` | Histogramm | `ms` | `outcome` | Wie lange das Senden jedes Stapels dauerte |
 | `probe.ingest.batch.size` | Histogramm | `1` | `outcome` | Prüfergebnisse in jedem Stapel |

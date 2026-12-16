@@ -272,20 +272,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
     ),
-    not_run(
+    partial(
         "Cloud:EvaluateCloudBudgets",
         14468,
-        "Summed each budget's month spend, set its alert state and raised alerts; nothing here reads cloud costs.",
-    ),
-    not_run(
-        "Cloud:EvaluateCloudCommitments",
-        14468,
-        "Checked active commitments for use and expiry and alerted; the job here matched none of Node's commitments.",
+        "Checks budgets of every account, one account and filter rules; a budget of a cost group, or a filter naming an app platform's environment or app, which Node counted, fails the run unchecked.",
     ),
     not_run(
         "Cloud:MakeCloudCostGroups",
         14468,
-        "Built cost groups from the costs read; the job here only stamped a time.",
+        "Built cost groups from the costs read; nothing here builds them.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
@@ -300,7 +295,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     not_run(
         "Cloud:WatchCloudTags",
         14468,
-        "Checked resources against tag watches and told people about changes; the job here only stamped a time.",
+        "Checked resources against tag watches and told people about changes; nothing here checks them.",
     ),
     partial(
         "CloudConnection:Read",
@@ -702,15 +697,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Opened a TLS connection to the host, read the served certificate and failed orders, and emailed master admins; the job here only read the stored expiry.",
     ),
-    not_run(
+    partial(
         "InstanceHealth:RecordFindings",
         14399,
-        "Built the installation's health from live facts and opened and closed finding periods; the job here recorded a complete check over a table nothing writes.",
+        "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
     ),
-    not_run(
+    partial(
         "InstanceHealth:WeeklyHealthDigest",
         14399,
-        "Sent master admins a weekly digest of findings and forecasts when there were any; with no findings recorded here it would email zeros.",
+        "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
     partial(
         "IoTFleetOwner:SendOwnerAddedNotification",
@@ -1202,15 +1197,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Only adds fetched values, to every list, once a day; Node replaced the values of URL-sourced lists on their own schedule.",
     ),
-    not_run(
+    partial(
         "ServerAlerts:Standby",
         14399,
-        "Ran Tell master admins in place when it had not run for seven minutes; it is not run while Tell master admins is not ported.",
+        "Runs Tell master admins in place when it has not run for seven minutes, which tells only of OneUptime Health's findings here.",
     ),
-    not_run(
+    partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Read sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups and alerted master admins; the job here read none of them.",
+        "Tells master admins what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups, and through alert destinations.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",

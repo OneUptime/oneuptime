@@ -45,6 +45,10 @@ uuid.workspace = true
 # The paused clock lets a test outlive a cached metadata document without waiting.
 tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
+# The telemetry tools are tested against the analytics routes they call, on a ClickHouse
+# database of the tests' own.
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
