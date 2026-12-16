@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 日誌追蹤器接著會與節點收集器並行執行，只處理 Windows 節點上的 Pod。Linux Pod 繼續使用負擔較低的檔案追蹤，兩者依節點的作業系統劃分 Pod，因此不會有日誌行被傳送兩次。
 
-- **追蹤器映像檔的版本。** 僅針對 Windows 的劃分內建在 `kubernetes-log-tailer` 映像檔中。舊映像檔會忽略它並追蹤 *每個* Pod，把每個 Linux Pod 的日誌傳送兩次。不要把 `logs.api.image.tag` 固定到比 Chart 發行版本更舊的版本；如果某個節點可能快取了舊的 `release` 映像檔，請在升級時加入 `--set logs.api.image.pullPolicy=Always`。
+- **追蹤器映像檔的版本。** 僅針對 Windows 的劃分內建在日誌追蹤器中，它從 `oneuptime/agent` 映像檔執行。Chart 會拒絕仍然指定已被取代的 `kubernetes-log-tailer` 映像檔的值：請把 `logs.api.image.repository` 設為 `oneuptime/agent` 或你對它的鏡像。不要把 `logs.api.image.tag` 固定到比 Chart 發行版本更舊的版本；如果某個節點可能快取了舊的 `release` 映像檔，請在升級時加入 `--set logs.api.image.pullPolicy=Always`。
 - **依嚴重性篩選。** 設定了 `filters.logs.minSeverity` 時，沒有可辨識嚴重性的行在節點收集器的路徑上會被捨棄，但在日誌追蹤器的路徑上會被保留——請參閱 [依日誌嚴重性篩選](/docs/telemetry/kubernetes-agent#依日誌嚴重性篩選)。因此，Windows Pod 傳送的無層級行可能比 Linux Pod 多。
 
 ## 使用 eBPF 的應用程式追蹤

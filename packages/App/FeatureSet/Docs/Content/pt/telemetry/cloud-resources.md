@@ -626,7 +626,6 @@ Instalações auto-hospedadas podem mudar esses valores com variáveis de ambien
 | Variável | Padrão | Significado |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Dias sem métrica antes de um recurso ser arquivado (no mínimo 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Recursos ativos que um projeto pode ter antes de a descoberta parar de criar mais (`0` desliga a descoberta) |
 
 ## Alertas sobre um recurso
 

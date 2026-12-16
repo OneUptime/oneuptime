@@ -25,7 +25,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod ai_index;
+pub mod ai_markdown;
+pub mod ai_reader;
 pub mod extensions;
+pub mod search_words;
 pub mod translations;
 pub mod views;
 
