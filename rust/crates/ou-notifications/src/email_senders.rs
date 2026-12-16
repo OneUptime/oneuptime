@@ -62,8 +62,13 @@ pub async fn send_team_member_invitation(
         "projectName".to_owned(),
         Value::String(params.project_name.to_owned()),
     );
+    vars.insert("isNewUser".to_owned(), Value::String("true".to_owned()));
     vars.insert(
         "registerLink".to_owned(),
+        Value::String(params.register_link.to_owned()),
+    );
+    vars.insert(
+        "signInLink".to_owned(),
         Value::String(params.register_link.to_owned()),
     );
     vars.insert(
@@ -75,6 +80,8 @@ pub async fn send_team_member_invitation(
         Value::String(params.home_url.to_owned()),
     );
     if let Some(inviter) = params.invited_by_name.filter(|s| !s.trim().is_empty()) {
+        vars.insert("inviterLabel".to_owned(), Value::String(inviter.to_owned()));
+        vars.insert("inviterName".to_owned(), Value::String(inviter.to_owned()));
         vars.insert(
             "invitedByName".to_owned(),
             Value::String(inviter.to_owned()),

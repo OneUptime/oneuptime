@@ -1169,12 +1169,13 @@ impl NotificationRecords for StubInviteEmailStore {
 #[async_trait]
 impl EmailStore for StubInviteEmailStore {
     async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
-        let mut settings = ServerEmailSettings::default();
-        settings.smtp_host = Some("smtp.acme.test".to_string());
-        settings.smtp_port = Some(587);
-        settings.smtp_from_email = Some("noreply@acme.test".to_string());
-        settings.smtp_from_name = Some("OneUptime".to_string());
-        Ok(Some(settings))
+        Ok(Some(ServerEmailSettings {
+            smtp_host: Some("smtp.acme.test".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@acme.test".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..ServerEmailSettings::default()
+        }))
     }
 
     async fn create_email_log(&self, row: &EmailLogRow) -> Result<(), DbError> {
@@ -1332,11 +1333,18 @@ async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result(
     let created = svc.create_with(tm_table, create_by).await?.record;
     assert_eq!(created.get("invitationEmailSent"), Some(&json!(true)));
 
-    let sent_msgs = transports.sent.lock();
-    assert_eq!(sent_msgs.len(), 1);
-    assert_eq!(sent_msgs[0].0, "newinvitee@acme.test");
-    assert!(sent_msgs[0].1.contains("Alpha Project"));
-    assert!(sent_msgs[0].2.contains("/accounts/register?email="));
+    {
+        let sent_msgs = transports.sent.lock();
+        assert_eq!(sent_msgs.len(), 1);
+        assert_eq!(sent_msgs[0].0, "newinvitee@acme.test");
+        assert!(sent_msgs[0].1.contains("Alpha Project"));
+        assert!(
+            sent_msgs[0].2.contains("/accounts/register?email&#x3D;")
+                || sent_msgs[0].2.contains("/accounts/register?email="),
+            "expected registration link in rendered InviteMember.hbs email"
+        );
+        assert!(sent_msgs[0].2.contains("Create Your Account"));
+    }
 
     // And with default live PG TeamMemberHooks (no SMTP configured), invitationEmailSent is truthfully false.
     let mut hooks_no_smtp = PgHookRegistry::new();

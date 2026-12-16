@@ -894,8 +894,8 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
 
     // Exercise both env-based and DB-based SMTP detection for `canSendEmail`.
     store.set_backup_env(EnvSource::from_pairs([
-        ("GLOBAL_SMTP_HOST", "smtp.env.test"),
-        ("GLOBAL_SMTP_EMAIL", "noreply@env.test"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.env.test"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@env.test"),
     ]));
     assert!(
         store
