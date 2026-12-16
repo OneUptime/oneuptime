@@ -4564,35 +4564,50 @@ async fn dbt_artifacts_ingest(
                 run_results,
             )
             .await
-            .map_err(|err| {
-                tracing::warn!(
-                    project_id = %policy.project_id,
-                    error = %err,
-                    "dbt artifacts persistence failed"
-                );
-                json_refusal(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
-                )
+            .map_err(|err| match err {
+                // `BadDataException`: the caller's mistake, said as it is.
+                crate::secondary_stores::FeedStoreError::BadData(message) => {
+                    json_refusal(StatusCode::BAD_REQUEST, message)
+                }
+                err => {
+                    tracing::warn!(
+                        project_id = %policy.project_id,
+                        error = %err,
+                        "dbt artifacts persistence failed"
+                    );
+                    json_refusal(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                    )
+                }
             })?
     } else {
-        let models_count = manifest
-            .and_then(|m| m.get("nodes"))
-            .and_then(Value::as_object)
-            .map_or(0, Map::len);
-        let sources_count = manifest
-            .and_then(|m| m.get("sources"))
-            .and_then(Value::as_object)
-            .map_or(0, Map::len);
-        let results_count = run_results
-            .and_then(|r| r.get("results"))
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
+        // No catalog to match against: what the manifest holds, none of it on a watched table.
+        let project = manifest
+            .and_then(|m| m.get("metadata"))
+            .and_then(|md| md.get("project_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| project_name.clone().filter(|s| !s.is_empty()));
+        let Some(project) = project else {
+            return Err(json_refusal(
+                StatusCode::BAD_REQUEST,
+                "Name the dbt project: send its manifest, or the project's name.",
+            ));
+        };
+        let (tables, tests) = manifest
+            .map(crate::secondary_stores::read_dbt_tables_and_tests)
+            .unwrap_or_default();
         let summary = json!({
-            "project": project_name,
-            "modelsMatched": models_count,
-            "sourcesMatched": sources_count,
-            "resultsRecorded": results_count,
+            "projectName": project,
+            "tables": tables.len(),
+            "matchedTables": 0,
+            "tests": tests.len(),
+            "matchedTests": 0,
+            "testResults": 0,
+            "run": Value::Null,
         });
         state.record_side_effect("dbt", &policy.project_id, summary.clone());
         summary

@@ -1213,7 +1213,7 @@ async fn dispatch(
         RootSubcommand::Dbt { action } => cmd_dbt(action, cred_flags, display, runtime).await,
         RootSubcommand::Dsym { action } => cmd_dsym(action, cred_flags, display, runtime).await,
         RootSubcommand::DataChecks { action } => {
-            cmd_data_checks(action, cred_flags, display, runtime, stderr_lines).await
+            cmd_data_checks(action, cred_flags, display, runtime).await
         }
         RootSubcommand::CloudCost { action } => {
             cmd_cloud_cost(action, cred_flags, display, runtime).await
@@ -2698,19 +2698,25 @@ async fn cmd_data_checks(
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
-    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let DataChecksSubcommand::Apply {
         file,
         dry_run,
         prune,
     } = action;
-    let manifest = fs::read_to_string(&file)
-        .map_err(|e| CliError::new(format!("Failed reading manifest {}: {e}", file.display())))?;
+    // In `DataCheckCommands.ts`'s order: the credentials, then the file.
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    if !file.exists() {
+        return Err(CliError::new(format!(
+            "There is no file at {}.",
+            file.display()
+        )));
+    }
+    let manifest = fs::read_to_string(&file)
+        .map_err(|e| CliError::new(format!("Failed reading manifest {}: {e}", file.display())))?;
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client
         .post_api(
@@ -2724,52 +2730,61 @@ async fn cmd_data_checks(
         )
         .await?;
 
-    if let Some(warnings) = resp.body.get("warnings").and_then(Value::as_array) {
-        for w in warnings.iter().filter_map(Value::as_str) {
-            stderr_lines.push(format!("Warning: {w}"));
-        }
-    }
-    if let Some(errors) = resp.body.get("errors").and_then(Value::as_array) {
-        if !errors.is_empty() {
-            let list: Vec<String> = errors
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|e| format!("  {e}"))
-                .collect();
-            return Err(CliError::new(format!(
-                "Nothing was applied:\n{}",
-                list.join("\n")
-            )));
-        }
-    }
+    // `DataObservabilityCheckApplyResult`: each change named, in a list.
+    let errors = js_list_len(resp.body.get("errors"));
     if display.is_json_requested() {
-        return Ok((format_json(&resp.body), CliExitCode::Success));
+        // The result is printed whether it applied or not; then an error exits non-zero.
+        let printed = format_json(&resp.body);
+        if errors == 0 {
+            return Ok((printed, CliExitCode::Success));
+        }
+        runtime.live_stdout.print(&printed);
     }
-    let verb = if dry_run { "Would apply" } else { "Applied" };
-    let created = resp
-        .body
-        .get("created")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let updated = resp
-        .body
-        .get("updated")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let removed = resp
-        .body
-        .get("removed")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let unchanged = resp
-        .body
-        .get("unchanged")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let described = describe_apply_result(&resp.body);
+    if errors > 0 {
+        return Err(CliError::new(described));
+    }
     Ok((
-        format!("{verb}: {created} to create, {updated} to update, {removed} to remove, {unchanged} unchanged."),
+        crate::color::success(&described, display.use_color),
         CliExitCode::Success,
     ))
+}
+
+/// The length of a list in an answer, none for anything else.
+fn js_list_len(value: Option<&Value>) -> usize {
+    value.and_then(Value::as_array).map_or(0, Vec::len)
+}
+
+/// `describeApplyResult`: what changed, in one line, then each warning; or nothing applied,
+/// and each error on its own line.
+fn describe_apply_result(result: &Value) -> String {
+    let texts = |key: &str| -> Vec<String> {
+        result
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| items.iter().map(js_string).collect())
+            .unwrap_or_default()
+    };
+    let errors = texts("errors");
+    if !errors.is_empty() {
+        let listed: Vec<String> = errors.iter().map(|error| format!("  {error}")).collect();
+        return format!("Nothing was applied:\n{}", listed.join("\n"));
+    }
+    let verb = if result.get("isDryRun").is_some_and(js_truthy) {
+        "Would apply"
+    } else {
+        "Applied"
+    };
+    let count = |key: &str| js_list_len(result.get(key));
+    let mut lines = vec![format!(
+        "{verb}: {} to create, {} to update, {} to remove, {} unchanged.",
+        count("created"),
+        count("updated"),
+        count("removed"),
+        count("unchanged")
+    )];
+    lines.extend(texts("warnings"));
+    lines.join("\n")
 }
 
 async fn cmd_cloud_cost(
@@ -4080,7 +4095,7 @@ mod tests {
             .route(
                 "/api/data-observability/checks/apply",
                 post(|| async {
-                    Json(json!({ "created": 2, "updated": 1, "removed": 0, "unchanged": 3, "warnings": ["minor"], "errors": [] }))
+                    Json(json!({ "isDryRun": true, "created": ["a", "b"], "updated": ["c"], "removed": [], "unchanged": ["d", "e", "f"], "warnings": ["minor"], "errors": [] }))
                 }),
             )
             .route(
@@ -4402,8 +4417,11 @@ mod tests {
             &rt,
         )
         .await;
-        assert!(dc.stdout.contains("Would apply: 2 to create"));
-        assert!(dc.stderr.contains("Warning: minor"));
+        // `describeApplyResult`: the counts of each list, then each warning on its own line.
+        assert_eq!(
+            dc.stdout,
+            "Would apply: 2 to create, 1 to update, 0 to remove, 3 unchanged.\nminor"
+        );
 
         let ccb = run_cli(
             &args(&["oneuptime", "cloud-cost", "breakdown", "--json"]),
@@ -4804,7 +4822,7 @@ mod tests {
         )
         .await
         .stdout
-        .contains("\"created\": 2"));
+        .contains("\"created\": [\n    \"a\","));
 
         // cloud-cost validation, table, csv, stdout export, json export
         assert_eq!(
@@ -7606,7 +7624,7 @@ mod tests {
             &rt,
             &["data-checks", "apply", "no-such-checks.yaml"],
             CliExitCode::GeneralError,
-            "Error: Failed reading manifest no-such-checks.yaml: No such file or directory (os error 2)",
+            "Error: There is no file at no-such-checks.yaml.",
         )
         .await;
         Ok(())
@@ -7618,7 +7636,16 @@ mod tests {
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
             "/api/data-observability/checks/apply",
-            vec![Reply::ok(json!({ "created": 1 }))],
+            // `DataObservabilityCheckApplyResult` names each check in a list.
+            vec![Reply::ok(json!({
+                "isDryRun": false,
+                "created": ["orders-fresh"],
+                "updated": [],
+                "removed": [],
+                "unchanged": [],
+                "errors": [],
+                "warnings": [],
+            }))],
         )])
         .await?;
         let dir = tempdir()?;
