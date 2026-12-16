@@ -822,7 +822,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/data-observability/checks/apply",
-            refusing(MethodFilter::POST, &DO_OPERATE_BY_KEY),
+            post(crate::data_observability::check_apply::post_check_apply),
         )
         .route(
             "/data-observability/checks/{id}/{action}",
@@ -4353,7 +4353,7 @@ const DO_OPERATE: Unserved = Unserved::thrown(
 );
 
 /// A Data Observability action the project's API keys may take too.
-const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
+pub(crate) const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::DataObservability),

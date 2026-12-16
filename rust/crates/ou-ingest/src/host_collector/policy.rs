@@ -24,14 +24,13 @@
 use super::catalog::{
     allowed_component_type, forbidden_component_settings, is_forbidden_file_setting, ComponentKind,
 };
+use super::core_yaml::{load_core_yaml, Node};
 use super::{
     HOST_COLLECTOR_CONFIG_MAX_BYTES, HOST_COLLECTOR_EXPORTER_ENDPOINT,
     HOST_COLLECTOR_INGESTION_KEY_ENV, HOST_COLLECTOR_INGESTION_KEY_REFERENCE,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use yaml_rust2::parser::{Event, Parser, Tag};
-use yaml_rust2::scanner::{Marker, TScalarStyle};
 
 /// One thing wrong with a config.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,54 +80,9 @@ const TOKEN_HEADER: &str = "x-oneuptime-token";
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 50_000;
 
+const ALIAS_MESSAGE: &str =
+    "YAML anchors and aliases are not supported. Write the settings out in full.";
 const REFERENCE_MESSAGE: &str = "The only ${...} a config OneUptime sends may use is ${env:NAME}. Files, addresses and secret stores are read on every host and are not allowed.";
-
-/// A node of the config as js-yaml's core schema loads it. Maps and lists reached through
-/// an alias are the same `Rc`, as js-yaml hands back the same object.
-#[derive(Debug)]
-enum Node {
-    Null,
-    Str(String),
-    /// A boolean or a number: neither a string nor null.
-    Other,
-    Seq(Vec<Rc<Node>>),
-    Map(Vec<(String, Rc<Node>)>),
-    /// A map or list nested past what the walk reads, left out of the tree: the walk stops
-    /// at the first node past [`MAX_DEPTH`], before it would read this.
-    TooDeep,
-}
-
-impl Node {
-    fn is_map(&self) -> bool {
-        matches!(self, Node::Map(_))
-    }
-
-    fn is_null(&self) -> bool {
-        matches!(self, Node::Null)
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Node::Str(text) => Some(text),
-            _ => None,
-        }
-    }
-
-    fn entries(&self) -> &[(String, Rc<Node>)] {
-        match self {
-            Node::Map(entries) => entries,
-            _ => &[],
-        }
-    }
-
-    /// `map[key]`: `None` when the map has no such key (JavaScript's `undefined`).
-    fn get(&self, key: &str) -> Option<&Node> {
-        self.entries()
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_ref())
-    }
-}
 
 /// The type part of a component id: `filelog` of `filelog/app`.
 pub fn component_type_from_id(id: &str) -> &str {
@@ -258,7 +212,7 @@ pub fn check_host_collector_config(text: &str) -> ConfigCheckResult {
         return checker.result();
     }
 
-    let document = match load_core_yaml(text) {
+    let document = match load_core_yaml(text, MAX_DEPTH) {
         Ok(document) => document,
         Err(reason) => {
             checker.add("", &format!("The config is not valid YAML: {reason}"));
@@ -372,7 +326,7 @@ impl Checker {
             self.add("", "This config has too many settings to check.");
             return;
         }
-        if depth > MAX_DEPTH || matches!(node.as_ref(), Node::TooDeep) {
+        if depth > MAX_DEPTH || matches!(node.as_ref(), Node::TooDeep { .. }) {
             self.has_stopped_walking = true;
             self.add(path, "This config nests settings too deeply to check.");
             return;
@@ -380,14 +334,16 @@ impl Checker {
 
         self.visit(node, path, depth, at);
 
+        // An alias inside the map or list it names: that map or list, met again from inside.
+        if matches!(node.as_ref(), Node::Ancestor { .. }) {
+            self.add(path, ALIAS_MESSAGE);
+            return;
+        }
         if !matches!(node.as_ref(), Node::Seq(_) | Node::Map(_)) {
             return;
         }
         if !self.seen.insert(Rc::as_ptr(node)) {
-            self.add(
-                path,
-                "YAML anchors and aliases are not supported. Write the settings out in full.",
-            );
+            self.add(path, ALIAS_MESSAGE);
             return;
         }
 
@@ -826,415 +782,6 @@ fn check_service_telemetry(telemetry: Option<&Node>, checker: &mut Checker) {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Reading the YAML as js-yaml's CORE_SCHEMA reads it.
-// ---------------------------------------------------------------------------------------
-
-const CORE_TAG_PREFIX: &str = "tag:yaml.org,2002:";
-
-/// What a tag asks a node to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TagKind {
-    /// No tag: resolved from the scalar's text.
-    Implicit,
-    /// `!`: a string, unresolved.
-    NonSpecific,
-    Str,
-    Int,
-    Float,
-    Bool,
-    Null,
-    Seq,
-    Map,
-}
-
-fn tag_kind(tag: Option<&Tag>) -> Result<TagKind, String> {
-    let Some(tag) = tag else {
-        return Ok(TagKind::Implicit);
-    };
-    let full = format!("{}{}", tag.handle, tag.suffix);
-    if full == "!" {
-        return Ok(TagKind::NonSpecific);
-    }
-    let kind = match full.strip_prefix(CORE_TAG_PREFIX) {
-        Some("str") => TagKind::Str,
-        Some("int") => TagKind::Int,
-        Some("float") => TagKind::Float,
-        Some("bool") => TagKind::Bool,
-        Some("null") => TagKind::Null,
-        Some("seq") => TagKind::Seq,
-        Some("map") => TagKind::Map,
-        _ => return Err(format!("unknown tag !<{full}>")),
-    };
-    Ok(kind)
-}
-
-fn is_core_null(text: &str) -> bool {
-    matches!(text, "" | "~" | "null" | "Null" | "NULL")
-}
-
-fn is_core_bool(text: &str) -> bool {
-    matches!(text, "true" | "True" | "TRUE" | "false" | "False" | "FALSE")
-}
-
-/// js-yaml's `resolveYamlInteger`: decimal, `0b`, `0x` and `0o`, with `_` between digits.
-fn is_core_int(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    if matches!(bytes.first(), Some(b'-' | b'+')) {
-        index = 1;
-    }
-    let Some(&first) = bytes.get(index) else {
-        return false;
-    };
-    let digits_of = |from: usize, is_digit: &dyn Fn(u8) -> bool| -> bool {
-        let rest = bytes.get(from..).unwrap_or_default();
-        let has_digits = rest.iter().any(|b| *b != b'_');
-        has_digits && rest.iter().all(|b| *b == b'_' || is_digit(*b)) && rest.last() != Some(&b'_')
-    };
-    if first == b'0' {
-        if index + 1 == bytes.len() {
-            return true;
-        }
-        match bytes.get(index + 1) {
-            Some(b'b') => return digits_of(index + 2, &|b| b == b'0' || b == b'1'),
-            Some(b'x') => return digits_of(index + 2, &|b| b.is_ascii_hexdigit()),
-            Some(b'o') => return digits_of(index + 2, &|b| (b'0'..=b'7').contains(&b)),
-            _ => index += 1,
-        }
-    }
-    if bytes.get(index) == Some(&b'_') {
-        return false;
-    }
-    digits_of(index, &|b| b.is_ascii_digit())
-}
-
-/// js-yaml's `resolveYamlFloat`.
-fn is_core_float(text: &str) -> bool {
-    if text.ends_with('_') {
-        return false;
-    }
-    if matches!(
-        text,
-        ".inf"
-            | ".Inf"
-            | ".INF"
-            | "+.inf"
-            | "+.Inf"
-            | "+.INF"
-            | "-.inf"
-            | "-.Inf"
-            | "-.INF"
-            | ".nan"
-            | ".NaN"
-            | ".NAN"
-    ) {
-        return true;
-    }
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    let digits = |from: &mut usize, allow_underscore: bool| -> usize {
-        let start = *from;
-        while bytes
-            .get(*from)
-            .is_some_and(|b| b.is_ascii_digit() || (allow_underscore && *b == b'_'))
-        {
-            *from += 1;
-        }
-        *from - start
-    };
-    let exponent = |from: &mut usize| -> bool {
-        if !matches!(bytes.get(*from), Some(b'e' | b'E')) {
-            return true;
-        }
-        *from += 1;
-        if matches!(bytes.get(*from), Some(b'-' | b'+')) {
-            *from += 1;
-        }
-        digits(from, false) > 0
-    };
-    // \.[0-9_]+([eE][-+]?[0-9]+)?
-    if bytes.first() == Some(&b'.') {
-        index = 1;
-        return digits(&mut index, true) > 0 && exponent(&mut index) && index == bytes.len();
-    }
-    // [-+]?[0-9][0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?
-    if matches!(bytes.first(), Some(b'-' | b'+')) {
-        index = 1;
-    }
-    if !bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        return false;
-    }
-    digits(&mut index, true);
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        digits(&mut index, true);
-    }
-    exponent(&mut index) && index == bytes.len()
-}
-
-/// A scalar as the core schema resolves it, and the text a key made of it reads as.
-fn resolve_scalar(
-    text: String,
-    style: TScalarStyle,
-    tag: TagKind,
-) -> Result<(Node, String), String> {
-    let plain = style == TScalarStyle::Plain;
-    // A node with only a tag or an anchor arrives as an empty plain scalar: it has no content,
-    // which js-yaml hands its tag as `null`.
-    let empty = plain && text.is_empty();
-    let node = match tag {
-        TagKind::NonSpecific if empty => Node::Null,
-        TagKind::Str | TagKind::NonSpecific => Node::Str(text.clone()),
-        TagKind::Implicit if !plain => Node::Str(text.clone()),
-        TagKind::Implicit => {
-            if is_core_null(&text) {
-                Node::Null
-            } else if is_core_bool(&text) || is_core_int(&text) || is_core_float(&text) {
-                Node::Other
-            } else {
-                Node::Str(text.clone())
-            }
-        }
-        TagKind::Null if empty || matches!(text.as_str(), "~" | "null" | "Null" | "NULL") => {
-            Node::Null
-        }
-        TagKind::Bool if is_core_bool(&text) => Node::Other,
-        TagKind::Int if is_core_int(&text) => Node::Other,
-        TagKind::Float if is_core_float(&text) || is_core_int(&text) => Node::Other,
-        TagKind::Seq if empty => Node::Seq(Vec::new()),
-        TagKind::Map if empty => Node::Map(Vec::new()),
-        TagKind::Seq | TagKind::Map => {
-            return Err("a scalar cannot carry a collection's tag".to_string());
-        }
-        _ => {
-            return Err(format!(
-                "cannot resolve the value {text:?} with its explicit tag"
-            ))
-        }
-    };
-    let key = match &node {
-        Node::Null => "null".to_string(),
-        Node::Other if is_core_bool(&text) => text.to_lowercase(),
-        _ => text,
-    };
-    Ok((node, key))
-}
-
-/// A map or list being read, with what it has so far.
-#[derive(Debug)]
-enum Frame {
-    Seq {
-        anchor: usize,
-        items: Vec<Rc<Node>>,
-    },
-    Map {
-        anchor: usize,
-        entries: Vec<(String, Rc<Node>)>,
-        keys: HashSet<String>,
-        /// The key read, waiting for its value.
-        key: Option<String>,
-    },
-    /// A map or list past the depth the walk reads: its events are read and dropped.
-    Skipped {
-        anchor: usize,
-    },
-}
-
-/// js-yaml's `PATTERN_NON_PRINTABLE`, for text that has no lone surrogates.
-fn is_non_printable(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0}'..='\u{8}'
-            | '\u{b}'
-            | '\u{c}'
-            | '\u{e}'..='\u{1f}'
-            | '\u{7f}'..='\u{84}'
-            | '\u{86}'..='\u{9f}'
-            | '\u{fffe}'
-            | '\u{ffff}'
-    )
-}
-
-/// `(line:column)` of the byte at `index`.
-fn position_of(text: &str, index: usize) -> String {
-    let before = &text[..index];
-    let line = before.matches('\n').count() + 1;
-    let column = before
-        .rsplit('\n')
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .count()
-        + 1;
-    format!("({line}:{column})")
-}
-
-fn at(mark: &Marker) -> String {
-    format!("({}:{})", mark.line(), mark.col() + 1)
-}
-
-/// The single document of `text` as js-yaml's `load` with `CORE_SCHEMA` reads it, or `None`
-/// for an empty stream; the reason it is not valid YAML otherwise.
-fn load_core_yaml(text: &str) -> Result<Option<Rc<Node>>, String> {
-    // js-yaml drops a leading byte order mark, refuses a null byte anywhere, and refuses the
-    // characters YAML does not print (js-yaml in a scalar's text; here anywhere).
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if let Some(index) = text.find('\0') {
-        return Err(format!(
-            "null byte is not allowed in input {}",
-            position_of(text, index)
-        ));
-    }
-    if let Some(index) = text.find(is_non_printable) {
-        return Err(format!(
-            "the stream contains non-printable characters {}",
-            position_of(text, index)
-        ));
-    }
-    let mut parser = Parser::new_from_str(text);
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut anchors: HashMap<usize, Rc<Node>> = HashMap::new();
-    let mut root: Option<Rc<Node>> = None;
-    let mut documents = 0usize;
-    // Only scalars may be keys: whether the node just finished is one, and its key text.
-    let mut scalar_key: Option<String>;
-
-    loop {
-        let (event, mark) = parser
-            .next_token()
-            .map_err(|err| format!("{} {}", err.info(), at(err.marker())))?;
-        let is_sequence_start = matches!(event, Event::SequenceStart(..));
-        let finished: Rc<Node>;
-        let finished_anchor: usize;
-        match event {
-            Event::StreamStart | Event::Nothing | Event::DocumentEnd => continue,
-            Event::StreamEnd => break,
-            Event::DocumentStart => {
-                documents += 1;
-                if documents > 1 {
-                    return Err(format!(
-                        "expected a single document in the stream, but found more {}",
-                        at(&mark)
-                    ));
-                }
-                continue;
-            }
-            Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
-                let is_seq = is_sequence_start;
-                let kind = tag_kind(tag.as_ref()).map_err(|e| format!("{e} {}", at(&mark)))?;
-                let fits = match kind {
-                    TagKind::Implicit | TagKind::NonSpecific => true,
-                    TagKind::Seq => is_seq,
-                    TagKind::Map => !is_seq,
-                    _ => false,
-                };
-                if !fits {
-                    return Err(format!("unacceptable node kind for its tag {}", at(&mark)));
-                }
-                if let Some(Frame::Map { key: None, .. }) = stack.last() {
-                    return Err(format!(
-                        "a key must be a single value, not a map or a list {}",
-                        at(&mark)
-                    ));
-                }
-                let is_skipped = matches!(stack.last(), Some(Frame::Skipped { .. }));
-                // The root is depth 0: a collection at MAX_DEPTH + 1 is never walked into.
-                stack.push(if is_skipped || stack.len() > MAX_DEPTH {
-                    Frame::Skipped { anchor }
-                } else if is_seq {
-                    Frame::Seq {
-                        anchor,
-                        items: Vec::new(),
-                    }
-                } else {
-                    Frame::Map {
-                        anchor,
-                        entries: Vec::new(),
-                        keys: HashSet::new(),
-                        key: None,
-                    }
-                });
-                continue;
-            }
-            Event::SequenceEnd | Event::MappingEnd => {
-                let Some(frame) = stack.pop() else {
-                    return Err(format!("unexpected end of a collection {}", at(&mark)));
-                };
-                let (node, anchor) = match frame {
-                    Frame::Seq { anchor, items } => (Node::Seq(items), anchor),
-                    Frame::Map {
-                        anchor,
-                        entries,
-                        key,
-                        ..
-                    } => {
-                        if key.is_some() {
-                            return Err(format!("a key has no value {}", at(&mark)));
-                        }
-                        (Node::Map(entries), anchor)
-                    }
-                    Frame::Skipped { anchor } => (Node::TooDeep, anchor),
-                };
-                finished = Rc::new(node);
-                finished_anchor = anchor;
-                scalar_key = None;
-            }
-            Event::Scalar(text, style, anchor, tag) => {
-                let kind = tag_kind(tag.as_ref()).map_err(|e| format!("{e} {}", at(&mark)))?;
-                let (node, key) =
-                    resolve_scalar(text, style, kind).map_err(|e| format!("{e} {}", at(&mark)))?;
-                finished = Rc::new(node);
-                finished_anchor = anchor;
-                scalar_key = Some(key);
-            }
-            Event::Alias(anchor) => {
-                let Some(node) = anchors.get(&anchor).cloned() else {
-                    return Err(format!("unidentified alias {}", at(&mark)));
-                };
-                scalar_key = match node.as_ref() {
-                    Node::Str(text) => Some(text.clone()),
-                    Node::Null => Some("null".to_string()),
-                    // A number or a boolean as a key, through an alias: refused below as js-yaml
-                    // would read it under another name.
-                    _ => None,
-                };
-                finished = node;
-                finished_anchor = 0;
-            }
-        }
-
-        if finished_anchor != 0 {
-            anchors.insert(finished_anchor, Rc::clone(&finished));
-        }
-
-        match stack.last_mut() {
-            None => root = Some(finished),
-            Some(Frame::Skipped { .. }) => {}
-            Some(Frame::Seq { items, .. }) => items.push(finished),
-            Some(Frame::Map {
-                entries, keys, key, ..
-            }) => match key.take() {
-                None => {
-                    let Some(text) = scalar_key else {
-                        return Err(format!(
-                            "a key must be a single value, not a map or a list {}",
-                            at(&mark)
-                        ));
-                    };
-                    if !keys.insert(text.clone()) {
-                        return Err(format!("duplicated mapping key {}", at(&mark)));
-                    }
-                    *key = Some(text);
-                }
-                Some(name) => entries.push((name, finished)),
-            },
-        }
-    }
-
-    Ok(root)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1333,9 +880,11 @@ service:
             "a: 1\n---\nb: 2\n",
             "a: !!binary aGVsbG8=\n",
             "a: !custom x\n",
-            "? [a, b]\n: c\n",
+            "? [a, [b]]\n: c\n",
             "a: !!int abc\n",
             "a: !!str {b: c}\n",
+            "%YAML 2.0\n---\na: 1\n",
+            ": c\n",
         ] {
             let found = problems(text);
             assert_eq!(found.len(), 1, "{text}: {found:?}");
@@ -1642,20 +1191,7 @@ service:
     }
 
     #[test]
-    fn scalars_resolve_as_the_core_schema_resolves_them() {
-        for text in ["0", "-12", "1_000", "0x1F", "0o17", "0b101", "012"] {
-            assert!(is_core_int(text), "{text}");
-        }
-        for text in ["_1", "1_", "0x", "0b2", "abc", "", "+"] {
-            assert!(!is_core_int(text), "{text}");
-        }
-        for text in ["1.5", "-1.5e3", ".5", ".inf", "-.Inf", ".NaN", "1e5", "3."] {
-            assert!(is_core_float(text), "{text}");
-        }
-        for text in ["1.5.2", "e5", ".", "1e", "30s"] {
-            assert!(!is_core_float(text), "{text}");
-        }
-        // A pipeline list of numbers names no component.
+    fn a_pipeline_list_of_numbers_names_no_component() {
         let numbers = VALID.replace("processors: [batch]", "processors: [1]");
         assert_eq!(
             problems(&numbers),
