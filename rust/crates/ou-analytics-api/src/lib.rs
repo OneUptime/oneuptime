@@ -88,8 +88,10 @@ pub struct AnalyticsApiState {
     pub default_retention_days: i64,
     /// Optional explicit PostgreSQL pool (overrides `callers.pg_pool()`).
     pg_pool: Option<PgPool>,
-    /// Optional explicit encryption secret override (falls back to `ENCRYPTION_SECRET`).
+    /// The key hashes are made with (`ENCRYPTION_SECRET`), as `ou-app` reads it.
     encryption_secret: Option<String>,
+    /// The key a rotation replaces (`ENCRYPTION_SECRET_PREVIOUS`), as `ou-app` reads it.
+    previous_encryption_secret: Option<String>,
     /// Maximum cumulative source map bytes loaded per stack-trace resolve request.
     source_map_max_bytes: usize,
     /// Who is calling each route.
@@ -122,6 +124,7 @@ impl AnalyticsApiState {
             default_retention_days: 15,
             pg_pool: None,
             encryption_secret: None,
+            previous_encryption_secret: None,
             source_map_max_bytes,
             callers,
         }
@@ -140,10 +143,18 @@ impl AnalyticsApiState {
         self
     }
 
-    /// Configures an explicit encryption secret (used by `SessionReplayTargeting`
-    /// and `ScrubHashToken`); falls back to `ENCRYPTION_SECRET` when unset.
+    /// Configures the encryption secret (used by `SessionReplayTargeting` and
+    /// `ScrubHashToken`), as `ou_config::EnvSource::encryption_secret` reads it.
     pub fn with_encryption_secret(mut self, secret: impl Into<String>) -> Self {
         self.encryption_secret = Some(secret.into());
+        self
+    }
+
+    /// Configures the key a rotation replaces, so what was hashed with it is
+    /// still found while the rotation is under way, as
+    /// `ou_config::EnvSource::previous_encryption_secret` reads it.
+    pub fn with_previous_encryption_secret(mut self, previous: Option<String>) -> Self {
+        self.previous_encryption_secret = previous.filter(|previous| !previous.is_empty());
         self
     }
 
@@ -158,13 +169,17 @@ impl AnalyticsApiState {
         self.pg_pool.as_ref().or_else(|| self.callers.pg_pool())
     }
 
-    /// Returns the configured encryption secret (explicit override, or `ENCRYPTION_SECRET`
-    /// environment variable, matching Node's `EncryptionSecret`).
+    /// Returns the encryption secret the server configured (empty when none
+    /// was). Never read from the environment here: `ou-app` hands on the one
+    /// key `ou_config::EnvSource` reads, from `ENCRYPTION_SECRET` or the file
+    /// `ENCRYPTION_SECRET_FILE` names, so every reader hashes with the same key.
     pub fn encryption_secret(&self) -> String {
-        if let Some(ref secret) = self.encryption_secret {
-            return secret.clone();
-        }
-        std::env::var("ENCRYPTION_SECRET").unwrap_or_default()
+        self.encryption_secret.clone().unwrap_or_default()
+    }
+
+    /// Returns the key a rotation replaces, as the server configured it.
+    pub fn previous_encryption_secret(&self) -> Option<String> {
+        self.previous_encryption_secret.clone()
     }
 
     /// Returns the per-request byte budget for source-map loading.

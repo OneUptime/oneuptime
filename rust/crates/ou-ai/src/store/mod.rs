@@ -18,11 +18,12 @@ pub use pipelines::{
     AiInsightRecord, AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate,
     AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
     AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
-    CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput,
+    PullRequestRecord, RepositoryRunnerDecision, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 pub use pipelines_memory::InMemoryAiPipelinesStore;
 pub use pipelines_pg::PgAiPipelinesStore;
@@ -89,6 +90,23 @@ impl Default for ProjectAiRow {
     }
 }
 
+/// What a project set for each of its AI runs, as stored (Project's `aiRunMaxModelCalls`,
+/// `aiRunMaxToolCalls`, `aiRunMaxTokens`, `aiRunTimeLimitInMinutes` and
+/// `aiRunCommandTimeLimitInMinutes`): none set is none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectRunLimitSettings {
+    /// Its model calls per run.
+    pub max_model_calls: Option<i64>,
+    /// Its tool calls per run.
+    pub max_tool_calls: Option<i64>,
+    /// Its tokens per run.
+    pub max_tokens: Option<i64>,
+    /// Its Time Limit per Run, in minutes.
+    pub time_limit_in_minutes: Option<i64>,
+    /// Its Time Limit per Command of a code task, in minutes.
+    pub command_time_limit_in_minutes: Option<i64>,
+}
+
 /// A project owner user who receives billing and AI limit emails (`ProjectService.getOwners`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectOwnerRecipient {
@@ -125,6 +143,16 @@ pub trait ProjectAiStore: Send + Sync + fmt::Debug {
     /// The AI columns of the project `project_id`; `None` when there is no such project (or it
     /// was deleted).
     async fn project_ai_row(&self, project_id: Uuid) -> Result<Option<ProjectAiRow>, DbError>;
+
+    /// What the project `project_id` set for each of its AI runs (`AIRunLimitsReader.read`);
+    /// `None` when there is no such project, or the store keeps no project rows: its runs get
+    /// the defaults, no cap and the default time limit, as Node runs a project it cannot read.
+    async fn project_run_limit_settings(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Option<ProjectRunLimitSettings>, DbError> {
+        Ok(None)
+    }
 
     /// What charging the project reads of its row; `None` when there is no such project.
     async fn project_billing_details(
@@ -473,6 +501,25 @@ pub struct AiDayUsage {
     pub billed_cost_in_usd_cents: i64,
 }
 
+/// What one run's model calls have used, from its own AI Logs
+/// (`LlmLogService.getRunCompletionUsage`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunCompletionUsage {
+    /// Its model calls: one AI Log each, answered or not.
+    pub completion_calls: u64,
+    /// The tokens the model wrote for it (`completionTokens`).
+    pub output_tokens: u64,
+    /// Each model's tokens, to count as OneUptime counts them (`AiTokenCount`).
+    pub by_model: Vec<AiTokenUsageSum>,
+}
+
+impl RunCompletionUsage {
+    /// The run's tokens, as OneUptime counts them.
+    pub fn tokens(&self) -> u64 {
+        crate::tokens::count_all(&self.by_model)
+    }
+}
+
 /// Which AI Logs a lane's usage counts (`TokensUsedQuery`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokensUsedQuery {
@@ -512,6 +559,10 @@ pub trait AiLogStore: Send + Sync + fmt::Debug {
         &self,
         query: &TokensUsedQuery,
     ) -> Result<Vec<AiTokenUsageSum>, DbError>;
+
+    /// What the run `ai_run_id`'s model calls have used, from its AI Logs
+    /// (`LlmLogService.getRunCompletionUsage`).
+    async fn run_completion_usage(&self, ai_run_id: Uuid) -> Result<RunCompletionUsage, DbError>;
 }
 
 /// Asking for both lanes at once (`getTokensUsedByModelSince`).

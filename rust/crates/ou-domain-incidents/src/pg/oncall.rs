@@ -3413,24 +3413,9 @@ impl OnCallStore for PgOnCallStore {
         let Some(cal_id) = uuid_of(calendar_id) else {
             return Ok(0);
         };
-        let res = sqlx::query(
-            r#"UPDATE "OnCallDutyPolicySchedule"
-               SET "rosterRefreshDueAt" = now(),
-                   "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "deletedAt" IS NULL
-                 AND "_id" IN (
-                     SELECT DISTINCT "onCallDutyPolicyScheduleId"
-                     FROM "OnCallDutyPolicyScheduleLayer"
-                     WHERE "holidayCalendarId" = $1 AND "deletedAt" IS NULL
-                 )"#,
-        )
-        .bind(cal_id)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(res.rows_affected())
+        mark_schedules_off_on_holiday_calendars(&self.pool, &[cal_id])
+            .await
+            .map_err(failed)
     }
 
     async fn acknowledge_triggered_record(
@@ -4451,4 +4436,38 @@ impl PgOnCallStore {
 
         Ok(profiles)
     }
+}
+
+/// Tells the schedules that are off on `calendar_ids`' holidays that their holidays changed,
+/// as Node's `HolidayService.tellCalendarsChanged` does: the schedules of the layers on those
+/// calendars (`getScheduleIdsOffOnHolidayCalendars`; a schedule has no calendar of its own)
+/// have their shifts' version bumped (`propagateShiftConfigChange`) and their roster worked
+/// out again by the next roster run (`rosterRefreshDueAt`). Returns how many it told.
+pub(crate) async fn mark_schedules_off_on_holiday_calendars<'e, E>(
+    executor: E,
+    calendar_ids: &[Uuid],
+) -> Result<u64, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    if calendar_ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "rosterRefreshDueAt" = now(),
+               "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+               "version" = "version" + 1,
+               "updatedAt" = now()
+           WHERE "deletedAt" IS NULL
+             AND "_id" IN (
+                 SELECT DISTINCT "onCallDutyPolicyScheduleId"
+                 FROM "OnCallDutyPolicyScheduleLayer"
+                 WHERE "holidayCalendarId" = ANY($1) AND "deletedAt" IS NULL
+             )"#,
+    )
+    .bind(calendar_ids)
+    .execute(executor)
+    .await?;
+    Ok(res.rows_affected())
 }

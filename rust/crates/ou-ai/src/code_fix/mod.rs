@@ -3,11 +3,14 @@
 //!
 //! One module per Node file, named after it:
 //! - [`types`]: the code task types of Node's `Types/AI` only code tasks read.
+//! - [`agent_completion`]: the limits a coding agent's model calls are held to, and told
+//!   with each answer (`CodeFixAgentCompletion`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
 //!   host (`CodeFixPullRequestOpener`).
 //! - [`github_review`]: an AI review posted on the run's own pull request
 //!   (`AIAgentGitHubAPI`'s `post-github-review`).
 
+pub mod agent_completion;
 pub mod github_review;
 pub mod pull_request_opener;
 pub mod types;

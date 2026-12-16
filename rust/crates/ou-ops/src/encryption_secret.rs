@@ -205,10 +205,11 @@ fn secret_from_env(install: &Install, key: &str, file_key: &str) -> Option<Strin
             }
         }
     }
+    // As it is set, as the server reads the key (`EnvSource::encryption_secret`):
+    // the key that encrypted the data, spaces and all.
     install
         .env
         .get(key)
-        .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
 }
