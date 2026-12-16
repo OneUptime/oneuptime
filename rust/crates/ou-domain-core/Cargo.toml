@@ -16,10 +16,12 @@ bytes.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 fred.workspace = true
+futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 md-5.workspace = true
+ou-admin.workspace = true
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
