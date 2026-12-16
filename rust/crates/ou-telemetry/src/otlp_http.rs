@@ -25,7 +25,15 @@ use crate::decompress::{
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
-use crate::exception::{extract_exception_from_log, extract_exceptions_from_span};
+use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+use crate::exception::{
+    extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
+    OccurrenceFingerprints,
+};
+use crate::exception_store::{
+    resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
+};
+use crate::host_readings::run_batch_host_enrichment;
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
@@ -289,6 +297,42 @@ impl OtlpIngestService {
             .service_resolver
             .resolve_resource_stamps(project_id, attributes, &resolved)
             .await;
+
+        // Fenced EntityRegistry reconciliation (`#14440` Finding 3): registers promoted
+        // OTel entities in `"InventoryItem"` (`source = 'discovered'`) and co-occurrence
+        // edges in `"InventoryItemRelationship"`, once per entity set per 5-minute window.
+        if let Some(pool) = self.service_resolver.pg_pool() {
+            let registry_entities = extract_registry_entities(
+                project_id,
+                &res_map,
+                attributes,
+                resolved.entity.entity_type,
+                &resolved.entity.id,
+                &resource_stamps,
+            );
+            if !registry_entities.is_empty() {
+                let mut sig_parts: Vec<String> = registry_entities
+                    .iter()
+                    .map(|e| {
+                        if e.link_only {
+                            format!("L:{}:{}", e.entity_type.as_str(), e.entity_key)
+                        } else {
+                            e.entity_key.clone()
+                        }
+                    })
+                    .collect();
+                sig_parts.sort();
+                let sig = sig_parts.join(",");
+                if self
+                    .service_resolver
+                    .claim_entity_registry_fence(project_id, &sig)
+                    .await
+                {
+                    reconcile_entities_in_pg(pool, project_id, &registry_entities, attributes, now)
+                        .await;
+                }
+            }
+        }
         let retention_days = resolve_telemetry_retention_days(
             pillar,
             None,
@@ -344,7 +388,9 @@ impl OtlpIngestService {
         let snapshot_dedup = k8s_snapshot_dedup_cache();
 
         let mut log_rows = Vec::new();
-        let mut exc_rows = Vec::new();
+        let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
+            Vec::new();
+        let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
 
         for rl in &req.resource_logs {
             let (ctx, resolved) = self
@@ -403,14 +449,17 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
                     if extract_exceptions {
-                        if let Some((exc, _fps)) = extract_exception_from_log(
-                            &pre_scrub,
-                            &row,
-                            &self.encryption_secret,
-                            now,
-                            row_retention,
-                        ) {
-                            exc_rows.push(exc);
+                        if let Some((exc, fps, stored_only)) =
+                            extract_exception_from_log_with_stored(
+                                &pre_scrub,
+                                &row,
+                                &self.encryption_secret,
+                                now,
+                                row_retention,
+                            )
+                        {
+                            exc_pairs.push((exc, fps));
+                            exc_stored_only.push(stored_only);
                         }
                     }
                     log_rows.push(row);
@@ -418,12 +467,33 @@ impl OtlpIngestService {
             }
         }
 
+        let exc_payloads = if let Some(pool) = self.service_resolver.pg_pool() {
+            resolve_exception_items_in_pg(pool, &mut exc_pairs, &exc_stored_only).await
+        } else {
+            Vec::new()
+        };
+        let exc_rows: Vec<_> = exc_pairs.into_iter().map(|(row, _)| row).collect();
+
         stats.accepted_rows = log_rows.len();
         stats.exception_rows = exc_rows.len();
         push_ndjson_batch(&mut pending_batches, TABLE_LOG_V3, &log_rows)?;
         push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
         self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
             .await?;
+        if !exc_payloads.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                if let Err(err) =
+                    save_or_update_telemetry_exceptions_batch(pool, &exc_payloads, now).await
+                {
+                    tracing::warn!(
+                        project_id,
+                        count = exc_payloads.len(),
+                        error = %err,
+                        "Failed to upsert TelemetryException issues from OTLP logs"
+                    );
+                }
+            }
+        }
         Ok(stats)
     }
 
@@ -456,7 +526,8 @@ impl OtlpIngestService {
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
         let mut span_rows = Vec::new();
-        let mut exc_rows = Vec::new();
+        let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
+            Vec::new();
 
         for rs in &req.resource_spans {
             let (ctx, resolved) = self
@@ -516,18 +587,25 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
 
-                    let extracted = extract_exceptions_from_span(
+                    let extracted = extract_exceptions_with_fingerprints_from_span(
                         &row,
                         Some(&pre_scrub_events),
                         &self.encryption_secret,
                         now,
                         row_retention,
                     );
-                    exc_rows.extend(extracted);
+                    exc_pairs.extend(extracted);
                     span_rows.push(row);
                 }
             }
         }
+
+        let exc_payloads = if let Some(pool) = self.service_resolver.pg_pool() {
+            resolve_exception_items_in_pg(pool, &mut exc_pairs, &[]).await
+        } else {
+            Vec::new()
+        };
+        let exc_rows: Vec<_> = exc_pairs.into_iter().map(|(row, _)| row).collect();
 
         stats.accepted_rows = span_rows.len();
         stats.exception_rows = exc_rows.len();
@@ -535,6 +613,20 @@ impl OtlpIngestService {
         push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
         self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
             .await?;
+        if !exc_payloads.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                if let Err(err) =
+                    save_or_update_telemetry_exceptions_batch(pool, &exc_payloads, now).await
+                {
+                    tracing::warn!(
+                        project_id,
+                        count = exc_payloads.len(),
+                        error = %err,
+                        "Failed to upsert TelemetryException issues from OTLP traces"
+                    );
+                }
+            }
+        }
         Ok(stats)
     }
 
@@ -686,6 +778,16 @@ impl OtlpIngestService {
             self.service_resolver
                 .index_metrics(project_id, &catalog_metrics)
                 .await;
+        }
+        if let Some(pool) = self.service_resolver.pg_pool() {
+            run_batch_host_enrichment(
+                pool,
+                &self.service_resolver,
+                project_id,
+                &req.resource_metrics,
+                now,
+            )
+            .await;
         }
         Ok(stats)
     }

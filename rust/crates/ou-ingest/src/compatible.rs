@@ -16,13 +16,14 @@ use crate::compatible_decoders::{
     translate_sentry_feedback, translate_sentry_log_item, DecodedSentryPayload,
 };
 use crate::otlp_bridge::{
-    datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics, ingest_otlp_traces, kv_str,
-    materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json,
+    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
+    ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json,
+    service_name_header, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    capture_request_id, decode_body_http, header_str, snappy_decompress, ProtoReader,
-    WireCodecError,
+    capture_request_id, decode_body_http, header_str, snappy_decompress, write_rows_http,
+    ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -31,14 +32,29 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use ou_telemetry::otlp_codec::{
-    canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
-    InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
-    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpResource, ResourceLogs, ResourceMetrics,
-    ScopeLogs, ScopeMetrics,
+use ou_telemetry::auth::BudgetSignal;
+use ou_telemetry::correlation::extract_resource_entity_keys;
+use ou_telemetry::exception::{
+    extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
+    OccurrenceFingerprints,
 };
+use ou_telemetry::exception_store::{
+    resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
+};
+use ou_telemetry::otlp_codec::{
+    canonical_severity_text_for_number, log_record_to_row, log_severity_number_from_text,
+    span_to_row, AnyValue, ExceptionItemV3, InstrumentationScope, KeyValue, NumberDataPoint,
+    NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest,
+    OtlpResource, ResourceLogs, ResourceMetrics, RowMaterializeContext, ScopeLogs, ScopeMetrics,
+};
+use ou_telemetry::service_resolution::{
+    PgTelemetryServiceStore, TelemetryServiceStore, SERVICE_ENTITY_TYPE,
+};
+use ou_telemetry::span_repair::apply_span_repairs;
+use ou_telemetry::special_logs::apply_special_log_parsers;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -2405,6 +2421,86 @@ fn sentry_auth_key(headers: &HeaderMap) -> Option<String> {
     })?
 }
 
+async fn resolve_sentry_materialize_context(
+    pool: &PgPool,
+    project_id: &str,
+    resource: Option<&OtlpResource>,
+    pinned_service: Option<&str>,
+    header_service: Option<&str>,
+    now: DateTime<Utc>,
+) -> (Option<OtlpResource>, RowMaterializeContext) {
+    let override_svc = pinned_service
+        .or(header_service)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective_res = match (resource, override_svc) {
+        (Some(res), None) => Some(res.clone()),
+        (Some(res), Some(svc)) => {
+            let mut out = res.clone();
+            out.attributes.retain(|kv| kv.key != "service.name");
+            out.attributes.push(kv_str("service.name", svc));
+            Some(out)
+        }
+        (None, Some(svc)) => Some(OtlpResource {
+            attributes: vec![kv_str("service.name", svc)],
+            dropped_attributes_count: 0,
+        }),
+        (None, None) => None,
+    };
+
+    let mut res_map = BTreeMap::new();
+    if let Some(ref res) = effective_res {
+        for kv in &res.attributes {
+            res_map.insert(kv.key.clone(), kv.value.to_attr_string());
+        }
+    }
+    let explicit_service_name = res_map
+        .get("service.name")
+        .cloned()
+        .filter(|s| !s.trim().is_empty());
+    let service_name = explicit_service_name
+        .clone()
+        .unwrap_or_else(|| UNKNOWN_SERVICE_NAME.to_string());
+
+    let mut primary_entity_id = project_id.to_string();
+    let mut retention_days = DEFAULT_TELEMETRY_RETENTION_DAYS;
+    if let Some(ref svc_name) = explicit_service_name {
+        if Uuid::parse_str(project_id).is_ok() {
+            let store = PgTelemetryServiceStore::new(pool.clone());
+            let found = match store.find_service(project_id, svc_name).await {
+                Ok(Some(res)) => Some(res),
+                Ok(None) => store.create_service(project_id, svc_name).await.ok(),
+                Err(_) => None,
+            };
+            if let Some(res) = found {
+                primary_entity_id = res.service_id;
+                if let Some(days) = res.retain_telemetry_data_for_days.filter(|&d| d > 0) {
+                    retention_days = days;
+                }
+            }
+        }
+    }
+
+    let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &res_map);
+    let mut resource_stamps = BTreeMap::new();
+    resource_stamps.insert(
+        "oneuptime.service.id".to_string(),
+        primary_entity_id.clone(),
+    );
+    resource_stamps.insert("oneuptime.service.name".to_string(), service_name);
+    let ctx = RowMaterializeContext {
+        project_id: project_id.to_string(),
+        primary_entity_id,
+        primary_entity_type: SERVICE_ENTITY_TYPE.to_string(),
+        entity_keys,
+        scalar_entity_keys,
+        resource_stamps,
+        retention_days,
+        now,
+    };
+    (effective_res, ctx)
+}
+
 async fn write_sentry_decoded(
     state: &TelemetryState,
     policy: &crate::auth::TelemetryKeyPolicy,
@@ -2412,12 +2508,168 @@ async fn write_sentry_decoded(
     decoded: &DecodedSentryPayload,
     payload_bytes: u64,
 ) -> Result<(), Response> {
+    let otlp_handles_pg_exceptions = state
+        .otlp_service
+        .as_ref()
+        .is_some_and(|svc| svc.service_resolver.pg_pool().is_some());
+
+    if otlp_handles_pg_exceptions || state.pg_pool.is_none() {
+        if !decoded.traces.resource_spans.is_empty() {
+            ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
+        }
+        if !decoded.logs.resource_logs.is_empty() {
+            ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
+        }
+        return Ok(());
+    }
+
+    let Some(pool) = state.pg_pool.as_ref() else {
+        return Ok(());
+    };
+    let svc_hdr = service_name_header(headers);
+    let now = Utc::now();
+
     if !decoded.traces.resource_spans.is_empty() {
-        ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
+        let mut span_rows = Vec::new();
+        let mut exc_pairs: Vec<(ExceptionItemV3, OccurrenceFingerprints)> = Vec::new();
+        for rs in &decoded.traces.resource_spans {
+            let (effective_res, ctx) = resolve_sentry_materialize_context(
+                pool,
+                &policy.project_id,
+                rs.resource.as_ref(),
+                policy.pinned_service_name.as_deref(),
+                svc_hdr,
+                now,
+            )
+            .await;
+            for ss in &rs.scope_spans {
+                for sp in &ss.spans {
+                    let mut row = span_to_row(sp, effective_res.as_ref(), ss.scope.as_ref(), &ctx);
+                    if !apply_span_repairs(&mut row) {
+                        continue;
+                    }
+                    let extracted = extract_exceptions_with_fingerprints_from_span(
+                        &row,
+                        None,
+                        "",
+                        now,
+                        ctx.retention_days,
+                    );
+                    exc_pairs.extend(extracted);
+                    if let Ok(val) = serde_json::to_value(&row) {
+                        span_rows.push(val);
+                    }
+                }
+            }
+        }
+
+        let exc_payloads = resolve_exception_items_in_pg(pool, &mut exc_pairs, &[]).await;
+
+        if state.otlp_service.is_some() {
+            ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
+        } else {
+            check_ingestion_budget(
+                state,
+                &policy.project_id,
+                &policy.id,
+                BudgetSignal::Traces,
+                payload_bytes,
+            )
+            .await?;
+            let exc_json: Vec<Value> = exc_pairs
+                .into_iter()
+                .filter_map(|(row, _)| serde_json::to_value(&row).ok())
+                .collect();
+            write_rows_http(state.ingest_buffer.as_ref(), "SpanItemV3", &span_rows).await?;
+            write_rows_http(state.ingest_buffer.as_ref(), "ExceptionItemV3", &exc_json).await?;
+        }
+
+        if !exc_payloads.is_empty() {
+            if let Err(err) =
+                save_or_update_telemetry_exceptions_batch(pool, &exc_payloads, now).await
+            {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    count = exc_payloads.len(),
+                    error = %err,
+                    "Failed to upsert TelemetryException issues from Sentry traces"
+                );
+            }
+        }
     }
+
     if !decoded.logs.resource_logs.is_empty() {
-        ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
+        let mut log_rows = Vec::new();
+        let mut exc_pairs: Vec<(ExceptionItemV3, OccurrenceFingerprints)> = Vec::new();
+        let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
+        for rl in &decoded.logs.resource_logs {
+            let (effective_res, ctx) = resolve_sentry_materialize_context(
+                pool,
+                &policy.project_id,
+                rl.resource.as_ref(),
+                policy.pinned_service_name.as_deref(),
+                svc_hdr,
+                now,
+            )
+            .await;
+            for sl in &rl.scope_logs {
+                for record in &sl.log_records {
+                    let mut row =
+                        log_record_to_row(record, effective_res.as_ref(), sl.scope.as_ref(), &ctx);
+                    apply_special_log_parsers(&mut row, record.time_unix_nano > 0);
+                    if let Some((exc, fps, stored_only)) = extract_exception_from_log_with_stored(
+                        &row,
+                        &row,
+                        "",
+                        now,
+                        ctx.retention_days,
+                    ) {
+                        exc_pairs.push((exc, fps));
+                        exc_stored_only.push(stored_only);
+                    }
+                    if let Ok(val) = serde_json::to_value(&row) {
+                        log_rows.push(val);
+                    }
+                }
+            }
+        }
+
+        let exc_payloads =
+            resolve_exception_items_in_pg(pool, &mut exc_pairs, &exc_stored_only).await;
+
+        if state.otlp_service.is_some() {
+            ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
+        } else {
+            check_ingestion_budget(
+                state,
+                &policy.project_id,
+                &policy.id,
+                BudgetSignal::Logs,
+                payload_bytes,
+            )
+            .await?;
+            let exc_json: Vec<Value> = exc_pairs
+                .into_iter()
+                .filter_map(|(row, _)| serde_json::to_value(&row).ok())
+                .collect();
+            write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &log_rows).await?;
+            write_rows_http(state.ingest_buffer.as_ref(), "ExceptionItemV3", &exc_json).await?;
+        }
+
+        if !exc_payloads.is_empty() {
+            if let Err(err) =
+                save_or_update_telemetry_exceptions_batch(pool, &exc_payloads, now).await
+            {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    count = exc_payloads.len(),
+                    error = %err,
+                    "Failed to upsert TelemetryException issues from Sentry logs"
+                );
+            }
+        }
     }
+
     Ok(())
 }
 

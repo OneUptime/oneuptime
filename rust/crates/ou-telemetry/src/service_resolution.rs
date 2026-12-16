@@ -43,6 +43,28 @@ pub const DOCKER_HOST_ENTITY_TYPE: &str = "DockerHost";
 pub const PODMAN_HOST_ENTITY_TYPE: &str = "PodmanHost";
 /// `ServiceType.KubernetesCluster`: a row filed under a `KubernetesCluster`.
 pub const KUBERNETES_CLUSTER_ENTITY_TYPE: &str = "KubernetesCluster";
+/// `ServiceType.ProxmoxCluster`: a row filed under a `ProxmoxCluster`.
+pub const PROXMOX_CLUSTER_ENTITY_TYPE: &str = "ProxmoxCluster";
+/// `ServiceType.OpenStackCloud`: a row filed under an `OpenStackCloud`.
+pub const OPENSTACK_CLOUD_ENTITY_TYPE: &str = "OpenStackCloud";
+/// `ServiceType.VMwareVCenter`: a row filed under a `VMwareVCenter`.
+pub const VMWARE_VCENTER_ENTITY_TYPE: &str = "VMwareVCenter";
+/// `ServiceType.CephCluster`: a row filed under a `CephCluster`.
+pub const CEPH_CLUSTER_ENTITY_TYPE: &str = "CephCluster";
+/// `ServiceType.StorageArray`: a row filed under a `StorageArray`.
+pub const STORAGE_ARRAY_ENTITY_TYPE: &str = "StorageArray";
+/// `ServiceType.XcpNgPool`: a row filed under an `XcpNgPool`.
+pub const XCP_NG_POOL_ENTITY_TYPE: &str = "XcpNgPool";
+/// `ServiceType.DockerSwarmCluster`: a row filed under a `DockerSwarmCluster`.
+pub const DOCKER_SWARM_CLUSTER_ENTITY_TYPE: &str = "DockerSwarmCluster";
+/// `ServiceType.ServerlessFunction`: a row filed under a `ServerlessFunction`.
+pub const SERVERLESS_FUNCTION_ENTITY_TYPE: &str = "ServerlessFunction";
+/// `ServiceType.CloudResource`: a row filed under a `CloudResource`.
+pub const CLOUD_RESOURCE_ENTITY_TYPE: &str = "CloudResource";
+/// `ServiceType.IoTFleet`: a row filed under an `IoTFleet`.
+pub const IOT_FLEET_ENTITY_TYPE: &str = "IoTFleet";
+/// `ServiceType.DatabaseServer`: a row filed under a `DatabaseServer`.
+pub const DATABASE_SERVER_ENTITY_TYPE: &str = "DatabaseServer";
 /// `ServiceType.RealUserMonitor`: a row filed under a `RumApplication`.
 pub const RUM_APPLICATION_ENTITY_TYPE: &str = "RealUserMonitor";
 /// `ServiceType.Unknown`: a row filed under its project.
@@ -108,6 +130,40 @@ const CREATE_K8S_CLUSTER_SQL: &str = r#"INSERT INTO "KubernetesCluster" ("projec
 
 const FIND_RUM_APP_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "RumApplication" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("appIdentifier") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_RUM_APP_SQL: &str = r#"INSERT INTO "RumApplication" ("projectId", name, slug, "appIdentifier", "clientType", "sdkLanguage", "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_PROXMOX_CLUSTER_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "ProxmoxCluster" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_PROXMOX_CLUSTER_SQL: &str = r#"INSERT INTO "ProxmoxCluster" ("projectId", name, slug, "agentVersion", "otelCollectorStatus", "lastSeenAt", "agentLastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'connected', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_OPENSTACK_CLOUD_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "OpenStackCloud" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_OPENSTACK_CLOUD_SQL: &str = r#"INSERT INTO "OpenStackCloud" ("projectId", name, slug, "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_VMWARE_VCENTER_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "VMwareVCenter" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_VMWARE_VCENTER_SQL: &str = r#"INSERT INTO "VMwareVCenter" ("projectId", name, slug, "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_CEPH_CLUSTER_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "CephCluster" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_CEPH_CLUSTER_SQL: &str = r#"INSERT INTO "CephCluster" ("projectId", name, slug, "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_STORAGE_ARRAY_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "StorageArray" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND (LOWER(COALESCE("reportedName", name)) = $2 OR LOWER(name) = $2) ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_STORAGE_ARRAY_SQL: &str = r#"INSERT INTO "StorageArray" ("projectId", name, slug, "reportedName", "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $5, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_XCP_NG_POOL_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "XcpNgPool" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("poolIdentifier") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_XCP_NG_POOL_SQL: &str = r#"INSERT INTO "XcpNgPool" ("projectId", name, slug, "poolIdentifier", "agentVersion", "otelCollectorStatus", "lastSeenAt", "agentLastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $5, 'connected', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_DOCKER_SWARM_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "DockerSwarmCluster" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_DOCKER_SWARM_SQL: &str = r#"INSERT INTO "DockerSwarmCluster" ("projectId", name, slug, "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_SERVERLESS_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "ServerlessFunction" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("functionIdentifier") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_SERVERLESS_SQL: &str = r#"INSERT INTO "ServerlessFunction" ("projectId", name, slug, "functionIdentifier", "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $5, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_CLOUD_RESOURCE_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "CloudResource" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("resourceIdentifier") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_CLOUD_RESOURCE_SQL: &str = r#"INSERT INTO "CloudResource" ("projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'environment', $5, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_IOT_FLEET_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "IoTFleet" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_IOT_FLEET_SQL: &str = r#"INSERT INTO "IoTFleet" ("projectId", name, slug, "agentVersion", "otelCollectorStatus", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 'connected', CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
+
+const FIND_DATABASE_SERVER_BY_ID_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "DatabaseServer" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND _id = $2::uuid LIMIT 1"#;
+const FIND_DATABASE_SERVER_BY_IDENT_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "DatabaseServer" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("databaseIdentifier") = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
+const CREATE_DATABASE_SERVER_SQL: &str = r#"INSERT INTO "DatabaseServer" ("projectId", name, slug, "databaseIdentifier", "dbSystem", "discoverySource", "agentVersion", "otelCollectorStatus", "collectorLastSeenAt", "lastSeenAt", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $5, 'collector', $6, 'connected', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
 
 const TOUCH_SERVICE_LAST_SEEN_SQL: &str = r#"UPDATE "Service" SET "lastSeenAt" = CURRENT_TIMESTAMP WHERE _id = $1::uuid AND "deletedAt" IS NULL"#;
 const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
@@ -251,8 +307,8 @@ pub struct ResolvedPrimaryEntity {
     pub telemetry_retention_config: Option<Value>,
 }
 
-/// Non-service resource kinds resolved when telemetry names no backend `Service`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Non-service resource kinds auto-discovered from OTLP resource attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NonServiceResourceKind {
     /// Infrastructure Host (`"Host"`).
     Host,
@@ -264,6 +320,28 @@ pub enum NonServiceResourceKind {
     KubernetesCluster,
     /// Browser or Mobile RUM Application (`"RumApplication"`).
     RumApplication,
+    /// Proxmox VE Cluster (`"ProxmoxCluster"`).
+    ProxmoxCluster,
+    /// OpenStack Cloud (`"OpenStackCloud"`).
+    OpenStackCloud,
+    /// VMware vCenter (`"VMwareVCenter"`).
+    VMwareVCenter,
+    /// Ceph Cluster (`"CephCluster"`).
+    CephCluster,
+    /// Storage Array (`"StorageArray"`).
+    StorageArray,
+    /// XCP-ng Pool (`"XcpNgPool"`).
+    XcpNgPool,
+    /// Docker Swarm Cluster (`"DockerSwarmCluster"`).
+    DockerSwarmCluster,
+    /// Serverless Function (`"ServerlessFunction"`).
+    ServerlessFunction,
+    /// Cloud Resource (`"CloudResource"`).
+    CloudResource,
+    /// IoT Fleet (`"IoTFleet"`).
+    IoTFleet,
+    /// Database Server (`"DatabaseServer"`).
+    DatabaseServer,
 }
 
 impl NonServiceResourceKind {
@@ -275,6 +353,17 @@ impl NonServiceResourceKind {
             Self::PodmanHost => PODMAN_HOST_ENTITY_TYPE,
             Self::KubernetesCluster => KUBERNETES_CLUSTER_ENTITY_TYPE,
             Self::RumApplication => RUM_APPLICATION_ENTITY_TYPE,
+            Self::ProxmoxCluster => PROXMOX_CLUSTER_ENTITY_TYPE,
+            Self::OpenStackCloud => OPENSTACK_CLOUD_ENTITY_TYPE,
+            Self::VMwareVCenter => VMWARE_VCENTER_ENTITY_TYPE,
+            Self::CephCluster => CEPH_CLUSTER_ENTITY_TYPE,
+            Self::StorageArray => STORAGE_ARRAY_ENTITY_TYPE,
+            Self::XcpNgPool => XCP_NG_POOL_ENTITY_TYPE,
+            Self::DockerSwarmCluster => DOCKER_SWARM_CLUSTER_ENTITY_TYPE,
+            Self::ServerlessFunction => SERVERLESS_FUNCTION_ENTITY_TYPE,
+            Self::CloudResource => CLOUD_RESOURCE_ENTITY_TYPE,
+            Self::IoTFleet => IOT_FLEET_ENTITY_TYPE,
+            Self::DatabaseServer => DATABASE_SERVER_ENTITY_TYPE,
         }
     }
 
@@ -285,6 +374,17 @@ impl NonServiceResourceKind {
             Self::PodmanHost => "podman-host",
             Self::KubernetesCluster => "k8s-cluster",
             Self::RumApplication => "rum-app",
+            Self::ProxmoxCluster => "proxmox-cluster",
+            Self::OpenStackCloud => "openstack-cloud",
+            Self::VMwareVCenter => "vmware-vcenter",
+            Self::CephCluster => "ceph-cluster",
+            Self::StorageArray => "storage-array",
+            Self::XcpNgPool => "xcp-ng-pool",
+            Self::DockerSwarmCluster => "docker-swarm-cluster",
+            Self::ServerlessFunction => "serverless-function",
+            Self::CloudResource => "cloud-resource",
+            Self::IoTFleet => "iot-fleet",
+            Self::DatabaseServer => "database-server",
         }
     }
 }
@@ -546,6 +646,11 @@ pub trait TelemetryServiceStore: Send + Sync {
     /// Best-effort catalog indexing for ingested metric names, metadata, and services
     /// (`TelemetryUtil.indexMetricNameServiceNameMap`).
     async fn index_metrics(&self, _project_id: &str, _metrics: &[MetricTypeEntry]) {}
+
+    /// Underlying PostgreSQL pool when this store is backed by PostgreSQL.
+    fn pg_pool(&self) -> Option<&PgPool> {
+        None
+    }
 }
 
 /// The `Service` (and non-service resource) store in OneUptime's Postgres database.
@@ -708,12 +813,36 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             return Ok(None);
         }
         let lookup_key = same_text(&identifier);
+        if spec.kind == NonServiceResourceKind::DatabaseServer
+            && uuid::Uuid::parse_str(&identifier).is_ok()
+        {
+            if let Some(row) = sqlx::query_as::<_, ServiceRow>(FIND_DATABASE_SERVER_BY_ID_SQL)
+                .bind(project_id)
+                .bind(&identifier)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(store_error)?
+            {
+                return Ok(Some(resolution_of(row)));
+            }
+        }
         let find_sql = match spec.kind {
             NonServiceResourceKind::Host => FIND_HOST_SQL,
             NonServiceResourceKind::DockerHost => FIND_DOCKER_HOST_SQL,
             NonServiceResourceKind::PodmanHost => FIND_PODMAN_HOST_SQL,
             NonServiceResourceKind::KubernetesCluster => FIND_K8S_CLUSTER_SQL,
             NonServiceResourceKind::RumApplication => FIND_RUM_APP_SQL,
+            NonServiceResourceKind::ProxmoxCluster => FIND_PROXMOX_CLUSTER_SQL,
+            NonServiceResourceKind::OpenStackCloud => FIND_OPENSTACK_CLOUD_SQL,
+            NonServiceResourceKind::VMwareVCenter => FIND_VMWARE_VCENTER_SQL,
+            NonServiceResourceKind::CephCluster => FIND_CEPH_CLUSTER_SQL,
+            NonServiceResourceKind::StorageArray => FIND_STORAGE_ARRAY_SQL,
+            NonServiceResourceKind::XcpNgPool => FIND_XCP_NG_POOL_SQL,
+            NonServiceResourceKind::DockerSwarmCluster => FIND_DOCKER_SWARM_SQL,
+            NonServiceResourceKind::ServerlessFunction => FIND_SERVERLESS_SQL,
+            NonServiceResourceKind::CloudResource => FIND_CLOUD_RESOURCE_SQL,
+            NonServiceResourceKind::IoTFleet => FIND_IOT_FLEET_SQL,
+            NonServiceResourceKind::DatabaseServer => FIND_DATABASE_SERVER_BY_IDENT_SQL,
         };
         if let Some(row) = sqlx::query_as::<_, ServiceRow>(sqlx::AssertSqlSafe(find_sql))
             .bind(project_id)
@@ -800,6 +929,117 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                     .fetch_one(&self.pool)
                     .await
             }
+            NonServiceResourceKind::ProxmoxCluster => {
+                sqlx::query_as(CREATE_PROXMOX_CLUSTER_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::OpenStackCloud => {
+                sqlx::query_as(CREATE_OPENSTACK_CLOUD_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::VMwareVCenter => {
+                sqlx::query_as(CREATE_VMWARE_VCENTER_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::CephCluster => {
+                sqlx::query_as(CREATE_CEPH_CLUSTER_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::StorageArray => {
+                sqlx::query_as(CREATE_STORAGE_ARRAY_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(&identifier)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::XcpNgPool => {
+                sqlx::query_as(CREATE_XCP_NG_POOL_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(&identifier)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::DockerSwarmCluster => {
+                sqlx::query_as(CREATE_DOCKER_SWARM_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::ServerlessFunction => {
+                sqlx::query_as(CREATE_SERVERLESS_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(&identifier)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::CloudResource => {
+                sqlx::query_as(CREATE_CLOUD_RESOURCE_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(&identifier)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::IoTFleet => {
+                sqlx::query_as(CREATE_IOT_FLEET_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
+            NonServiceResourceKind::DatabaseServer => {
+                if uuid::Uuid::parse_str(&identifier).is_ok() {
+                    // An explicit `oneuptime.database.server.id` that doesn't exist is never
+                    // fabricated into a bogus row keyed by UUID.
+                    return Ok(None);
+                }
+                let db_system = clamp100(spec.host_type).unwrap_or_else(|| "other".to_string());
+                sqlx::query_as(CREATE_DATABASE_SERVER_SQL)
+                    .bind(project_id)
+                    .bind(&identifier)
+                    .bind(&slug)
+                    .bind(&identifier)
+                    .bind(db_system)
+                    .bind(clamp100(spec.agent_version))
+                    .fetch_one(&self.pool)
+                    .await
+            }
         };
 
         match created {
@@ -865,6 +1105,39 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             (NonServiceResourceKind::KubernetesCluster, _) => {
                 r#"UPDATE "KubernetesCluster" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
             }
+            (NonServiceResourceKind::ProxmoxCluster, _) => {
+                r#"UPDATE "ProxmoxCluster" SET "lastSeenAt" = CURRENT_TIMESTAMP, "agentLastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::OpenStackCloud, _) => {
+                r#"UPDATE "OpenStackCloud" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::VMwareVCenter, _) => {
+                r#"UPDATE "VMwareVCenter" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::CephCluster, _) => {
+                r#"UPDATE "CephCluster" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::StorageArray, _) => {
+                r#"UPDATE "StorageArray" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::XcpNgPool, _) => {
+                r#"UPDATE "XcpNgPool" SET "lastSeenAt" = CURRENT_TIMESTAMP, "agentLastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::DockerSwarmCluster, _) => {
+                r#"UPDATE "DockerSwarmCluster" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::ServerlessFunction, _) => {
+                r#"UPDATE "ServerlessFunction" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::CloudResource, _) => {
+                r#"UPDATE "CloudResource" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::IoTFleet, _) => {
+                r#"UPDATE "IoTFleet" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
+            (NonServiceResourceKind::DatabaseServer, _) => {
+                r#"UPDATE "DatabaseServer" SET "lastSeenAt" = CURRENT_TIMESTAMP, "collectorLastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
+            }
             (NonServiceResourceKind::RumApplication, Some(TelemetryPillar::Logs)) => {
                 r#"UPDATE "RumApplication" SET "lastSeenAt" = CURRENT_TIMESTAMP, "logsLastReceivedAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
             }
@@ -902,6 +1175,39 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             NonServiceResourceKind::RumApplication => {
                 r#"INSERT INTO "RumApplicationLabel" ("rumApplicationId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
             }
+            NonServiceResourceKind::ProxmoxCluster => {
+                r#"INSERT INTO "ProxmoxClusterLabel" ("proxmoxClusterId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::OpenStackCloud => {
+                r#"INSERT INTO "OpenStackCloudLabel" ("openStackCloudId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::VMwareVCenter => {
+                r#"INSERT INTO "VMwareVCenterLabel" ("vmwareVCenterId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::CephCluster => {
+                r#"INSERT INTO "CephClusterLabel" ("cephClusterId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::StorageArray => {
+                r#"INSERT INTO "StorageArrayLabel" ("storageArrayId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::XcpNgPool => {
+                r#"INSERT INTO "XcpNgPoolLabel" ("xcpNgPoolId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::DockerSwarmCluster => {
+                r#"INSERT INTO "DockerSwarmClusterLabel" ("dockerSwarmClusterId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::ServerlessFunction => {
+                r#"INSERT INTO "ServerlessFunctionLabel" ("serverlessFunctionId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::CloudResource => {
+                r#"INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::IoTFleet => {
+                r#"INSERT INTO "IoTFleetLabel" ("iotFleetId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
+            NonServiceResourceKind::DatabaseServer => {
+                r#"INSERT INTO "DatabaseServerLabel" ("databaseServerId", "labelId") VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING"#
+            }
         };
         for label_id in self.ensure_label_ids(project_id, labels).await {
             let _ = sqlx::query(sqlx::AssertSqlSafe(join_sql))
@@ -924,6 +1230,10 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             metrics,
         )
         .await;
+    }
+
+    fn pg_pool(&self) -> Option<&PgPool> {
+        Some(&self.pool)
     }
 }
 
@@ -1014,6 +1324,80 @@ impl TelemetryServiceResolver {
         }
     }
 
+    /// Underlying PostgreSQL pool when backed by [`PgTelemetryServiceStore`].
+    pub fn pg_pool(&self) -> Option<&PgPool> {
+        self.store.pg_pool()
+    }
+
+    /// Finds or auto-creates a non-service infrastructure resource via L1/L2 cache + store.
+    pub async fn resolve_or_discover_resource(
+        &self,
+        project_id: &str,
+        spec: &NonServiceResourceSpec<'_>,
+    ) -> Option<ServiceResolution> {
+        self.resolve_non_service_resource(project_id, spec).await
+    }
+
+    /// Promotes `oneuptime.label.*` labels onto an already-discovered resource row.
+    pub async fn touch_discovered_resource_labels(
+        &self,
+        project_id: &str,
+        kind: NonServiceResourceKind,
+        resource_id: &str,
+        labels: &[String],
+    ) {
+        if labels.is_empty() {
+            return;
+        }
+        if self
+            .claim_maintenance_fence(kind.cache_prefix(), resource_id, Some("labels"))
+            .await
+        {
+            self.store
+                .touch_resource_maintenance(project_id, kind, resource_id, labels, None)
+                .await;
+        }
+    }
+
+    /// Claims a 5-minute maintenance fence for EntityRegistry reconciliation.
+    pub async fn claim_entity_registry_fence(&self, project_id: &str, fence_sig: &str) -> bool {
+        self.claim_maintenance_fence("entity-reconcile", project_id, Some(fence_sig))
+            .await
+    }
+
+    /// Auto-discovers and runs fenced `lastSeenAt` + `otelCollectorStatus = 'connected'`
+    /// heartbeats for EVERY infrastructure resource named in `attributes`, even when the
+    /// resource's primary owner is a `Service` or `RumApplication` (`#14440` Finding 2).
+    pub async fn discover_and_heartbeat_all_infra_resources(
+        &self,
+        project_id: &str,
+        attributes: &[KeyValue],
+        labels: &[String],
+        signal: Option<TelemetryPillar>,
+    ) -> std::collections::BTreeMap<NonServiceResourceKind, (String, String)> {
+        let mut discovered = std::collections::BTreeMap::new();
+        for spec in detect_all_infra_resources(attributes) {
+            if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
+                if self
+                    .claim_maintenance_fence(spec.kind.cache_prefix(), &res.service_id, None)
+                    .await
+                {
+                    self.store
+                        .touch_resource_maintenance(
+                            project_id,
+                            spec.kind,
+                            &res.service_id,
+                            labels,
+                            signal,
+                        )
+                        .await;
+                }
+                discovered.insert(spec.kind, (res.service_id, spec.identifier.to_string()));
+            }
+        }
+        discovered
+    }
+
     /// Resolves the primary entity (`Service`, `RumApplication`, `KubernetesCluster`,
     /// `DockerHost`, `PodmanHost`, `Host`, or `Unknown`) together with its retention
     /// overrides, and runs fenced best-effort `lastSeenAt` + `oneuptime.label.*` maintenance.
@@ -1092,6 +1476,10 @@ impl TelemetryServiceResolver {
         }
 
         // 2. Named service (`pinned_service_name` -> `service.name` -> header -> container).
+        // Always auto-discover and heartbeat every co-present infrastructure resource
+        // (KubernetesCluster, DockerHost, PodmanHost, Host, Proxmox, OpenStack, VMware,
+        // Ceph, StorageArray, XcpNg, DockerSwarm, Serverless, CloudResource, IoT, DatabaseServer)
+        // even when `service.name` is present (`#14440` Finding 2).
         if let Some(service_name) = self.service_name(project_id, attributes, filing).await {
             let truncated_name = truncate_utf16(&service_name, SERVICE_NAME_MAX_LENGTH);
             let resolution = self.resolve_service(project_id, &truncated_name).await?;
@@ -1103,6 +1491,9 @@ impl TelemetryServiceResolver {
                     .touch_service_maintenance(project_id, &resolution.service_id, &labels)
                     .await;
             }
+            let _ = self
+                .discover_and_heartbeat_all_infra_resources(project_id, attributes, &labels, signal)
+                .await;
             return Ok(ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
@@ -1114,8 +1505,11 @@ impl TelemetryServiceResolver {
             });
         }
 
-        // 3. Non-service infrastructure resources (Kubernetes cluster, Docker/Podman host, Host).
-        if let Some(spec) = detect_non_service_infra_resource(attributes) {
+        // 3. Non-service infrastructure resources: discover & heartbeat all kinds present in
+        // attributes, and select the highest-precedence one as primary entity.
+        let all_specs = detect_all_infra_resources(attributes);
+        let mut primary_non_service: Option<ResolvedPrimaryEntity> = None;
+        for spec in all_specs {
             if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
                 if self
                     .claim_maintenance_fence(spec.kind.cache_prefix(), &res.service_id, None)
@@ -1131,16 +1525,21 @@ impl TelemetryServiceResolver {
                         )
                         .await;
                 }
-                return Ok(ResolvedPrimaryEntity {
-                    entity: PrimaryEntity {
-                        id: res.service_id,
-                        entity_type: spec.kind.entity_type(),
-                    },
-                    entity_name: Some(spec.identifier.to_string()),
-                    retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
-                    telemetry_retention_config: res.telemetry_retention_config,
-                });
+                if primary_non_service.is_none() {
+                    primary_non_service = Some(ResolvedPrimaryEntity {
+                        entity: PrimaryEntity {
+                            id: res.service_id,
+                            entity_type: spec.kind.entity_type(),
+                        },
+                        entity_name: Some(spec.identifier.to_string()),
+                        retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
+                        telemetry_retention_config: res.telemetry_retention_config,
+                    });
+                }
             }
+        }
+        if let Some(resolved) = primary_non_service {
+            return Ok(resolved);
         }
 
         Ok(ResolvedPrimaryEntity {
@@ -1584,12 +1983,11 @@ impl TelemetryServiceResolver {
     }
 }
 
-/// Detects a non-service infrastructure resource (`KubernetesCluster`, `DockerHost`,
-/// `PodmanHost`, or `Host`) from OTLP resource attributes, respecting Node's
-/// `getNotAHostReason` phantom-host gates.
-fn detect_non_service_infra_resource(
-    attributes: &[KeyValue],
-) -> Option<NonServiceResourceSpec<'_>> {
+/// Detects ALL non-service infrastructure resources described by OTLP resource attributes,
+/// ordered by Node's `selectPrimaryEntity` precedence so index 0 is the primary owner when
+/// no `Service` or `RumApplication` owns the batch (`#14440` Finding 2).
+fn detect_all_infra_resources(attributes: &[KeyValue]) -> Vec<NonServiceResourceSpec<'_>> {
+    let mut specs = Vec::new();
     let os_type = string_attribute(attributes, "os.type");
     let os_version = string_attribute(attributes, "os.description")
         .or_else(|| string_attribute(attributes, "os.version"));
@@ -1597,7 +1995,7 @@ fn detect_non_service_infra_resource(
 
     // 1. Kubernetes cluster (`k8s.cluster.name`).
     if let Some(cluster_name) = string_attribute(attributes, "k8s.cluster.name") {
-        return Some(NonServiceResourceSpec {
+        specs.push(NonServiceResourceSpec {
             kind: NonServiceResourceKind::KubernetesCluster,
             identifier: cluster_name,
             rum_client_kind: None,
@@ -1610,14 +2008,13 @@ fn detect_non_service_infra_resource(
         });
     }
 
-    // 2. Docker / Podman host (when resource carries container.runtime=docker|podman
-    // or docker.host.name/podman.host.name without resolving to a container service).
+    // 2. Docker / Podman host.
     let runtime = string_attribute(attributes, "container.runtime");
     if runtime == Some("docker") || string_attribute(attributes, "docker.host.name").is_some() {
         if let Some(host_name) = string_attribute(attributes, "docker.host.name")
             .or_else(|| string_attribute(attributes, "host.name"))
         {
-            return Some(NonServiceResourceSpec {
+            specs.push(NonServiceResourceSpec {
                 kind: NonServiceResourceKind::DockerHost,
                 identifier: host_name,
                 rum_client_kind: None,
@@ -1634,7 +2031,7 @@ fn detect_non_service_infra_resource(
         if let Some(host_name) = string_attribute(attributes, "podman.host.name")
             .or_else(|| string_attribute(attributes, "host.name"))
         {
-            return Some(NonServiceResourceSpec {
+            specs.push(NonServiceResourceSpec {
                 kind: NonServiceResourceKind::PodmanHost,
                 identifier: host_name,
                 rum_client_kind: None,
@@ -1648,8 +2045,166 @@ fn detect_non_service_infra_resource(
         }
     }
 
-    // 3. Infrastructure Host (`host.name` + OS/host signal, passing `not_a_host_reason`).
-    detect_host_only_resource(attributes)
+    // 3. Virtualization & storage clusters/platforms.
+    if let Some(name) = string_attribute(attributes, "proxmox.cluster.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::ProxmoxCluster,
+            identifier: name,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(name) = string_attribute(attributes, "openstack.cloud.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::OpenStackCloud,
+            identifier: name,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(name) = string_attribute(attributes, "vmware.vcenter.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::VMwareVCenter,
+            identifier: name,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(name) = string_attribute(attributes, "ceph.cluster.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::CephCluster,
+            identifier: name,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(name) = string_attribute(attributes, "storage.array.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::StorageArray,
+            identifier: name,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(pool_id) = string_attribute(attributes, "xcp_ng.pool.id") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::XcpNgPool,
+            identifier: pool_id,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(swarm) = string_attribute(attributes, "docker.swarm.cluster.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::DockerSwarmCluster,
+            identifier: swarm,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+
+    // 4. Serverless, CloudResource, IoT Fleet, Database Server.
+    if let Some(faas_name) = string_attribute(attributes, "faas.name") {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::ServerlessFunction,
+            identifier: faas_name,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(cloud_res_id) = string_attribute(attributes, "oneuptime.cloud.resource.id")
+        .or_else(|| string_attribute(attributes, "cloud.resource_id"))
+    {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::CloudResource,
+            identifier: cloud_res_id,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(fleet) = string_attribute(attributes, "iot.fleet.name")
+        .or_else(|| string_attribute(attributes, "oneuptime.iot.fleet.name"))
+    {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::IoTFleet,
+            identifier: fleet,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: None,
+            sdk_language: None,
+            agent_version,
+        });
+    }
+    if let Some(db_id) = string_attribute(attributes, "oneuptime.database.server.id")
+        .or_else(|| string_attribute(attributes, "database.server.id"))
+    {
+        specs.push(NonServiceResourceSpec {
+            kind: NonServiceResourceKind::DatabaseServer,
+            identifier: db_id,
+            rum_client_kind: None,
+            os_type: None,
+            os_version: None,
+            host_id: None,
+            host_type: string_attribute(attributes, "db.system.name")
+                .or_else(|| string_attribute(attributes, "db.system")),
+            sdk_language: None,
+            agent_version,
+        });
+    }
+
+    // 5. Infrastructure Host (`host.name` + OS/host signal, passing `not_a_host_reason`).
+    if let Some(host_spec) = detect_host_only_resource(attributes) {
+        specs.push(host_spec);
+    }
+
+    specs
 }
 
 fn detect_host_only_resource(attributes: &[KeyValue]) -> Option<NonServiceResourceSpec<'_>> {

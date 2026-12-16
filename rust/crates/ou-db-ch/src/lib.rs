@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 
 pub mod change_events;
 pub mod client;
+pub mod mutable_metric;
 pub mod query;
 pub mod rollup;
 pub mod schema;
@@ -37,6 +38,11 @@ pub use client::{
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, RowDeletionKind, RowDeletionStatements,
     TableCompatibilityReport, WalFlushReport,
+};
+pub use mutable_metric::{
+    all_mutable_metric_names, insert_mutable_metric_points, is_mutable_metric_name,
+    next_mutable_metric_version, replace_entity_mutable_metrics, MutableMetricPoint,
+    DEFAULT_MUTABLE_METRIC_RETENTION_DAYS, MUTABLE_METRIC_NAME_PREFIXES,
 };
 pub use query::{
     append_attribute_filters, append_attribute_operator_filter, attribute_values_present,

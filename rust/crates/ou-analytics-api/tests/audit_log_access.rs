@@ -535,7 +535,7 @@ fn router_for(
 
 fn row_by_id<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value, Box<dyn std::error::Error>> {
     rows.iter()
-        .find(|r| r["_id"].as_str() == Some(id))
+        .find(|r| r["_id"].as_str() == Some(id) || r["_id"]["value"].as_str() == Some(id))
         .ok_or_else(|| format!("missing audit log row {id}").into())
 }
 
@@ -694,7 +694,10 @@ async fn live_audit_log_read_access_holds_entries_columns_privacy_filters_and_re
         Some(1),
         "{session_filtered}"
     );
-    assert_eq!(session_filtered["data"][0]["_id"], AU_SESSION);
+    assert_eq!(
+        session_filtered["data"][0]["_id"],
+        json!({"_type": "ObjectID", "value": AU_SESSION})
+    );
 
     // Aggregate grouped by `resourceName` also gates to full-read types only (no secret Monitor names).
     let (st, body) = send_json(
@@ -927,7 +930,10 @@ async fn live_audit_log_read_access_holds_entries_columns_privacy_filters_and_re
     assert_eq!(st, StatusCode::OK, "{body}");
     let oncall_list: Value = serde_json::from_str(&body)?;
     assert_eq!(oncall_list["data"].as_array().map(Vec::len), Some(1));
-    assert_eq!(oncall_list["data"][0]["_id"], AU_ONCALL);
+    assert_eq!(
+        oncall_list["data"][0]["_id"],
+        json!({"_type": "ObjectID", "value": AU_ONCALL})
+    );
 
     let (st, body) = send_json(
         &router,

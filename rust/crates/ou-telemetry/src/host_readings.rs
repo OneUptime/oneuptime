@@ -1,0 +1,834 @@
+//! Host readings & infrastructure facts scanner (`HostReadingsScan.ts` and
+//! `OtelMetricsIngestService.runBatchHostEnrichment` / `scanHostInfraStatsFromMetrics`).
+//!
+//! Extracts CPU, memory, swap, fullest filesystem disk & inodes, 15m load average,
+//! boot time, failed systemd units, plus host hardware/OS/cloud metadata from an
+//! OTLP metrics batch and persists them onto the project's `"Host"` PostgreSQL row
+//! using COALESCE-per-column semantics (never zeroing fields omitted by a batch).
+
+use crate::otlp_codec::{
+    AnyValue, KeyValue, NumberDataPoint, OtlpMetric, OtlpMetricData, ResourceMetrics, ScopeMetrics,
+};
+use crate::service_resolution::{
+    extract_oneuptime_label_names, not_a_host_reason, rum_client_kind_of_resource,
+    NonServiceResourceKind, NonServiceResourceSpec, TelemetryServiceResolver,
+};
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// How many failed systemd unit names are stored in `"Host"."failedSystemdUnits"`
+/// (the exact total count is stored in `"failedSystemdUnitCount"`).
+pub const HOST_FAILED_SYSTEMD_UNITS_KEPT: usize = 20;
+
+/// Maximum length for mountpoint and systemd unit name columns.
+pub const HOST_READING_NAME_MAX_LENGTH: usize = 500;
+
+/// Host readings extracted from one or more OTLP `ResourceMetrics` for a host.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostReadings {
+    /// Mean `user` + mean `system` share of `system.cpu.utilization` (0..=100).
+    pub cpu_percent: Option<f64>,
+    /// `used` share of `system.memory.utilization` or `system.memory.usage` (0..=100).
+    pub memory_percent: Option<f64>,
+    /// `used / (used + free)` share of `system.paging.usage` (0..=100).
+    pub swap_percent: Option<f64>,
+    /// Fullest mountpoint disk utilization percentage (0..=100).
+    pub disk_percent: Option<f64>,
+    /// Mountpoint with highest `disk_percent`.
+    pub disk_mountpoint: Option<String>,
+    /// Fullest mountpoint inode utilization percentage (0..=100).
+    pub inodes_percent: Option<f64>,
+    /// Mountpoint with highest `inodes_percent`.
+    pub inodes_mountpoint: Option<String>,
+    /// 15-minute load average (`system.cpu.load_average.15m`).
+    pub load_average_15m: Option<f64>,
+    /// Host boot timestamp (`datapoint_time - system.uptime`, rounded to whole seconds).
+    pub booted_at: Option<DateTime<Utc>>,
+    /// Sorted failed systemd unit names (`Some(vec![])` when systemd reported zero failed).
+    pub failed_systemd_units: Option<Vec<String>>,
+}
+
+/// Hardware/capacity facts extracted from `system.*` / `process.*` metrics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostInfraStats {
+    /// True when the batch carries any `system.*` or `process.*` metric.
+    pub has_infra_signal: bool,
+    /// Logical CPU count (`system.cpu.logical.count`).
+    pub cpu_cores: Option<i32>,
+    /// Total memory bytes summed across `system.memory.usage` states.
+    pub total_memory_bytes: Option<i64>,
+    /// Total process count summed across `system.processes.count` states.
+    pub process_count: Option<i32>,
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn clamp_percent(value: f64) -> f64 {
+    round2(value.clamp(0.0, 100.0))
+}
+
+fn cut_chars(value: &str, max_len: usize) -> String {
+    value.trim().chars().take(max_len).collect()
+}
+
+fn non_empty_trimmed<'a>(attrs: &'a [KeyValue], key: &str) -> Option<&'a str> {
+    attrs.iter().find_map(|kv| match &kv.value {
+        AnyValue::String(s) if kv.key == key => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        _ => None,
+    })
+}
+
+fn attr_as_text(attrs: &[KeyValue], key: &str) -> Option<String> {
+    attrs.iter().find_map(|kv| {
+        if kv.key != key {
+            return None;
+        }
+        match &kv.value {
+            AnyValue::String(s) => Some(s.clone()),
+            AnyValue::Int(i) => Some(i.to_string()),
+            AnyValue::Double(d) if d.is_finite() => Some(d.to_string()),
+            AnyValue::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    })
+}
+
+fn string_array_attribute(attrs: &[KeyValue], key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for kv in attrs {
+        if kv.key != key {
+            continue;
+        }
+        match &kv.value {
+            AnyValue::String(s) => {
+                let t = s.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+            }
+            AnyValue::Array(items) => {
+                for item in items {
+                    if let AnyValue::String(s) = item {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            out.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Normalizes `host.ip` values into a comma-separated string, dropping blank,
+/// loopback, and link-local entries while preserving stable deduplicated order.
+pub fn normalize_host_ip_addresses(attrs: &[KeyValue]) -> Option<String> {
+    let ips = string_array_attribute(attrs, "host.ip");
+    if ips.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for raw in ips {
+        let ip = raw.trim();
+        let lower = ip.to_ascii_lowercase();
+        if lower.is_empty()
+            || lower == "127.0.0.1"
+            || lower == "::1"
+            || lower.starts_with("127.")
+            || lower.starts_with("fe80:")
+            || lower.starts_with("169.254.")
+        {
+            continue;
+        }
+        if seen.insert(lower) {
+            kept.push(ip.to_string());
+        }
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(", "))
+    }
+}
+
+fn number_datapoints(metric: &OtlpMetric) -> &[NumberDataPoint] {
+    match &metric.data {
+        OtlpMetricData::Gauge(pts) => pts.as_slice(),
+        OtlpMetricData::Sum { data_points, .. } => data_points.as_slice(),
+        _ => &[],
+    }
+}
+
+fn finite_dp_value(dp: &NumberDataPoint) -> Option<f64> {
+    dp.value.map(|v| v.as_f64()).filter(|v| v.is_finite())
+}
+
+fn dp_time_utc(dp: &NumberDataPoint) -> Option<DateTime<Utc>> {
+    if dp.time_unix_nano == 0 {
+        return None;
+    }
+    let ms = i64::try_from(dp.time_unix_nano / 1_000_000).ok()?;
+    (ms > 0)
+        .then(|| DateTime::from_timestamp_millis(ms))
+        .flatten()
+}
+
+fn mean_of(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let sum: f64 = values.iter().copied().sum();
+    Some(sum / (values.len() as f64))
+}
+
+fn read_cpu_percent(metric: &OtlpMetric) -> Option<f64> {
+    let mut user = Vec::new();
+    let mut system = Vec::new();
+    for dp in number_datapoints(metric) {
+        let Some(v) = finite_dp_value(dp) else {
+            continue;
+        };
+        match attr_as_text(&dp.attributes, "state").as_deref() {
+            Some("user") => user.push(v),
+            Some("system") => system.push(v),
+            _ => {}
+        }
+    }
+    let user_mean = mean_of(&user);
+    let system_mean = mean_of(&system);
+    if user_mean.is_none() && system_mean.is_none() {
+        return None;
+    }
+    Some(clamp_percent(
+        (user_mean.unwrap_or(0.0) + system_mean.unwrap_or(0.0)) * 100.0,
+    ))
+}
+
+fn read_used_ratio_percent(metric: &OtlpMetric) -> Option<f64> {
+    let mut used = Vec::new();
+    for dp in number_datapoints(metric) {
+        let Some(v) = finite_dp_value(dp) else {
+            continue;
+        };
+        if attr_as_text(&dp.attributes, "state").as_deref() == Some("used") {
+            used.push(v);
+        }
+    }
+    mean_of(&used).map(|m| clamp_percent(m * 100.0))
+}
+
+fn read_used_share_of_usage(metric: &OtlpMetric, total_states: Option<&[&str]>) -> Option<f64> {
+    let mut used = 0.0;
+    let mut total = 0.0;
+    let mut saw_used = false;
+    for dp in number_datapoints(metric) {
+        let Some(v) = finite_dp_value(dp) else {
+            continue;
+        };
+        if v < 0.0 {
+            continue;
+        }
+        let state = attr_as_text(&dp.attributes, "state");
+        if state.as_deref() == Some("used") {
+            used += v;
+            saw_used = true;
+        }
+        let in_total = match total_states {
+            None => true,
+            Some(allowed) => state.as_deref().is_some_and(|s| allowed.contains(&s)),
+        };
+        if in_total {
+            total += v;
+        }
+    }
+    if !saw_used || total <= 0.0 {
+        return None;
+    }
+    Some(clamp_percent((used / total) * 100.0))
+}
+
+fn read_fullest_mount(metric: &OtlpMetric, total_states: &[&str]) -> Option<(String, f64)> {
+    let mut by_mount: BTreeMap<String, (f64, f64, bool)> = BTreeMap::new();
+    for dp in number_datapoints(metric) {
+        let Some(v) = finite_dp_value(dp) else {
+            continue;
+        };
+        if v < 0.0 {
+            continue;
+        }
+        let Some(mount) = attr_as_text(&dp.attributes, "mountpoint").filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(state) = attr_as_text(&dp.attributes, "state").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let entry = by_mount.entry(mount).or_insert((0.0, 0.0, false));
+        if state == "used" {
+            entry.0 += v;
+            entry.2 = true;
+        }
+        if total_states.contains(&state.as_str()) {
+            entry.1 += v;
+        }
+    }
+
+    let mut fullest: Option<(String, f64)> = None;
+    for (mount, (used, total, saw_used)) in by_mount {
+        if !saw_used || total <= 0.0 {
+            continue;
+        }
+        let pct = clamp_percent((used / total) * 100.0);
+        let replace = match &fullest {
+            None => true,
+            Some((cur_mount, cur_pct)) => pct > *cur_pct || (pct == *cur_pct && mount < *cur_mount),
+        };
+        if replace {
+            fullest = Some((cut_chars(&mount, HOST_READING_NAME_MAX_LENGTH), pct));
+        }
+    }
+    fullest
+}
+
+fn read_fullest_mount_from_utilization(metric: &OtlpMetric) -> Option<(String, f64)> {
+    let mut fullest: Option<(String, f64)> = None;
+    for dp in number_datapoints(metric) {
+        let Some(v) = finite_dp_value(dp) else {
+            continue;
+        };
+        let Some(mount) = attr_as_text(&dp.attributes, "mountpoint").filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let pct = clamp_percent(v * 100.0);
+        let replace = match &fullest {
+            None => true,
+            Some((cur_mount, cur_pct)) => pct > *cur_pct || (pct == *cur_pct && mount < *cur_mount),
+        };
+        if replace {
+            fullest = Some((cut_chars(&mount, HOST_READING_NAME_MAX_LENGTH), pct));
+        }
+    }
+    fullest
+}
+
+fn read_first_dp_value(metric: &OtlpMetric) -> Option<(f64, &NumberDataPoint)> {
+    for dp in number_datapoints(metric) {
+        if let Some(v) = finite_dp_value(dp) {
+            return Some((v, dp));
+        }
+    }
+    None
+}
+
+fn is_systemd_unit_failed(metric: &OtlpMetric) -> bool {
+    number_datapoints(metric).iter().any(|dp| {
+        attr_as_text(&dp.attributes, "systemd.unit.active_state").as_deref() == Some("failed")
+            && finite_dp_value(dp).is_some_and(|v| v > 0.0)
+    })
+}
+
+/// Scans host health readings from a single `ResourceMetrics` entry
+/// (matches `Common/Server/Utils/Telemetry/HostReadingsScan.ts::scanHostReadings`).
+pub fn scan_host_readings(
+    resource_attributes: &[KeyValue],
+    scope_metrics: &[ScopeMetrics],
+    received_at: DateTime<Utc>,
+) -> HostReadings {
+    let mut readings = HostReadings::default();
+    let mut memory_from_usage: Option<f64> = None;
+    let mut disk_from_utilization: Option<(String, f64)> = None;
+    let mut saw_unit_state = false;
+    let mut unit_failed = false;
+
+    for sm in scope_metrics {
+        for metric in &sm.metrics {
+            match metric.name.as_str() {
+                "system.cpu.utilization" => {
+                    if let Some(cpu) = read_cpu_percent(metric) {
+                        readings.cpu_percent = Some(cpu);
+                    }
+                }
+                "system.memory.utilization" => {
+                    if let Some(mem) = read_used_ratio_percent(metric) {
+                        readings.memory_percent = Some(mem);
+                    }
+                }
+                "system.memory.usage" => {
+                    memory_from_usage = read_used_share_of_usage(metric, None);
+                }
+                "system.paging.usage" => {
+                    if let Some(swap) = read_used_share_of_usage(metric, Some(&["used", "free"])) {
+                        readings.swap_percent = Some(swap);
+                    }
+                }
+                "system.filesystem.usage" => {
+                    if let Some((mp, pct)) = read_fullest_mount(metric, &["used", "free"]) {
+                        readings.disk_percent = Some(pct);
+                        readings.disk_mountpoint = Some(mp);
+                    }
+                }
+                "system.filesystem.utilization" => {
+                    disk_from_utilization = read_fullest_mount_from_utilization(metric);
+                }
+                "system.filesystem.inodes.usage" => {
+                    if let Some((mp, pct)) = read_fullest_mount(metric, &["used", "free"]) {
+                        readings.inodes_percent = Some(pct);
+                        readings.inodes_mountpoint = Some(mp);
+                    }
+                }
+                "system.cpu.load_average.15m" => {
+                    if let Some((load, _)) = read_first_dp_value(metric) {
+                        if load >= 0.0 {
+                            readings.load_average_15m = Some(round2(load));
+                        }
+                    }
+                }
+                "system.uptime" => {
+                    if let Some((uptime_secs, dp)) = read_first_dp_value(metric) {
+                        if uptime_secs >= 0.0 {
+                            let at = dp_time_utc(dp).unwrap_or(received_at);
+                            let boot_ms = ((at.timestamp_millis() as f64 - uptime_secs * 1000.0)
+                                / 1000.0)
+                                .round() as i64
+                                * 1000;
+                            if let Some(dt) = DateTime::from_timestamp_millis(boot_ms) {
+                                readings.booted_at = Some(dt);
+                            }
+                        }
+                    }
+                }
+                "systemd.unit.state" => {
+                    saw_unit_state = true;
+                    if is_systemd_unit_failed(metric) {
+                        unit_failed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if readings.memory_percent.is_none() {
+        readings.memory_percent = memory_from_usage;
+    }
+    if readings.disk_percent.is_none() {
+        if let Some((mp, pct)) = disk_from_utilization {
+            readings.disk_percent = Some(pct);
+            readings.disk_mountpoint = Some(mp);
+        }
+    }
+    if saw_unit_state {
+        let unit_name = non_empty_trimmed(resource_attributes, "systemd.unit.name");
+        readings.failed_systemd_units = Some(match (unit_failed, unit_name) {
+            (true, Some(name)) => vec![cut_chars(name, HOST_READING_NAME_MAX_LENGTH)],
+            _ => Vec::new(),
+        });
+    }
+
+    readings
+}
+
+/// Merges two [`HostReadings`] from the same host in one batch (`HostReadingsScan.mergeHostReadings`).
+pub fn merge_host_readings(mut into: HostReadings, from: HostReadings) -> HostReadings {
+    if into.cpu_percent.is_none() {
+        into.cpu_percent = from.cpu_percent;
+    }
+    if into.memory_percent.is_none() {
+        into.memory_percent = from.memory_percent;
+    }
+    if into.swap_percent.is_none() {
+        into.swap_percent = from.swap_percent;
+    }
+    if into.load_average_15m.is_none() {
+        into.load_average_15m = from.load_average_15m;
+    }
+    if into.booted_at.is_none() {
+        into.booted_at = from.booted_at;
+    }
+    if let Some(pct) = from.disk_percent {
+        if into.disk_percent.is_none_or(|cur| pct > cur) {
+            into.disk_percent = Some(pct);
+            into.disk_mountpoint = from.disk_mountpoint;
+        }
+    }
+    if let Some(pct) = from.inodes_percent {
+        if into.inodes_percent.is_none_or(|cur| pct > cur) {
+            into.inodes_percent = Some(pct);
+            into.inodes_mountpoint = from.inodes_mountpoint;
+        }
+    }
+    if let Some(from_units) = from.failed_systemd_units {
+        let mut names: BTreeSet<String> = into
+            .failed_systemd_units
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        names.extend(from_units);
+        into.failed_systemd_units = Some(names.into_iter().collect());
+    }
+    into
+}
+
+impl HostReadings {
+    /// Returns `true` when at least one reading was populated.
+    pub fn has_any(&self) -> bool {
+        self.cpu_percent.is_some()
+            || self.memory_percent.is_some()
+            || self.swap_percent.is_some()
+            || self.disk_percent.is_some()
+            || self.inodes_percent.is_some()
+            || self.load_average_15m.is_some()
+            || self.booted_at.is_some()
+            || self.failed_systemd_units.is_some()
+    }
+}
+
+/// Scans capacity facts (`cpuCores`, `totalMemoryBytes`, `processCount`) and whether
+/// the batch carries any `system.*`/`process.*` metric (`scanHostInfraStatsFromMetrics`).
+pub fn scan_host_infra_stats_from_metrics(scope_metrics: &[ScopeMetrics]) -> HostInfraStats {
+    let mut out = HostInfraStats::default();
+    for sm in scope_metrics {
+        for m in &sm.metrics {
+            let lower = m.name.to_ascii_lowercase();
+            if lower.starts_with("system.") || lower.starts_with("process.") {
+                out.has_infra_signal = true;
+            }
+            match lower.as_str() {
+                "system.cpu.logical.count" => {
+                    if let Some((v, _)) = read_first_dp_value(m) {
+                        let rounded = v.round() as i64;
+                        if let Ok(c) = i32::try_from(rounded) {
+                            if c > 0 {
+                                out.cpu_cores = Some(c);
+                            }
+                        }
+                    }
+                }
+                "system.memory.usage" => {
+                    let mut sum = 0.0;
+                    let mut saw = false;
+                    for dp in number_datapoints(m) {
+                        if let Some(v) = finite_dp_value(dp) {
+                            if v >= 0.0 {
+                                sum += v;
+                                saw = true;
+                            }
+                        }
+                    }
+                    if saw && sum > 0.0 {
+                        out.total_memory_bytes = Some(sum.round() as i64);
+                    }
+                }
+                "system.processes.count" => {
+                    let mut sum = 0.0;
+                    let mut saw = false;
+                    for dp in number_datapoints(m) {
+                        if let Some(v) = finite_dp_value(dp) {
+                            if v >= 0.0 {
+                                sum += v;
+                                saw = true;
+                            }
+                        }
+                    }
+                    if saw {
+                        if let Ok(c) = i32::try_from(sum.round() as i64) {
+                            out.process_count = Some(c);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn is_database_engine_resource_without_host_metrics(
+    resource_attrs: &[KeyValue],
+    stats: &HostInfraStats,
+) -> bool {
+    if stats.has_infra_signal {
+        return false;
+    }
+    non_empty_trimmed(resource_attrs, "oneuptime.database.server.id").is_some()
+        || non_empty_trimmed(resource_attrs, "db.system").is_some()
+        || non_empty_trimmed(resource_attrs, "db.system.name").is_some()
+}
+
+#[derive(Default)]
+struct HostBatchEntry {
+    os_type: Option<String>,
+    os_version: Option<String>,
+    host_id: Option<String>,
+    host_arch: Option<String>,
+    host_type: Option<String>,
+    host_ip_addresses: Option<String>,
+    agent_version: Option<String>,
+    deployment_environment: Option<String>,
+    runtime_name: Option<String>,
+    runtime_version: Option<String>,
+    cloud_provider: Option<String>,
+    cloud_platform: Option<String>,
+    cloud_region: Option<String>,
+    cloud_account_id: Option<String>,
+    cpu_cores: Option<i32>,
+    total_memory_bytes: Option<i64>,
+    process_count: Option<i32>,
+    has_infra_signal: bool,
+    labels: BTreeSet<String>,
+    readings: HostReadings,
+}
+
+/// Walks an OTLP metrics batch once per host, creates/finds `"Host"` rows (respecting
+/// Node's phantom-host gates), and writes COALESCE-per-column hardware facts, OS/cloud
+/// attributes, and latest host readings (`OtelMetricsIngestService.runBatchHostEnrichment`).
+pub async fn run_batch_host_enrichment(
+    pool: &PgPool,
+    resolver: &TelemetryServiceResolver,
+    project_id: &str,
+    resource_metrics: &[ResourceMetrics],
+    received_at: DateTime<Utc>,
+) {
+    let mut aggregator: HashMap<String, HostBatchEntry> = HashMap::new();
+
+    for rm in resource_metrics {
+        let attrs = rm
+            .resource
+            .as_ref()
+            .map_or(&[][..], |r| r.attributes.as_slice());
+        let Some(host_name) = non_empty_trimmed(attrs, "host.name") else {
+            continue;
+        };
+        if not_a_host_reason(attrs).is_some() {
+            continue;
+        }
+        if rum_client_kind_of_resource(attrs).is_some() {
+            continue;
+        }
+        let stats = scan_host_infra_stats_from_metrics(&rm.scope_metrics);
+        if is_database_engine_resource_without_host_metrics(attrs, &stats) {
+            continue;
+        }
+
+        let entry = aggregator.entry(host_name.to_string()).or_default();
+        let batch_readings = scan_host_readings(attrs, &rm.scope_metrics, received_at);
+        entry.readings = merge_host_readings(std::mem::take(&mut entry.readings), batch_readings);
+        for lbl in extract_oneuptime_label_names(attrs) {
+            entry.labels.insert(lbl);
+        }
+
+        if entry.os_type.is_none() {
+            let os_name = non_empty_trimmed(attrs, "os.name");
+            let raw_os = if os_name.is_some_and(|n| n.eq_ignore_ascii_case("android")) {
+                Some("android")
+            } else {
+                non_empty_trimmed(attrs, "os.type")
+            };
+            entry.os_type = raw_os.map(|v| cut_chars(v, 100));
+        }
+        if entry.os_version.is_none() {
+            entry.os_version = non_empty_trimmed(attrs, "os.description")
+                .or_else(|| non_empty_trimmed(attrs, "os.version"))
+                .map(|v| cut_chars(v, 500));
+        }
+        if entry.host_id.is_none() {
+            entry.host_id = non_empty_trimmed(attrs, "host.id").map(|v| cut_chars(v, 100));
+        }
+        if entry.host_arch.is_none() {
+            entry.host_arch = non_empty_trimmed(attrs, "host.arch").map(|v| cut_chars(v, 100));
+        }
+        if entry.host_type.is_none() {
+            entry.host_type = non_empty_trimmed(attrs, "host.type").map(|v| cut_chars(v, 100));
+        }
+        if entry.host_ip_addresses.is_none() {
+            entry.host_ip_addresses = normalize_host_ip_addresses(attrs);
+        }
+        if entry.agent_version.is_none() {
+            entry.agent_version =
+                non_empty_trimmed(attrs, "oneuptime.agent.version").map(|v| cut_chars(v, 100));
+        }
+        if entry.deployment_environment.is_none() {
+            entry.deployment_environment = non_empty_trimmed(attrs, "deployment.environment.name")
+                .or_else(|| non_empty_trimmed(attrs, "deployment.environment"))
+                .map(|v| cut_chars(v, 100));
+        }
+        if entry.runtime_name.is_none() {
+            entry.runtime_name =
+                non_empty_trimmed(attrs, "process.runtime.name").map(|v| cut_chars(v, 100));
+        }
+        if entry.runtime_version.is_none() {
+            entry.runtime_version =
+                non_empty_trimmed(attrs, "process.runtime.version").map(|v| cut_chars(v, 100));
+        }
+        if entry.cloud_provider.is_none() {
+            entry.cloud_provider =
+                non_empty_trimmed(attrs, "cloud.provider").map(|v| cut_chars(v, 100));
+        }
+        if entry.cloud_platform.is_none() {
+            entry.cloud_platform =
+                non_empty_trimmed(attrs, "cloud.platform").map(|v| cut_chars(v, 100));
+        }
+        if entry.cloud_region.is_none() {
+            entry.cloud_region =
+                non_empty_trimmed(attrs, "cloud.region").map(|v| cut_chars(v, 100));
+        }
+        if entry.cloud_account_id.is_none() {
+            entry.cloud_account_id =
+                non_empty_trimmed(attrs, "cloud.account.id").map(|v| cut_chars(v, 100));
+        }
+
+        if stats.has_infra_signal {
+            entry.has_infra_signal = true;
+        }
+        if entry.cpu_cores.is_none() {
+            entry.cpu_cores = stats.cpu_cores;
+        }
+        if entry.total_memory_bytes.is_none() {
+            entry.total_memory_bytes = stats.total_memory_bytes;
+        }
+        if entry.process_count.is_none() {
+            entry.process_count = stats.process_count;
+        }
+    }
+
+    for (host_name, entry) in aggregator {
+        if entry.os_type.is_none() && !entry.has_infra_signal {
+            continue;
+        }
+
+        let spec = NonServiceResourceSpec {
+            kind: NonServiceResourceKind::Host,
+            identifier: &host_name,
+            rum_client_kind: None,
+            os_type: entry.os_type.as_deref(),
+            os_version: entry.os_version.as_deref(),
+            host_id: entry.host_id.as_deref(),
+            host_type: entry.host_type.as_deref(),
+            sdk_language: None,
+            agent_version: entry.agent_version.as_deref(),
+        };
+        let Some(res) = resolver
+            .resolve_or_discover_resource(project_id, &spec)
+            .await
+        else {
+            continue;
+        };
+
+        let has_readings = entry.readings.has_any();
+        let failed_unit_count: Option<i32> = entry
+            .readings
+            .failed_systemd_units
+            .as_ref()
+            .and_then(|u| i32::try_from(u.len()).ok());
+        let failed_units_json: Option<serde_json::Value> =
+            entry.readings.failed_systemd_units.as_ref().map(|u| {
+                serde_json::Value::Array(
+                    u.iter()
+                        .take(HOST_FAILED_SYSTEMD_UNITS_KEPT)
+                        .cloned()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                )
+            });
+
+        let update_res = sqlx::query(
+            r#"UPDATE "Host"
+               SET "otelCollectorStatus" = 'connected',
+                   "lastSeenAt" = CURRENT_TIMESTAMP,
+                   "osType" = COALESCE($2, "osType"),
+                   "osVersion" = COALESCE($3, "osVersion"),
+                   "hostId" = COALESCE($4, "hostId"),
+                   "hostArch" = COALESCE($5, "hostArch"),
+                   "hostType" = COALESCE($6, "hostType"),
+                   "hostIpAddresses" = COALESCE($7, "hostIpAddresses"),
+                   "agentVersion" = COALESCE($8, "agentVersion"),
+                   "deploymentEnvironment" = COALESCE($9, "deploymentEnvironment"),
+                   "runtimeName" = COALESCE($10, "runtimeName"),
+                   "runtimeVersion" = COALESCE($11, "runtimeVersion"),
+                   "cloudProvider" = COALESCE($12, "cloudProvider"),
+                   "cloudPlatform" = COALESCE($13, "cloudPlatform"),
+                   "cloudRegion" = COALESCE($14, "cloudRegion"),
+                   "cloudAccountId" = COALESCE($15, "cloudAccountId"),
+                   "cpuCores" = COALESCE($16, "cpuCores"),
+                   "totalMemoryBytes" = COALESCE($17, "totalMemoryBytes"),
+                   "processCount" = COALESCE($18, "processCount"),
+                   "latestCpuPercent" = COALESCE($19::float8::numeric, "latestCpuPercent"),
+                   "latestMemoryPercent" = COALESCE($20::float8::numeric, "latestMemoryPercent"),
+                   "latestSwapPercent" = COALESCE($21::float8::numeric, "latestSwapPercent"),
+                   "latestDiskPercent" = COALESCE($22::float8::numeric, "latestDiskPercent"),
+                   "latestDiskMountpoint" = COALESCE($23, "latestDiskMountpoint"),
+                   "latestInodesPercent" = COALESCE($24::float8::numeric, "latestInodesPercent"),
+                   "latestInodesMountpoint" = COALESCE($25, "latestInodesMountpoint"),
+                   "latestLoadAverage15m" = COALESCE($26::float8::numeric, "latestLoadAverage15m"),
+                   "bootedAt" = COALESCE($27, "bootedAt"),
+                   "failedSystemdUnitCount" = COALESCE($28, "failedSystemdUnitCount"),
+                   "failedSystemdUnits" = COALESCE($29, "failedSystemdUnits"),
+                   "readingsUpdatedAt" = CASE WHEN $30 THEN CURRENT_TIMESTAMP ELSE "readingsUpdatedAt" END
+               WHERE _id = $1::uuid
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&res.service_id)
+        .bind(entry.os_type.as_deref())
+        .bind(entry.os_version.as_deref())
+        .bind(entry.host_id.as_deref())
+        .bind(entry.host_arch.as_deref())
+        .bind(entry.host_type.as_deref())
+        .bind(entry.host_ip_addresses.as_deref())
+        .bind(entry.agent_version.as_deref())
+        .bind(entry.deployment_environment.as_deref())
+        .bind(entry.runtime_name.as_deref())
+        .bind(entry.runtime_version.as_deref())
+        .bind(entry.cloud_provider.as_deref())
+        .bind(entry.cloud_platform.as_deref())
+        .bind(entry.cloud_region.as_deref())
+        .bind(entry.cloud_account_id.as_deref())
+        .bind(entry.cpu_cores)
+        .bind(entry.total_memory_bytes)
+        .bind(entry.process_count)
+        .bind(entry.readings.cpu_percent)
+        .bind(entry.readings.memory_percent)
+        .bind(entry.readings.swap_percent)
+        .bind(entry.readings.disk_percent)
+        .bind(entry.readings.disk_mountpoint.as_deref())
+        .bind(entry.readings.inodes_percent)
+        .bind(entry.readings.inodes_mountpoint.as_deref())
+        .bind(entry.readings.load_average_15m)
+        .bind(entry.readings.booted_at)
+        .bind(failed_unit_count)
+        .bind(failed_units_json)
+        .bind(has_readings)
+        .execute(pool)
+        .await;
+
+        if let Err(err) = update_res {
+            tracing::warn!(
+                project_id,
+                host_name = %host_name,
+                error = %err,
+                "Host batch enrichment update failed"
+            );
+        }
+
+        if !entry.labels.is_empty() {
+            let labels_vec: Vec<String> = entry.labels.into_iter().collect();
+            resolver
+                .touch_discovered_resource_labels(
+                    project_id,
+                    NonServiceResourceKind::Host,
+                    &res.service_id,
+                    &labels_vec,
+                )
+                .await;
+        }
+    }
+}

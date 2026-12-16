@@ -19,6 +19,12 @@ use crate::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
     SpanItemV3,
 };
+use crate::stack_trace_parser::{
+    apple_grouping_parts, clamp_str, detect_mobile_app_fault, looks_like_stack_trace,
+    parse_apple_crash_report, parse_log_error_header, parse_stack_trace_all_languages,
+    serialize_parsed_frames, to_readable_metrickit_stack_trace, MobileAppFaultKind,
+    MAX_EXTRACTED_MESSAGE_LEN, MAX_LOG_BODY_PARSE_LEN, MAX_STORED_STACK_TRACE_LEN,
+};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use regex_automata::meta::Regex;
@@ -76,6 +82,8 @@ pub struct StackFrame {
     pub function_name: String,
     /// Line number if present.
     pub line_number: Option<u32>,
+    /// Column number if present.
+    pub column_number: Option<u32>,
     /// Whether this frame belongs to user application code (not third-party/stdlib).
     pub in_app: bool,
 }
@@ -515,142 +523,12 @@ fn truncate_utf16(s: &str, max_units: usize) -> Cow<'_, str> {
     Cow::Borrowed(s)
 }
 
-fn is_library_frame(file_name: &str, function_name: &str) -> bool {
-    let lower_file = file_name.to_ascii_lowercase();
-    let lower_fn = function_name.to_ascii_lowercase();
-    lower_file.contains("node_modules/")
-        || lower_file.contains("node:internal")
-        || lower_file.contains("site-packages/")
-        || lower_file.contains("/usr/lib/")
-        || lower_file.starts_with("java.")
-        || lower_file.starts_with("javax.")
-        || lower_fn.starts_with("java.")
-        || lower_fn.starts_with("javax.")
-        || lower_fn.starts_with("sun.")
-        || lower_fn.starts_with("jdk.")
-        || lower_fn.starts_with("std::")
-        || lower_fn.starts_with("core::")
-        || lower_fn.starts_with("tokio::")
-}
-
-/// Parses common multi-language stack traces (JS/TS, Python, Java, Go/Rust)
-/// into structured `StackFrame`s with in-app classification.
+/// Parses multi-language stack traces (Apple/iOS, JS/TS/V8, Python, Java, Go, Ruby,
+/// C#/.NET, PHP, Firefox/Safari) into structured `StackFrame`s with Node's full
+/// 53-pattern library/vendor in-app classification (`StackTraceParser.ts`).
 pub fn parse_stack_trace(stack_trace: &str) -> Vec<StackFrame> {
     let bounded = truncate_utf16(stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
-    let mut frames = Vec::new();
-    let lines: Vec<&str> = bounded.lines().collect();
-
-    let mut i = 0usize;
-    while i < lines.len() {
-        let line = lines[i].trim();
-        // Python: File "/app/src/cart.py", line 42, in checkout
-        if let Some(rest) = line.strip_prefix("File \"") {
-            if let Some(end_quote) = rest.find('"') {
-                let file_name = rest[..end_quote].to_string();
-                let after = &rest[end_quote + 1..];
-                let line_number = after
-                    .split("line ")
-                    .nth(1)
-                    .and_then(|s| s.split([',', ' ']).next())
-                    .and_then(|n| n.parse::<u32>().ok());
-                let function_name = after
-                    .split(", in ")
-                    .nth(1)
-                    .map(str::trim)
-                    .unwrap_or("<module>")
-                    .to_string();
-                let in_app = !is_library_frame(&file_name, &function_name);
-                frames.push(StackFrame {
-                    file_name,
-                    function_name,
-                    line_number,
-                    in_app,
-                });
-                i += 1;
-                continue;
-            }
-        }
-
-        // JS / Java: "at fnName (/path/file.ts:10:5)" or "at /path/file.ts:10:5" or "at pkg.Cls.m(Cls.java:42)"
-        if let Some(rest) = line.strip_prefix("at ") {
-            let rest = rest.trim();
-            if let Some(lparen) = rest.rfind('(') {
-                if let Some(rparen) = rest.rfind(')') {
-                    if rparen > lparen {
-                        let fn_part = rest[..lparen].trim();
-                        let loc_part = rest[lparen + 1..rparen].trim();
-                        let (file_name, line_number) = split_file_line(loc_part);
-                        let function_name = fn_part.to_string();
-                        let in_app = !is_library_frame(&file_name, &function_name);
-                        frames.push(StackFrame {
-                            file_name,
-                            function_name,
-                            line_number,
-                            in_app,
-                        });
-                        i += 1;
-                        continue;
-                    }
-                }
-            }
-            if rest.contains(':')
-                && (rest.contains('/')
-                    || rest.contains('\\')
-                    || rest.contains(".js")
-                    || rest.contains(".ts"))
-            {
-                let (file_name, line_number) = split_file_line(rest);
-                let in_app = !is_library_frame(&file_name, "");
-                frames.push(StackFrame {
-                    file_name,
-                    function_name: "<anonymous>".to_string(),
-                    line_number,
-                    in_app,
-                });
-                i += 1;
-                continue;
-            }
-        }
-
-        // Go / Rust style: function line followed by indented `/path/file.go:42`
-        if i + 1 < lines.len() {
-            let next_line = lines[i + 1].trim();
-            if (next_line.contains(".go:") || next_line.contains(".rs:")) && !line.is_empty() {
-                let loc = next_line.split_whitespace().next().unwrap_or(next_line);
-                let (file_name, line_number) = split_file_line(loc);
-                let function_name = line.split('(').next().unwrap_or(line).trim().to_string();
-                let in_app = !is_library_frame(&file_name, &function_name);
-                frames.push(StackFrame {
-                    file_name,
-                    function_name,
-                    line_number,
-                    in_app,
-                });
-                i += 2;
-                continue;
-            }
-        }
-
-        i += 1;
-    }
-
-    frames
-}
-
-fn split_file_line(loc: &str) -> (String, Option<u32>) {
-    // Strip optional :line:col or :line suffixes
-    let parts: Vec<&str> = loc.rsplitn(3, ':').collect();
-    if parts.len() == 3
-        && parts[0].bytes().all(|b| b.is_ascii_digit())
-        && parts[1].bytes().all(|b| b.is_ascii_digit())
-    {
-        return (parts[2].to_string(), parts[1].parse::<u32>().ok());
-    }
-    if parts.len() >= 2 && parts[0].bytes().all(|b| b.is_ascii_digit()) {
-        let rest_end = loc.len() - parts[0].len() - 1;
-        return (loc[..rest_end].to_string(), parts[0].parse::<u32>().ok());
-    }
-    (loc.to_string(), None)
+    parse_stack_trace_all_languages(&bounded)
 }
 
 fn build_frame_parts(frames: &[StackFrame]) -> Vec<String> {
@@ -678,9 +556,31 @@ fn build_frame_parts(frames: &[StackFrame]) -> Vec<String> {
 // 3. Grouping Keys (v1..v4) & HMAC-Keyed Fingerprints
 // ============================================================================
 
-/// Builds grouping v2 key (in-app frames -> all frames -> normalized message).
+/// Builds grouping v2 key (Apple crash report frames or parsed frames -> in-app -> all -> normalized message).
 pub fn grouping_key_v2(content: &ExceptionContent) -> ExceptionGroupingKey {
     let exception_type = content.exception_type.trim().to_string();
+    if !content.stack_trace.is_empty() {
+        if let Some(report) = parse_apple_crash_report(&content.stack_trace) {
+            let (in_app_parts, all_parts) = apple_grouping_parts(&report, MAX_GROUPING_FRAMES);
+            if !in_app_parts.is_empty() {
+                return ExceptionGroupingKey {
+                    version: 2,
+                    basis: ExceptionGroupingBasis::InAppFrames,
+                    exception_type,
+                    parts: in_app_parts,
+                };
+            }
+            if !all_parts.is_empty() {
+                return ExceptionGroupingKey {
+                    version: 2,
+                    basis: ExceptionGroupingBasis::AllFrames,
+                    exception_type,
+                    parts: all_parts,
+                };
+            }
+        }
+    }
+
     let frames = if content.stack_trace.is_empty() {
         Vec::new()
     } else {
@@ -1052,16 +952,18 @@ fn resolve_group_fingerprint_with(
 // 4. Span & Log Exception Extraction (Pre-Scrub Fingerprint, Post-Scrub Storage)
 // ============================================================================
 
-/// Extracts `ExceptionItemV3` rows from span `"exception"` events (ignoring `"fault"` events).
+/// Extracts `ExceptionItemV3` rows together with their [`OccurrenceFingerprints`]
+/// from span `"exception"` events (ignoring `"fault"` events).
 /// `pre_scrub_events` provides the pre-scrub exception text for fingerprinting while
-/// `span.events` provides the post-scrub text for storage.
-pub fn extract_exceptions_from_span(
+/// `span.events` provides the post-scrub text for storage, and populates `parsedFrames`
+/// using the full 9-language [`parse_stack_trace`] parser.
+pub fn extract_exceptions_with_fingerprints_from_span(
     span: &SpanItemV3,
     pre_scrub_events: Option<&[serde_json::Value]>,
     encryption_secret: &str,
     now: DateTime<Utc>,
     retention_days: i64,
-) -> Vec<ExceptionItemV3> {
+) -> Vec<(ExceptionItemV3, OccurrenceFingerprints)> {
     let mut out = Vec::new();
     for (idx, ev) in span.events.iter().enumerate() {
         let Some(obj) = ev.as_object() else { continue };
@@ -1096,6 +998,13 @@ pub fn extract_exceptions_from_span(
             encryption_secret,
         );
 
+        let parsed = if stored_content.stack_trace.is_empty() {
+            Vec::new()
+        } else {
+            parse_stack_trace(&stored_content.stack_trace)
+        };
+        let parsed_frames = Some(serialize_parsed_frames(&parsed));
+
         let ev_nano = obj
             .get("timeUnixNano")
             .and_then(|v| v.as_u64())
@@ -1107,7 +1016,7 @@ pub fn extract_exceptions_from_span(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
             });
 
-        out.push(ExceptionItemV3 {
+        let row = ExceptionItemV3 {
             id: Uuid::now_v7().to_string(),
             created_at: format_ch_datetime(now),
             project_id: span.project_id.clone(),
@@ -1130,7 +1039,7 @@ pub fn extract_exceptions_from_span(
                 .cloned()
                 .unwrap_or_default(),
             duplicate_of: String::new(),
-            fingerprint: fps.primary_fingerprint,
+            fingerprint: fps.primary_fingerprint.clone(),
             span_name: span.name.clone(),
             release: span
                 .attributes
@@ -1144,58 +1053,246 @@ pub fn extract_exceptions_from_span(
                 .or_else(|| span.attributes.get("resource.deployment.environment"))
                 .or_else(|| span.attributes.get("deployment.environment"))
                 .cloned(),
-            parsed_frames: None,
+            parsed_frames,
             attributes: span.attributes.clone(),
             attribute_keys: span.attribute_keys.clone(),
             entity_keys: span.entity_keys.clone(),
             scalar_entity_keys: span.scalar_entity_keys.clone(),
             retention_date: format_retention_date(now, retention_days),
-        });
+        };
+        out.push((row, fps));
     }
     out
 }
 
-/// Extracts an `ExceptionItemV3` from a log record carrying `exception.*` attributes:
-/// **fingerprinted PRE-scrub, stored POST-scrub**.
-pub fn extract_exception_from_log(
+/// Extracts `ExceptionItemV3` rows from span `"exception"` events (ignoring `"fault"` events).
+/// `pre_scrub_events` provides the pre-scrub exception text for fingerprinting while
+/// `span.events` provides the post-scrub text for storage.
+pub fn extract_exceptions_from_span(
+    span: &SpanItemV3,
+    pre_scrub_events: Option<&[serde_json::Value]>,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+    retention_days: i64,
+) -> Vec<ExceptionItemV3> {
+    extract_exceptions_with_fingerprints_from_span(
+        span,
+        pre_scrub_events,
+        encryption_secret,
+        now,
+        retention_days,
+    )
+    .into_iter()
+    .map(|(row, _)| row)
+    .collect()
+}
+
+struct ExtractedLogContent {
+    content: ExceptionContent,
+    parsed_frames: String,
+    escaped: Option<bool>,
+}
+
+fn parse_nullable_bool(val: Option<&String>) -> Option<bool> {
+    let s = val?.trim();
+    if s.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if s.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, String)> {
+    let sliced = clamp_str(body, MAX_LOG_BODY_PARSE_LEN);
+    if !looks_like_stack_trace(&sliced) {
+        return None;
+    }
+    let frames = parse_stack_trace_all_languages(&sliced);
+    if frames.is_empty() {
+        return None;
+    }
+    let (exception_type, message) = parse_log_error_header(&sliced);
+    let content = ExceptionContent {
+        exception_type,
+        message: clamp_str(&message, MAX_EXTRACTED_MESSAGE_LEN),
+        stack_trace: clamp_str(&sliced, MAX_STORED_STACK_TRACE_LEN),
+    };
+    let parsed_frames = serialize_parsed_frames(&frames);
+    Some((content, parsed_frames))
+}
+
+fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
+    let fault = detect_mobile_app_fault(&log.attributes);
+
+    // Path A: Explicit `exception.*` attributes (always runs regardless of severity or trace/span).
+    let raw_type = attr_str(&log.attributes, "exception.type");
+    let raw_msg = attr_str(&log.attributes, "exception.message");
+    let raw_stack = attr_str(&log.attributes, "exception.stacktrace");
+    if !raw_type.is_empty() || !raw_msg.is_empty() || !raw_stack.is_empty() {
+        let exception_type = if raw_type.is_empty() {
+            fault
+                .and_then(|f| f.kind.default_exception_type())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            raw_type
+        };
+        let message = if raw_msg.is_empty() {
+            if let Some(default_msg) = fault.and_then(|f| f.kind.default_message()) {
+                default_msg.to_string()
+            } else {
+                log.body.clone().unwrap_or_default()
+            }
+        } else {
+            raw_msg
+        };
+        let stack_trace = if let Some(f) = fault {
+            if f.is_metrickit && !raw_stack.is_empty() {
+                to_readable_metrickit_stack_trace(&raw_stack, f.kind).unwrap_or(raw_stack)
+            } else {
+                raw_stack
+            }
+        } else {
+            raw_stack
+        };
+        let clamped_stack = clamp_str(&stack_trace, MAX_STORED_STACK_TRACE_LEN);
+        let frames = if clamped_stack.is_empty() {
+            Vec::new()
+        } else {
+            parse_stack_trace(&clamped_stack)
+        };
+        let escaped = parse_nullable_bool(log.attributes.get("exception.escaped"))
+            .or_else(|| fault.map(|_| true));
+        return Some(ExtractedLogContent {
+            content: ExceptionContent {
+                exception_type,
+                message: clamp_str(&message, MAX_EXTRACTED_MESSAGE_LEN),
+                stack_trace: clamped_stack,
+            },
+            parsed_frames: serialize_parsed_frames(&frames),
+            escaped,
+        });
+    }
+
+    let body = log.body.as_deref().unwrap_or("");
+
+    // Mobile Fault Body Fallback (runs at any severity and even when inside a span).
+    if let Some(f) = fault {
+        let from_body = extract_from_raw_body(body);
+        match f.kind {
+            MobileAppFaultKind::Anr | MobileAppFaultKind::Hang => {
+                let (stack_trace, parsed_frames) = match from_body {
+                    Some((c, pf)) => (c.stack_trace, pf),
+                    None => (String::new(), "[]".to_string()),
+                };
+                return Some(ExtractedLogContent {
+                    content: ExceptionContent {
+                        exception_type: f.kind.default_exception_type().unwrap_or("").to_string(),
+                        message: f.kind.default_message().unwrap_or("").to_string(),
+                        stack_trace,
+                    },
+                    parsed_frames,
+                    escaped: Some(true),
+                });
+            }
+            MobileAppFaultKind::Crash => {
+                if let Some((content, parsed_frames)) = from_body {
+                    return Some(ExtractedLogContent {
+                        content,
+                        parsed_frames,
+                        escaped: Some(true),
+                    });
+                }
+                return None;
+            }
+        }
+    }
+
+    // Path B: Raw ERROR/FATAL log body stack-trace extraction (outside spans only).
+    let is_error_or_fatal = (17..=24).contains(&log.severity_number);
+    if !is_error_or_fatal {
+        return None;
+    }
+    let has_trace_and_span = log.trace_id.as_deref().is_some_and(|s| !s.is_empty())
+        && log.span_id.as_deref().is_some_and(|s| !s.is_empty());
+    if has_trace_and_span {
+        return None;
+    }
+    let (content, parsed_frames) = extract_from_raw_body(body)?;
+    Some(ExtractedLogContent {
+        content,
+        parsed_frames,
+        escaped: None,
+    })
+}
+
+/// Extracts an `ExceptionItemV3`, its [`OccurrenceFingerprints`], and any stored-only
+/// fingerprints (used for `splitFromTelemetryExceptionId` detection when scrubbing
+/// changed log content) from a log record across all three Node paths:
+/// 1. Explicit `exception.*` attributes (with ANR/Hang defaults and MetricKit JSON tree formatting)
+/// 2. Mobile crash / ANR / Hang body fallback
+/// 3. ERROR/FATAL raw log body stack trace (first 16 KiB, outside spans only)
+///
+/// **Fingerprinted PRE-scrub, stored POST-scrub.**
+pub fn extract_exception_from_log_with_stored(
     pre_scrub_log: &LogItemV3,
     post_scrub_log: &LogItemV3,
     encryption_secret: &str,
     now: DateTime<Utc>,
     retention_days: i64,
-) -> Option<(ExceptionItemV3, OccurrenceFingerprints)> {
-    let has_exc = has_exception_attrs(&pre_scrub_log.attributes)
-        || has_exception_attrs(&post_scrub_log.attributes);
-    if !has_exc {
-        return None;
-    }
+) -> Option<(ExceptionItemV3, OccurrenceFingerprints, Vec<String>)> {
+    let arrived_ext = extract_log_content(pre_scrub_log);
+    let stored_ext = extract_log_content(post_scrub_log);
 
-    let arrived = ExceptionContent {
-        exception_type: attr_str(&pre_scrub_log.attributes, "exception.type"),
-        message: attr_str_or(
-            &pre_scrub_log.attributes,
-            "exception.message",
-            pre_scrub_log.body.as_deref().unwrap_or(""),
+    let (arrived, stored_content, parsed_frames, escaped) = match (arrived_ext, stored_ext) {
+        (Some(arr), Some(sto)) => (arr.content, sto.content, sto.parsed_frames, sto.escaped),
+        (Some(arr), None) => (
+            arr.content.clone(),
+            arr.content,
+            arr.parsed_frames,
+            arr.escaped,
         ),
-        stack_trace: attr_str(&pre_scrub_log.attributes, "exception.stacktrace"),
-    };
-    let stored = ExceptionContent {
-        exception_type: attr_str(&post_scrub_log.attributes, "exception.type"),
-        message: attr_str_or(
-            &post_scrub_log.attributes,
-            "exception.message",
-            post_scrub_log.body.as_deref().unwrap_or(""),
+        (None, Some(sto)) => (
+            sto.content.clone(),
+            sto.content,
+            sto.parsed_frames,
+            sto.escaped,
         ),
-        stack_trace: attr_str(&post_scrub_log.attributes, "exception.stacktrace"),
+        (None, None) => return None,
     };
 
     let fps = compute_occurrence_fingerprints(
         &post_scrub_log.project_id,
         &post_scrub_log.primary_entity_id,
         &arrived,
-        Some(&stored),
+        Some(&stored_content),
         encryption_secret,
     );
+
+    // If scrubbing modified the exception text, also compute stored-only fingerprints so
+    // `resolve_group_fingerprints_in_pg` can link legacy scrub-split groups.
+    let mut stored_only = Vec::new();
+    if arrived != stored_content {
+        let sto_fps = compute_occurrence_fingerprints(
+            &post_scrub_log.project_id,
+            &post_scrub_log.primary_entity_id,
+            &stored_content,
+            None,
+            encryption_secret,
+        );
+        for cand in [
+            &sto_fps.hashes.v1,
+            &sto_fps.hashes.v2,
+            &sto_fps.hashes.v3,
+            &sto_fps.hashes.v4,
+        ] {
+            if !fps.candidates.contains(cand) && !stored_only.contains(cand) {
+                stored_only.push(cand.clone());
+            }
+        }
+    }
 
     let row = ExceptionItemV3 {
         id: Uuid::now_v7().to_string(),
@@ -1205,14 +1302,11 @@ pub fn extract_exception_from_log(
         primary_entity_type: post_scrub_log.primary_entity_type.clone(),
         time: post_scrub_log.time.clone(),
         time_unix_nano: post_scrub_log.time_unix_nano,
-        exception_type: non_empty_opt(&stored.exception_type),
-        stack_trace: non_empty_opt(&stored.stack_trace),
-        message: non_empty_opt(&stored.message),
+        exception_type: non_empty_opt(&stored_content.exception_type),
+        stack_trace: non_empty_opt(&stored_content.stack_trace),
+        message: non_empty_opt(&stored_content.message),
         span_status_code: None,
-        escaped: post_scrub_log
-            .attributes
-            .get("exception.escaped")
-            .map(|v| v.eq_ignore_ascii_case("true")),
+        escaped,
         trace_id: post_scrub_log.trace_id.clone(),
         span_id: post_scrub_log.span_id.clone(),
         session_id: post_scrub_log.session_id.clone(),
@@ -1238,7 +1332,7 @@ pub fn extract_exception_from_log(
                     .get("resource.deployment.environment")
             })
             .cloned(),
-        parsed_frames: None,
+        parsed_frames: Some(parsed_frames),
         attributes: post_scrub_log.attributes.clone(),
         attribute_keys: post_scrub_log.attribute_keys.clone(),
         entity_keys: post_scrub_log.entity_keys.clone(),
@@ -1246,25 +1340,31 @@ pub fn extract_exception_from_log(
         retention_date: format_retention_date(now, retention_days),
     };
 
-    Some((row, fps))
+    Some((row, fps, stored_only))
 }
 
-fn has_exception_attrs(attrs: &BTreeMap<String, String>) -> bool {
-    attrs.contains_key("exception.type")
-        || attrs.contains_key("exception.message")
-        || attrs.contains_key("exception.stacktrace")
+/// Extracts an `ExceptionItemV3` from a log record carrying `exception.*` attributes,
+/// mobile faults (crash/ANR/hang/MetricKit), or an ERROR/FATAL log body stack trace:
+/// **fingerprinted PRE-scrub, stored POST-scrub**.
+pub fn extract_exception_from_log(
+    pre_scrub_log: &LogItemV3,
+    post_scrub_log: &LogItemV3,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+    retention_days: i64,
+) -> Option<(ExceptionItemV3, OccurrenceFingerprints)> {
+    extract_exception_from_log_with_stored(
+        pre_scrub_log,
+        post_scrub_log,
+        encryption_secret,
+        now,
+        retention_days,
+    )
+    .map(|(row, fps, _)| (row, fps))
 }
 
 fn attr_str(attrs: &BTreeMap<String, String>, key: &str) -> String {
     attrs.get(key).cloned().unwrap_or_default()
-}
-
-fn attr_str_or(attrs: &BTreeMap<String, String>, key: &str, fallback: &str) -> String {
-    attrs
-        .get(key)
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .unwrap_or_else(|| fallback.to_string())
 }
 
 fn json_obj_str(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {

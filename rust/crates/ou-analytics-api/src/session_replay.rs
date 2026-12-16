@@ -2487,19 +2487,18 @@ pub(crate) async fn rum_replay_manifest(
             if chunk_index > prev_i + 1 {
                 let missing = chunk_index - prev_i - 1;
                 total_missing += missing;
+                // Matches `ChunkMath.detectGaps` (`Common/Utils/Rum/ChunkMath.ts`):
+                // `fromIndex` is the existing chunk immediately BEFORE the gap and
+                // `toIndex` is the existing chunk immediately AFTER it, so
+                // `ReplayTimelineMath.ts` resolves both via `byIndex.get(...)`.
                 acc.gaps.push(json!({
-                    "fromIndex": prev_i + 1,
-                    "toIndex": chunk_index - 1,
+                    "fromIndex": prev_i,
+                    "toIndex": chunk_index,
                     "missingMs": (start_offset - acc.prev_end_ms).max(0),
                 }));
             }
         } else if chunk_index > 0 {
             total_missing += chunk_index;
-            acc.gaps.push(json!({
-                "fromIndex": 0,
-                "toIndex": chunk_index - 1,
-                "missingMs": start_offset.max(0),
-            }));
         }
 
         acc.prev_idx = Some(chunk_index);

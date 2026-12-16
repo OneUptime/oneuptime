@@ -2,14 +2,16 @@ use chrono::{Duration, TimeZone, Utc};
 use ou_db_ch::{
     classic_histogram_fanout_expression, compute_entity_key,
     distribution_aware_aggregation_expression, gzip_decompress_bounded,
-    is_classic_histogram_bucket_name, is_clickhouse_timeout_response, is_distribution_point_type,
-    is_lightweight_delete_refusal, key_for_container, key_for_host, key_for_k8s_cluster,
-    key_for_service, percentile_sample_fanout_expression, rollup_aggregation_expression,
-    AggregateRequest, AggregationType, ChParamType, ClickHouseClient, ClickHouseConfig,
-    ClickHouseError, CountRequest, IngestBuffer, LocalDiskWal, LogProjectionRouter,
-    LogProjectionTarget, MetricRollupRouter, MetricRouteTarget, MetricRoutingHints,
-    MinuteRollupRange, QuerySettings, RollupWindowPlan, RowDeletionKind, RowDeletionStatements,
-    SortOrder, SpanProjectionRouter, SpanProjectionTarget, Statement, WalConfig, WalRecord,
+    insert_mutable_metric_points, is_classic_histogram_bucket_name, is_clickhouse_timeout_response,
+    is_distribution_point_type, is_lightweight_delete_refusal, is_mutable_metric_name,
+    key_for_container, key_for_host, key_for_k8s_cluster, key_for_service,
+    percentile_sample_fanout_expression, replace_entity_mutable_metrics,
+    rollup_aggregation_expression, AggregateRequest, AggregationType, ChParamType,
+    ClickHouseClient, ClickHouseConfig, ClickHouseError, CountRequest, IngestBuffer, LocalDiskWal,
+    LogProjectionRouter, LogProjectionTarget, MetricRollupRouter, MetricRouteTarget,
+    MetricRoutingHints, MinuteRollupRange, MutableMetricPoint, QuerySettings, RollupWindowPlan,
+    RowDeletionKind, RowDeletionStatements, SortOrder, SpanProjectionRouter, SpanProjectionTarget,
+    Statement, WalConfig, WalRecord,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -203,7 +205,12 @@ fn metric_rollup_router_all_targets_and_fallbacks() -> Result<(), Box<dyn std::e
         .compiled
         .statement
         .sql
-        .contains("argMax(value, time)"));
+        .contains("argMax(value, version)"));
+    assert!(mut_plan
+        .compiled
+        .statement
+        .sql
+        .contains("isDeleted = false"));
 
     // 2. All 4 Entity 1m MVs (Host, K8sCluster, Container, Service via hints)
     let host_plan = router.route_aggregate(
@@ -2206,5 +2213,110 @@ async fn flush_wal_dead_letters_4xx_poison_batches_compacts_per_segment_and_send
     assert!(accepted_bodies.lock()[1].contains("TRANSIENT_SEG2"));
 
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_mutable_metric_insert_version_dedup_tombstone_and_router_aggregate(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(is_mutable_metric_name("oneuptime.incident.time_to_resolve"));
+    assert!(is_mutable_metric_name("oneuptime.alert.duration"));
+    assert!(is_mutable_metric_name(
+        "oneuptime.scheduled-maintenance.duration"
+    ));
+    assert!(!is_mutable_metric_name("oneuptime.monitor.uptime"));
+    assert!(!is_mutable_metric_name("oneuptime.slo.sli"));
+
+    let (_db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = "11111111-1111-4000-8000-000000000099";
+    let inc_1 = "22222222-1111-4000-8000-000000000001";
+    let inc_2 = "22222222-1111-4000-8000-000000000002";
+    let now = Utc::now();
+    let start = now - Duration::minutes(30);
+    let end = now + Duration::minutes(5);
+    let t = now - Duration::minutes(5);
+
+    // 1. Insert v1 for inc_1 (100.0) and inc_2 (200.0).
+    let pt1 = MutableMetricPoint {
+        name: "oneuptime.incident.time_to_resolve".to_string(),
+        metric_point_id: "m1:inc1".to_string(),
+        metric_point_type: "Gauge".to_string(),
+        time: t,
+        value: 100.0,
+        attributes: BTreeMap::new(),
+    };
+    let pt2 = MutableMetricPoint {
+        name: "oneuptime.incident.time_to_resolve".to_string(),
+        metric_point_id: "m1:inc2".to_string(),
+        metric_point_type: "Gauge".to_string(),
+        time: t,
+        value: 200.0,
+        attributes: BTreeMap::new(),
+    };
+    insert_mutable_metric_points(&client, project_id, "Incident", inc_1, &[pt1], 365).await?;
+    insert_mutable_metric_points(&client, project_id, "Incident", inc_2, &[pt2], 365).await?;
+
+    // 2. Replace inc_1 with v2 (40.0) and replace inc_2 with empty points (tombstones m1:inc2!).
+    let managed = vec!["oneuptime.incident.time_to_resolve".to_string()];
+    let pt1_v2 = MutableMetricPoint {
+        name: "oneuptime.incident.time_to_resolve".to_string(),
+        metric_point_id: "m1:inc1".to_string(),
+        metric_point_type: "Gauge".to_string(),
+        time: t,
+        value: 40.0,
+        attributes: BTreeMap::new(),
+    };
+    replace_entity_mutable_metrics(
+        &client,
+        project_id,
+        "Incident",
+        inc_1,
+        &managed,
+        &[pt1_v2],
+        365,
+    )
+    .await?;
+    replace_entity_mutable_metrics(&client, project_id, "Incident", inc_2, &managed, &[], 365)
+        .await?;
+
+    // 3. Route aggregate through MetricRollupRouter (auto-detects mutable metric name!).
+    let router = MetricRollupRouter::new(client.database());
+    let plan = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": project_id,
+                "name": "oneuptime.incident.time_to_resolve"
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(plan.target, MetricRouteTarget::MutableMetric);
+
+    let rows = client
+        .query_statement_json_values(&plan.compiled.statement, &QuerySettings::interactive())
+        .await?;
+    assert_eq!(rows.len(), 1, "expected 1 bucket, got {rows:?}");
+    let sum_val = rows[0]["value"]
+        .as_f64()
+        .or_else(|| rows[0]["value"].as_str().and_then(|s| s.parse().ok()))
+        .ok_or("expected numeric sum value")?;
+    assert!(
+        (sum_val - 40.0).abs() < 1e-6,
+        "expected argMax v2 value 40.0 with inc_2 tombstoned, got {sum_val}"
+    );
     Ok(())
 }

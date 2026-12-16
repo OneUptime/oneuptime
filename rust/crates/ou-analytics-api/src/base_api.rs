@@ -23,12 +23,13 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime, is_distribution_point_type, parse_datetime_value, to_array_text,
-    AggregateRequest, AggregationInterval, AggregationType, ChParamType, CountRequest, FindRequest,
-    LogProjectionRouter, MetricRollupRouter, MetricRoutingHints, ParamOptions, QuerySettings,
-    SortOrder, SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
+    format_clickhouse_datetime, is_distribution_point_type, is_mutable_metric_name,
+    parse_datetime_value, to_array_text, AggregateRequest, AggregationInterval, AggregationType,
+    ChParamType, CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter,
+    MetricRoutingHints, ParamOptions, QuerySettings, SortOrder, SpanProjectionRouter, Statement,
+    StatementGenerator, TopKConfig,
 };
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
@@ -347,9 +348,13 @@ async fn handle_get_list(
         }
     }
 
-    // Exactly "csv", as Node's Response compares it.
+    // Exactly "csv", as Node's Response compares it (serialize CSV before wire-wrapping ObjectID/DateTime).
     if params.output_type.as_deref() == Some("csv") {
         return Ok(list_csv_response(rows_to_csv(&compiled.columns, &rows)));
+    }
+
+    for row in &mut rows {
+        serialize_analytics_row_for_wire(table, row);
     }
 
     let lower_bound = skip
@@ -525,7 +530,7 @@ async fn handle_aggregate(
             other => other,
         };
         let mut item = Map::new();
-        item.insert("timestamp".to_string(), ts_val.clone());
+        item.insert("timestamp".to_string(), format_aggregate_timestamp(ts_val));
         item.insert("value".to_string(), num_val);
         item.extend(
             group_cols
@@ -786,6 +791,7 @@ async fn handle_get_item(
         }
     }
 
+    serialize_analytics_row_for_wire(table, &mut item);
     Ok((StatusCode::OK, Json(item)).into_response())
 }
 
@@ -851,13 +857,14 @@ async fn handle_create_item(
         );
     }
 
-    let row_val = Value::Object(item);
+    let mut row_val = Value::Object(item);
     let payload = format!("{row_val}\n");
     state
         .client
         .insert_json_each_row_bytes(table.table_name, payload.as_bytes())
         .await?;
 
+    serialize_analytics_row_for_wire(table, &mut row_val);
     Ok((StatusCode::OK, Json(row_val)).into_response())
 }
 
@@ -1460,6 +1467,17 @@ async fn resolve_metric_routing_hints(
     state: &AnalyticsApiState,
     req: &AggregateRequest,
 ) -> MetricRoutingHints {
+    if req
+        .query
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(is_mutable_metric_name)
+    {
+        return MetricRoutingHints {
+            is_mutable_metric: true,
+            ..MetricRoutingHints::default()
+        };
+    }
     if req.aggregate_column_name != "value" || req.aggregation_type.percentile_level().is_some() {
         return MetricRoutingHints::default();
     }
@@ -2085,6 +2103,80 @@ async fn bind_post_auth_read_query(
     }
 
     Ok(())
+}
+
+/// Formats an aggregate bucket timestamp into Node's wire ISO-8601 UTC string
+/// (`Date.prototype.toJSON()`, e.g. `"2026-11-30T10:15:00.000Z"`).
+pub fn format_aggregate_timestamp(raw: &Value) -> Value {
+    if let Ok(dt) = parse_datetime_value(raw) {
+        return Value::String(dt.to_rfc3339_opts(SecondsFormat::Millis, true));
+    }
+    raw.clone()
+}
+
+/// Serializes one ClickHouse entity row into Node's `BaseAnalyticsAPI` / `JSONFunctions`
+/// wire format using `ou-schema-ir` column types:
+/// - `"Object ID"` -> `{"_type": "ObjectID", "value": "..."}`
+/// - `"Date"` / `"DateTime64"` -> `{"_type": "DateTime", "value": "2026-...Z"}`
+/// - `"Number"` / `"UInt8"` / `"Big Number"` / `"UInt64"` / `"Long Number"` -> JSON number
+///   (normalizing 64-bit integers quoted as strings by ClickHouse < 25.8)
+/// - `"Decimal"` -> JSON number
+pub fn serialize_analytics_row_for_wire(table: &ChTableDescriptor, row: &mut Value) {
+    let Some(obj) = row.as_object_mut() else {
+        return;
+    };
+    for (col_name, val) in obj.iter_mut() {
+        if val.is_null() {
+            continue;
+        }
+        let Some(col) = table.find_column(col_name) else {
+            continue;
+        };
+        match col.column_type {
+            "Object ID" => {
+                if let Some(s) = val.as_str() {
+                    if !s.is_empty() {
+                        *val = json!({ "_type": "ObjectID", "value": s });
+                    }
+                }
+            }
+            "Date" | "DateTime64" => {
+                let already_wrapped = val
+                    .as_object()
+                    .and_then(|o| o.get("_type"))
+                    .and_then(Value::as_str)
+                    == Some("DateTime");
+                if !already_wrapped {
+                    if let Ok(dt) = parse_datetime_value(val) {
+                        *val = json!({
+                            "_type": "DateTime",
+                            "value": dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+                        });
+                    }
+                }
+            }
+            "Number" | "UInt8" | "Big Number" | "UInt64" | "Long Number" => {
+                if let Some(s) = val.as_str() {
+                    let trimmed = s.trim();
+                    if let Ok(u) = trimmed.parse::<u64>() {
+                        *val = Value::Number(serde_json::Number::from(u));
+                    } else if let Ok(i) = trimmed.parse::<i64>() {
+                        *val = Value::Number(serde_json::Number::from(i));
+                    }
+                }
+            }
+            "Decimal" => {
+                if let Some(s) = val.as_str() {
+                    if let Ok(f) = s.trim().parse::<f64>() {
+                        if let Some(n) = serde_json::Number::from_f64(f) {
+                            *val = Value::Number(n);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn csv_response(csv: String, filename: &str, focus_version: bool) -> Response {

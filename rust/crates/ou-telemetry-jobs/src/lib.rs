@@ -5,17 +5,29 @@
 //! them on its executors with [`register_executors`].
 //!
 //! One module per family of Node's jobs:
-//! - [`telemetry_usage`]: the daily telemetry usage rows
-//!   (`Jobs/TelemetryUsage`).
+//! - [`telemetry_usage`][]: the daily telemetry usage rows (`Jobs/TelemetryUsage`).
+//! - [`entity_jobs`][]: `TelemetryEntity:SyncInventoryEntities`,
+//!   `TelemetryEntity:ComputeServiceDependencies`, and
+//!   `TelemetryEntity:PruneStaleEntities` (`#14440` Finding 3).
+//! - [`liveness_sweeps`][]: downtime-aware liveness, auto-archive, and container
+//!   database discovery sweeps (`#14440` Finding 4).
+//! - [`measurement_backfill`][]: `Measurement:Backfill` (`#14438` Finding 2) and
+//!   post-cutover `TelemetryException` backfill helper (`#14436`).
 
 pub mod clock;
+pub mod entity_jobs;
+pub mod liveness_sweeps;
+pub mod measurement_backfill;
 pub mod telemetry_usage;
 
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 
 /// Puts every job this crate runs on the worker's executors, reading and
-/// writing through `deps`: the telemetry usage rows' ([`telemetry_usage`]).
+/// writing through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     telemetry_usage::register_executors(registry, deps);
+    entity_jobs::register_executors(registry, deps);
+    liveness_sweeps::register_executors(registry, deps);
+    measurement_backfill::register_executors(registry, deps);
 }

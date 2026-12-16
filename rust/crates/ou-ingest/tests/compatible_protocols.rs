@@ -9,8 +9,10 @@ use ou_ingest::auth::{IngestSignal, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::compatible;
 use ou_ingest::wire::{snappy_compress_block, ProtoWriter};
 use serde_json::{json, Value};
+use sqlx::Row as _;
 use std::io::Write;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2087,5 +2089,115 @@ async fn sentry_answers_with_the_event_id_node_gives() -> TestResult {
             "{envelope}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_envelope_and_store_materialize_and_update_telemetry_exception_in_pg() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4().to_string();
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1::uuid, NOW(), NOW(), 1, 'Sentry Exception Project', $2)"#,
+    )
+    .bind(&project_id)
+    .bind(format!("sentry-exc-{}", &project_id[..8]))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("RESET session_replication_role")
+        .execute(&mut *conn)
+        .await?;
+    drop(conn);
+
+    let (mut state, store, buffer, _, _) = TelemetryState::in_memory();
+    state.pg_pool = Some(pool.clone());
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-sentry-pg",
+        &project_id,
+        "sentry-pg-secret",
+    ));
+    let app = compatible::router(state);
+
+    // 1. Ingest a Sentry envelope containing an exception -> materializes PG TelemetryException.
+    let envelope = concat!(
+        "{\"event_id\":\"9EC79C33-EC99-42AB-8353-589FCB2E04DC\"}\n",
+        "{\"type\":\"event\"}\n",
+        "{\"exception\":{\"values\":[{\"type\":\"TypeError\",\"value\":\"Cannot read property foo\",\"stacktrace\":{\"frames\":[{\"function\":\"checkout\",\"filename\":\"/app/src/pay.ts\",\"lineno\":42,\"colno\":9}]}}]},\"release\":\"shop@1.0.0\",\"environment\":\"production\"}\n"
+    );
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/envelope")
+            .header(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_key=sentry-pg-secret",
+            )
+            .body(Body::from(envelope))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let row = sqlx::query(
+        r#"SELECT "fingerprint", "exceptionType", "message", "occuranceCount",
+                  "firstSeenInRelease", "lastSeenInRelease", "environment", "primaryEntityId"::text AS eid
+           FROM "TelemetryException"
+           WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    let fp: String = row.try_get("fingerprint")?;
+    let exc_type: Option<String> = row.try_get("exceptionType")?;
+    let exc_msg: Option<String> = row.try_get("message")?;
+    let count: i32 = row.try_get("occuranceCount")?;
+    let first_rel: Option<String> = row.try_get("firstSeenInRelease")?;
+    let env: Option<String> = row.try_get("environment")?;
+    let eid: String = row.try_get("eid")?;
+    assert!(!fp.is_empty());
+    assert_eq!(exc_type.as_deref(), Some("TypeError"));
+    assert_eq!(exc_msg.as_deref(), Some("Cannot read property foo"));
+    assert_eq!(count, 1);
+    assert_eq!(first_rel.as_deref(), Some("shop@1.0.0"));
+    assert_eq!(env.as_deref(), Some("production"));
+    assert_ne!(
+        eid, project_id,
+        "service shop should resolve to a Service row"
+    );
+
+    let ch_excs = buffer.rows_for_table("ExceptionItemV3");
+    assert_eq!(ch_excs.len(), 1);
+    assert_eq!(ch_excs[0]["fingerprint"], fp);
+
+    // 2. Send the same exception again via `/store` in a newer release -> increments occuranceCount & lastSeenInRelease.
+    let store_body = r#"{"event_id":"fc6d8c0c43fc4630ad850ee518f1b9d0","exception":{"values":[{"type":"TypeError","value":"Cannot read property foo","stacktrace":{"frames":[{"function":"checkout","filename":"/app/src/pay.ts","lineno":42,"colno":9}]}}]},"release":"shop@1.0.1","environment":"production"}"#;
+    let (status2, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/store?sentry_key=sentry-pg-secret")
+            .body(Body::from(store_body))?,
+    )
+    .await?;
+    assert_eq!(status2, StatusCode::OK);
+
+    let row2 = sqlx::query(
+        r#"SELECT "occuranceCount", "lastSeenInRelease"
+           FROM "TelemetryException"
+           WHERE "projectId" = $1::uuid AND "fingerprint" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(&project_id)
+    .bind(&fp)
+    .fetch_one(&pool)
+    .await?;
+    let count2: i32 = row2.try_get("occuranceCount")?;
+    let last_rel2: Option<String> = row2.try_get("lastSeenInRelease")?;
+    assert_eq!(count2, 2);
+    assert_eq!(last_rel2.as_deref(), Some("shop@1.0.1"));
     Ok(())
 }

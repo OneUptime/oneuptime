@@ -1693,7 +1693,12 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .as_array()
         .ok_or("data")?
         .iter()
-        .filter_map(|r| r["_id"].as_str().map(ToString::to_string))
+        .filter_map(|r| {
+            r["_id"]["value"]
+                .as_str()
+                .or_else(|| r["_id"].as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     assert_eq!(log_ids, vec!["log-host-attr", "log-host-ek"]);
 
@@ -1714,7 +1719,12 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .as_array()
         .ok_or("data")?
         .iter()
-        .filter_map(|r| r["_id"].as_str().map(ToString::to_string))
+        .filter_map(|r| {
+            r["_id"]["value"]
+                .as_str()
+                .or_else(|| r["_id"].as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     assert_eq!(exc_log_ids, vec!["log-db-ep"]);
 
@@ -1735,7 +1745,12 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .as_array()
         .ok_or("data")?
         .iter()
-        .filter_map(|r| r["_id"].as_str().map(ToString::to_string))
+        .filter_map(|r| {
+            r["_id"]["value"]
+                .as_str()
+                .or_else(|| r["_id"].as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     assert_eq!(db_span_ids, vec!["sp-ok"]);
 
@@ -1786,7 +1801,12 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .as_array()
         .ok_or("data")?
         .iter()
-        .filter_map(|r| r["_id"].as_str().map(ToString::to_string))
+        .filter_map(|r| {
+            r["_id"]["value"]
+                .as_str()
+                .or_else(|| r["_id"].as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     assert_eq!(hashed_log_ids, vec!["log-host-ek"]);
 
@@ -1821,7 +1841,12 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .as_array()
         .ok_or("data")?
         .iter()
-        .filter_map(|r| r["_id"].as_str().map(ToString::to_string))
+        .filter_map(|r| {
+            r["_id"]["value"]
+                .as_str()
+                .or_else(|| r["_id"].as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     // Matches exact (`sec-exact`) + CIDR (`sec-cidr`), skips expired (`sec-expired`)!
     assert_eq!(wl_ids, vec!["sec-cidr", "sec-exact"]);
@@ -1893,7 +1918,12 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .as_array()
         .ok_or("data")?
         .iter()
-        .filter_map(|r| r["_id"].as_str().map(ToString::to_string))
+        .filter_map(|r| {
+            r["_id"]["value"]
+                .as_str()
+                .or_else(|| r["_id"].as_str())
+                .map(ToString::to_string)
+        })
         .collect();
     assert_eq!(not_wl_ids, vec!["sec-expired", "sec-wild"]);
 
@@ -1991,7 +2021,10 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
     let ps_list: Value = serde_json::from_str(&body)?;
     let ps_rows = ps_list["data"].as_array().ok_or("data")?;
     assert_eq!(ps_rows.len(), 2, "{ps_list}");
-    assert_eq!(ps_rows[0]["_id"], "ps-hydrated");
+    assert_eq!(
+        ps_rows[0]["_id"],
+        json!({"_type": "ObjectID", "value": "ps-hydrated"})
+    );
     assert_eq!(
         ps_rows[0]["stacktrace"],
         json!(["rootMain@main.rs:1", "hydratedLeaf@worker.rs:88"])
@@ -2001,7 +2034,10 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         "internally injected stacktraceHash must be stripped: {}",
         ps_rows[0]
     );
-    assert_eq!(ps_rows[1]["_id"], "ps-inline");
+    assert_eq!(
+        ps_rows[1]["_id"],
+        json!({"_type": "ObjectID", "value": "ps-inline"})
+    );
     assert_eq!(
         ps_rows[1]["stacktrace"],
         json!(["inlineRoot@app.rs:5", "inlineLeaf@app.rs:12"])
