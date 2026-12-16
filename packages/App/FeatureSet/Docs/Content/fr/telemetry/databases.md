@@ -711,7 +711,6 @@ Les installations auto-hébergées peuvent régler la découverte avec ces varia
 
 | Variable | Défaut | Ce qu'elle contrôle |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Les requêtes dont un point de terminaison a besoin dans la fenêtre de 15 minutes qu'examine chaque exécution de 10 minutes avant que les traces créent une base de données pour lui (les spans de connexion comme `pg.connect` ne comptent pas) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Les bases découvertes actives et non archivées qu'un projet peut avoir avant que les traces, Kubernetes, Docker, Podman et les collecteurs cessent d'en créer de nouvelles. Seules les bases créées à la main en sont exemptées ; `0` désactive la création automatique |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Les jours sans observation avant qu'une base découverte intacte soit archivée (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Les minutes de silence du collecteur avant que les métriques du moteur indiquent Déconnecté (minimum 10) — au moins cette durée après les dernières données, et jusqu'à environ 12 minutes de plus (voir [Cycle de vie](#cycle-de-vie-archivage-et-rétention)) |

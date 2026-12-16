@@ -77,7 +77,7 @@ Risponde `Logged in successfully. Context "default" is now active.` Su un OneUpt
 oneuptime whoami --check
 ```
 
-`login` salva la chiave senza chiedere nulla a OneUptime. `--check` invece chiede: mostra il progetto della chiave, la versione del tuo OneUptime e quella della CLI, e che cosa installare quando le due differiscono. Se OneUptime rifiuta la chiave, vedi [Risoluzione dei problemi](/docs/cli/authentication#risoluzione-dei-problemi).
+`login` verifica la chiave con OneUptime prima di salvarla. `--check` chiede di nuovo: mostra il progetto della chiave, la versione del tuo OneUptime e quella della CLI, e che cosa installare quando le due differiscono. Se OneUptime rifiuta la chiave, vedi [Risoluzione dei problemi](/docs/cli/authentication#risoluzione-dei-problemi).
 
 ### Elencare i tuoi incidenti
 

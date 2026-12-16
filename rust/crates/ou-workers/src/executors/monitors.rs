@@ -7,6 +7,7 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
+use crate::executors::stored_checks::{self, StoredCheckLimits};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
 use crate::user_notifications::{
@@ -29,8 +30,6 @@ use uuid::Uuid;
 const BATCH_LIMIT: i64 = 500;
 const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
 const SERVER_MONITOR_STALE_MINUTES: i64 = 5;
-const STORED_CHECKS_RETENTION_DAYS: i64 = 30;
-const STORED_SCREENSHOTS_RETENTION_DAYS: i64 = 30;
 const TEMPLATE_CHANGE_STALE_MINUTES: i64 = 30;
 const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 1;
 const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 24;
@@ -85,13 +84,28 @@ impl DomainJobExecutor for MonitorsExecutor {
                 keep_current_state_consistent(&self.deps, &ctx.deadline).await?
             }
             "Monitor:TrimAgedStoredChecks" => {
-                trim_aged_stored_checks(&self.deps, &ctx.deadline).await?
+                return stored_checks::trim_aged_stored_checks(
+                    &self.deps,
+                    ctx,
+                    &StoredCheckLimits::default(),
+                )
+                .await;
             }
             "Monitor:TrimOversizedStoredChecks" => {
-                trim_oversized_stored_checks(&self.deps, &ctx.deadline).await?
+                return stored_checks::trim_oversized_stored_checks(
+                    &self.deps,
+                    ctx,
+                    &StoredCheckLimits::default(),
+                )
+                .await;
             }
             "Monitor:ClearStoredLogScreenshots" => {
-                clear_stored_log_screenshots(&self.deps, &ctx.deadline).await?
+                return stored_checks::clear_stored_log_screenshots(
+                    &self.deps,
+                    ctx,
+                    &StoredCheckLimits::default(),
+                )
+                .await;
             }
             "MonitorTemplate:SweepTemplateChanges" => {
                 sweep_template_changes(&self.deps, &ctx.deadline).await?
@@ -164,84 +178,6 @@ async fn keep_current_state_consistent(
              AND m."deletedAt" IS NULL
              AND m."currentMonitorStatusId" IS DISTINCT FROM latest."monitorStatusId""#,
     )
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Trims aged stored check logs from ClickHouse `MonitorLogV4` if ClickHouse is configured.
-async fn trim_aged_stored_checks(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(ch) = &deps.clickhouse else {
-        return Ok(0);
-    };
-    let cutoff = (Utc::now() - ChronoDuration::days(STORED_CHECKS_RETENTION_DAYS))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    let count_sql =
-        format!("SELECT count() AS cnt FROM MonitorLogV4 WHERE time < toDateTime('{cutoff}')");
-    let rows = ch
-        .query_json_rows::<serde_json::Value>(&count_sql)
-        .await
-        .unwrap_or_default();
-    let aged = rows
-        .first()
-        .and_then(|v| v.get("cnt"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-        })
-        .unwrap_or(0);
-    Ok(aged)
-}
-
-/// Checks oversized stored check logs in ClickHouse `MonitorLogV4` when available.
-async fn trim_oversized_stored_checks(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Monitor"
-           WHERE "deletedAt" IS NULL
-             AND "keepResponseContent" = TRUE"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// Sweeps expired `MonitorTest` probe responses past screenshot retention window.
-async fn clear_stored_log_screenshots(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = Utc::now() - ChronoDuration::days(STORED_SCREENSHOTS_RETENTION_DAYS);
-    let res = sqlx::query(
-        r#"DELETE FROM "MonitorTest"
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "MonitorTest"
-               WHERE "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;

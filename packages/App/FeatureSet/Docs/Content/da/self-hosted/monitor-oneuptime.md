@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Sæt dem i `config.env`, og kør derefter `npm start`. Hver tjeneste har sin egen kontakt, og hver er `true` i `config.example.env`, så en tjeneste sender intet, før dens kontakt er `false`.
 :::
@@ -85,7 +84,6 @@ Sæt dem i `config.env`, og kør derefter `npm start`. Hver tjeneste har sin ege
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` og `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, som kører runbooks og koderettelser |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, den nginx, der står foran OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, som kun udviklingsopsætninger kører |
 
 OneUptime tilføjer selv `/v1/traces`, `/v1/metrics` og `/v1/logs` til endpointet. Den sender intet uden en header: skriv hver som `name=value`, og adskil flere med `;`. For en collector, der ikke beder om nogen header, f.eks. en OpenTelemetry Collector, Datadog Agent eller Prometheus, skal du sætte headerne til `none`. Ved opstart logger OneUptime en advarsel, når den intet sender, og siger hvorfor.
 
@@ -440,8 +438,6 @@ Hver OneUptime-proces registrerer disse. I Prometheus-formatet har `process.runt
 | `status.dependency.check.count` | Tæller | `1` | `dependency`, `outcome` | Svar på `/status/database`, `/status/analytics-database` og `/status/global-cache`, efter `dependency` og `outcome` |
 | `oneuptime.log.count` | Tæller | `1` | `severity` | Linjer, OneUptime loggede, efter `severity` |
 | `oneuptime.fault.count` | Tæller | `1` | `error.class`, `error.type` | Fejl, OneUptime stødte på, efter `error.class` og `error.type`, også dem, der holdes uden for dens Problemer-liste |
-| `oneuptime.process.uncaught_exception.count` | Tæller | `1` | `outcome` | Fejl, som intet fangede, efter `outcome`: `exit`, når processen afsluttes, så den bliver genstartet, `kept_running`, når `EXIT_ON_UNCAUGHT_EXCEPTION=false`, eller fejlen er en sockets, `shutting_down`, når den allerede var ved at stoppe |
-| `oneuptime.process.unhandled_rejection.count` | Tæller | `1` | — | Promise-afvisninger, som intet håndterede; processen kører videre, medmindre `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Tæller | `1` | `error.type` | Loglinjer, der blev sendt over OTLP; `error.type` siger `queue_full` eller `export_failed` for dem, der gik tabt |
 | `otel.sdk.processor.log.queue.size` | Måler | `1` | — | Loglinjer, der venter på at blive sendt |
 | `otel.sdk.processor.log.queue.capacity` | Måler | `1` | — | Det største antal linjer, den kø rummer, før den smider nye væk |
@@ -494,7 +490,7 @@ De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekte
 
 Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som de `app`-servere, der giver sonderne deres arbejde, registrerer.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |

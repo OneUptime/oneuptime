@@ -77,7 +77,7 @@ It answers `Logged in successfully. Context "default" is now active.` On a self-
 oneuptime whoami --check
 ```
 
-`login` saves the key without asking OneUptime about it. `--check` asks: it shows the key's project, your OneUptime's version and the CLI's, and what to install when the two differ. If OneUptime refuses the key, see [Troubleshooting](/docs/cli/authentication#troubleshooting).
+`login` checks the key with OneUptime before saving it. `--check` asks: it shows the key's project, your OneUptime's version and the CLI's, and what to install when the two differ. If OneUptime refuses the key, see [Troubleshooting](/docs/cli/authentication#troubleshooting).
 
 ### List your incidents
 

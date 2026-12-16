@@ -556,7 +556,9 @@ export const renderSettingsNotRead: (
  * names when an install sets it (oneuptime.settingsNotRead in
  * _setting-names.tpl): a setting an extraEnv entry may set, and a value of
  * the chart's that no longer sets anything, each with why: the name or the
- * value's path, a tab, why.
+ * value's path, a tab, why, and for a value each value a release shipped
+ * for the setting, after a tab each - a values file that copied a release's
+ * defaults set it to one of them, so it is not named.
  */
 export const renderChartSettingsNotRead: (
   notRead: ReadonlyArray<SettingNotRead>,
@@ -571,7 +573,7 @@ export const renderChartSettingsNotRead: (
     // A value the chart still has is set by its default: only a value it no longer has is the install's own.
     if (!setting.isListed) {
       for (const value of setting.helm) {
-        lines.push(`${value}\t${why}`);
+        lines.push([value, why, ...setting.shipped].join("\t"));
       }
     }
   }
@@ -580,7 +582,8 @@ export const renderChartSettingsNotRead: (
     [
       `# What OneUptime no longer reads, made by ${GENERATE_SETTINGS_COMMAND} from`,
       "# Scripts/Settings/Config/NoLongerRead.ts and the code: never edit it.",
-      "# A setting's name or a value's path, a tab, why it does nothing.",
+      "# A setting's name or a value's path, a tab, why it does nothing; for a",
+      "# value, then each value a release shipped for it, a tab before each.",
       ...lines.sort(),
     ].join("\n") + "\n"
   );

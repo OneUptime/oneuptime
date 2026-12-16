@@ -92,12 +92,15 @@ oneuptime.mergeExtraEnv renders.
 
 {{/*
 files/settings-not-read.txt, as {"names": {"NAME": "why"}, "values":
-{"app.nodeMaxHeapMb": "why"}}: each setting OneUptime knows that nothing
-reads any more (#14400), and each value of this chart's that set one and is
-gone from it. npm run generate-settings makes the file from
-Scripts/Settings/Config/NoLongerRead.ts and the code that reads settings: a
-line a setting's name or a value's path, a tab, and why it does nothing. A
-* in a value's path is any key there: probes.*.nodeMaxHeapMb.
+{"app.nodeMaxHeapMb": {"why": "why", "shipped": ["2048"]}}}: each setting
+OneUptime knows that nothing reads any more (#14400), and each value of this
+chart's that set one and is gone from it. npm run generate-settings makes
+the file from Scripts/Settings/Config/NoLongerRead.ts and the code that reads
+settings: a line a setting's name or a value's path, a tab, and why it does
+nothing; for a value, then each value a release shipped for it, a tab before
+each. A values file copied from a release's values.yaml holds one of those,
+which the install did not choose, so it is not named. A * in a value's path
+is any key there: probes.*.nodeMaxHeapMb.
 */}}
 {{- define "oneuptime.settingsNotRead.list" -}}
 {{- $names := dict -}}
@@ -107,9 +110,9 @@ line a setting's name or a value's path, a tab, and why it does nothing. A
 {{- if and (trim $line) (not (hasPrefix "#" $line)) -}}
 {{- $columns := splitList "\t" $line -}}
 {{- $key := trim (first $columns) -}}
-{{- $why := trim (join " " (rest $columns)) -}}
+{{- $why := trim (index $columns 1) -}}
 {{- if contains "." $key -}}
-{{- $_ := set $values $key $why -}}
+{{- $_ := set $values $key (dict "why" $why "shipped" (slice $columns 2)) -}}
 {{- else -}}
 {{- $_ := set $names $key $why -}}
 {{- end -}}
@@ -159,10 +162,11 @@ to OneUptime Health.
 {{- end -}}
 {{- $nodes = $next -}}
 {{- end -}}
+{{- $value := get $list.values $path -}}
 {{- range $nodes -}}
-{{- if and (not (kindIs "invalid" .node)) (ne (toString .node) "") -}}
+{{- if and (not (kindIs "invalid" .node)) (ne (toString .node) "") (not (has (toString .node) $value.shipped)) -}}
 {{- $named = append $named .at -}}
-{{- $lines = append $lines (printf "%s: %s" .at (get $list.values $path)) -}}
+{{- $lines = append $lines (printf "%s: %s" .at $value.why) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
