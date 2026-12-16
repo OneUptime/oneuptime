@@ -462,10 +462,11 @@ fn read_ids(ids: Vec<Option<String>>) -> Vec<String> {
         .collect()
 }
 
+/// A resource's fact row: its provider, its id at the provider, and the ids it has.
+type ResourceFactRow = (Option<String>, Option<String>, Vec<Option<String>>);
+
 /// `byResourceKey`: the ids of each resource, by its key.
-fn by_resource_key(
-    rows: Vec<(Option<String>, Option<String>, Vec<Option<String>>)>,
-) -> BTreeMap<String, BTreeSet<String>> {
+fn by_resource_key(rows: Vec<ResourceFactRow>) -> BTreeMap<String, BTreeSet<String>> {
     let mut facts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (provider, provider_resource_id, ids) in rows {
         let key = resource_key(
