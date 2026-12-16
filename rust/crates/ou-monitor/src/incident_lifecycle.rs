@@ -123,9 +123,11 @@ impl IncidentLifecycles {
 pub fn escalation_delay(action: &Map<String, Value>) -> Option<i64> {
     action
         .get("escalationAfterMinutes")
-        .and_then(Value::as_i64)
-        .filter(|minutes| *minutes > 0 && *minutes <= 9_007_199_254_740_991)
-        .and_then(|minutes| minutes.checked_mul(60_000))
+        .and_then(Value::as_f64)
+        .filter(|minutes| {
+            minutes.fract() == 0.0 && *minutes > 0.0 && *minutes <= 9_007_199_254_740_991.0
+        })
+        .and_then(|minutes| (minutes as i64).checked_mul(60_000))
 }
 
 #[cfg(test)]
