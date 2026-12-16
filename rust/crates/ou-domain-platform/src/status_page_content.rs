@@ -1544,7 +1544,7 @@ pub(crate) async fn shown_incidents(
         None => None,
     };
 
-    let mut incidents: Vec<NodeRow> = Vec::new();
+    let mut incidents: Vec<NodeRow>;
     {
         let mut base_filters = vec![
             Filter::Is("projectId", project_id),

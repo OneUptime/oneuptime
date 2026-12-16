@@ -2165,10 +2165,6 @@ fn build_master_page_payload(
     response.insert("statusPage".to_string(), Value::Object(sp));
     response.insert("footerLinks".to_string(), Value::Array(footer_links));
     response.insert("headerLinks".to_string(), Value::Array(header_links));
-    response.insert(
-        "incidentCategories".to_string(),
-        crate::incident_categories::public_categories(&state, &page.id).await?,
-    );
     response.insert("hasEnabledSSO".to_string(), json!(page.has_enabled_sso));
     response.insert("hasForms".to_string(), Value::Bool(has_forms));
     response.insert(
@@ -2203,7 +2199,9 @@ async fn status_page_master_page(
         return Err(PlatformError::BadData(STATUS_PAGE_NOT_FOUND.to_string()));
     }
     let is_open_to_everyone = is_status_page_open_to_everyone(&page);
-    let payload = build_master_page_payload(&page, allow_customizations, include_image_files);
+    let mut payload = build_master_page_payload(&page, allow_customizations, include_image_files);
+    payload["incidentCategories"] =
+        crate::incident_categories::public_categories(&state, &page.id).await?;
     Ok(status_page_content::status_page_json(
         &method,
         &headers,
