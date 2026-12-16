@@ -707,13 +707,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused automatic writes marking a finding not sensitive, and on a person's review set the reason, confidence and decision time and queued re-evaluation and scan tuning.",
     },
     NotPortedHook {
-        table: "DetectionRuleException",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Required a rule, checked each exception's kind, value, dates and expiry, tidied text, cleared fields of other kinds, and capped exceptions per rule.",
-    },
-    NotPortedHook {
         table: "ExceptionSavedView",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,

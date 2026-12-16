@@ -10,6 +10,7 @@
 //!   [`security_automatic_response_policy`].
 //! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
 //! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
+//! - `DetectionRuleException` (`DetectionRuleExceptionService`): [`detection_rule_exception`].
 //! - `DataSource`, `DataObservabilitySetting`, `DataSecuritySetting`, `DataBiConnection`,
 //!   `DataSecurityCheckSetting`, `DataSecurityResidencyRule`: [`data_source`],
 //!   [`data_observability_setting`], [`data_security_setting`], [`data_bi_connection`],
@@ -31,6 +32,7 @@ pub mod data_security_jobs;
 pub mod data_security_residency_rule;
 pub mod data_security_setting;
 pub mod data_source;
+pub mod detection_rule_exception;
 pub mod network_address_block;
 pub mod security_automatic_response_policy;
 pub mod security_block;
@@ -54,6 +56,7 @@ use data_security_check_setting::DataSecurityCheckSettingHooks;
 use data_security_residency_rule::DataSecurityResidencyRuleHooks;
 use data_security_setting::DataSecuritySettingHooks;
 use data_source::DataSourceHooks;
+use detection_rule_exception::DetectionRuleExceptionHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
@@ -77,6 +80,10 @@ pub fn register_model_hooks(
     let targets = Arc::new(PgBlockTargets::new(deps.clone()));
     let block = SecurityBlockHooks::new(deps.clone(), targets);
     registry.register("SecurityBlock", Arc::new(block))?;
+    registry.register(
+        "DetectionRuleException",
+        Arc::new(DetectionRuleExceptionHooks),
+    )?;
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
