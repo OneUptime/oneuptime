@@ -2,9 +2,10 @@
 //! `packages/CLI/Commands/{Deploy,Dbt,Dsym,DataCheck,CloudCost,Operator}Commands.ts` (`#13728`).
 
 use crate::error::CliError;
+use crate::js_value::{JsObject, JsValue};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 /// Maximum dSYM batch payload size (32 MiB).
 pub const MAX_DSYM_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
@@ -245,9 +246,9 @@ fn http_utc_date(year: i32, month: &str, day: u32, time: &str) -> Option<DateTim
     Some(date.and_time(NaiveTime::MIN).and_utc() + TimeDelta::seconds(seconds))
 }
 
-/// Parses `key=value` attributes for `oneuptime deploy --attribute`.
-pub fn parse_key_value_attributes(raw: &[String]) -> Result<BTreeMap<String, String>, CliError> {
-    let mut out = BTreeMap::new();
+/// Parses `key=value` attributes for `oneuptime deploy --attribute`, in the order given.
+pub fn parse_key_value_attributes(raw: &[String]) -> Result<Vec<(String, String)>, CliError> {
+    let mut out = Vec::new();
     for entry in raw {
         let Some((k, v)) = entry.split_once('=') else {
             return Err(CliError::new(format!(
@@ -260,7 +261,7 @@ pub fn parse_key_value_attributes(raw: &[String]) -> Result<BTreeMap<String, Str
                 "Invalid --attribute \"{entry}\". Attribute key cannot be empty."
             )));
         }
-        out.insert(key.to_string(), v.to_string());
+        out.push((key.to_string(), v.to_string()));
     }
     Ok(out)
 }
@@ -422,7 +423,9 @@ pub fn trim_dbt_run_results(run_results: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Builds a deploy / change-event payload matching `DeployCommands.ts`.
+/// Builds a deploy / change-event payload matching `DeployCommands.ts`: its keys in the order
+/// `buildDeployEvent` sets them, and the attributes in the order given (`attributes[key] =
+/// value`: an attribute given twice keeps its first place and its last value).
 #[allow(clippy::too_many_arguments)]
 pub fn build_change_event(
     event_type: &str,
@@ -437,8 +440,8 @@ pub fn build_change_event(
     environment: Option<&str>,
     description: Option<&str>,
     time: Option<&str>,
-    attributes: &BTreeMap<String, String>,
-) -> Result<Value, CliError> {
+    attributes: &[(String, String)],
+) -> Result<JsValue, CliError> {
     // `(options.type || "deployment").trim() || "deployment"`.
     let event_type = match ou_config::js::trim(event_type) {
         "" => "deployment",
@@ -458,12 +461,9 @@ pub fn build_change_event(
     };
 
     // `{ title, eventType }`, then the fields given, in `buildDeployEvent`'s order.
-    let mut event = Map::new();
-    event.insert("title".to_string(), Value::String(resolved_title));
-    event.insert(
-        "eventType".to_string(),
-        Value::String(event_type.to_string()),
-    );
+    let mut event = JsObject::new();
+    event.insert("title", JsValue::String(resolved_title));
+    event.insert("eventType", JsValue::String(event_type.to_string()));
     for (k, v) in [
         ("serviceName", service),
         ("description", description),
@@ -476,7 +476,7 @@ pub fn build_change_event(
         ("environment", environment),
     ] {
         if let Some(val) = v.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
-            event.insert(k.to_string(), Value::String(val.to_string()));
+            event.insert(k, JsValue::String(val.to_string()));
         }
     }
     if let Some(t) = time.filter(|t| !t.is_empty()) {
@@ -486,19 +486,23 @@ pub fn build_change_event(
             ))
         })?;
         event.insert(
-            "time".to_string(),
-            Value::String(crate::js_date::to_iso_string(&instant)),
+            "time",
+            JsValue::String(crate::js_date::to_iso_string(&instant)),
         );
     }
     if !attributes.is_empty() {
-        event.insert("attributes".to_string(), json!(attributes));
+        let mut given = JsObject::new();
+        for (key, value) in attributes {
+            given.insert(key.as_str(), JsValue::String(value.clone()));
+        }
+        event.insert("attributes", JsValue::Object(given));
     }
-    Ok(Value::Object(event))
+    Ok(JsValue::Object(event))
 }
 
 /// `describeRecorded`: what was recorded, in one line.
-pub fn describe_recorded(event: &Value) -> String {
-    let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or_default();
+pub fn describe_recorded(event: &JsValue) -> String {
+    let text = |key: &str| event.get(key).and_then(JsValue::as_str).unwrap_or_default();
     let service = match text("serviceName") {
         "" => String::new(),
         name => format!(" of {name}"),
@@ -717,7 +721,7 @@ mod tests {
             None,
             None,
             Some("yesterday"),
-            &BTreeMap::new(),
+            &[],
         )
         .err()
         .ok_or("an invalid time must be refused")?;
@@ -1019,7 +1023,13 @@ mod tests {
     fn dbt_dsym_deploy_and_health() -> Result<(), Box<dyn std::error::Error>> {
         // Attributes & change event
         let attrs = parse_key_value_attributes(&["env=prod".into(), "a=b=c".into()])?;
-        assert_eq!(attrs.get("a").map(String::as_str), Some("b=c"));
+        assert_eq!(
+            attrs,
+            [
+                ("env".to_string(), "prod".to_string()),
+                ("a".to_string(), "b=c".to_string())
+            ]
+        );
         assert!(parse_key_value_attributes(&["noequals".into()]).is_err());
         assert!(parse_key_value_attributes(&["=val".into()]).is_err());
 
@@ -1038,7 +1048,42 @@ mod tests {
             Some("2026-12-11T00:00:00Z"),
             &attrs,
         )?;
-        assert_eq!(ev["title"], "Deploy 1.2.3");
+        assert_eq!(
+            ev.get("title").and_then(JsValue::as_str),
+            Some("Deploy 1.2.3")
+        );
+        // Its keys in `buildDeployEvent`'s order, the attributes in the order given: what
+        // Node's `buildDeployEvent` gave for these options.
+        assert_eq!(
+            ev.to_string(),
+            r#"{"title":"Deploy 1.2.3","eventType":"deployment","serviceName":"api","version":"1.2.3","previousVersion":"1.2.2","commit":"abc","branch":"main","environment":"prod","time":"2026-12-11T00:00:00.000Z","attributes":{"env":"prod","a":"b=c"}}"#
+        );
+        // `attributes[key] = value`: a key given twice keeps its first place and its last
+        // value, and an array index comes first, as Node's object kept them.
+        let twice = parse_key_value_attributes(&[
+            "team=payments".into(),
+            "2=two".into(),
+            "team=checkout".into(),
+        ])?;
+        let ev = build_change_event(
+            "config",
+            Some("Flags"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("Turned the flag on"),
+            None,
+            &twice,
+        )?;
+        assert_eq!(
+            ev.to_string(),
+            r#"{"title":"Flags","eventType":"config","description":"Turned the flag on","attributes":{"2":"two","team":"checkout"}}"#
+        );
         assert!(build_change_event(
             "config", None, None, None, None, None, None, None, None, None, None, None, &attrs
         )
