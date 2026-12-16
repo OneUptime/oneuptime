@@ -1,3 +1,4 @@
+import StatusPageIncidentCategory from "../../../Models/DatabaseModels/StatusPageIncidentCategory";
 import "@testing-library/jest-dom";
 import {
   afterEach,
@@ -172,6 +173,8 @@ describe("Status Page polish (#12002)", () => {
       enableWebhookSubscribers: boolean;
       allowSubscribersToChooseResources: boolean;
       allowSubscribersToChooseEventTypes: boolean;
+      allowSubscribersToChooseIncidentCategories: boolean;
+      incidentCategories: Array<StatusPageIncidentCategory>;
     } = {
       pageRoute: new Route("/subscribe/email"),
       onLoadComplete: () => {},
@@ -182,6 +185,8 @@ describe("Status Page polish (#12002)", () => {
       enableWebhookSubscribers: true,
       allowSubscribersToChooseResources: true,
       allowSubscribersToChooseEventTypes: true,
+      allowSubscribersToChooseIncidentCategories: false,
+      incidentCategories: [],
     };
 
     // First channel fetches resources once.

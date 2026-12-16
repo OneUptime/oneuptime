@@ -173,6 +173,8 @@ async function renderPage(subscribeWithSignInEmail: boolean): Promise<void> {
         enableWebhookSubscribers={false}
         allowSubscribersToChooseResources={false}
         allowSubscribersToChooseEventTypes={false}
+        allowSubscribersToChooseIncidentCategories={false}
+        incidentCategories={[]}
         subscribeWithSignInEmail={subscribeWithSignInEmail}
       />,
     );

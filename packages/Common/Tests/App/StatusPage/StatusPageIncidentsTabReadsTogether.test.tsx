@@ -2,6 +2,7 @@
  * @timezone UTC
  */
 import "@testing-library/jest-dom";
+import { MemoryRouter } from "react-router-dom";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import React from "react";
 import {
@@ -228,12 +229,14 @@ async function openTab(): Promise<void> {
 
   await act(async () => {
     render(
-      <IncidentList
-        {...({
-          pageRoute: new Route("/incidents"),
-          onLoadComplete: () => {},
-        } as React.ComponentProps<PageComponent>)}
-      />,
+      <MemoryRouter>
+        <IncidentList
+          {...({
+            pageRoute: new Route("/incidents"),
+            onLoadComplete: () => {},
+          } as React.ComponentProps<PageComponent>)}
+        />
+      </MemoryRouter>,
     );
   });
 

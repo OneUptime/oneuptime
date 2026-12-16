@@ -646,6 +646,8 @@ describe("subscribing from a tab", () => {
             enableWebhookSubscribers={true}
             allowSubscribersToChooseResources={false}
             allowSubscribersToChooseEventTypes={false}
+            allowSubscribersToChooseIncidentCategories={false}
+            incidentCategories={[]}
           />
         </MemoryRouter>,
       );
