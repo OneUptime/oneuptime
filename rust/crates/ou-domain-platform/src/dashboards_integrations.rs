@@ -2065,6 +2065,7 @@ const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
     "Reconciliation Could Not Run",
 ];
 
+/// A `PgService` over `pool` reading with the platform's secrets and RBAC.
 pub(crate) fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
     let config = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
