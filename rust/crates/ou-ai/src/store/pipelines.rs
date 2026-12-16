@@ -889,6 +889,46 @@ pub enum CodeFixAgentSource {
     Runner,
 }
 
+/// Who asks for a queued code fix, for the repository's Runner choice (Node's
+/// `CodeWorkerKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeWorkerKind {
+    /// A Runner of a project's own: the runs of the repositories that pick it, those that
+    /// follow the project's default Runner while it is that Runner, and runs whose
+    /// repository is not known yet.
+    ProjectRunner,
+    /// An AI agent of a project's own: its project's runs of repositories that pick no
+    /// Runner.
+    ProjectAgent,
+    /// A global Runner: the runs of repositories that pick no Runner, of every project that
+    /// uses global Runners, unless the project's default Runner takes them.
+    GlobalRunner,
+    /// A server that does not authenticate its workers (a test's): the runs of the project
+    /// the request names, by recipe and next attempt only.
+    Unauthenticated,
+}
+
+/// What decides which queued code fixes a worker may take (Node's
+/// `CodeFixClaimQueryFacts`): the claim and the queue count it autoscales on read the same
+/// runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeFixClaimer {
+    /// Who asks.
+    pub kind: CodeWorkerKind,
+    /// The worker's id (`"Runner"` or `"AIAgent"` `_id`), set on the run it takes.
+    pub worker_id: Option<String>,
+    /// The worker's project; every worker but a global Runner has one.
+    pub project_id: Option<String>,
+    /// The recipes it may be handed; a run with no recipe is `FixException`.
+    pub claimable_task_types: Vec<String>,
+    /// Whether global Runners stay out of repositories reached with their connection's own
+    /// token (OneUptime Cloud, or `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
+    pub keeps_connection_repositories_off: bool,
+    /// Whether the worker pushes with a token OneUptime makes for its run and has OneUptime
+    /// open its pull requests (`codeFixCapabilities` names `serverOpensPullRequests`).
+    pub pushes_with_run_tokens: bool,
+}
+
 /// Registered AI agent or Runner credential record loaded from `"AIAgent"` or `"Runner"`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AiAgentRecord {
@@ -1276,43 +1316,25 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         source_id: &str,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
 
-    /// Peeks the oldest pending code-fix task (`status IN ('Scheduled', 'Queued')`).
+    /// Peeks the oldest queued code-fix task (`status = 'Queued'`).
     async fn get_pending_code_fix_task(
         &self,
         project_id: Option<&str>,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
 
-    /// Counts pending code-fix `"AIRun"` rows (`status IN ('Scheduled', 'Queued')`)
-    /// optionally scoped to `project_id` and filtered by `supported_task_types`.
-    async fn count_pending_code_fix_tasks(
-        &self,
-        project_id: Option<&str>,
-        supported_task_types: Option<&[String]>,
-    ) -> Result<u64, DbError> {
-        let _ = supported_task_types;
-        Ok(u64::from(
-            self.get_pending_code_fix_task(project_id).await?.is_some(),
-        ))
-    }
+    /// How many queued code fixes `claimer` may take now (Node's
+    /// `countClaimableCodeFixRuns`): by the same rule as the claim.
+    async fn count_claimable_code_fix_runs(&self, claimer: &CodeFixClaimer)
+        -> Result<u64, DbError>;
 
-    /// Atomically claims the oldest pending code-fix task (`status IN ('Scheduled', 'Queued')` -> `'Running'`).
-    async fn claim_next_pending_code_fix_task(
+    /// Takes the oldest queued code fix `claimer` may take now (Node's
+    /// `claimNextQueuedCodeFixRun`): `Queued` -> `Running` once, whoever else asks at
+    /// the same moment, never before its next attempt is due, and only where the
+    /// repository's Runner choice lets the worker work.
+    async fn claim_next_code_fix_run(
         &self,
-        project_id: Option<&str>,
-        ai_agent_id: Option<&str>,
+        claimer: &CodeFixClaimer,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
-
-    /// Atomically claims the oldest pending code-fix task optionally filtered by `supported_task_types`.
-    async fn claim_next_pending_code_fix_task_filtered(
-        &self,
-        project_id: Option<&str>,
-        ai_agent_id: Option<&str>,
-        supported_task_types: Option<&[String]>,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        let _ = supported_task_types;
-        self.claim_next_pending_code_fix_task(project_id, ai_agent_id)
-            .await
-    }
 
     /// Updates a code-fix task's status on `"AIRun"`.
     async fn update_code_fix_task_status(

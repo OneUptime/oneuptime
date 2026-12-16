@@ -14,8 +14,8 @@ use ou_ai::store::{
     AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunRecord, AiRunUpdate,
     AppendRunEventInput, ApprovalDecisionInput, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CompleteInvestigationInput, CreateConversationMessageInput, PgAiPipelinesStore,
-    PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    CodeFixClaimer, CodeWorkerKind, CompleteInvestigationInput, CreateConversationMessageInput,
+    PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
     UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use ou_ai::*;
@@ -820,7 +820,7 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
             id: Uuid::new_v4().to_string(),
             project_id: project_id.to_string(),
             task_type: "FixException".to_string(),
-            status: "Scheduled".to_string(),
+            status: "Queued".to_string(),
             source_id: Some(exc_id.clone()),
             pull_request_url: None,
         })
@@ -860,21 +860,26 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
     assert_eq!(peeked.id, task1.id);
 
     // Concurrent claims yield distinct tasks with zero double-claims.
-    let project_id_str = project_id.to_string();
-    let agent_id_str = agent_id.to_string();
+    let agent_claimer = CodeFixClaimer {
+        kind: CodeWorkerKind::ProjectAgent,
+        worker_id: Some(agent_id.to_string()),
+        project_id: Some(project_id.to_string()),
+        claimable_task_types: vec!["FixException".to_string(), "FixFromIncident".to_string()],
+        keeps_connection_repositories_off: false,
+        pushes_with_run_tokens: false,
+    };
+    assert_eq!(store.count_claimable_code_fix_runs(&agent_claimer).await?, 2);
     let (c1, c2) = tokio::join!(
-        store.claim_next_pending_code_fix_task(Some(&project_id_str), Some(&agent_id_str)),
-        store.claim_next_pending_code_fix_task(Some(&project_id_str), Some(&agent_id_str)),
+        store.claim_next_code_fix_run(&agent_claimer),
+        store.claim_next_code_fix_run(&agent_claimer),
     );
     let c1 = c1?.ok_or("first claim failed")?;
     let c2 = c2?.ok_or("second claim failed")?;
     assert_ne!(c1.id, c2.id);
     assert_eq!(c1.status, "Running");
     assert_eq!(c2.status, "Running");
-    assert!(store
-        .claim_next_pending_code_fix_task(Some(&project_id.to_string()), None)
-        .await?
-        .is_none());
+    assert!(store.claim_next_code_fix_run(&agent_claimer).await?.is_none());
+    assert_eq!(store.count_claimable_code_fix_runs(&agent_claimer).await?, 0);
 
     // Record PR with >100-char title truncation and bigint (>i32::MAX) pullRequestId.
     let mut pr = PullRequestRecord::new_open(
@@ -1019,6 +1024,192 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
     );
     assert_eq!(agent_row.try_get::<i32, _>("version")?, 2);
 
+    Ok(())
+}
+
+/// A Runner of `project_id` (or a global one, with none), named `name`.
+async fn seed_runner(
+    pool: &PgPool,
+    project_id: Option<Uuid>,
+    name: &str,
+    is_project_default: bool,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
+                                 "isGlobalRunner", "isProjectDefault")
+           VALUES ($1, 1, $2, $3, $4, 'hashed-key', $5, $6)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("runner-{runner_id}"))
+    .bind(project_id.is_none())
+    .bind(is_project_default)
+    .execute(pool)
+    .await?;
+    Ok(runner_id)
+}
+
+/// A GitHub repository of `project_id` that picks `runner_id`, if any.
+async fn seed_repository(
+    pool: &PgPool,
+    project_id: Uuid,
+    runner_id: Option<Uuid>,
+    hosted_at: &str,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                                         "repositoryHostedAt", "organizationName",
+                                         "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'web', $3, $4, 'acme', 'web', 'main', $5)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("repo-{repository_id}"))
+    .bind(hosted_at)
+    .bind(runner_id)
+    .execute(pool)
+    .await?;
+    Ok(repository_id)
+}
+
+/// A queued fix of `project_id` in `repository_id`, made `age_minutes` ago.
+async fn seed_queued_fix(
+    pool: &PgPool,
+    project_id: Uuid,
+    repository_id: Option<Uuid>,
+    age_minutes: i64,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+                                "codeFixTaskType", "codeRepositoryId", "createdAt")
+           VALUES ($1, 1, $2, 'CodeFix', 'Queued', 'FixException', $3,
+                   now() - make_interval(mins => $4::int))"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(repository_id)
+    .bind(i32::try_from(age_minutes)?)
+    .execute(pool)
+    .await?;
+    Ok(run_id)
+}
+
+#[tokio::test]
+async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgAiPipelinesStore::new(pool.clone());
+    let project_id = seed_project(&pool).await?;
+    let picked = seed_runner(&pool, Some(project_id), "build-box", false).await?;
+    let other = seed_runner(&pool, Some(project_id), "other-box", false).await?;
+    let global = seed_runner(&pool, None, "global", false).await?;
+    let picks_runner = seed_repository(&pool, project_id, Some(picked), "GitHub").await?;
+    let picks_none = seed_repository(&pool, project_id, None, "GitHub").await?;
+    let forgejo = seed_repository(&pool, project_id, None, "Forgejo").await?;
+    let picked_fix = seed_queued_fix(&pool, project_id, Some(picks_runner), 3).await?;
+    let open_fix = seed_queued_fix(&pool, project_id, Some(picks_none), 2).await?;
+    let forgejo_fix = seed_queued_fix(&pool, project_id, Some(forgejo), 1).await?;
+
+    let claimer = |kind: CodeWorkerKind, worker: Uuid, project: Option<Uuid>| CodeFixClaimer {
+        kind,
+        worker_id: Some(worker.to_string()),
+        project_id: project.map(|id| id.to_string()),
+        claimable_task_types: vec!["FixException".to_string()],
+        keeps_connection_repositories_off: false,
+        pushes_with_run_tokens: false,
+    };
+    let picked_runner = claimer(CodeWorkerKind::ProjectRunner, picked, Some(project_id));
+    let other_runner = claimer(CodeWorkerKind::ProjectRunner, other, Some(project_id));
+    let mut global_runner = claimer(CodeWorkerKind::GlobalRunner, global, None);
+    global_runner.keeps_connection_repositories_off = true;
+
+    // Another Runner of the project never takes the fix of a repository that picks one.
+    assert_eq!(store.count_claimable_code_fix_runs(&other_runner).await?, 0);
+    assert!(store.claim_next_code_fix_run(&other_runner).await?.is_none());
+    // A global Runner takes those that pick none - not a Forgejo one where it is kept off
+    // connections' tokens - and only while the project uses global Runners.
+    assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 1);
+    sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = false WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 0);
+    sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    // While the project has a default Runner, the repositories that pick none follow it.
+    sqlx::query(r#"UPDATE "Runner" SET "isProjectDefault" = true WHERE "_id" = $1"#)
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 0);
+    assert_eq!(store.count_claimable_code_fix_runs(&other_runner).await?, 2);
+    sqlx::query(r#"UPDATE "Runner" SET "isProjectDefault" = false WHERE "_id" = $1"#)
+        .bind(other)
+        .execute(&pool)
+        .await?;
+
+    // The Runner the repository picks takes its fix, once, whoever asks at the same time.
+    let (first, second) = tokio::join!(
+        store.claim_next_code_fix_run(&picked_runner),
+        store.claim_next_code_fix_run(&picked_runner),
+    );
+    let claimed: Vec<String> = [first?, second?]
+        .into_iter()
+        .flatten()
+        .map(|task| task.id)
+        .collect();
+    assert_eq!(claimed, vec![picked_fix.to_string()]);
+    let (status, agent): (String, Option<Uuid>) =
+        sqlx::query_as(r#"SELECT "status", "aiAgentId" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(picked_fix)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!((status.as_str(), agent), ("Running", Some(picked)));
+
+    // A fix waiting for its next attempt is not taken before it is due, then is.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "nextAttemptAt" = now() + interval '4 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(open_fix)
+    .execute(&pool)
+    .await?;
+    assert!(store.claim_next_code_fix_run(&global_runner).await?.is_none());
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "nextAttemptAt" = now() - interval '1 minute' WHERE "_id" = $1"#,
+    )
+    .bind(open_fix)
+    .execute(&pool)
+    .await?;
+    let taken = store
+        .claim_next_code_fix_run(&global_runner)
+        .await?
+        .ok_or("the due fix is taken")?;
+    assert_eq!(taken.id, open_fix.to_string());
+    let next_attempt: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "nextAttemptAt" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(open_fix)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(next_attempt, None, "a taken turn waits for nothing");
+
+    // The Forgejo fix is kept off global Runners that stay out of connections' tokens, and
+    // a project Runner it does not pick, with no default Runner, does not take it either.
+    assert!(store.claim_next_code_fix_run(&global_runner).await?.is_none());
+    assert!(store.claim_next_code_fix_run(&other_runner).await?.is_none());
+    let mut uncapped = global_runner.clone();
+    uncapped.keeps_connection_repositories_off = false;
+    assert_eq!(
+        store
+            .claim_next_code_fix_run(&uncapped)
+            .await?
+            .map(|task| task.id),
+        Some(forgejo_fix.to_string())
+    );
     Ok(())
 }
 

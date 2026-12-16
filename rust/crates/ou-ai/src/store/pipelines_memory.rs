@@ -21,7 +21,7 @@ use crate::store::pipelines::{
     AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput,
     ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CodeFixAgentSource, CodeFixExceptionDetails, CodeFixRepositoryRecord,
+    CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
     CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
     CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
     SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
@@ -156,7 +156,27 @@ fn is_active_investigation_status(status: &str) -> bool {
 }
 
 fn is_pending_code_fix_status(status: &str) -> bool {
-    matches!(status, "Scheduled" | "Queued")
+    status == "Queued"
+}
+
+/// Whether `claimer` may be handed `task`. The in-memory store keeps no Runner choice of
+/// its repositories: a worker of a project takes that project's runs, a global Runner any.
+fn may_claim(claimer: &CodeFixClaimer, task: &CodeFixTaskRecord) -> bool {
+    let recipe = if task.task_type.is_empty() {
+        "FixException"
+    } else {
+        task.task_type.as_str()
+    };
+    is_pending_code_fix_status(&task.status)
+        && claimer
+            .project_id
+            .as_deref()
+            .is_none_or(|project| task.project_id.eq_ignore_ascii_case(project))
+        && claimer
+            .claimable_task_types
+            .iter()
+            .any(|allowed| allowed == recipe)
+        && !ou_code_host::task_type::CodeFixTaskType::is_run_by_server(Some(recipe))
 }
 
 #[async_trait]
@@ -1161,62 +1181,34 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(found)
     }
 
-    async fn count_pending_code_fix_tasks(
+    async fn count_claimable_code_fix_runs(
         &self,
-        project_id: Option<&str>,
-        supported_task_types: Option<&[String]>,
+        claimer: &CodeFixClaimer,
     ) -> Result<u64, DbError> {
         let tables = self.tables.read();
         let count = tables
             .code_fix_order
             .iter()
             .filter_map(|id| tables.code_fix_tasks.get(id))
-            .filter(|t| {
-                is_pending_code_fix_status(&t.status)
-                    && project_id.is_none_or(|pid| t.project_id == pid)
-                    && supported_task_types
-                        .filter(|types| !types.is_empty())
-                        .is_none_or(|types| {
-                            types
-                                .iter()
-                                .any(|allowed| allowed.eq_ignore_ascii_case(&t.task_type))
-                        })
-            })
+            .filter(|t| may_claim(claimer, t))
             .count();
         Ok(u64::try_from(count).unwrap_or(u64::MAX))
     }
 
-    async fn claim_next_pending_code_fix_task(
+    async fn claim_next_code_fix_run(
         &self,
-        project_id: Option<&str>,
-        ai_agent_id: Option<&str>,
+        claimer: &CodeFixClaimer,
     ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        self.claim_next_pending_code_fix_task_filtered(project_id, ai_agent_id, None)
-            .await
-    }
-
-    async fn claim_next_pending_code_fix_task_filtered(
-        &self,
-        project_id: Option<&str>,
-        ai_agent_id: Option<&str>,
-        supported_task_types: Option<&[String]>,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let ai_agent_id = claimer.worker_id.as_deref();
         let mut tables = self.tables.write();
         let next_id = tables
             .code_fix_order
             .iter()
             .find(|id| {
-                tables.code_fix_tasks.get(*id).is_some_and(|t| {
-                    is_pending_code_fix_status(&t.status)
-                        && project_id.is_none_or(|pid| t.project_id == pid)
-                        && supported_task_types
-                            .filter(|types| !types.is_empty())
-                            .is_none_or(|types| {
-                                types
-                                    .iter()
-                                    .any(|allowed| allowed.eq_ignore_ascii_case(&t.task_type))
-                            })
-                })
+                tables
+                    .code_fix_tasks
+                    .get(*id)
+                    .is_some_and(|t| may_claim(claimer, t))
             })
             .cloned();
         let Some(task_id) = next_id else {
