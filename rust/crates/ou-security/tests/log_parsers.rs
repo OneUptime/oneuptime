@@ -21,3 +21,5 @@ mod security_device;
 mod ssh;
 #[path = "log_parsers/sudo.rs"]
 mod sudo;
+#[path = "log_parsers/web_attack.rs"]
+mod web_attack;

@@ -77,7 +77,7 @@ Elle répond `Logged in successfully. Context "default" is now active.` Sur un O
 oneuptime whoami --check
 ```
 
-`login` enregistre la clé sans interroger OneUptime à son sujet. `--check` l'interroge : il affiche le projet de la clé, la version de votre OneUptime et celle de la CLI, et ce qu'il faut installer quand les deux diffèrent. Si OneUptime refuse la clé, voir [Dépannage](/docs/cli/authentication#dépannage).
+`login` vérifie la clé auprès de OneUptime avant de l'enregistrer. `--check` l'interroge : il affiche le projet de la clé, la version de votre OneUptime et celle de la CLI, et ce qu'il faut installer quand les deux diffèrent. Si OneUptime refuse la clé, voir [Dépannage](/docs/cli/authentication#dépannage).
 
 ### Lister vos incidents
 

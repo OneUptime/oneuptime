@@ -711,7 +711,6 @@ Las instalaciones autoalojadas pueden ajustar el descubrimiento con estas variab
 
 | Variable | Predeterminado | Qué controla |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Las consultas que necesita un endpoint dentro de la ventana de 15 minutos que examina cada ejecución de 10 minutos antes de que las trazas creen una base de datos para él (los spans de conexión como `pg.connect` no cuentan) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Las bases de datos descubiertas activas y no archivadas que puede tener un proyecto antes de que las trazas, Kubernetes, Docker, Podman y los colectores dejen de crear otras nuevas. Solo están exentas las bases de datos creadas a mano; `0` desactiva la creación automática |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Días sin verse antes de que una base de datos descubierta intacta se archive (mínimo 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutos de silencio del colector antes de que Métricas del motor indique Desconectado (mínimo 10): al menos este tiempo después de los últimos datos, y hasta unos 12 minutos más (consulta [Ciclo de vida](#ciclo-de-vida-archivado-y-retención)) |
