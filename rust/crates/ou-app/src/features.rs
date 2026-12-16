@@ -327,12 +327,16 @@ impl Composition {
             .await?;
         // The log level a master admin raised for a while for this kind of
         // service (#12835): read now and every 10 seconds, so it takes effect
-        // without a restart, and goes back by itself.
+        // without a restart, and goes back by itself - which Instance Logs
+        // says, once, written by whichever process saw it go first.
         let log_levels = self
             .started
             .log_levels
             .get_or_init(|| async {
-                let controller = Arc::new(self.log_level_controller());
+                let controller = Arc::new(
+                    self.log_level_controller()
+                        .with_instance_logs(self.datastores.postgres.clone()),
+                );
                 let refresh = tokio::spawn(
                     Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
                 );
