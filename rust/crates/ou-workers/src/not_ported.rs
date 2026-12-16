@@ -558,16 +558,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
     partial(
-        "EnterpriseLicense:SendCustomerLicenseEmails",
-        14512,
-        "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
-    ),
-    partial(
-        "EnterpriseLicense:SendLicenseNotificationEmails",
-        14512,
-        "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
-    ),
-    partial(
         "EnterpriseMarketplace:ReportUsage",
         14512,
         "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",

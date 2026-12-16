@@ -288,23 +288,31 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "EnterpriseLicense:SendCustomerLicenseEmails" => {
-                let count = license_store
+                // Licenses are issued on OneUptime Cloud (billing enabled): a self-hosted
+                // installation's license table is empty, and the run does nothing.
+                let run = license_store
                     .process_pending_customer_emails(now)
                     .await
                     .map_err(job_err)?;
                 (
-                    count,
-                    format!("processed {count} customer license email(s)"),
+                    run.sent,
+                    format!(
+                        "sent {} license or renewal email(s); {} the mail service took for nobody, tried again in a quarter hour; {} new license(s) wait for a contact; {} license(s) took their expiry as their customer's; {} license(s) failed and are tried again by the next run",
+                        run.sent, run.undelivered, run.waiting, run.started, run.failed
+                    ),
                 )
             }
             "EnterpriseLicense:SendLicenseNotificationEmails" => {
-                let count = license_store
+                let run = license_store
                     .process_expiry_reminders(now)
                     .await
                     .map_err(job_err)?;
                 (
-                    count,
-                    format!("processed {count} license expiry reminder(s)"),
+                    run.user_limit_emails + run.expiry_reminders,
+                    format!(
+                        "sent {} user limit email(s) and {} expiry reminder(s); {} license(s) failed and are tried again by the next run",
+                        run.user_limit_emails, run.expiry_reminders, run.failed
+                    ),
                 )
             }
             "EnterpriseMarketplace:ReportUsage" => {
