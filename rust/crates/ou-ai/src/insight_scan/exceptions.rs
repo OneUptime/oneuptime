@@ -746,16 +746,20 @@ mod tests {
 
     #[test]
     fn groups_of_one_failure_mode_are_one_finding_named_by_the_loudest() {
+        // Ids of seven digits and more fold into one message; shorter numbers do not.
         let modes = bucket_into_failure_modes(&[
-            group(1, 9, "user 11 not found", 2),
-            group(2, 9, "user 12 not found", 7),
-            group(3, 8, "user 13 not found", 4),
+            group(1, 9, "user 1234567 not found", 2),
+            group(2, 9, "user 7654321 not found", 7),
+            group(3, 8, "user 1111111 not found", 4),
+            group(4, 9, "user 12 not found", 1),
         ]);
-        assert_eq!(modes.len(), 2);
+        assert_eq!(modes.len(), 3);
         assert_eq!(modes[0].total_occurrence_count, 9);
         assert_eq!(modes[0].group_count, 2);
         assert_eq!(modes[0].representative.id, Uuid::from_u128(2));
+        assert_eq!(modes[0].safe_message, "user <NUMBER> not found");
         assert_eq!(modes[1].total_occurrence_count, 4);
+        assert_eq!(modes[2].representative.id, Uuid::from_u128(4));
     }
 
     #[test]

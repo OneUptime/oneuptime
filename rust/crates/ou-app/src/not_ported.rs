@@ -334,6 +334,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-insight/deploy-regression-revert",
+        ],
+        issue: 14466,
+    },
+    NotPortedRoute {
+        answer: "Reading AI connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/:id/read-now",
+        ],
+        issue: 14466,
+    },
+    NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/read-now",
@@ -499,11 +513,25 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14518,
     },
     NotPortedRoute {
+        answer: "Testing AI connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/test",
+        ],
+        issue: 14466,
+    },
+    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Testing {title} connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/test",
+        ],
+        issue: 14466,
     },
     NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",

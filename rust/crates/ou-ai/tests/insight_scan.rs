@@ -129,7 +129,7 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
         ExceptionSeed {
             project_id,
             entity_id: service_id,
-            message: "order 1234 not found",
+            message: "order 1234567 not found",
             fingerprint: "fp-new-1",
             count: 3,
             first_seen_at: now - Duration::hours(3),
@@ -143,7 +143,7 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
         ExceptionSeed {
             project_id,
             entity_id: service_id,
-            message: "order 98765 not found",
+            message: "order 9876543 not found",
             fingerprint: "fp-new-2",
             count: 5,
             first_seen_at: now - Duration::hours(2),
@@ -234,12 +234,12 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
         fingerprint.starts_with(&format!("new-exception:{service_id}:")),
         "{fingerprint}"
     );
+    // Named by the loudest group's message, its id folded.
     let title: String = row.try_get("title")?;
-    assert!(
-        title.starts_with("New exception: TypeError: order "),
-        "{title}"
+    assert_eq!(
+        title,
+        "New exception: TypeError: order <NUMBER> not found in checkout"
     );
-    assert!(title.ends_with(" not found in checkout"), "{title}");
     let detail: String = row.try_get("detailMarkdown")?;
     assert!(detail.starts_with("**New exception detected**"), "{detail}");
     assert!(detail.contains("- Occurrences so far: 8"), "{detail}");
