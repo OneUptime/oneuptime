@@ -572,6 +572,41 @@ const TELEMETRY_INGEST_ADDRESSES = [
       },
     ],
   },
+  /*
+   * Sentry's SDKs build these two from the DSN with a slash at the end
+   * (`<dsn path>/api/<project>/envelope/`), so the routers register both
+   * spellings and clients reach the slashed one at the same address.
+   */
+  {
+    method: "POST",
+    route: "/sentry/api/:sentryProjectId/envelope/",
+    addresses: [
+      {
+        address: "/telemetry/sentry/api/:sentryProjectId/envelope/",
+        handedOutBy: [
+          {
+            file: COMPATIBLE_INGEST_DOCS,
+            contains: "@oneuptime.com/telemetry/sentry/1",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    method: "POST",
+    route: "/sentry/api/:sentryProjectId/store/",
+    addresses: [
+      {
+        address: "/telemetry/sentry/api/:sentryProjectId/store/",
+        handedOutBy: [
+          {
+            file: COMPATIBLE_INGEST_DOCS,
+            contains: "@oneuptime.com/telemetry/sentry/1",
+          },
+        ],
+      },
+    ],
+  },
 
   // Vercel's log drain, set up by the Vercel Marketplace integration.
   {
