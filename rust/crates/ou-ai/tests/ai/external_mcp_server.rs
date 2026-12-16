@@ -262,12 +262,27 @@ async fn a_saved_server_keeps_its_values_trimmed_and_only_its_own_sign_in() -> T
     // Headers given as text are read as JSON, each name and value trimmed.
     let headers = save(
         service,
-        json!({"url": "https://mcp.example.com/mcp", "authType": "Headers", "headers": "{\" X-API-Key \": \" k-1 \", \"X-Empty\": \" \"}"}),
+        json!({"url": "https://mcp.example.com/mcp", "authType": "Headers", "headers": "{\" X-API-Key \": \" k-1 \", \"X-Tenant\": \"t \"}"}),
         &admin,
     )
     .await?;
     let saved = row(service, &headers).await?;
-    assert_eq!(saved["headers"], json!({"X-API-Key": "k-1"}));
+    assert_eq!(
+        saved["headers"],
+        json!({"X-API-Key": "k-1", "X-Tenant": "t"})
+    );
+
+    // A header without a value is refused, not dropped: Node never saves it.
+    let empty = save(
+        service,
+        json!({"url": "https://mcp.example.com/mcp", "authType": "Headers", "headers": {"X-API-Key": "k-1", "X-Empty": " "}}),
+        &admin,
+    )
+    .await;
+    assert_eq!(
+        empty.map_err(|error| error.to_string()),
+        Err(DbError::BadData("The X-Empty header needs a value.".to_string()).to_string())
+    );
     Ok(())
 }
 

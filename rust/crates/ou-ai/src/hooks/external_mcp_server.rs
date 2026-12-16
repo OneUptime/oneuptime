@@ -39,14 +39,6 @@ pub const EXTERNAL_MCP_SERVER_AUTH_TYPE_MESSAGE: &str =
 /// The columns that hold a secret (`SECRET_COLUMNS`).
 const SECRET_COLUMNS: [&str; 3] = ["bearerToken", "headers", "oauthClientSecret"];
 
-/// OAuth's settings other than its secret (`OAUTH_SETTING_COLUMNS`).
-const OAUTH_SETTING_COLUMNS: [&str; 4] = [
-    "oauthTokenUrl",
-    "oauthClientId",
-    "oauthScope",
-    "oauthAudience",
-];
-
 /// The columns a connection is made with (`CONNECTION_COLUMNS`).
 const CONNECTION_COLUMNS: [&str; 9] = [
     "url",
@@ -145,7 +137,7 @@ pub fn read_tool_call_timeout_write(data: &mut Map<String, Value>) {
     if let Some(parsed) = trimmed
         .parse::<u64>()
         .ok()
-        .filter(|parsed| *parsed <= (1_u64 << 53) - 1)
+        .filter(|parsed| *parsed < (1_u64 << 53))
     {
         data.insert("toolCallTimeoutInSeconds".to_string(), json!(parsed));
     }

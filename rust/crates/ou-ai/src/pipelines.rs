@@ -1462,21 +1462,10 @@ const AI_PIPELINE_WRITE_PERMISSIONS: &[&str] = &[
     "EditAiConversation",
 ];
 
-/// Permissions permitting administrative AI configuration (LLM providers, External MCP servers).
-const AI_PIPELINE_ADMIN_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SettingsAdmin",
-    "CreateProjectLlm",
-    "EditProjectLlm",
-    "ManageProjectBilling",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineAccess {
     Read,
     Write,
-    Admin,
     Billing,
     MasterAdmin,
 }
@@ -1588,7 +1577,6 @@ fn authorize_project(
     let required: &[&str] = match access {
         PipelineAccess::Read => AI_PIPELINE_READ_PERMISSIONS,
         PipelineAccess::Write => AI_PIPELINE_WRITE_PERMISSIONS,
-        PipelineAccess::Admin => AI_PIPELINE_ADMIN_PERMISSIONS,
         PipelineAccess::Billing => &AI_RECHARGE_PERMISSIONS,
         PipelineAccess::MasterAdmin => &[],
     };
