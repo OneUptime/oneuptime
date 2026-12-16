@@ -21,6 +21,7 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
+use ou_workers::not_ported::is_not_run;
 use ou_workers::ExecutorDeps;
 use serde_json::json;
 use sqlx::PgPool;
@@ -110,9 +111,16 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     expected.extend(OVERRIDDEN_JOBS);
     expected.sort();
     assert_eq!(overrides, expected);
+    // Each has its executor, and runs unless the not-ported register says it
+    // is not run (#14546): then it is neither scheduled nor taken.
     for job_name in expected {
         let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
-        assert!(registry.runs(spec), "registry must run {job_name}");
+        assert!(registry.has_executor(spec), "registry must have {job_name}");
+        assert_eq!(
+            registry.runs(spec),
+            !is_not_run(job_name),
+            "registry runs {job_name} unless it is not ported"
+        );
     }
     Ok(())
 }
