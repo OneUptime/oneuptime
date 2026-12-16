@@ -34,7 +34,7 @@ fn every_join_table_in_schema_ir_resolves_join_columns() -> TestResult {
         }
     }
 
-    assert_eq!(join_table_count, 515);
+    assert_eq!(join_table_count, 516);
 
     // Pin irregular acronym/name overrides that differ from naive camelCase table names.
     for (table_name, property_name, expected_src, expected_dst) in [

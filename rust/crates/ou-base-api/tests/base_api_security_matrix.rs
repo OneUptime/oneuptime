@@ -1586,7 +1586,7 @@ async fn auth_resolver_default_enterprise_edition_returns_true() {
 }
 
 #[tokio::test]
-async fn base_api_mounts_all_659_crud_models_and_conditional_routes() {
+async fn base_api_mounts_all_660_crud_models_and_conditional_routes() {
     let (_, summary) = BaseApiRouter::build_with_summary(BaseApiConfig {
         executor: Arc::new(InMemoryPgExecutor::new()),
         auth_resolver: Arc::new(InMemoryAuthResolver::new("s")),
@@ -1595,8 +1595,8 @@ async fn base_api_mounts_all_659_crud_models_and_conditional_routes() {
         markdown_files_resolver: None,
         mount_prefix: "/api".into(),
     });
-    assert_eq!(summary.total_pg_models, 707);
-    assert_eq!(summary.mounted_crud_models, 659);
+    assert_eq!(summary.total_pg_models, 708);
+    assert_eq!(summary.mounted_crud_models, 660);
     assert_eq!(summary.markdown_files_models, 73);
     assert_eq!(summary.record_ownership_models, 44);
     assert_eq!(summary.move_in_list_models, 45);
