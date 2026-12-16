@@ -626,7 +626,6 @@ Les installations auto-hébergées peuvent modifier ces valeurs avec des variabl
 | Variable | Par défaut | Signification |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Jours sans métrique avant qu'une ressource soit archivée (au moins 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Ressources actives qu'un projet peut compter avant que la découverte cesse d'en créer (`0` désactive la découverte) |
 
 ## Alerter sur une ressource
 

@@ -9,8 +9,14 @@
 //!   host (`CodeFixPullRequestOpener`).
 //! - [`github_review`]: an AI review posted on the run's own pull request
 //!   (`AIAgentGitHubAPI`'s `post-github-review`).
+//! - [`github_run_reply`]: how a run started from GitHub answers its thread when it ends
+//!   (`GitHubRunReply`).
+//! - [`github_run_outcome_sweep`]: the sweep of `AIAgent:ReportGitHubRunOutcomes` that
+//!   delivers those answers (`GitHubRunOutcomeSweep`).
 
 pub mod agent_completion;
 pub mod github_review;
+pub mod github_run_outcome_sweep;
+pub mod github_run_reply;
 pub mod pull_request_opener;
 pub mod types;
