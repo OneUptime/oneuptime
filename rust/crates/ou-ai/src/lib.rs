@@ -50,6 +50,7 @@ pub mod redaction;
 pub mod rejected_parameter;
 pub mod remediation;
 pub mod run_limits;
+pub mod run_queue;
 pub mod service;
 pub mod store;
 pub mod telemetry;
@@ -186,6 +187,7 @@ pub use remediation::{
     REMEDIATION_PLAN_FINGERPRINT_LENGTH,
 };
 pub use run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
+pub use run_queue::{queued_run_must_wait, QueuedAiRun};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,

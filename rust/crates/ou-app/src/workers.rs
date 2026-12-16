@@ -401,7 +401,7 @@ pub async fn start_with_auth(
         &mut executors,
         pool.clone(),
         composition.datastores.clickhouse.clone(),
-        server_products,
+        server_products.clone(),
     );
     crate::enterprise::register_worker_jobs(
         composition.edition.module(),
@@ -446,6 +446,7 @@ pub async fn start_with_auth(
             ou_ai::PgAiRunLimitsReader::new(pool.clone())
                 .with_dashboard_url(Some(format!("{}/dashboard", composition.config.base_url()))),
         ),
+        Some(server_products),
     );
 
     // Start the local 1-minute `ServerAlerts:Standby` failover timer outside
@@ -911,6 +912,7 @@ pub fn register_live_ai_investigation_consumer(
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     project_llm: Arc<dyn ProjectLlm>,
     run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    server_products: Option<ServerProducts>,
 ) {
     let ai_timeout = u64::try_from(
         QueueName::AIInvestigation
@@ -924,6 +926,7 @@ pub fn register_live_ai_investigation_consumer(
         clickhouse,
         project_llm,
         run_limits,
+        server_products,
         shutdown_begun: runtime.shutdown_begun(),
     });
     let dict = runtime.dictionary();
@@ -943,6 +946,8 @@ struct LiveAiInvestigationConsumer {
     project_llm: Arc<dyn ProjectLlm>,
     /// Each run keeps to its project's limits per run (#14466).
     run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    /// The products switched off on this server: a run that works on one waits.
+    server_products: Option<ServerProducts>,
     shutdown_begun: watch::Receiver<bool>,
 }
 
@@ -1036,42 +1041,20 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
         }
 
         if let Some(rid) = run_id {
-            let subject_row = sqlx::query(
-                r#"SELECT "projectId", "runType",
-                          "triggeredByIncidentId", "triggeredByAlertId",
-                          "triggeredBySecurityCaseId", "triggeredByAiInsightId"
-                   FROM "AIRun"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(rid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-            let Some(subject) = subject_row else {
+            let Some(queued) = ou_ai::QueuedAiRun::load(&self.pool, rid)
+                .await
+                .map_err(|e| HandlerError::Failed(e.to_string()))?
+            else {
                 return Ok(());
             };
-            let incident_id: Option<Uuid> = subject
-                .try_get("triggeredByIncidentId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let alert_id: Option<Uuid> = subject
-                .try_get("triggeredByAlertId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let row_security_case_id: Option<Uuid> =
-                subject
-                    .try_get("triggeredBySecurityCaseId")
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let insight_id: Option<Uuid> = subject
-                .try_get("triggeredByAiInsightId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
 
             if has_active_ai_subject_lane_run(
                 &self.pool,
                 rid,
-                incident_id,
-                alert_id,
-                row_security_case_id.or(security_case_id),
-                insight_id,
+                queued.incident_id,
+                queued.alert_id,
+                queued.security_case_id.or(security_case_id),
+                queued.insight_id,
             )
             .await?
             {
@@ -1080,6 +1063,29 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                     "AI: leaving run Queued because another run is already Running on its subject lane"
                 );
                 return Ok(());
+            }
+
+            // The claim gates (#14466): a product switched off on the server, the lane's cap on
+            // runs at once, the lane's daily budget and the project's own daily AI limit. A run
+            // that must wait stays Queued; the poller sends it again, and expires what never
+            // fits.
+            match ou_ai::queued_run_must_wait(
+                &self.pool,
+                self.server_products.as_ref(),
+                self.project_llm.as_ref(),
+                &queued,
+            )
+            .await
+            {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    tracing::debug!(%rid, %reason, "AI: leaving run Queued");
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::error!(%rid, %error, "AI: leaving run Queued: its claim gates could not be read");
+                    return Ok(());
+                }
             }
 
             // Atomic conditional claim: Queued -> Running.
