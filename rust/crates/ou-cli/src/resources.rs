@@ -724,7 +724,10 @@ pub fn find_resource<'a>(
     })
 }
 
-/// Generates default `select` object for `list` and `get`.
+/// Generates default `select` object for `list` and `get`: as `generateAllFieldsSelect`,
+/// every column and relation an API key may read, a relation as `true` (its records' IDs).
+/// Secret columns (a key's `secretKey`, a probe's `key`) are left out, unlike Node's CLI:
+/// they are printed only when `--fields` names them.
 pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
     let columns: Vec<&str> = match (resource.pg_table, resource.ch_table) {
         (Some(pg), _) => ALWAYS_SELECTABLE_COLUMNS
@@ -735,6 +738,14 @@ pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
                     .iter()
                     .filter(|c| has_api_key_perm(c.read_permissions()) && !c.secret)
                     .map(|c| c.name),
+            )
+            .chain(
+                pg.relations()
+                    .iter()
+                    .filter(|r| {
+                        r.has_declared_access_control() && has_api_key_perm(r.read_permissions())
+                    })
+                    .map(|r| r.property_name),
             )
             .collect(),
         // Analytics models never request `updatedAt`.

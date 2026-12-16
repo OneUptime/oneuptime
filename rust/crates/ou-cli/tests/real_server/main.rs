@@ -5,4 +5,5 @@
 mod actions;
 mod deploy;
 mod prompts;
+mod reads;
 mod support;
