@@ -39,6 +39,7 @@ pub mod fleet_processes;
 pub mod health_catalogue;
 pub mod health_findings;
 pub mod ingress_certificates;
+pub mod instance_changes;
 pub mod master_admin_auth;
 pub mod migration_status;
 pub mod probe_scheduling;
