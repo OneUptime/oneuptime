@@ -16,7 +16,7 @@ use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
-use crate::execution::{CronRunReport, JobDeadline};
+use crate::execution::JobDeadline;
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::retention;

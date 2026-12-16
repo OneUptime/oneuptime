@@ -42,7 +42,7 @@
 
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
 use serde_json::{json, Map};
 use uuid::Uuid;
