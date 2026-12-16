@@ -54,7 +54,7 @@ use ou_db_ch::{
     format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
     validate_and_canonicalize_timezone, ChParamType, ParamOptions, QuerySettings, Statement,
 };
-use ou_schema_ir::find_ch_table;
+use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use ou_wire::copy_safe_json_value;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -495,6 +495,17 @@ pub(crate) async fn authorize_guarded_caller(
 ) -> Result<(CallerContext, String, TelemetryReadScope), AnalyticsApiError> {
     let table = schema_table(table)?;
     let caller = headers.caller_for(body, table, OperationKind::Read).await?;
+    authorize_guarded_reader(caller, table, no_project)
+}
+
+/// [`authorize_guarded_caller`] for a caller already told apart: a route that answers
+/// `UserMiddleware`'s own refusals before anything else holds the caller to `table`'s read
+/// scope later.
+pub(crate) fn authorize_guarded_reader(
+    caller: CallerContext,
+    table: &ChTableDescriptor,
+    no_project: &str,
+) -> Result<(CallerContext, String, TelemetryReadScope), AnalyticsApiError> {
     if caller.is_anonymous() {
         return Err(AnalyticsApiError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.into(),
