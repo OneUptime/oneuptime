@@ -167,7 +167,7 @@ fn extract_resource_entity_keys_populates_all_six_scalar_columns() {
         ("container.id", "deadbeef1234"),
     ]);
     let (keys, scalars) = extract_resource_entity_keys("proj-1", &res);
-    assert_eq!(keys.len(), 6);
+    assert_eq!(keys.len(), 7);
     assert_eq!(scalars.service_entity_key.len(), 16);
     assert_eq!(scalars.host_entity_key.len(), 16);
     assert_eq!(scalars.k8s_pod_entity_key.len(), 16);
@@ -721,4 +721,121 @@ fn rust_cloud_resolver_reads_bare_arm_ids_regions_and_scrubbed_dimensions() -> T
         );
     }
     Ok(())
+}
+
+#[test]
+fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_k8s_and_db_server()
+{
+    let ceph_attrs = attrs(&[("ceph.cluster.name", "e2e-ceph-cluster")]);
+    let (ceph_keys, _) = extract_resource_entity_keys("proj-1", &ceph_attrs);
+    assert_eq!(
+        ceph_keys,
+        vec![entity_key("proj-1", EntityType::CephCluster, &ceph_attrs)]
+    );
+
+    let proxmox_attrs = attrs(&[
+        ("proxmox.cluster.name", "pve-prod"),
+        ("proxmox.node.name", "pve-node-1"),
+        ("proxmox.guest.vmid", "105"),
+    ]);
+    let (pve_keys, _) = extract_resource_entity_keys("proj-1", &proxmox_attrs);
+    assert!(pve_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::ProxmoxCluster,
+        &attrs(&[("proxmox.cluster.name", "pve-prod")])
+    )));
+    assert!(pve_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::ProxmoxNode,
+        &attrs(&[
+            ("proxmox.cluster.name", "pve-prod"),
+            ("proxmox.node.name", "pve-node-1")
+        ])
+    )));
+    assert!(pve_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::ProxmoxGuest,
+        &proxmox_attrs
+    )));
+
+    let vmware_attrs = attrs(&[
+        ("vmware.vcenter.name", "vc-1"),
+        ("vcenter.cluster.name", "cl-1"),
+        ("vcenter.host.name", "esx-1"),
+        ("vcenter.vm.id", "vm-42"),
+        ("vcenter.datastore.name", "ds-ssd"),
+    ]);
+    let (vm_keys, _) = extract_resource_entity_keys("proj-1", &vmware_attrs);
+    assert_eq!(vm_keys.len(), 5);
+    assert!(vm_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::VMwareVCenter,
+        &attrs(&[("vmware.vcenter.name", "vc-1")])
+    )));
+    assert!(vm_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::VMwareVirtualMachine,
+        &attrs(&[("vmware.vcenter.name", "vc-1"), ("vcenter.vm.id", "vm-42")])
+    )));
+
+    let swarm_attrs = attrs(&[
+        ("docker.swarm.cluster.name", "sw-1"),
+        ("docker.swarm.node.id", "node-9"),
+        ("docker.swarm.service.id", "svc-7"),
+    ]);
+    let (swarm_keys, _) = extract_resource_entity_keys("proj-1", &swarm_attrs);
+    assert_eq!(swarm_keys.len(), 3);
+
+    let extra_attrs = attrs(&[
+        ("storage.array.name", "netapp-01"),
+        ("xcp_ng.pool.id", "pool-abc"),
+        ("k8s.cluster.name", "k8s-1"),
+        ("k8s.namespace.name", "billing"),
+        ("k8s.deployment.name", "api-deploy"),
+        ("openstack.cloud.name", "os-west"),
+        ("openstack.hypervisor.hostname", "hv-01"),
+        ("openstack.instance.id", "inst-99"),
+        ("oneuptime.database.server.id", "db-srv-1"),
+    ]);
+    let (extra_keys, _) = extract_resource_entity_keys("proj-1", &extra_attrs);
+    assert!(extra_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::StorageArray,
+        &attrs(&[("storage.array.name", "netapp-01")])
+    )));
+    assert!(extra_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::XcpNgPool,
+        &attrs(&[("xcp_ng.pool.id", "pool-abc")])
+    )));
+    assert!(extra_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::KubernetesDeployment,
+        &attrs(&[
+            ("k8s.cluster.name", "k8s-1"),
+            ("k8s.namespace.name", "billing"),
+            ("k8s.deployment.name", "api-deploy")
+        ])
+    )));
+    assert!(extra_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::OpenStackHypervisor,
+        &attrs(&[
+            ("openstack.cloud.name", "os-west"),
+            ("openstack.hypervisor.hostname", "hv-01")
+        ])
+    )));
+    assert!(extra_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::OpenStackInstance,
+        &attrs(&[
+            ("openstack.cloud.name", "os-west"),
+            ("openstack.instance.id", "inst-99")
+        ])
+    )));
+    assert!(extra_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::DatabaseServer,
+        &attrs(&[("oneuptime.database.server.id", "db-srv-1")])
+    )));
 }

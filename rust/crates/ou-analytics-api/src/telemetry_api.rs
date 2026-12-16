@@ -19,6 +19,7 @@
 
 use crate::base_api::{rows_to_csv, schema_table};
 use crate::caller::RequestCaller;
+use crate::llm_conversations::{llm_answer_stats, llm_conversation, llm_conversations};
 use crate::pprof::{
     encode_and_compress_pprof, hydrate_profile_sample_rows, PprofProfile, PprofSample,
 };
@@ -31,8 +32,10 @@ use crate::scope::{
     TelemetryServiceFilter,
 };
 use crate::session_replay::{
-    exceptions_hashed_address_search, logs_hashed_address_search, rum_replay_for_exception,
-    rum_replay_target, rum_replay_views, traces_hashed_address_search,
+    exceptions_hashed_address_search, logs_hashed_address_search, rum_replay_chunks,
+    rum_replay_for_exception, rum_replay_heartbeat, rum_replay_ingest_status, rum_replay_list,
+    rum_replay_manifest, rum_replay_resolve, rum_replay_summaries, rum_replay_target,
+    rum_replay_user_flow, rum_replay_users, rum_replay_views, traces_hashed_address_search,
 };
 use crate::source_maps::resolve_stack_trace_handler;
 use crate::{attach_request_id, AnalyticsApiError, AnalyticsApiState};
@@ -100,12 +103,6 @@ const SIG_PROFILE: SignalSpec = SignalSpec {
 const SIG_PROFILE_SAMPLE: SignalSpec = SignalSpec {
     table: "ProfileSampleItemV3",
     ts_col: "time",
-    resource_col: "primaryEntityId",
-    has_retention: true,
-};
-const SIG_RUM_SESSION: SignalSpec = SignalSpec {
-    table: "RumSessionV1",
-    ts_col: "startTime",
     resource_col: "primaryEntityId",
     has_retention: true,
 };
@@ -1435,102 +1432,9 @@ async fn traces_monitor_preview(
 }
 
 // ============================================================================
-// LLM Observability Endpoints
+// LLM Observability Endpoints (conversations, detail & answer-stats live in
+// crate::llm_conversations)
 // ============================================================================
-
-async fn llm_conversations(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let limit = req
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(25)
-        .clamp(1, 100);
-    let mut stmt = Statement::from_sql(
-        "SELECT coalesce(nullIf(attributes['gen_ai.conversation.id'], ''), traceId) AS conversationId, \
-        count() AS callCount, min(startTime) AS firstCallAt, max(startTime) AS lastCallAt, \
-        sum(durationUnixNano) AS totalDurationNs FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    stmt.push_sql(&format!(" AND mapContains(attributes, 'gen_ai.system') GROUP BY conversationId ORDER BY lastCallAt DESC LIMIT {limit}"));
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "conversations": rows, "count": rows.len() })),
-    )
-        .into_response())
-}
-
-async fn llm_conversation(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let conv_id = req
-        .body
-        .get("conversationId")
-        .or_else(|| req.body.get("value"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("conversationId is required".into()))?
-        .to_string();
-
-    let mut stmt = Statement::from_sql(
-        "SELECT _id, traceId, spanId, name, startTime, durationUnixNano, attributes FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    stmt.push_sql(" AND (attributes['gen_ai.conversation.id'] = ");
-    stmt.push_text_param(&conv_id, ParamOptions::plain());
-    stmt.push_sql(" OR traceId = ");
-    stmt.push_text_param(&conv_id, ParamOptions::plain());
-    stmt.push_sql(") ORDER BY startTime ASC LIMIT 500");
-
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "conversationId": conv_id, "calls": rows })),
-    )
-        .into_response())
-}
-
-async fn llm_answer_stats(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT count() AS totalAnswers, countIf(statusCode = 2) AS problemAnswers FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    stmt.push_sql(" AND mapContains(attributes, 'gen_ai.system')");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let stats = rows
-        .first()
-        .cloned()
-        .unwrap_or_else(|| json!({ "totalAnswers": 0, "problemAnswers": 0 }));
-    Ok((StatusCode::OK, Json(stats)).into_response())
-}
 
 async fn llm_metric_usage(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -2116,274 +2020,6 @@ async fn profiles_trace_presence(
         })
         .collect();
     Ok((StatusCode::OK, Json(json!({ "traceIds": found }))).into_response())
-}
-
-// ============================================================================
-// RUM Session Replay Endpoints
-// ============================================================================
-
-async fn rum_replay_list(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let limit = req
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(25)
-        .clamp(1, 500);
-    let mut stmt = Statement::from_sql(
-        "SELECT sessionId, rumApplicationId, sessionStartTime AS startTime, \
-        sessionEndTime AS endTime, durationMs, updates FROM (\
-        SELECT sessionId, any(rumApplicationId) AS rumApplicationId, \
-        min(startTime) AS sessionStartTime, max(endTime) AS sessionEndTime, \
-        max(durationMs) AS durationMs, count() AS updates FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1");
-    append_common_where(&mut stmt, SIG_RUM_SESSION, &req)?;
-    stmt.push_sql(&format!(
-        " GROUP BY sessionId ORDER BY sessionStartTime DESC LIMIT {limit})"
-    ));
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "sessions": rows, "count": rows.len() })),
-    )
-        .into_response())
-}
-
-async fn rum_replay_summaries(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let session_ids = extract_opt_string_vec(&req.body, "sessionIds").unwrap_or_default();
-    if session_ids.is_empty() {
-        return Ok((StatusCode::OK, Json(json!({ "summaries": [] }))).into_response());
-    }
-    let mut stmt = Statement::from_sql(
-        "SELECT sessionId, sessionStartTime AS startTime, durationMs FROM (\
-        SELECT sessionId, min(startTime) AS sessionStartTime, max(durationMs) AS durationMs FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND sessionId IN ");
-    stmt.push_text_array_param(&session_ids, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" GROUP BY sessionId)");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "summaries": rows }))).into_response())
-}
-
-async fn rum_replay_resolve(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let session_id = req
-        .body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("sessionId is required".into()))?
-        .to_string();
-    let mut stmt =
-        Statement::from_sql("SELECT sessionId, rumApplicationId, startTime, endTime FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_text_param(&session_id, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" ORDER BY startTime DESC LIMIT 1");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let session = rows.into_iter().next().unwrap_or(Value::Null);
-    Ok((StatusCode::OK, Json(json!({ "session": session }))).into_response())
-}
-
-async fn rum_replay_users(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT identifiedUserId, uniqExact(sessionId) AS sessionCount, max(startTime) AS lastSeenAt FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1");
-    append_common_where(&mut stmt, SIG_RUM_SESSION, &req)?;
-    stmt.push_sql(
-        " AND identifiedUserId != '' GROUP BY identifiedUserId ORDER BY lastSeenAt DESC LIMIT 100",
-    );
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "users": rows }))).into_response())
-}
-
-async fn rum_replay_user_flow(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let mut stmt = Statement::from_sql("SELECT entryUrl, exitUrl, count() AS transitions FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1");
-    append_common_where(&mut stmt, SIG_RUM_SESSION, &req)?;
-    stmt.push_sql(" GROUP BY entryUrl, exitUrl ORDER BY transitions DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "flows": rows }))).into_response())
-}
-
-async fn rum_replay_manifest(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let session_id = req
-        .body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("sessionId is required".into()))?
-        .to_string();
-    let mut stmt =
-        Statement::from_sql("SELECT tabId, chunkIndex, eventCount, startTime, endTime FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_text_param(&session_id, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" ORDER BY chunkIndex ASC LIMIT 2000");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "sessionId": session_id, "chunks": rows })),
-    )
-        .into_response())
-}
-
-async fn rum_replay_chunks(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let session_id = req
-        .body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("sessionId is required".into()))?
-        .to_string();
-    let mut stmt = Statement::from_sql("SELECT tabId, chunkIndex, payload FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_text_param(&session_id, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" ORDER BY chunkIndex ASC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "sessionId": session_id, "chunks": rows })),
-    )
-        .into_response())
-}
-
-async fn rum_replay_heartbeat(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let session_id = req
-        .body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let mut stmt = Statement::from_sql(
-        "SELECT max(chunkIndex) AS maxChunkIndex, max(endTime) AS lastEventAt FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_text_param(&session_id, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let beat = rows
-        .first()
-        .cloned()
-        .unwrap_or_else(|| json!({ "maxChunkIndex": 0 }));
-    Ok((StatusCode::OK, Json(beat)).into_response())
-}
-
-async fn rum_replay_ingest_status(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT count() AS sessionCount, max(startTime) AS lastIngestedAt FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1");
-    append_common_where(&mut stmt, SIG_RUM_SESSION, &req)?;
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let status = rows
-        .first()
-        .cloned()
-        .unwrap_or_else(|| json!({ "sessionCount": 0 }));
-    Ok((StatusCode::OK, Json(status)).into_response())
 }
 
 // ============================================================================

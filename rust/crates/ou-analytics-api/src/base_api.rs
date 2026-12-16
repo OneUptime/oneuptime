@@ -25,18 +25,19 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime, parse_datetime_value, AggregateRequest, AggregationInterval,
-    AggregationType, ChParamType, CountRequest, FindRequest, LogProjectionRouter,
-    MetricRollupRouter, MetricRoutingHints, ParamOptions, QuerySettings, SortOrder,
-    SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
+    format_clickhouse_datetime, is_distribution_point_type, parse_datetime_value, to_array_text,
+    AggregateRequest, AggregationInterval, AggregationType, ChParamType, CountRequest, FindRequest,
+    LogProjectionRouter, MetricRollupRouter, MetricRoutingHints, ParamOptions, QuerySettings,
+    SortOrder, SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
 };
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
 use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// FOCUS specification version header emitted by `POST /cloud-cost/export`.
@@ -480,7 +481,13 @@ async fn handle_aggregate(
         }
     }
 
-    let compiled = compile_table_aggregate(table, state.client.database(), &req)?;
+    let metric_hints = if table.table_name == "MetricItemV3" {
+        resolve_metric_routing_hints(&state, &req).await
+    } else {
+        MetricRoutingHints::default()
+    };
+
+    let compiled = compile_table_aggregate(table, state.client.database(), &req, &metric_hints)?;
     let rows = state
         .client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
@@ -1397,14 +1404,186 @@ fn reads_original_occurrences(table: &ChTableDescriptor, query: &mut Map<String,
     }
 }
 
+/// Maximum metric names inspected for point-type lookup on an `Includes` query.
+const MAX_POINT_TYPE_LOOKUP_NAMES: usize = 200;
+const POINT_TYPE_HIT_TTL: Duration = Duration::from_secs(300);
+const POINT_TYPE_MISS_TTL: Duration = Duration::from_secs(30);
+const POINT_TYPE_NONE_SENTINEL: &str = "__none__";
+
+fn extract_metric_names_for_point_type(query: &Map<String, Value>) -> Vec<String> {
+    let Some(raw) = query.get("name") else {
+        return Vec::new();
+    };
+    if let Some(s) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return vec![s.to_string()];
+    }
+    if let Some(obj) = raw.as_object() {
+        if obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+            if let Some(arr) = obj.get("value").and_then(Value::as_array) {
+                let mut seen = BTreeSet::new();
+                let mut names = Vec::new();
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if seen.insert(s.to_string()) {
+                            names.push(s.to_string());
+                            if names.len() >= MAX_POINT_TYPE_LOOKUP_NAMES {
+                                break;
+                            }
+                        }
+                    }
+                }
+                return names;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn extract_project_id_from_query(query: &Map<String, Value>) -> Option<String> {
+    let raw = query.get("projectId")?;
+    raw.as_str()
+        .or_else(|| {
+            raw.as_object()
+                .and_then(|o| o.get("value"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Resolves `MetricRoutingHints::point_type` for `MetricItemV3` aggregate queries so
+/// `Histogram`, `ExponentialHistogram`, and `Summary` metrics bypass 1m scalar MVs and
+/// use distribution-aware aggregation (`sum(value)/sum(count)` for Avg, `sum(count)` for
+/// Count, `min(min)` for Min, `max(max)` for Max) instead of raw `sum(value)` (#14437).
+async fn resolve_metric_routing_hints(
+    state: &AnalyticsApiState,
+    req: &AggregateRequest,
+) -> MetricRoutingHints {
+    if req.aggregate_column_name != "value" || req.aggregation_type.percentile_level().is_some() {
+        return MetricRoutingHints::default();
+    }
+    // Skip lookup when top_k disables distribution-scalar routing and MVs aren't eligible.
+    let mv_possible = req.group_by_attribute_keys.is_empty()
+        && req.aggregation_timestamp_column_name == "time"
+        && !(req.top_k.is_some() && !req.group_by.is_empty())
+        && req.query.contains_key("time");
+    if req.top_k.is_some() && !mv_possible {
+        return MetricRoutingHints::default();
+    }
+
+    let Some(project_id) = extract_project_id_from_query(&req.query) else {
+        return MetricRoutingHints::default();
+    };
+    let names = extract_metric_names_for_point_type(&req.query);
+    if names.is_empty() {
+        return MetricRoutingHints::default();
+    }
+
+    let cache = state.cache.backend();
+    let mut resolved: HashMap<String, Option<String>> = HashMap::with_capacity(names.len());
+    let mut missing: Vec<String> = Vec::new();
+
+    for name in &names {
+        let key = format!("metric-point-type:{project_id}:{name}");
+        match cache.get(&key).await {
+            Ok(Some(cached)) => {
+                let pt =
+                    (cached != POINT_TYPE_NONE_SENTINEL && !cached.is_empty()).then_some(cached);
+                resolved.insert(name.clone(), pt);
+            }
+            _ => missing.push(name.clone()),
+        }
+    }
+
+    if !missing.is_empty() {
+        let mut stmt = Statement::from_sql("SELECT name, any(metricPointType) AS pt FROM ");
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".MetricItemV3 WHERE projectId = ");
+        stmt.push_param(ChParamType::String, project_id.clone());
+        if missing.len() == 1 {
+            stmt.push_sql(" AND name = ");
+            stmt.push_param(ChParamType::String, missing[0].clone());
+        } else {
+            stmt.push_sql(" AND name IN ");
+            stmt.push_param(ChParamType::ArrayString, to_array_text(&missing));
+        }
+        stmt.push_sql(" AND retentionDate >= now() GROUP BY name");
+
+        match state
+            .client
+            .query_statement_json_values(&stmt, &QuerySettings::suggestion())
+            .await
+        {
+            Ok(rows) => {
+                let mut found: HashMap<String, String> = HashMap::new();
+                for row in rows {
+                    if let Some(obj) = row.as_object() {
+                        let mname = obj.get("name").and_then(Value::as_str).unwrap_or("");
+                        let pt = obj.get("pt").and_then(Value::as_str).unwrap_or("");
+                        if !mname.is_empty() && !pt.is_empty() {
+                            found.insert(mname.to_string(), pt.to_string());
+                        }
+                    }
+                }
+                for name in missing {
+                    let key = format!("metric-point-type:{project_id}:{name}");
+                    if let Some(pt) = found.remove(&name) {
+                        let _ = cache.set(&key, pt.clone(), POINT_TYPE_HIT_TTL).await;
+                        resolved.insert(name, Some(pt));
+                    } else {
+                        let _ = cache
+                            .set(
+                                &key,
+                                POINT_TYPE_NONE_SENTINEL.to_string(),
+                                POINT_TYPE_MISS_TTL,
+                            )
+                            .await;
+                        resolved.insert(name, None);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    project_id = %project_id,
+                    "metricPointType lookup failed; falling back to default routing"
+                );
+            }
+        }
+    }
+
+    // If any queried metric is a distribution type, route through distribution-aware aggregation.
+    let mut chosen: Option<String> = None;
+    for name in &names {
+        if let Some(Some(pt)) = resolved.get(name) {
+            if is_distribution_point_type(Some(pt.as_str())) {
+                return MetricRoutingHints {
+                    point_type: Some(pt.clone()),
+                    ..MetricRoutingHints::default()
+                };
+            }
+            if chosen.is_none() {
+                chosen = Some(pt.clone());
+            }
+        }
+    }
+
+    MetricRoutingHints {
+        point_type: chosen,
+        ..MetricRoutingHints::default()
+    }
+}
+
 fn compile_table_aggregate(
     table: &'static ChTableDescriptor,
     database: &str,
     req: &AggregateRequest,
+    metric_hints: &MetricRoutingHints,
 ) -> Result<ou_db_ch::CompiledQuery, AnalyticsApiError> {
     match table.table_name {
         "MetricItemV3" => Ok(MetricRollupRouter::new(database)
-            .route_aggregate(req, &MetricRoutingHints::default())?
+            .route_aggregate(req, metric_hints)?
             .compiled),
         "SpanItemV3" => Ok(SpanProjectionRouter::new(database)
             .route_aggregate(req)?

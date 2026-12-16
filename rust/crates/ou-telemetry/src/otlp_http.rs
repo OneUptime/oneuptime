@@ -26,14 +26,15 @@ use crate::decompress::{
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
 use crate::exception::{extract_exception_from_log, extract_exceptions_from_span};
+use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
-    CodecError, OtlpResource, RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
-    TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
-    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
-    TABLE_SPAN_V3,
+    CodecError, OtlpMetricData, OtlpResource, RowMaterializeContext, TABLE_EXCEPTION_V3,
+    TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1,
+    TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1,
+    TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
     DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline, LogPipelineService,
@@ -44,7 +45,7 @@ use crate::pipelines::{
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
     span_status_retention_bucket, RequestFiling, ResolvedPrimaryEntity, ServiceResolutionError,
-    TelemetryPillar, TelemetryServiceResolver,
+    TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
 };
 use crate::wal_writer::{WalBatchWriter, WalWriterError};
 use axum::body::Body;
@@ -308,6 +309,7 @@ impl OtlpIngestService {
         let mut stats = IngestResultStats::default();
         let mut sidecars = ScrubSidecars::default();
         let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+        let mut catalog_metrics: Vec<MetricTypeEntry> = Vec::new();
 
         match signal {
             BudgetSignal::Logs => {
@@ -503,6 +505,7 @@ impl OtlpIngestService {
                 let mut msg_keys = MessagingEntityKeys::new(project_id);
                 let mut cloud_collector = CloudMonitoredResources::new();
                 let mut metric_rows = Vec::new();
+                let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
 
                 for rm in &req.resource_metrics {
                     let (ctx, _) = self
@@ -516,8 +519,38 @@ impl OtlpIngestService {
                         )
                         .await?;
 
+                    // MetricType.services references real Service rows only (`ServiceType.OpenTelemetry`),
+                    // never Host/CephCluster/ProxmoxCluster/etc.
+                    let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
+                        && !ctx.primary_entity_id.is_empty())
+                    .then(|| ctx.primary_entity_id.clone());
+
                     for sm in &rm.scope_metrics {
                         for m in &sm.metrics {
+                            let (is_monotonic, temporality_code) = match &m.data {
+                                OtlpMetricData::Sum {
+                                    is_monotonic,
+                                    aggregation_temporality,
+                                    ..
+                                } => (Some(*is_monotonic), Some(*aggregation_temporality)),
+                                OtlpMetricData::Histogram {
+                                    aggregation_temporality,
+                                    ..
+                                }
+                                | OtlpMetricData::ExponentialHistogram {
+                                    aggregation_temporality,
+                                    ..
+                                } => (None, Some(*aggregation_temporality)),
+                                OtlpMetricData::Gauge(_)
+                                | OtlpMetricData::Summary(_)
+                                | OtlpMetricData::Empty => (None, None),
+                            };
+                            let aggregation_temporality = match temporality_code {
+                                Some(1) => Some("Delta".to_string()),
+                                Some(2) => Some("Cumulative".to_string()),
+                                _ => None,
+                            };
+
                             for raw_row in
                                 metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx)
                             {
@@ -532,12 +565,50 @@ impl OtlpIngestService {
                                 db_keys.append_to_metric(&mut row);
                                 msg_keys.append_to_metric(&mut row);
                                 cloud_collector.observe_metric(&row);
+
+                                if !row.name.is_empty() {
+                                    let unit_opt = (!m.unit.is_empty()).then(|| m.unit.clone());
+                                    let desc_opt =
+                                        (!m.description.is_empty()).then(|| m.description.clone());
+                                    let entry =
+                                        catalog_map.entry(row.name.clone()).or_insert_with(|| {
+                                            MetricTypeEntry {
+                                                name: row.name.clone(),
+                                                description: desc_opt.clone(),
+                                                unit: unit_opt.clone(),
+                                                is_monotonic,
+                                                aggregation_temporality: aggregation_temporality
+                                                    .clone(),
+                                                service_ids: Vec::new(),
+                                            }
+                                        });
+                                    if entry.description.is_none() {
+                                        entry.description = desc_opt;
+                                    }
+                                    if entry.unit.is_none() {
+                                        entry.unit = unit_opt;
+                                    }
+                                    if entry.is_monotonic.is_none() {
+                                        entry.is_monotonic = is_monotonic;
+                                    }
+                                    if entry.aggregation_temporality.is_none() {
+                                        entry.aggregation_temporality =
+                                            aggregation_temporality.clone();
+                                    }
+                                    if let Some(ref sid) = catalog_service_id {
+                                        if !entry.service_ids.iter().any(|s| s == sid) {
+                                            entry.service_ids.push(sid.clone());
+                                        }
+                                    }
+                                }
+
                                 metric_rows.push(row);
                             }
                         }
                     }
                 }
 
+                catalog_metrics = catalog_map.into_values().collect();
                 stats.accepted_rows = metric_rows.len();
                 push_ndjson_batch(&mut pending_batches, TABLE_METRIC_V3, &metric_rows)?;
             }
@@ -608,6 +679,12 @@ impl OtlpIngestService {
         self.wal_writer
             .commit_request_batches_for_project(project_id, pending_batches)
             .await?;
+
+        if !catalog_metrics.is_empty() {
+            self.service_resolver
+                .index_metrics(project_id, &catalog_metrics)
+                .await;
+        }
 
         Ok(stats)
     }

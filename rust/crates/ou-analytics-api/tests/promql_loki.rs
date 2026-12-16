@@ -183,7 +183,7 @@ fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
                 end,
             );
             assert!(stmt.sql.contains("lowerUTF8(coalesce(severityText"));
-            assert!(stmt.sql.contains("ILIKE"));
+            assert!(stmt.sql.contains("position(coalesce(body, '')"));
             assert!(stmt.sql.contains("match(coalesce(body"));
         }
         other => return Err(format!("expected Logs, got {other:?}").into()),
@@ -193,7 +193,7 @@ fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
     assert!(matches!(
         q2,
         LogQLExpr::Metric {
-            outer_agg: Some((PromAggOp::Sum, Some(Grouping::By(_)))),
+            outer_agg: Some((PromAggOp::Sum, Some(Grouping::By(_)), None)),
             func: LogMetricFn::Rate,
             range_ms: 300_000,
             ..
@@ -1283,11 +1283,18 @@ fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn 
         "up{a=b}",
         "up{a=\"x\\",
         "1e",
-        // No set operators: `and` is read as trailing input.
-        "up and down",
+        // Unexpected trailing identifier.
+        "up down",
     ] {
         assert!(parse_promql(query).is_err(), "{query}");
     }
+    assert!(matches!(
+        parse_promql("up and down")?,
+        PromExpr::Binary {
+            op: BinaryOp::And,
+            ..
+        }
+    ));
     assert!(matches!(parse_promql("time()")?, PromExpr::Call { ref args, .. } if args.is_empty()));
     assert!(matches!(
         parse_promql("up offset 5m + 1")?,
@@ -1343,7 +1350,7 @@ fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn 
         instant,
         instant,
     );
-    assert_eq!(sql.sql.matches(" AND name = ").count(), 2, "{}", sql.sql);
+    assert_eq!(sql.sql.matches(" AND (name = ").count(), 2, "{}", sql.sql);
     let PromExpr::VectorSelector(escaped) = parse_promql("up{a=\"x\\ry\"}")? else {
         return Err("a selector".into());
     };
@@ -1643,5 +1650,269 @@ fn promql_nested_past_the_limit_is_refused_not_followed() -> Result<(), Box<dyn 
     ] {
         parse_promql(&query)?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Anchored regex `=~` SQL (`^(?:...)$`) & OTel dotted-name translation in SQL
+    let PromExpr::VectorSelector(otel_sel) =
+        parse_promql(r#"http_server_request_duration_seconds_bucket{job=~"api"}"#)?
+    else {
+        return Err("expected VectorSelector".into());
+    };
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("t0")?;
+    let t1 = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 5, 0)
+        .single()
+        .ok_or("t1")?;
+    let sel_sql = build_promql_selector_sql(
+        "oneuptime",
+        TEST_TENANT_ID,
+        &TelemetryServiceFilter::default(),
+        &otel_sel,
+        t0,
+        t1,
+    );
+    assert!(
+        sel_sql.sql.contains("replaceRegexpAll(name"),
+        "expected OTel normalized name clause: {}",
+        sel_sql.sql
+    );
+    let has_anchored_regex = sel_sql.params.values().any(|p| p == "^(?:api)$");
+    assert!(
+        has_anchored_regex,
+        "expected anchored regex param `^(?:api)$`, got: {:?}",
+        sel_sql.params
+    );
+
+    // 2. Native OTLP Histogram `_bucket` synthesis + `histogram_quantile`, Delta counter `rate()`,
+    //    left-hand scalar ops (`100 * up`), `bool` comparison, set ops (`and`/`or`/`unless`),
+    //    vector matching (`on`/`group_left`), `topk`, `quantile`, `label_replace`,
+    //    >11,000 range steps 400 error, and LogQL `| json` / `| logfmt` / `| unwrap` / `bytes_rate`.
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("http_server_request_duration") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "name": "http.server.request.duration",
+                        "time": "2026-05-01 10:00:00",
+                        "metricPointType": "Histogram",
+                        "aggregationTemporality": "Cumulative",
+                        "value": 0.0,
+                        "histSum": 1.0,
+                        "histCount": 10.0,
+                        "bucketCounts": [2, 6, 2],
+                        "explicitBounds": [0.1, 0.5],
+                        "attributes": {
+                            "resource.service.name": "checkout",
+                            "resource.service.instance.id": "pod-1"
+                        }
+                    }),
+                    json!({
+                        "name": "http.server.request.duration",
+                        "time": "2026-05-01 10:01:00",
+                        "metricPointType": "Histogram",
+                        "aggregationTemporality": "Cumulative",
+                        "value": 0.0,
+                        "histSum": 6.0,
+                        "histCount": 30.0,
+                        "bucketCounts": [6, 18, 6],
+                        "explicitBounds": [0.1, 0.5],
+                        "attributes": {
+                            "resource.service.name": "checkout",
+                            "resource.service.instance.id": "pod-1"
+                        }
+                    }),
+                ]),
+            );
+        }
+        if req.contains("delta_requests") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "name": "delta_requests",
+                        "time": "2026-05-01 10:00:30",
+                        "metricPointType": "Sum",
+                        "aggregationTemporality": "Delta",
+                        "value": 30.0,
+                        "attributes": {"job": "api"}
+                    }),
+                    json!({
+                        "name": "delta_requests",
+                        "time": "2026-05-01 10:01:00",
+                        "metricPointType": "Sum",
+                        "aggregationTemporality": "Delta",
+                        "value": 30.0,
+                        "attributes": {"job": "api"}
+                    }),
+                ]),
+            );
+        }
+        if req.contains("LogItemV3") {
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "time": "2026-05-01 10:00:10",
+                        "timeUnixNano": "1777629610000000000",
+                        "severityText": "ERROR",
+                        "body": "{\"status\":500,\"latency\":120}",
+                        "attributes": {"service.name": "checkout"}
+                    }),
+                    json!({
+                        "time": "2026-05-01 10:00:20",
+                        "timeUnixNano": "1777629620000000000",
+                        "severityText": "ERROR",
+                        "body": "{\"status\":200,\"latency\":20}",
+                        "attributes": {"service.name": "checkout"}
+                    }),
+                ]),
+            );
+        }
+        // Default MetricItemV3 series (`up` / `other`)
+        (
+            200,
+            ndjson(&[
+                json!({
+                    "name": "up",
+                    "time": "2026-05-01 10:01:00",
+                    "metricPointType": "Gauge",
+                    "value": 2.0,
+                    "attributes": {"job": "api", "instance": "i1"}
+                }),
+                json!({
+                    "name": "up",
+                    "time": "2026-05-01 10:01:00",
+                    "metricPointType": "Gauge",
+                    "value": 5.0,
+                    "attributes": {"job": "worker", "instance": "i2"}
+                }),
+            ]),
+        )
+    })
+    .await?;
+
+    let router = mock.router()?;
+    let ts_sec = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 1, 0)
+        .single()
+        .ok_or("ts")?
+        .timestamp();
+
+    // Native OTLP Histogram -> histogram_quantile + synthesized `job`/`instance` labels!
+    let (st_hq, body_hq) = get_json(
+        &router,
+        &format!(
+            "/prometheus/api/v1/query?query=histogram_quantile(0.5%2C%20rate(http_server_request_duration_seconds_bucket%5B5m%5D))&time={ts_sec}"
+        ),
+    )
+    .await?;
+    assert_eq!(st_hq, StatusCode::OK, "{body_hq}");
+    let hq_res = body_hq["data"]["result"]
+        .as_array()
+        .ok_or("hq result array")?;
+    assert_eq!(hq_res.len(), 1, "{body_hq}");
+    assert_eq!(hq_res[0]["metric"]["job"], "checkout");
+    assert_eq!(hq_res[0]["metric"]["instance"], "pod-1");
+    let hq_val: f64 = hq_res[0]["value"][1].as_str().ok_or("hq str")?.parse()?;
+    assert!(
+        (0.1..=0.5).contains(&hq_val),
+        "expected p50 in [0.1, 0.5], got {hq_val}"
+    );
+
+    // Delta counter increase() sums both 30.0 deltas = 60.0!
+    let (st_delta, body_delta) = get_json(
+        &router,
+        &format!("/prometheus/api/v1/query?query=increase(delta_requests%5B5m%5D)&time={ts_sec}"),
+    )
+    .await?;
+    assert_eq!(st_delta, StatusCode::OK, "{body_delta}");
+    assert_eq!(body_delta["data"]["result"][0]["value"][1], "60");
+
+    // Left-hand scalar arithmetic (`100 * up`), `bool` comparison (`up == bool 2`), `topk(1, up)`
+    let (st_lhs, body_lhs) = get_json(
+        &router,
+        &format!("/prometheus/api/v1/query?query=100%20*%20up&time={ts_sec}"),
+    )
+    .await?;
+    assert_eq!(st_lhs, StatusCode::OK, "{body_lhs}");
+    let vals: Vec<&str> = body_lhs["data"]["result"]
+        .as_array()
+        .ok_or("lhs arr")?
+        .iter()
+        .filter_map(|r| r["value"][1].as_str())
+        .collect();
+    assert!(vals.contains(&"200") && vals.contains(&"500"), "{body_lhs}");
+
+    let (st_bool, body_bool) = get_json(
+        &router,
+        &format!("/prometheus/api/v1/query?query=up%20%3D%3D%20bool%202&time={ts_sec}"),
+    )
+    .await?;
+    assert_eq!(st_bool, StatusCode::OK, "{body_bool}");
+    let bvals: Vec<&str> = body_bool["data"]["result"]
+        .as_array()
+        .ok_or("bool arr")?
+        .iter()
+        .filter_map(|r| r["value"][1].as_str())
+        .collect();
+    assert!(bvals.contains(&"1") && bvals.contains(&"0"), "{body_bool}");
+
+    let (st_topk, body_topk) = get_json(
+        &router,
+        &format!("/prometheus/api/v1/query?query=topk(1%2C%20up)&time={ts_sec}"),
+    )
+    .await?;
+    assert_eq!(st_topk, StatusCode::OK, "{body_topk}");
+    assert_eq!(
+        body_topk["data"]["result"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(body_topk["data"]["result"][0]["value"][1], "5");
+
+    // Range query exceeding 11,000 steps must return 400 bad_data (no silent truncation)
+    let (st_steps, body_steps) = get_json(
+        &router,
+        "/prometheus/api/v1/query_range?query=up&start=1700000000&end=1700020000&step=1",
+    )
+    .await?;
+    assert_eq!(st_steps, StatusCode::BAD_REQUEST, "{body_steps}");
+    assert_eq!(body_steps["errorType"], "bad_data");
+
+    // LogQL pipeline: `| json | status="500"` filters to only matching JSON line
+    let (st_loki, body_loki) = get_json(
+        &router,
+        &format!(
+            "/loki/loki/api/v1/query_range?query=%7Blevel%3D%22error%22%7D%20%7C%20json%20%7C%20status%3D%22500%22&start={}000000000&end={}000000000",
+            t0.timestamp(),
+            t1.timestamp()
+        ),
+    )
+    .await?;
+    assert_eq!(st_loki, StatusCode::OK, "{body_loki}");
+    let streams = body_loki["data"]["result"]
+        .as_array()
+        .ok_or("loki streams")?;
+    assert_eq!(streams.len(), 1, "{body_loki}");
+    assert_eq!(streams[0]["values"].as_array().map(Vec::len), Some(1));
+
+    // LogQL `| json | unwrap latency` with `avg_over_time` wrapped in `avg` across streams
+    let (st_unwrap, body_unwrap) = get_json(
+        &router,
+        &format!(
+            "/loki/loki/api/v1/query?query=avg(avg_over_time(%7Blevel%3D%22error%22%7D%20%7C%20json%20%7C%20unwrap%20latency%5B5m%5D))&time={}000000000",
+            t1.timestamp()
+        ),
+    )
+    .await?;
+    assert_eq!(st_unwrap, StatusCode::OK, "{body_unwrap}");
+    assert_eq!(body_unwrap["data"]["result"][0]["value"][1], "70");
+
     Ok(())
 }
