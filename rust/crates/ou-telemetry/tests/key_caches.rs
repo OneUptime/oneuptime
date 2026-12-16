@@ -247,21 +247,22 @@ async fn a_shared_part_is_gone_by_as_long_as_cache_generations_shared_read_ttl_m
     assert_eq!(ttl, Duration::from_secs(5));
     // Unset, a second (`SHARED_READ_TTL`), as every other test here goes by.
     assert_eq!(ou_cache::generations::shared_read_ttl(), SHARED_READ_TTL);
-    let generations = generations(Some(valkey.clone()), None, &clock).with_shared_read_ttl(ttl);
+    let patient = generations(Some(valkey.clone()), None, &clock).with_shared_read_ttl(ttl);
     let key = format!("{NAMESPACE}-k");
     valkey.kept.set(&key, "first".into(), TTL).await?;
-    assert_eq!(generations.get("k").await, "first.0");
+    assert_eq!(patient.get("k").await, "first.0");
 
     // Another process's change is not read within the five seconds...
     valkey.kept.set(&key, "second".into(), TTL).await?;
     clock.advance(SHARED_READ_TTL + Duration::from_millis(1));
-    assert_eq!(generations.get("k").await, "first.0");
+    assert_eq!(patient.get("k").await, "first.0");
     // ...and is once they are up.
     clock.advance(Duration::from_secs(4));
-    assert_eq!(generations.get("k").await, "second.0");
+    assert_eq!(patient.get("k").await, "second.0");
 
     // Shorter than a second, it is read again that much sooner.
-    let quick = generations.with_shared_read_ttl(Duration::from_millis(200));
+    let quick = generations(Some(valkey.clone()), None, &clock)
+        .with_shared_read_ttl(Duration::from_millis(200));
     valkey.kept.set(&key, "third".into(), TTL).await?;
     assert_eq!(quick.get("k").await, "third.0");
     valkey.kept.set(&key, "fourth".into(), TTL).await?;
