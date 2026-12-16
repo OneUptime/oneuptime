@@ -16,7 +16,9 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_security::{RateLimitDecision, VerificationCodeRateLimitBucket};
 // What a caller builds the `/start` rate limit with.
-pub use ou_security::{CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig};
+pub use ou_security::{
+    CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+};
 use rand::RngCore;
 use serde_json::Value;
 
@@ -209,7 +211,9 @@ pub async fn handle_telegram_update(
                 return Ok(TelegramUpdateHandling::RateLimited);
             }
             // Node's limiter answers nothing while its counter is down.
-            RateLimitDecision::CounterUnavailable => return Ok(TelegramUpdateHandling::RateLimited),
+            RateLimitDecision::CounterUnavailable => {
+                return Ok(TelegramUpdateHandling::RateLimited)
+            }
         }
     }
 
@@ -239,7 +243,11 @@ pub async fn handle_telegram_update(
         return Ok(TelegramUpdateHandling::NotLinked);
     }
 
-    if let Err(err) = ctx.store.add_default_telegram_notification_rules(&claimed).await {
+    if let Err(err) = ctx
+        .store
+        .add_default_telegram_notification_rules(&claimed)
+        .await
+    {
         tracing::error!(error = %err, "Could not add the default notification rules of a verified Telegram method.");
     }
 
@@ -254,7 +262,11 @@ async fn send_bot_reply(ctx: TelegramUpdateContext<'_>, chat_id: &str, text: &st
         tracing::error!("Failed to send Telegram bot reply: no bot token is configured.");
         return;
     };
-    if let Err(err) = ctx.client.send_message(bot_token, chat_id, text, None).await {
+    if let Err(err) = ctx
+        .client
+        .send_message(bot_token, chat_id, text, None)
+        .await
+    {
         tracing::error!(error = %err, "Failed to send Telegram bot reply.");
     }
 }

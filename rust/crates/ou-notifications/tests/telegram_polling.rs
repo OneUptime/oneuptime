@@ -21,8 +21,8 @@ use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::router::stores::{NotificationDataStore, PgNotificationDataStore};
 use ou_notifications::telegram_polling::{run_telegram_polling, TelegramPollOutcome};
 use ou_notifications::telegram_updates::{
-    VerificationCodeRateLimit, VerificationCodeRateLimitConfig, INVALID_LINK_REPLY,
-    NO_CODE_REPLY, TOO_MANY_ATTEMPTS_REPLY, VERIFIED_REPLY,
+    VerificationCodeRateLimit, VerificationCodeRateLimitConfig, INVALID_LINK_REPLY, NO_CODE_REPLY,
+    TOO_MANY_ATTEMPTS_REPLY, VERIFIED_REPLY,
 };
 use ou_security::InMemoryRateLimitStore;
 use parking_lot::Mutex;
@@ -250,7 +250,10 @@ fn rate_limit() -> VerificationCodeRateLimit {
     )
 }
 
-async fn telegram_row(pool: &PgPool, id: Uuid) -> Result<(bool, Option<String>, String), sqlx::Error> {
+async fn telegram_row(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<(bool, Option<String>, String), sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "isVerified", "telegramChatId", "verificationCode" FROM "UserTelegram" WHERE "_id" = $1"#,
     )
@@ -258,7 +261,8 @@ async fn telegram_row(pool: &PgPool, id: Uuid) -> Result<(bool, Option<String>, 
     .fetch_one(pool)
     .await?;
     Ok((
-        row.try_get::<Option<bool>, _>("isVerified")?.unwrap_or(false),
+        row.try_get::<Option<bool>, _>("isVerified")?
+            .unwrap_or(false),
         row.try_get("telegramChatId")?,
         row.try_get("verificationCode")?,
     ))
@@ -350,7 +354,11 @@ async fn a_member_s_chat_is_linked_once_with_its_default_rules_and_a_reply() -> 
     assert_eq!(again.handled_updates, 1);
     let (_, chat_id, _) = telegram_row(&pool, telegram_id).await?;
     assert_eq!(chat_id.as_deref(), Some("5550001"));
-    assert_eq!(rules_of(&pool, telegram_id).await?.len(), 8, "no rule twice");
+    assert_eq!(
+        rules_of(&pool, telegram_id).await?.len(),
+        8,
+        "no rule twice"
+    );
     assert_eq!(
         fake.replies().last(),
         Some(&json!({ "chat_id": "5550002", "text": INVALID_LINK_REPLY }))
@@ -446,7 +454,11 @@ async fn a_chat_that_tries_too_often_is_told_once_and_then_ignored() -> TestResu
     fake.updates.lock().extend(guesses);
     poll(&client, &store, &limit).await?;
     let replies = fake.replies();
-    assert_eq!(replies.len(), 11, "ten answered, then one warning, then none");
+    assert_eq!(
+        replies.len(),
+        11,
+        "ten answered, then one warning, then none"
+    );
     assert!(replies[..10]
         .iter()
         .all(|reply| reply["text"] == json!(INVALID_LINK_REPLY)));
@@ -496,7 +508,10 @@ async fn polling_off_asks_telegram_nothing_and_a_webhook_in_the_way_is_removed()
         poll(&client, &store, &limit).await?.outcome,
         TelegramPollOutcome::Failed
     );
-    assert_eq!(fake.methods().last().map(String::as_str), Some("getUpdates"));
+    assert_eq!(
+        fake.methods().last().map(String::as_str),
+        Some("getUpdates")
+    );
     Ok(())
 }
 
@@ -516,9 +531,12 @@ async fn a_message_that_cannot_be_handled_is_fetched_again_while_young() -> Test
         .execute(&pool)
         .await?;
 
-    fake.updates
-        .lock()
-        .push(start_update(400, 8000001, &format!("/start {}", token(10)), 30));
+    fake.updates.lock().push(start_update(
+        400,
+        8000001,
+        &format!("/start {}", token(10)),
+        30,
+    ));
     let young = poll(&client, &store, &limit).await?;
     assert_eq!(young.handled_updates, 0);
     assert_eq!(
@@ -527,9 +545,12 @@ async fn a_message_that_cannot_be_handled_is_fetched_again_while_young() -> Test
         "nothing is confirmed: the next run fetches it again"
     );
 
-    fake.updates
-        .lock()
-        .push(start_update(401, 8000002, &format!("/start {}", token(10)), 600));
+    fake.updates.lock().push(start_update(
+        401,
+        8000002,
+        &format!("/start {}", token(10)),
+        600,
+    ));
     poll(&client, &store, &limit).await?;
     let confirm = fake.calls().last().cloned().ok_or("a confirmation")?;
     assert_eq!(confirm.0, "getUpdates");

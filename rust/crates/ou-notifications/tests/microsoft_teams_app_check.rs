@@ -27,11 +27,14 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const TENANT: &str = "11111111-2222-3333-4444-555555555555";
 
+/// A token request: the tenant in its path, and its form's fields.
+type TokenRequest = (String, Vec<(String, String)>);
+
 /// What the fake Entra was asked, and what it answers.
 #[derive(Default)]
 struct FakeEntra {
-    /// Each request: the tenant in its path, and its form.
-    requests: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    /// Each request.
+    requests: Mutex<Vec<TokenRequest>>,
     /// The answer: a status and a body; a token when unset.
     answer: Mutex<Option<(StatusCode, Value)>>,
 }
@@ -134,11 +137,17 @@ async fn a_due_check_asks_entra_as_the_bot_does_and_writes_node_s_entry() -> Tes
         Some("0e5480fd-a9c5-4ad3-9c0b-9f6045318daf")
     );
     assert_eq!(field("client_secret"), Some("secret-value"));
-    assert_eq!(field("scope"), Some("https://api.botframework.com/.default"));
+    assert_eq!(
+        field("scope"),
+        Some("https://api.botframework.com/.default")
+    );
 
     let entry = stored(&pool).await?;
     assert_eq!(entry["fingerprint"], json!(app.fingerprint()));
-    assert_eq!(entry["incomingFingerprint"], json!(app.incoming_fingerprint()));
+    assert_eq!(
+        entry["incomingFingerprint"],
+        json!(app.incoming_fingerprint())
+    );
     assert_eq!(entry["lastSignedInAt"], json!(iso(now)));
     assert_eq!(entry["lastCheckedAt"], json!(iso(now)));
     assert_eq!(entry["checkProblem"], Value::Null);
@@ -264,8 +273,16 @@ async fn a_check_that_gets_no_answer_says_so_and_keeps_the_bot_s_refusal() -> Te
     let problem = entry["checkProblem"].as_str().unwrap_or_default();
     assert!(!problem.is_empty(), "the check says why it could not ask");
     assert_eq!(entry["lastCheckedAt"], json!(iso(now)));
-    assert_eq!(entry["lastSignedInAt"], json!(iso(earlier)), "never says it works");
-    assert_eq!(entry["failingSince"], Value::Null, "nor that Entra refused it");
+    assert_eq!(
+        entry["lastSignedInAt"],
+        json!(iso(earlier)),
+        "never says it works"
+    );
+    assert_eq!(
+        entry["failingSince"],
+        Value::Null,
+        "nor that Entra refused it"
+    );
     assert_eq!(entry["botRefusal"], json!("401 Unauthorized"));
     assert_eq!(entry["botRefusedSince"], json!(iso(earlier)));
     Ok(())

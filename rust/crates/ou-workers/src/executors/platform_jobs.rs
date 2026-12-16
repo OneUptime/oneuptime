@@ -10,25 +10,25 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
 use ou_i18n::to_reader_language;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
-use ou_notifications::sending_health::run_real_server_credentials_checks;
-use ou_cache::redis_semaphore::Semaphore;
 use ou_notifications::router::stores::PgNotificationDataStore;
+use ou_notifications::sending_health::run_real_server_credentials_checks;
 use ou_notifications::telegram_polling::run_telegram_polling;
 use ou_notifications::telegram_updates::{
     CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
     DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
 };
-use ou_notifications::TelegramClient;
+use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::workspace_app_health::{
     check_microsoft_teams_app as check_teams_app, MicrosoftTeamsAppCheckRun,
     MicrosoftTeamsAppSettings,
 };
-use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
+use ou_notifications::TelegramClient;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -2686,11 +2686,15 @@ pub async fn check_microsoft_teams_app(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let settings = MicrosoftTeamsAppSettings::from_lookup(|name| deps.env.get(name).map(str::to_string));
+    let settings =
+        MicrosoftTeamsAppSettings::from_lookup(|name| deps.env.get(name).map(str::to_string));
     let run = check_teams_app(&deps.pool, &settings, None, Utc::now)
         .await
         .map_err(failed)?;
-    Ok(u64::from(matches!(run, MicrosoftTeamsAppCheckRun::Checked(_))))
+    Ok(u64::from(matches!(
+        run,
+        MicrosoftTeamsAppCheckRun::Checked(_)
+    )))
 }
 
 /// `MicrosoftTeams:SyncReactionNotes`: advances reaction-sync cursor for active

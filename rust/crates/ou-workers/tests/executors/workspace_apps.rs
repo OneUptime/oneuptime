@@ -38,7 +38,10 @@ async fn a_teams_app_not_wholly_set_up_is_not_checked() -> TestResult {
     let (deps, _cache) = deps(&pool, Vec::new());
     // No tenant: Node's isSetUp asks for all three settings.
     let deps = deps.with_env(EnvSource::from_pairs([
-        ("MICROSOFT_TEAMS_APP_CLIENT_ID", "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf"),
+        (
+            "MICROSOFT_TEAMS_APP_CLIENT_ID",
+            "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf",
+        ),
         ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "secret"),
     ]));
     let result = run_job(&deps, "MicrosoftTeams:CheckApp", JobDeadline::none()).await?;

@@ -156,7 +156,9 @@ impl WorkspaceAppProblem {
 
     /// The problem a stored value names, if it names one (`isProblem`).
     pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|problem| problem.as_str() == value)
+        Self::ALL
+            .into_iter()
+            .find(|problem| problem.as_str() == value)
     }
 
     /// The problem an Entra AADSTS code says (`ENTRA_PROBLEMS`).
@@ -542,10 +544,18 @@ pub fn read_entra_error(
         .next()
         .and_then(|line| line.split(" Trace ID:").next())
         .and_then(read_text)
-        .or_else(|| (!error_code.is_empty()).then(|| read_text(error_code)).flatten());
+        .or_else(|| {
+            (!error_code.is_empty())
+                .then(|| read_text(error_code))
+                .flatten()
+        });
     let is_refusal_error = matches!(
         error_code,
-        "invalid_client" | "unauthorized_client" | "invalid_request" | "invalid_grant" | "invalid_scope"
+        "invalid_client"
+            | "unauthorized_client"
+            | "invalid_request"
+            | "invalid_grant"
+            | "invalid_scope"
     );
     if !is_unavailable && (code.is_some() || is_refusal_error) {
         let description = code
@@ -742,8 +752,8 @@ pub async fn request_microsoft_teams_app_token(
     let status = response.status();
     let reason = status.canonical_reason();
     let text = response.text().await.unwrap_or_default();
-    let body: Value = serde_json::from_str(&text)
-        .unwrap_or_else(|_| unreadable_answer(status.as_u16(), reason));
+    let body: Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| unreadable_answer(status.as_u16(), reason));
     if status.is_success()
         && body
             .get("access_token")
@@ -869,7 +879,7 @@ pub enum MicrosoftTeamsAppCheckRun {
     /// The last check, or a project's post, is recent enough.
     NotDue,
     /// Entra was asked; the entry written.
-    Checked(MicrosoftTeamsAppHealthEntry),
+    Checked(Box<MicrosoftTeamsAppHealthEntry>),
 }
 
 /// The server's own check of its Teams app
@@ -894,7 +904,7 @@ pub async fn check_microsoft_teams_app(
     let after = settings.current_entry(read_microsoft_teams_app_health(pool).await?.as_ref());
     let written = with_microsoft_teams_check(&after, &outcome, now());
     write_microsoft_teams_app_health(pool, &written).await?;
-    Ok(MicrosoftTeamsAppCheckRun::Checked(written))
+    Ok(MicrosoftTeamsAppCheckRun::Checked(Box::new(written)))
 }
 
 #[cfg(test)]
@@ -963,7 +973,10 @@ mod tests {
         let one = fingerprint("key", &[Some("microsoft-teams"), Some(" a "), None]);
         let two = fingerprint("key", &[Some("microsoft-teams"), Some("a"), Some("")]);
         assert_eq!(one, two);
-        assert_ne!(one, fingerprint("other", &[Some("microsoft-teams"), Some("a")]));
+        assert_ne!(
+            one,
+            fingerprint("other", &[Some("microsoft-teams"), Some("a")])
+        );
         assert_eq!(one.len(), 64);
     }
 

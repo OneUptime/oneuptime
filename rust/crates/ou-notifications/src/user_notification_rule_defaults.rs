@@ -41,10 +41,19 @@ const PAGING_LADDER_DEFAULT_CHANNELS: [&str; 10] = [
 
 /// The severity-scoped rule types, each with the severity column it is scoped by.
 const SEVERITY_SCOPED_RULE_TYPES: [(&str, &str); 4] = [
-    ("When incident on-call policy is executed", "incidentSeverityId"),
+    (
+        "When incident on-call policy is executed",
+        "incidentSeverityId",
+    ),
     ("When alert on-call policy is executed", "alertSeverityId"),
-    ("When alert episode on-call policy is executed", "alertSeverityId"),
-    ("When incident episode on-call policy is executed", "incidentSeverityId"),
+    (
+        "When alert episode on-call policy is executed",
+        "alertSeverityId",
+    ),
+    (
+        "When incident episode on-call policy is executed",
+        "incidentSeverityId",
+    ),
 ];
 
 /// The shift rules, which have no severity.
@@ -98,14 +107,20 @@ pub fn default_ladder_waits_for_channel(ladder: Option<&Value>, channel: &str) -
         let Some(channel_index) = step
             .get("channel")
             .and_then(Value::as_str)
-            .and_then(|name| PAGING_LADDER_DEFAULT_CHANNELS.iter().position(|c| *c == name))
+            .and_then(|name| {
+                PAGING_LADDER_DEFAULT_CHANNELS
+                    .iter()
+                    .position(|c| *c == name)
+            })
         else {
             continue;
         };
         let Some(wait) = step
             .get("notifyAfterMinutes")
             .and_then(Value::as_f64)
-            .filter(|wait| wait.is_finite() && *wait >= 0.0 && *wait <= MAX_PAGING_LADDER_WAIT_IN_MINUTES)
+            .filter(|wait| {
+                wait.is_finite() && *wait >= 0.0 && *wait <= MAX_PAGING_LADDER_WAIT_IN_MINUTES
+            })
         else {
             continue;
         };
@@ -213,8 +228,8 @@ pub async fn add_default_notification_rules_for_verified_method(
             None
         }
     };
-    let waits =
-        default_ladder_waits_for_channel(ladder.as_ref(), method.channel()).unwrap_or_else(|| vec![0]);
+    let waits = default_ladder_waits_for_channel(ladder.as_ref(), method.channel())
+        .unwrap_or_else(|| vec![0]);
 
     let base = |rule_type: &str| {
         let mut row = Map::new();
