@@ -4417,9 +4417,9 @@ project's owners about its custom domains' certificates (#12983).
 {{- /* The size of PostgreSQL's volume, for OneUptime Health (#12766, _postgres-volume.tpl). */}}
 {{- include "oneuptime.postgres.volume.env" $ }}
 {{- if .DatabaseMaxOpenConnections }}
-# Per-pod node-postgres pool ceiling. Resolved per service at the call site
+# Per-pod PostgreSQL pool ceiling. Resolved per service at the call site
 # (service override | deployment.databaseMaxOpenConnections | unset). Unset
-# falls back to the app's built-in default (50). Lower this to make a
+# falls back to the app's built-in default (20). Lower this to make a
 # connection-pooled / capped backend (e.g. pgbouncer in session mode, or a
 # managed DB) effective — see HelmChart/Docs/Postgres.md.
 - name: DATABASE_MAX_OPEN_CONNECTIONS
