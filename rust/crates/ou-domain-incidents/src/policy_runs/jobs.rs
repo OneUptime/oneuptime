@@ -108,11 +108,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
-    let secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let previous = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let previous = deps.env.previous_encryption_secret();
     let twilio_vars: Vec<(String, String)> = [
         "GLOBAL_TWILIO_ACCOUNT_SID",
         "GLOBAL_TWILIO_AUTH_TOKEN",
@@ -163,11 +160,8 @@ fn build_worker_paging_runtime(
     Arc<dyn NotificationDispatcher>,
     RunMessageConfig,
 ) {
-    let secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let previous = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let previous = deps.env.previous_encryption_secret();
     let dispatcher = build_live_dispatcher(deps);
     let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(
         deps.pool.clone(),
@@ -430,12 +424,8 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
         let now = Utc::now();
         let lease_until = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_LEASE_MINUTES);
         let dispatcher = build_live_dispatcher(&self.deps);
-        let secret = self
-            .deps
-            .env
-            .get_non_empty("ENCRYPTION_SECRET")
-            .unwrap_or_default();
-        let previous = self.deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let secret = self.deps.env.encryption_secret().unwrap_or_default();
+        let previous = self.deps.env.previous_encryption_secret();
 
         let claimed = sqlx::query(
             r#"WITH due AS (

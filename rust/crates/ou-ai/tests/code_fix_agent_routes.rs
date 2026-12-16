@@ -345,7 +345,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
             id: task_id.clone(),
             project_id: project_id.clone(),
             task_type: "FixException".to_string(),
-            status: "Scheduled".to_string(),
+            status: "Queued".to_string(),
             source_id: Some(exc_id.clone()),
             pull_request_url: None,
         })
@@ -792,7 +792,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
             id: task2_id.clone(),
             project_id: project_id.clone(),
             task_type: "CodeRequest".to_string(),
-            status: "Scheduled".to_string(),
+            status: "Queued".to_string(),
             source_id: None,
             pull_request_url: None,
         })
@@ -928,7 +928,7 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
         task_id.to_string(),
         project_id.to_string(),
         "CodeFix",
-        "Scheduled",
+        "Queued",
     );
     run.code_fix_task_type = Some("FixException".to_string());
     run.triggered_by_telemetry_exception_id = Some(exc_id.to_string());

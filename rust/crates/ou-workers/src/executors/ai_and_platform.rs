@@ -2,17 +2,22 @@
 //! InstanceHealth, ServerAlerts, Maintenance (HardDelete), Platform, Workflow,
 //! Runbook, Runner, Certificates, and Integrations (13 domains, 68 core jobs).
 //!
-//! All `run_on_startup` jobs in these domains (`CoreSSL:EnsurePrimaryHostCertificate`,
-//! `CredentialsAtRest:EncryptInPlace`, `InstanceUpdate:CheckForNewVersion`,
-//! `PresentedKeys:ProtectAtRest`, `ShownImages:RecordMissedDuringUpgrade`) execute
-//! purely against local Postgres/env with zero outbound internet calls and finish in
-//! milliseconds on an empty baseline database.
+//! The `run_on_startup` jobs in these domains (`CoreSSL:EnsurePrimaryHostCertificate`,
+//! `CredentialsAtRest:EncryptInPlace`, `PresentedKeys:ProtectAtRest`,
+//! `ShownImages:RecordMissedDuringUpgrade`) execute purely against local
+//! Postgres/env with zero outbound internet calls and finish in milliseconds on
+//! an empty baseline database. `InstanceUpdate:CheckForNewVersion` also runs on
+//! startup, as Node's did: it asks GitHub (`LATEST_RELEASE_CHECK_URL`,
+//! `SECURITY_ADVISORIES_CHECK_URL`) at most once in 12 hours, and not within 60
+//! minutes of any try, unless `DISABLE_UPDATE_CHECK` is set (see
+//! [`crate::update_check`]).
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::{CronRunReport, JobDeadline};
+use crate::executors::code_fix_queue;
 use crate::executors::instance_capacity;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
@@ -64,7 +69,6 @@ const DEFAULT_SOURCE_MAP_RETENTION_DAYS: i64 = 90;
 const INSTANCE_HEALTH_HISTORY_RETENTION_DAYS: i64 = 90;
 const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 30;
-const CODE_FIX_ORPHAN_MINUTES: i64 = 30;
 const AGENT_OFFLINE_MINUTES: i64 = 3;
 const AI_AGENT_BRIDGE_OFFLINE_MINUTES: i64 = 5;
 const RUNNER_OFFLINE_MINUTES: i64 = 5;
@@ -157,7 +161,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // AI & AI Agent
             "AIAgent:FailOrphanedQueuedCodeFixRuns" => {
-                fail_orphaned_code_fix_runs(&self.deps, &ctx.deadline).await?
+                code_fix_queue::fail_orphaned_queued_runs(&self.deps, &ctx.deadline).await?
             }
             "AIAgent:UpdateConnectionStatus" => {
                 update_ai_agent_connection_status(&self.deps, &ctx.deadline).await?
@@ -234,12 +238,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::record_missed_shown_images(&self.deps, &ctx.deadline).await?
             }
             "InstanceUpdate:CheckForNewVersion" => {
-                platform_jobs::check_instance_update_or_checkin(&self.deps, false, &ctx.deadline)
-                    .await?
+                crate::update_check::check_for_updates(&self.deps, &ctx.deadline).await?
             }
             "InstanceCheckIn:CheckIn" => {
-                platform_jobs::check_instance_update_or_checkin(&self.deps, true, &ctx.deadline)
-                    .await?
+                platform_jobs::instance_check_in(&self.deps, &ctx.deadline).await?
             }
             "ServerSending:CheckServerCredentials" => {
                 platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
@@ -504,7 +506,9 @@ async fn enqueue_ai_investigation_job(
 ///
 /// Matches Node semantics:
 /// - `Chat` runs become `'Stale'` and any `'InProgress'` `AIConversationMessage` fails.
-/// - `CodeFix` runs become `'Error'` (never silently reset to `'Queued'`).
+/// - `CodeFix` runs are queued again for a later attempt only while they have attempts left
+///   and nothing shows they pushed or opened anything; any other becomes `'Error'`
+///   ([`code_fix_queue::settle_stale_runs`]).
 /// - `Investigation` / `RemediationPlan` runs with `< 3` non-handback attempts are
 ///   re-queued (`'Queued'`) with `retryAt = now`; exhausted or non-retryable runs
 ///   (`RemediationExecution`, `SecurityCaseResponse`) become `'Stale'`.
@@ -560,29 +564,9 @@ async fn timeout_stuck_ai_runs(
         .map_err(failed)?;
     }
 
-    let code_fix_res = sqlx::query(
-        r#"UPDATE "AIRun"
-           SET "status" = 'Error',
-               "completedAt" = $1,
-               "errorMessage" = 'Code fix run heartbeat went stale.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND "runType" = 'CodeFix'
-                 AND COALESCE("lastHeartbeatAt", "startedAt", "createdAt") < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
+    // A code fix whose Runner went away is tried again by itself only when nothing says it
+    // may have pushed or opened anything and it has attempts left; any other fails.
+    let code_fix_settled = code_fix_queue::settle_stale_runs(&deps.pool, now, cutoff).await?;
 
     let res = sqlx::query(
         r#"UPDATE "AIRun"
@@ -626,7 +610,7 @@ async fn timeout_stuck_ai_runs(
 
     Ok(u64::try_from(stale_chat_ids.len())
         .unwrap_or(0)
-        .saturating_add(code_fix_res.rows_affected())
+        .saturating_add(code_fix_settled)
         .saturating_add(res.rows_affected()))
 }
 
@@ -1270,45 +1254,6 @@ async fn investigate_after_daily_limit_reset(
     }
 
     Ok(queued)
-}
-
-/// Fails orphaned queued code-fix `AIRun` rows that waited past timeout,
-/// excluding server-run `GitHubPullRequestProductionReview` runs and respecting `nextAttemptAt`.
-async fn fail_orphaned_code_fix_runs(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(CODE_FIX_ORPHAN_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "AIRun"
-           SET "status" = 'Error',
-               "completedAt" = $1,
-               "errorMessage" = 'Code fix run timed out in queue without an available agent.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIRun"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Queued'
-                 AND "runType" = 'CodeFix'
-                 AND ("codeFixTaskType" IS NULL OR "codeFixTaskType" <> 'GitHubPullRequestProductionReview')
-                 AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)
-                 AND "createdAt" < $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// Sweeps stale `"KubernetesAiAgent"` and `"ResourceAiAgent"` rows whose `"lastAliveAt"` is
@@ -3606,11 +3551,11 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.get_non_empty("ENCRYPTION_SECRET") else {
+    let Some(secret) = deps.env.encryption_secret() else {
         tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
         return Ok(0);
     };
-    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous_secret = deps.env.previous_encryption_secret();
 
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
     let hashes_repaired =
