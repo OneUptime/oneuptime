@@ -8,6 +8,8 @@
 //! - [`pull_request_state`]: a pull request's state (`PullRequestState`).
 //! - [`connections`]: the connections a project reaches its Git servers with
 //!   (`CodeRepositoryConnectionService`).
+//! - [`connector`]: GitLab, Forgejo, Gitea and Git repositories connected from Code
+//!   (`CodeRepositoryConnector`).
 //! - [`github`]: GitHub, reached through the OneUptime GitHub App: which project an
 //!   installation is bound to, and what the server asks GitHub as the App.
 //! - [`hosts`]: GitLab, Forgejo and Gitea, and any Git server over HTTPS, reached through
@@ -26,6 +28,9 @@ pub mod task_type;
 
 #[cfg(feature = "server")]
 pub mod connections;
+
+#[cfg(feature = "server")]
+pub mod connector;
 
 #[cfg(feature = "server")]
 pub mod github;
