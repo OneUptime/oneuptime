@@ -12,8 +12,9 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use common::{send, send_json, user_headers, TestResult};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::ModelEventEmitters;
 use ou_domain_platform::not_served::{
     NotServed, VideoCallApps, STATUS_CHECKS_ELSEWHERE, ZOOM_EVENTS_NOT_SET_UP,
 };
@@ -38,6 +39,8 @@ fn server(store: Arc<InMemoryPlatformStore>, env: &EnvSource) -> Arc<PlatformDom
         PlatformConfig::default(),
         store,
         Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(LocalCacheBackend::new(1024)),
+        ModelEventEmitters::recording(),
         env,
     ))
 }
@@ -167,7 +170,9 @@ async fn a_servers_rate_limits_are_counted_in_valkey_for_every_replica() -> Test
         let state = PlatformDomainState::for_server(
             PlatformConfig::default(),
             Arc::new(InMemoryPlatformStore::new()),
-            Arc::new(CacheRateLimitStore::new(valkey)),
+            Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey))),
+            valkey,
+            ModelEventEmitters::recording(),
             &env,
         );
         replicas.push(build_router_without_probes(
@@ -238,6 +243,8 @@ async fn the_routes_mount_on_postgres_and_valkey_as_a_server_mounts_them() -> Te
         config,
         store,
         Arc::new(CacheRateLimitStore::new(valkey.clone())),
+        Arc::clone(&valkey),
+        ModelEventEmitters::recording(),
         &env,
     );
     let server = Router::new()
@@ -399,6 +406,8 @@ async fn master_password_attempts_are_limited_as_node_limits_them() -> TestResul
         PlatformConfig::default(),
         Arc::new(InMemoryPlatformStore::new()),
         Arc::new(Unreachable),
+        Arc::new(LocalCacheBackend::new(1024)),
+        ModelEventEmitters::recording(),
         &EnvSource::new(),
     );
     let router = common::router(Arc::new(unreachable));

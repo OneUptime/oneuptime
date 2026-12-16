@@ -527,6 +527,8 @@ async fn server_products_wired_from_postgres_global_config_in_for_server() -> Te
         config,
         store,
         Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(ou_cache::LocalCacheBackend::new(1024)),
+        ou_db_pg::ModelEventEmitters::recording(),
         &env,
     ));
 

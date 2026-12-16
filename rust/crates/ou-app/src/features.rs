@@ -730,6 +730,28 @@ pub struct NotMounted {
     pub lacks: &'static str,
 }
 
+/// What a mounted router's state was built with: each of the parts it
+/// shares with the rest of the server (a cache, an emitter, a callback), by
+/// name, and whether it holds the server's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wired {
+    /// The router, as [`Mounted::router`] names it.
+    pub router: &'static str,
+    /// Each part, and whether the state holds the server's own.
+    pub parts: Vec<(&'static str, bool)>,
+}
+
+impl Wired {
+    /// Whether the state holds the server's own `part`; `None` when it
+    /// names no such part.
+    pub fn has(&self, part: &str) -> Option<bool> {
+        self.parts
+            .iter()
+            .find(|(name, _)| *name == part)
+            .map(|(_, held)| *held)
+    }
+}
+
 /// What a role mounted, and what it could not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeatureMounts {
@@ -740,6 +762,9 @@ pub struct FeatureMounts {
     /// What else `/api/runtime-info` says: the background jobs' queues, and
     /// the jobs they cannot run yet.
     pub runtime_info: serde_json::Map<String, Value>,
+    /// What the states of some mounted routers were built with, which the
+    /// start-up log says.
+    pub wiring: Vec<Wired>,
 }
 
 /// What the log says of a router a feature set cannot mount yet.
@@ -761,6 +786,20 @@ impl FeatureMounts {
             let (router, lacks) = (not_mounted.router, not_mounted.lacks);
             tracing::warn!(feature_set, router, lacks, "{}", NOT_MOUNTED);
         }
+        for wired in &self.wiring {
+            let parts = wired
+                .parts
+                .iter()
+                .map(|(name, held)| format!("{name}={held}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            tracing::info!(router = wired.router, parts, "wired");
+        }
+    }
+
+    /// What the state of `router` was built with, when it was reported.
+    pub fn wired(&self, router: &str) -> Option<&Wired> {
+        self.wiring.iter().find(|wired| wired.router == router)
     }
 
     /// The same, for `/api/runtime-info`.
@@ -834,6 +873,11 @@ impl Builder {
     pub fn runtime_info(&mut self, info: Value) {
         let fields = serde_json::from_value::<serde_json::Map<String, Value>>(info);
         self.report.runtime_info.extend(fields.unwrap_or_default());
+    }
+
+    /// Notes what the state of `router` was built with ([`Wired`]).
+    pub fn wired(&mut self, router: &'static str, parts: Vec<(&'static str, bool)>) {
+        self.report.wiring.push(Wired { router, parts });
     }
 
     /// Notes that `router` is not mounted: it lacks `lacks`.
@@ -1349,38 +1393,37 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         .edition
         .module()
         .and_then(|module| module.billing_provider(&EnterpriseContext::of(context)));
-    builder.mount_built(
-        feature_set,
-        INCIDENTS_ROUTER,
-        crate::incidents::router(
-            context,
-            Arc::clone(&resolver),
-            Arc::clone(&ai_core.ai_service),
+    match crate::incidents::router(
+        context,
+        Arc::clone(&resolver),
+        Arc::clone(&ai_core.ai_service),
+    ) {
+        Ok((incidents, wiring)) => {
+            builder.mount(feature_set, INCIDENTS_ROUTER, incidents);
+            builder.wired(INCIDENTS_ROUTER, wiring);
+        }
+        Err(error) => builder.mount_built::<ou_domain_incidents::state::DomainError>(
+            feature_set,
+            INCIDENTS_ROUTER,
+            Err(error),
+            "its token signing key, set once as the server starts",
         ),
-        "its token signing key, set once as the server starts",
-    );
+    }
     ai(context, builder, Arc::clone(&resolver), ai_core);
     let app_cache = context.datastores.app_cache();
-    builder.mount(
-        feature_set,
-        PLATFORM_ROUTER,
-        not_served_yet(crate::platform::router(
-            context,
-            Arc::clone(&resolver),
-            Arc::clone(&app_cache),
-        )),
+    let (platform, platform_wiring) =
+        crate::platform::router(context, Arc::clone(&resolver), Arc::clone(&app_cache));
+    builder.mount(feature_set, PLATFORM_ROUTER, not_served_yet(platform));
+    builder.wired(PLATFORM_ROUTER, platform_wiring);
+    let (core, core_wiring) = crate::core_domain::router_with_providers(
+        context,
+        Arc::clone(&resolver),
+        app_cache,
+        billing_provider_for_core,
+        Some(ai_service_for_core),
     );
-    builder.mount(
-        feature_set,
-        CORE_ROUTER,
-        crate::core_domain::router_with_providers(
-            context,
-            Arc::clone(&resolver),
-            app_cache,
-            billing_provider_for_core,
-            Some(ai_service_for_core),
-        ),
-    );
+    builder.mount(feature_set, CORE_ROUTER, core);
+    builder.wired(CORE_ROUTER, core_wiring);
     analytics(context, builder, resolver);
 }
 

@@ -31,12 +31,12 @@ use ou_domain_incidents::schedule_math::{
 };
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
-    IncidentRecord, IncidentsDomainState, ManualClock, MonitorSummary, OnCallPolicyRecord,
-    OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
-    OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher, StateDefinition,
-    StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
-    TeamRecord, UserReadinessProfile, AUTHENTICATION_REQUIRED_MESSAGE, PAGE_NOT_WRITTEN_MESSAGE,
-    READ_ONLY_CREDENTIAL_MESSAGE,
+    IncidentRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock, MonitorSummary,
+    OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage,
+    OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, ReadinessMethodRecord,
+    RecordingNotificationDispatcher, StateDefinition, StateTimelineRecordKind, StoredScheduleLayer,
+    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
+    AUTHENTICATION_REQUIRED_MESSAGE, PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_domain_incidents::state::{
     DomainClock, DomainError, FireDrillRecord, NotificationDispatcher, PagingLadderStep,
@@ -275,6 +275,7 @@ async fn world_that_cannot_page() -> Result<World, Box<dyn std::error::Error>> {
         Arc::new(UndeliveredNotificationDispatcher),
         "enc-secret",
         w.clock.clone(),
+        IncidentsSharedParts::in_process(),
     );
     w.app = ou_domain_incidents::build_router(Arc::clone(&state));
     w.state = state;

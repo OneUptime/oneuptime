@@ -19,12 +19,12 @@ use ou_domain_incidents::escalation::{
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
     EpisodeMemberRecord, EpisodeRecord, EscalationRuleRecord, FileRecord, IncidentRecord,
-    IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind,
-    NoteRecord, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord, PrivacyScope,
-    ProjectRecord, ProviderTranscriptResult, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
+    IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, IncidentsStore,
+    MonitorSummary, NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
+    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
+    PublicNoteApprovalStatus, ReferenceTranscriptProvider, RootCauseSuggestionStatus,
+    StateDefinition, StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher, WhoWasToldEntry,
     CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
@@ -469,6 +469,7 @@ impl World {
             Arc::new(UndeliveredNotificationDispatcher),
             "test-encryption-secret",
             Arc::clone(&w.state.clock),
+            IncidentsSharedParts::in_process(),
         );
         w.app = ou_domain_incidents::build_router(Arc::clone(&state));
         w.state = state;

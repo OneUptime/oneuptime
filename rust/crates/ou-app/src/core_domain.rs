@@ -150,22 +150,23 @@ pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    router_with_providers(context, auth, cache, None, None)
+    router_with_providers(context, auth, cache, None, None).0
 }
 
 /// Builds `ou-domain-core`'s Axum router wired with optional live
-/// [`BillingProvider`] (`#13892`) and [`AiService`] (`#14036`).
+/// [`BillingProvider`] (`#13892`) and [`AiService`] (`#14036`), and says what
+/// its state was built with ([`CoreDomainState::wiring`]).
 pub fn router_with_providers<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
-) -> Router
+) -> (Router, Vec<(&'static str, bool)>)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    build_router_without_webauthn(state_with_providers(
+    let state = state_with_providers(
         context.config,
         context.env,
         context.datastores,
@@ -175,7 +176,9 @@ where
         cache,
         billing_provider,
         ai_service,
-    ))
+    );
+    let wiring = state.wiring();
+    (build_router_without_webauthn(state), wiring)
 }
 
 /// Live [`AiQueryConverter`] backed by [`ProjectLlm`] / [`AiService`] so

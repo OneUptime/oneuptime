@@ -567,6 +567,8 @@ async fn project_metrics_promql_runs_against_live_clickhouse_via_for_server() ->
         config,
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(ou_cache::LocalCacheBackend::new(1024)),
+        ou_db_pg::ModelEventEmitters::recording(),
         &env,
     ));
     let router = common::router(state);

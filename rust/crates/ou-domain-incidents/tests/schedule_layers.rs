@@ -14,7 +14,7 @@ use ou_base_api::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
-    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    PermissionScope, PlanType, RecordingAuditEmitter, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::schedule_math::{
@@ -854,6 +854,8 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
     let w = world().await?;
     let cache = Arc::new(LocalCacheBackend::new(256));
     w.state.set_cache(cache.clone(), cache.clone());
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    w.state.set_audit_emitter(audit.clone());
     let feed_key = format!("on-call-calendar-feed-schedule-{SCHEDULE}");
     cache
         .set(
@@ -924,9 +926,12 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
 
     // 3. After-save steps ran: audit events recorded, roster refreshed, shiftConfigVersion bumped,
     // and calendar feed cache purged.
+    let audited = audit.events();
     assert!(
-        !w.state.audit_events.read().is_empty(),
-        "expected audit events after save"
+        audited.iter().any(|event| event
+            .table_name
+            .starts_with("OnCallDutyPolicyScheduleLayer")),
+        "expected the layers' audit events after save, got {audited:?}"
     );
     let refreshed = w
         .store
