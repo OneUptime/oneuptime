@@ -9,8 +9,11 @@
 //!   host (`CodeFixPullRequestOpener`).
 //! - [`github_review`]: an AI review posted on the run's own pull request
 //!   (`AIAgentGitHubAPI`'s `post-github-review`).
+//! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
+//!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
 
 pub mod agent_completion;
 pub mod github_review;
 pub mod pull_request_opener;
+pub mod pull_request_sync;
 pub mod types;
