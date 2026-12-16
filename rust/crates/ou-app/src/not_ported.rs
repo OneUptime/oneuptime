@@ -840,13 +840,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
     },
     NotPortedHook {
-        table: "HostCollectorConfig",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated name, OS and policy, kept a version history of each saved policy with its hash, and refreshed caches after an edit.",
-    },
-    NotPortedHook {
         table: "HostConnectionTest",
         when: &[When::Create],
         gap: Gap::Partial,
