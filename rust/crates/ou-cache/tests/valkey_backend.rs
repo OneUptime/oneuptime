@@ -748,3 +748,43 @@ async fn a_hash_is_read_whole_and_the_server_says_its_release() -> TestResult {
     valkey.delete(&text).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let key = scratch.name("fleet-processes");
+
+    valkey.hash_set_with_expiry(&key, "a", "1", KEY_TTL).await?;
+    valkey.hash_set_with_expiry(&key, "b", "2", KEY_TTL).await?;
+    valkey.hash_set_with_expiry(&key, "a", "3", KEY_TTL).await?;
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.get("a").map(String::as_str), Some("3"));
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!(ttl > 0 && ttl <= KEY_TTL.as_secs() as i64, "{ttl}");
+
+    assert_eq!(valkey.hash_delete(&key, &[]).await?, 0);
+    assert_eq!(
+        valkey
+            .hash_delete(&key, &["a".to_string(), "missing".to_string()])
+            .await?,
+        1
+    );
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.get("b").map(String::as_str), Some("2"));
+
+    // Less than a second is kept a second: never written without an expiry.
+    valkey
+        .hash_set_with_expiry(&key, "c", "4", Duration::from_millis(10))
+        .await?;
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!((0..=1).contains(&ttl), "{ttl}");
+    valkey.delete(&key).await?;
+    Ok(())
+}

@@ -10,6 +10,8 @@
 
 use crate::cron::HandlerError;
 use async_trait::async_trait;
+use ou_admin::health_findings::PgInstallationHealthFindings;
+use ou_admin::health_history::HealthCheck;
 use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
@@ -46,6 +48,23 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
         project_id: Uuid,
         record_id: Uuid,
     ) -> Result<(), String>;
+}
+
+/// Where `InstanceHealth:RecordFindings` reads what OneUptime Health finds:
+/// one check of it, now - the evaluator the Admin Dashboard's page answers
+/// from ([`PgInstallationHealthFindings`]), built with the server's settings.
+/// Left out, the job records nothing: no check ran.
+#[async_trait]
+pub trait InstallationHealthSource: Send + Sync + fmt::Debug {
+    /// Makes every check of OneUptime Health this release makes.
+    async fn evaluate(&self) -> HealthCheck;
+}
+
+#[async_trait]
+impl InstallationHealthSource for PgInstallationHealthFindings {
+    async fn evaluate(&self) -> HealthCheck {
+        HealthCheck::of_report(&self.evaluate_detailed().await)
+    }
 }
 
 /// The stores and clients the real executors read and write through.
@@ -88,6 +107,13 @@ pub struct ExecutorDeps {
     /// evaluate on-call rules and schedule real policy executions before
     /// `onCallPoliciesStartedAt` is stamped (#14413).
     pub on_call_policy_starter: Option<Arc<dyn RecordOnCallPolicyStarter>>,
+    /// OneUptime Health's checks, which `InstanceHealth:RecordFindings`
+    /// records; `None` where the server set none, and nothing is recorded.
+    pub installation_health: Option<Arc<dyn InstallationHealthSource>>,
+    /// Whether the Enterprise Edition runs (Node's `IsEnterpriseEdition`):
+    /// the Admin Dashboard pages its plugins draw are opened from what master
+    /// admins are told.
+    pub is_enterprise_edition: bool,
     /// What posts to a record's Slack, Microsoft Teams and Mattermost channels: the server's
     /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
     /// says so, where none is set.
@@ -107,9 +133,11 @@ impl fmt::Debug for ExecutorDeps {
                 "has_on_call_policy_starter",
                 &self.on_call_policy_starter.is_some(),
             )
+            .field("installation_health", &self.installation_health)
             .field("workspace_messaging", &self.workspace_messaging)
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
+            .field("is_enterprise_edition", &self.is_enterprise_edition)
             .finish_non_exhaustive()
     }
 }
@@ -131,6 +159,8 @@ impl ExecutorDeps {
             billing_enabled: false,
             mail_service: None,
             on_call_policy_starter: None,
+            installation_health: None,
+            is_enterprise_edition: false,
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
         }
     }
@@ -191,6 +221,20 @@ impl ExecutorDeps {
         starter: Arc<dyn RecordOnCallPolicyStarter>,
     ) -> Self {
         self.on_call_policy_starter = Some(starter);
+        self
+    }
+
+    /// The same stores, recording OneUptime Health's checks from `source`.
+    #[must_use]
+    pub fn with_installation_health(mut self, source: Arc<dyn InstallationHealthSource>) -> Self {
+        self.installation_health = Some(source);
+        self
+    }
+
+    /// The same stores, on the Enterprise Edition or not.
+    #[must_use]
+    pub fn with_enterprise_edition(mut self, is_enterprise_edition: bool) -> Self {
+        self.is_enterprise_edition = is_enterprise_edition;
         self
     }
 

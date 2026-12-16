@@ -19,6 +19,10 @@
 
 pub mod bi_refresh;
 pub mod bi_refresh_check;
+pub mod check_alerts;
+pub mod check_apply;
+pub mod check_manifest;
+pub mod check_rules;
 pub mod js;
 pub mod metric_rows;
 pub mod pipeline_schedule;

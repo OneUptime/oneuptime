@@ -542,12 +542,12 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     assert_eq!(create_inc.crud_api_path.as_deref(), Some("/incident"));
     assert!(create_inc.is_mutating());
 
-    // The ClickHouse models' tools are not offered until this server's MCP tools read
-    // ClickHouse: a call is told so, rather than failing on a table no Postgres model has.
-    assert!(catalog.find_tool("list_logs").is_none());
-    assert!(catalog
-        .not_offered_yet("list_logs")
-        .is_some_and(|why| why.contains("ClickHouse")));
+    // The ClickHouse models' telemetry tools read their analytics routes: a list and a count each.
+    let list_logs = catalog.find_tool("list_logs").ok_or("list_logs")?;
+    assert_eq!(list_logs.table_name.as_deref(), Some("LogItemV3"));
+    assert_eq!(list_logs.crud_api_path.as_deref(), Some("/logs"));
+    assert!(list_logs.is_analytics && !list_logs.is_mutating());
+    assert!(catalog.not_offered_yet("list_logs").is_none());
     assert!(catalog.find_tool("create_log").is_none()); // ClickHouse analytics are strictly read-only!
     assert!(catalog.not_offered_yet("create_log").is_none());
 
@@ -831,8 +831,8 @@ async fn the_in_memory_backend_answers_and_refuses_each_tool(
     assert!(listed["postgresTables"]
         .as_array()
         .is_some_and(|t| !t.is_empty()));
-    // Telemetry is listed apart, as what this server's tools do not read yet (#14465).
-    assert!(listed["telemetryNotOfferedYet"]["tables"]
+    // Telemetry is listed apart, with the tools that read it.
+    assert!(listed["telemetryTables"]
         .as_array()
         .is_some_and(|t| !t.is_empty()));
     assert_eq!(

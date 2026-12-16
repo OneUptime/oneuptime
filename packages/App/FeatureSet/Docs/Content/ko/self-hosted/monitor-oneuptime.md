@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | 게이지 | `1` | — | 지금 실행 중인 네트워크 디바이스 폴링 |
 | `probe.network_device.poll.slots.capacity` | 게이지 | `1` | — | 한 번에 실행할 수 있는 최대 수(`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | 게이지 | `1` | — | 지금 슬롯을 기다리는 폴링 |
+| `probe.certificate_revocation.cache.lookup.count` | 카운터 | `1` | `cache`, `result` | 인증서 폐기 캐시 조회, `cache`(`ocsp` 또는 `crl`)와 `result`별 |
+| `probe.certificate_revocation.crl_cache.size` | 게이지 | `1` | — | 지금 보관 중인 인증서 폐기 목록 |
+| `probe.certificate_revocation.crl_cache.bytes` | 게이지 | `By` | — | 그 목록이 차지하는 메모리. `PROBE_CRL_CACHE_MAX_MB`로 제한됨 |
 | `probe.ingest.batch.count` | 카운터 | `1` | `outcome` | OneUptime으로 보낸 검사 결과 배치, `outcome`별 |
 | `probe.ingest.batch.duration` | 히스토그램 | `ms` | `outcome` | 각 배치를 보내는 데 걸린 시간 |
 | `probe.ingest.batch.size` | 히스토그램 | `1` | `outcome` | 각 배치의 검사 결과 수 |

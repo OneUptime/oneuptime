@@ -506,6 +506,9 @@ This release records each of them but two: `probe.monitor.check.overlap.count`, 
 | `probe.network_device.poll.slots.in_use` | Måler | `1` | — | Avspørringer av nettverksenheter som kjører nå |
 | `probe.network_device.poll.slots.capacity` | Måler | `1` | — | Det meste som kan kjøre samtidig (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Måler | `1` | — | Avspørringer som venter nå på en plass |
+| `probe.certificate_revocation.cache.lookup.count` | Teller | `1` | `cache`, `result` | Oppslag i hurtigbufferne for tilbakekalte sertifikater, etter `cache` (`ocsp` eller `crl`) og `result` |
+| `probe.certificate_revocation.crl_cache.size` | Måler | `1` | — | Lister over tilbakekalte sertifikater som holdes nå |
+| `probe.certificate_revocation.crl_cache.bytes` | Måler | `By` | — | Minnet de tar, holdt innenfor `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Teller | `1` | `outcome` | Batcher med sjekkresultater sendt til OneUptime, etter `outcome` |
 | `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hvor lang tid hver batch tok å sende |
 | `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Sjekkresultater i hver batch |
