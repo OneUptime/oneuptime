@@ -344,7 +344,7 @@ async fn run_home_cli(
     let runtime = RuntimeState::new(
         "home",
         config.product_name.clone(),
-        env!("CARGO_PKG_VERSION"),
+        env.app_version(),
         commit,
     );
     install_signals(shutdown.clone(), runtime.gate().clone())?;
