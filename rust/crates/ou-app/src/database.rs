@@ -1252,7 +1252,8 @@ fn register_model_hooks_inner(
             deps.cache
                 .clone()
                 .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
-        ),
+        )
+        .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry)?;
