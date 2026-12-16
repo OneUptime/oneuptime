@@ -14,14 +14,18 @@ use common::{send, send_json, user_headers, TestResult};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::ModelEventEmitters;
+use ou_db_pg::{
+    AuditEmitter, ModelEventEmitters, RealtimeEventEmitter, RecordingAuditEmitter,
+    RecordingRealtimeEmitter, RecordingWorkflowEmitter, WorkflowTriggerEmitter,
+};
 use ou_domain_platform::not_served::{
     NotServed, VideoCallApps, STATUS_CHECKS_ELSEWHERE, ZOOM_EVENTS_NOT_SET_UP,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     DataSourceExecutor, DataSourceQueryRequest, DataSourceRecord, HealthProbe,
-    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, ServerSettings,
+    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, RecordingSubscriberNotifier,
+    ServerSettings,
 };
 use ou_domain_platform::{build_router_without_probes, PlatformAuth};
 use ou_security::{
@@ -675,5 +679,160 @@ async fn a_servers_status_checks_are_its_own() -> TestResult {
         let answer = send(&router, Method::GET, path, &[], None).await?;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
     }
+    Ok(())
+}
+
+/// A Connect Zoom (or Teams, Google Meet, Mattermost) flow started on one replica is
+/// finished on whichever the identity provider sends the browser back to: the state it
+/// mints is kept in Valkey, under Node's key, where every replica reads it.
+#[tokio::test]
+async fn a_servers_connect_flows_keep_their_oauth_states_in_valkey() -> TestResult {
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let env = EnvSource::from_pairs([
+        ("ZOOM_APP_CLIENT_ID", "zoom-client"),
+        ("ZOOM_APP_CLIENT_SECRET", "zoom-secret"),
+    ]);
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let state = PlatformDomainState::for_server(
+        PlatformConfig::default(),
+        Arc::new(InMemoryPlatformStore::new()),
+        Arc::new(InMemoryRateLimitStore::new()),
+        valkey,
+        ModelEventEmitters::recording(),
+        &env,
+    );
+    assert!(state.wiring().contains(&("oauth_states_in_valkey", true)));
+    let router = common::router(Arc::new(state));
+    let project_id = Uuid::new_v4().to_string();
+    let started = send(
+        &router,
+        Method::GET,
+        "/api/video-call-oauth/zoom/authorize-url",
+        &user_headers("connect-owner", &project_id),
+        None,
+    )
+    .await?;
+    assert_eq!(started.status, StatusCode::OK, "{:?}", started.text());
+    let authorization_url = started.json()?["authorizationUrl"]
+        .as_str()
+        .ok_or("no authorizationUrl")?
+        .to_string();
+    let minted = url::Url::parse(&authorization_url)?
+        .query_pairs()
+        .find(|(name, _)| name == "state")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("no state")?;
+
+    // Another replica: a connection of its own to the same Valkey.
+    let other_replica = ValkeyCacheBackend::connect(&url).await?;
+    let key = ou_domain_platform::oauth_state::cache_key_for_state(&minted);
+    let held = other_replica.get(&key).await?;
+    other_replica.delete(&key).await?;
+    let held = held.ok_or("the state is not in Valkey")?;
+    let record: serde_json::Value = serde_json::from_str(&held)?;
+    assert_eq!(record["projectId"], json!(project_id), "{record}");
+    Ok(())
+}
+
+/// A subscriber made through a public status page's subscribe route is told to the
+/// workflows listening for new subscribers and to the pages open on the status page's
+/// subscribers - through the emitters the server builds the state with, as Node's
+/// `StatusPageSubscriberService` tells them.
+#[tokio::test]
+async fn a_subscriber_made_on_a_public_page_starts_its_workflows_and_tells_open_pages() -> TestResult
+{
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+             "_id", "version", "projectId", "name", "slug", "pageTitle",
+             "isPublicStatusPage", "enableEmailSubscribers", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Acme Status', $3, 'Acme Status', true, true, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("status-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let store = Arc::new(PgPlatformStore::new(
+        pool.clone(),
+        &PlatformConfig::default(),
+    ));
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let workflow = Arc::new(RecordingWorkflowEmitter::default());
+    let realtime = Arc::new(RecordingRealtimeEmitter::default());
+    let emitters = ModelEventEmitters {
+        audit: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
+        workflow: Arc::clone(&workflow) as Arc<dyn WorkflowTriggerEmitter>,
+        realtime: Arc::clone(&realtime) as Arc<dyn RealtimeEventEmitter>,
+    };
+    let state = PlatformDomainState::for_server(
+        PlatformConfig::default(),
+        store,
+        Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(LocalCacheBackend::new(1024)),
+        emitters,
+        &EnvSource::new(),
+    )
+    // The confirmation email goes nowhere.
+    .with_subscriber_notifier(Arc::new(RecordingSubscriberNotifier::default()));
+    let router = common::router(Arc::new(state));
+
+    let subscribed = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "reader@acme.test" }),
+    )
+    .await?;
+    assert_eq!(subscribed.status, StatusCode::OK, "{:?}", subscribed.text());
+    let subscriber_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "StatusPageSubscriber" WHERE "statusPageId" = $1 AND "subscriberEmail" = 'reader@acme.test'"#,
+    )
+    .bind(page_id)
+    .fetch_optional(&pool)
+    .await?;
+    pool.close().await;
+    drop(database);
+    let subscriber_id = subscriber_id.ok_or("no subscriber was made")?;
+
+    let started = workflow.events();
+    assert!(
+        started
+            .iter()
+            .any(|event| event.table_name == "StatusPageSubscriber"
+                && event.trigger == "on-create"
+                && event.record_id == subscriber_id
+                && event.tenant_id.as_deref() == Some(project_id.to_string().as_str())),
+        "{started:?}"
+    );
+    let told = realtime.events();
+    assert!(
+        told.iter()
+            .any(|event| event.table_name == "StatusPageSubscriber"
+                && event.record_id == subscriber_id),
+        "{told:?}"
+    );
+    let audited = audit.events();
+    assert!(
+        audited
+            .iter()
+            .any(|event| event.table_name == "StatusPageSubscriber"
+                && event.record_id == subscriber_id),
+        "{audited:?}"
+    );
     Ok(())
 }
