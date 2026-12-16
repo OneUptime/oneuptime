@@ -345,18 +345,10 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     (0, "self-hosted marketplace not configured".to_string())
                 }
             }
-            "InstanceHealth:EvaluatePostgresHealth" => {
-                let snap = self
-                    .ctx
-                    .governance_store
-                    .postgres_health_snapshot()
+            "InstanceHealth:EvaluatePostgresHealth" | "InstanceHealth:EvaluateRedisHealth" => {
+                crate::instance_health::run_instance_health_job(&self.ctx, spec.name, now)
                     .await
-                    .map_err(job_err)?;
-                (1, format!("postgres health evaluated: {snap}"))
-            }
-            "InstanceHealth:EvaluateRedisHealth" => {
-                let snap = self.ctx.governance_store.redis_health_snapshot().await;
-                (1, format!("redis health evaluated: {snap}"))
+                    .map_err(job_err)?
             }
             "Marketplace:ReportUsage" => {
                 let count = marketplace_store

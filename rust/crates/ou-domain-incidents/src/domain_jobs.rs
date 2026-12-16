@@ -24,6 +24,7 @@ use crate::rules::{
 };
 use crate::sla::{IncidentSlaBreachType, IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use crate::sla_breach_notice;
+use crate::sla_note_reminder;
 use crate::state::{is_acknowledged_among, is_resolved_among};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -1004,7 +1005,9 @@ pub async fn check_sla_breaches(
 /// Posts periodic internal and public SLA note reminders through `deps.service.create` so
 /// public note approval policies, feed entries, and status page subscriber notifications execute
 /// cleanly. Skips resolved incidents (by state order) and skips public reminders on private
-/// incidents, with per-SLA error isolation.
+/// incidents, with per-SLA error isolation. Each note is the rule's template, or Node's, with
+/// its placeholders filled (`sla_note_reminder`); its owners are not told of it, and a public
+/// one tells subscribers as its incident says, as in Node.
 pub async fn send_sla_note_reminders(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1028,7 +1031,9 @@ pub async fn send_sla_note_reminders(
         let rows = sqlx::query(
             r#"SELECT s."_id", s."projectId", s."incidentId", s."slaStartedAt",
                       s."lastInternalNoteReminderSentAt", s."lastPublicNoteReminderSentAt",
+                      s."status" AS "slaStatus", s."responseDeadline", s."resolutionDeadline",
                       i."currentIncidentStateId", i."title" AS "incidentTitle",
+                      i."incidentNumber", i."incidentNumberWithPrefix",
                       COALESCE(i."isPrivate", FALSE) AS "isPrivate",
                       r."internalNoteReminderIntervalInMinutes",
                       r."publicNoteReminderIntervalInMinutes",
@@ -1082,16 +1087,29 @@ pub async fn send_sla_note_reminders(
                 .try_get("publicNoteReminderIntervalInMinutes")
                 .ok()
                 .flatten();
-            let internal_tpl: Option<String> = row
-                .try_get("internalNoteReminderTemplate")
-                .ok()
-                .flatten()
-                .filter(|s: &String| !s.trim().is_empty());
-            let public_tpl: Option<String> = row
-                .try_get("publicNoteReminderTemplate")
-                .ok()
-                .flatten()
-                .filter(|s: &String| !s.trim().is_empty());
+            let internal_tpl: Option<String> =
+                row.try_get("internalNoteReminderTemplate").ok().flatten();
+            let public_tpl: Option<String> =
+                row.try_get("publicNoteReminderTemplate").ok().flatten();
+            let incident_number: Option<i32> = row.try_get("incidentNumber").ok().flatten();
+            let number_with_prefix: Option<String> =
+                row.try_get("incidentNumberWithPrefix").ok().flatten();
+            // What the notes' placeholders read (Node's `processTemplate`).
+            let facts = sla_note_reminder::NoteFacts {
+                incident_title: incident_title.clone(),
+                incident_number: sla_note_reminder::incident_number_text(
+                    incident_number,
+                    number_with_prefix.as_deref(),
+                ),
+                sla_status: row
+                    .try_get::<Option<String>, _>("slaStatus")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                sla_started_at: row.try_get("slaStartedAt").ok().flatten(),
+                response_deadline: row.try_get("responseDeadline").ok().flatten(),
+                resolution_deadline: row.try_get("resolutionDeadline").ok().flatten(),
+            };
 
             let res: Result<u64, String> = async {
                 let states = load_state_definitions(&deps.pool, "IncidentState", project_id)
@@ -1105,16 +1123,21 @@ pub async fn send_sla_note_reminders(
                 if let Some(mins) = internal_mins.filter(|&m| m > 0) {
                     let anchor = last_internal.unwrap_or(sla_started_at);
                     if now >= anchor + ChronoDuration::minutes(i64::from(mins)) {
-                        let note_body = internal_tpl.unwrap_or_else(|| {
-                            format!(
-                                "SLA reminder: please post an internal update for incident **{incident_title}**."
-                            )
-                        });
+                        let note_body = sla_note_reminder::fill_template(
+                            sla_note_reminder::template_or(
+                                internal_tpl.as_deref(),
+                                sla_note_reminder::DEFAULT_INTERNAL_NOTE_TEMPLATE,
+                            ),
+                            &facts,
+                            now,
+                        );
                         let mut note_row = Map::new();
                         note_row.insert("projectId".to_string(), json!(project_id.to_string()));
                         note_row.insert("incidentId".to_string(), json!(incident_id.to_string()));
                         note_row.insert("note".to_string(), json!(note_body));
-                        note_row.insert("postedAt".to_string(), json!(now.to_rfc3339()));
+                        // Posted by OneUptime itself: its owners are not told of it, as Node
+                        // marks it.
+                        note_row.insert("isOwnerNotified".to_string(), json!(true));
                         deps.service
                             .create(internal_tbl, note_row, &root(), Vec::new())
                             .await
@@ -1138,21 +1161,31 @@ pub async fn send_sla_note_reminders(
                     if let Some(mins) = public_mins.filter(|&m| m > 0) {
                         let anchor = last_public.unwrap_or(sla_started_at);
                         if now >= anchor + ChronoDuration::minutes(i64::from(mins)) {
-                            let note_body = public_tpl.unwrap_or_else(|| {
-                                format!(
-                                    "We are continuing to investigate **{incident_title}** and will provide another update shortly."
-                                )
-                            });
+                            // Node's public read selects the number without its prefix.
+                            let public_facts = sla_note_reminder::NoteFacts {
+                                incident_number: sla_note_reminder::incident_number_text(
+                                    incident_number,
+                                    None,
+                                ),
+                                ..facts.clone()
+                            };
+                            let note_body = sla_note_reminder::fill_template(
+                                sla_note_reminder::template_or(
+                                    public_tpl.as_deref(),
+                                    sla_note_reminder::DEFAULT_PUBLIC_NOTE_TEMPLATE,
+                                ),
+                                &public_facts,
+                                now,
+                            );
                             let mut note_row = Map::new();
                             note_row.insert("projectId".to_string(), json!(project_id.to_string()));
                             note_row
                                 .insert("incidentId".to_string(), json!(incident_id.to_string()));
                             note_row.insert("note".to_string(), json!(note_body));
-                            note_row.insert("postedAt".to_string(), json!(now.to_rfc3339()));
-                            note_row.insert(
-                                "shouldStatusPageSubscribersBeNotifiedOnNoteCreated".to_string(),
-                                json!(true),
-                            );
+                            note_row.insert("isOwnerNotified".to_string(), json!(true));
+                            // No time of its own: posted now, or when an approver approves it;
+                            // and its subscribers are told as its incident says
+                            // (`IncidentPublicNoteService.onBeforeCreate`).
                             deps.service
                                 .create(public_tbl, note_row, &root(), Vec::new())
                                 .await
