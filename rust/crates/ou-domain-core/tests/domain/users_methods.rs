@@ -500,6 +500,9 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
     Ok(())
 }
 
+/// A page sent on a custom channel links three actions, Node's
+/// `CustomChannelAction`: acknowledge, escalate and resolve. Anything else is
+/// refused, as Node refuses it.
 #[tokio::test]
 async fn a_page_action_from_a_custom_channel_is_one_of_three() -> TestResult {
     let fx = Fixture::new()?;
@@ -509,7 +512,7 @@ async fn a_page_action_from_a_custom_channel_is_one_of_three() -> TestResult {
     for (action, applied) in [
         ("acknowledge", "acknowledge"),
         ("Escalate", "escalate"),
-        ("%20seen%20", "seen"),
+        ("%20resolve%20", "resolve"),
     ] {
         let reply = fx.post(&route(action)).send().await?;
         reply.assert_ok();
@@ -518,11 +521,11 @@ async fn a_page_action_from_a_custom_channel_is_one_of_three() -> TestResult {
             json!({ "notificationId": notification, "action": applied, "applied": true })
         );
     }
-    fx.post(&route("resolve")).send().await?.assert_error(
+    fx.post(&route("seen")).send().await?.assert_error(
         StatusCode::BAD_REQUEST,
-        "Unsupported custom notification page action 'resolve'.",
+        "Unknown action: seen. Use acknowledge, escalate or resolve.",
     );
-    fx.post("/api/custom-notification-channel/page/nope/seen")
+    fx.post("/api/custom-notification-channel/page/nope/acknowledge")
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid notificationId.");
