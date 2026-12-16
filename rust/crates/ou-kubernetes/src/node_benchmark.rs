@@ -3,6 +3,7 @@
 //! into a block of the pod's stored spec (`spec.nodeBenchmark`).
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -229,6 +230,226 @@ pub fn is_node_benchmark_pod(labels: &Map<String, Value>) -> bool {
         .get(NODE_BENCHMARK_COMPONENT_LABEL)
         .and_then(Value::as_str)
         == Some(NODE_BENCHMARK_COMPONENT)
+}
+
+// ---------------------------------------------------------------------------
+// A stored block as the compliance scoring reads it
+// ---------------------------------------------------------------------------
+
+/// `NodeBenchmarkTarget`: kube-bench's targets whose checks the Compliance page scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NodeBenchmarkTarget {
+    /// "master".
+    #[serde(rename = "master")]
+    Master,
+    /// "etcd".
+    #[serde(rename = "etcd")]
+    Etcd,
+    /// "controlplane".
+    #[serde(rename = "controlplane")]
+    ControlPlane,
+    /// "node".
+    #[serde(rename = "node")]
+    Node,
+}
+
+impl NodeBenchmarkTarget {
+    /// As kube-bench names the target.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Master => "master",
+            Self::Etcd => "etcd",
+            Self::ControlPlane => "controlplane",
+            Self::Node => "node",
+        }
+    }
+
+    /// The target of a name.
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Master, Self::Etcd, Self::ControlPlane, Self::Node]
+            .into_iter()
+            .find(|target| target.as_str() == value)
+    }
+}
+
+/// `KubernetesNodeBenchmarkBlock`: what one kube-bench run found on one node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesNodeBenchmarkBlock {
+    /// `version`.
+    pub version: i64,
+    /// `benchmark`: the benchmark kube-bench scored, "cis-1.12".
+    pub benchmark: String,
+    /// `targets`: the targets it ran on this node.
+    #[serde(default)]
+    pub targets: Vec<NodeBenchmarkTarget>,
+    /// `pass`: scored checks, by their result.
+    #[serde(default)]
+    pub pass: Vec<String>,
+    /// `fail`.
+    #[serde(default)]
+    pub fail: Vec<String>,
+    /// `warn`: scored checks kube-bench could not check, or skipped.
+    #[serde(default)]
+    pub warn: Vec<String>,
+    /// `manual`: the checks the benchmark marks manual, never scored.
+    #[serde(default)]
+    pub manual: Vec<String>,
+    /// `error`: why kube-bench could not finish, as it said; no results then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `finishedAt`: when the run finished, as the kubelet says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+impl KubernetesNodeBenchmarkBlock {
+    /// `toNodeBenchmarkBlock`, typed: a stored block read back, defensively; `None` for
+    /// anything else.
+    pub fn from_stored(value: &Value) -> Option<Self> {
+        to_node_benchmark_block(value).and_then(|block| serde_json::from_value(block).ok())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Benchmarks and their families
+// ---------------------------------------------------------------------------
+//
+// kube-bench's benchmarks come in families that number their controls one way: the
+// generic CIS Kubernetes Benchmark (cis-1.12, cis-1.11), whose sections 1 to 4 number
+// them as OneUptime's CIS Kubernetes Benchmark v2.0 does, and the managed platforms'
+// (CIS Amazon EKS, GKE and AKS Benchmarks), which score only the worker nodes, in a
+// section 3 of their own. A family's controls are scored under a requirement that names
+// the family where its numbers are its own: "EKS 3.2.1", never "3.2.1".
+
+/// `NodeBenchmarkFamily`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NodeBenchmarkFamily {
+    /// "cis": the generic CIS Kubernetes Benchmark.
+    #[serde(rename = "cis")]
+    Cis,
+    /// "eks".
+    #[serde(rename = "eks")]
+    Eks,
+    /// "gke".
+    #[serde(rename = "gke")]
+    Gke,
+    /// "aks".
+    #[serde(rename = "aks")]
+    Aks,
+}
+
+impl NodeBenchmarkFamily {
+    /// As kube-bench's benchmark names start.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cis => "cis",
+            Self::Eks => "eks",
+            Self::Gke => "gke",
+            Self::Aks => "aks",
+        }
+    }
+
+    /// The family of a name.
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Cis, Self::Eks, Self::Gke, Self::Aks]
+            .into_iter()
+            .find(|family| family.as_str() == value)
+    }
+
+    /// `NODE_BENCHMARK_FAMILY_PREFIX`: the family's prefix on its requirements, none for
+    /// the generic benchmark's.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Cis => "",
+            Self::Eks => "EKS ",
+            Self::Gke => "GKE ",
+            Self::Aks => "AKS ",
+        }
+    }
+}
+
+/// `MANAGED_NODE_BENCHMARK_FAMILIES`: the managed platforms' families, whose control
+/// plane is the provider's.
+pub const MANAGED_NODE_BENCHMARK_FAMILIES: [NodeBenchmarkFamily; 3] = [
+    NodeBenchmarkFamily::Eks,
+    NodeBenchmarkFamily::Gke,
+    NodeBenchmarkFamily::Aks,
+];
+
+/// `NODE_BENCHMARK_FOR_PROVIDER`: the benchmark each managed platform's cluster should
+/// run, by the provider the agent names - the benchmark kube-bench v0.16.0 ships newest.
+pub const NODE_BENCHMARK_FOR_PROVIDER: [(&str, &str); 3] = [
+    ("EKS", "eks-1.8.0"),
+    ("GKE", "gke-1.9.0"),
+    ("AKS", "aks-1.8"),
+];
+
+/// The benchmark `NODE_BENCHMARK_FOR_PROVIDER` gives a provider.
+pub fn node_benchmark_for_provider(provider: &str) -> Option<&'static str> {
+    NODE_BENCHMARK_FOR_PROVIDER
+        .iter()
+        .find(|(name, _)| *name == provider)
+        .map(|(_, benchmark)| *benchmark)
+}
+
+/// Digits, 1 to 3 of them (`[0-9]{1,3}`).
+fn is_short_number(text: &str) -> bool {
+    (1..=3).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `GENERIC_NODE_CHECK`: `/^(2\.[0-9]{1,3}|[134]\.[0-9]{1,3}\.[0-9]{1,3})$/`.
+fn is_generic_node_check(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    match parts.as_slice() {
+        ["2", second] => is_short_number(second),
+        [first, second, third] => {
+            matches!(*first, "1" | "3" | "4") && is_short_number(second) && is_short_number(third)
+        }
+        _ => false,
+    }
+}
+
+/// `MANAGED_NODE_CHECK`: `/^3\.[0-9]{1,3}\.[0-9]{1,3}$/`.
+fn is_managed_node_check(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    matches!(parts.as_slice(), ["3", second, third] if is_short_number(second) && is_short_number(third))
+}
+
+/// `getNodeBenchmarkFamily`: a benchmark's family - `None` for one the page does not
+/// score (rh-1.9, k3s-cis-1.9). The generic benchmark's names start `cis-<digit>`.
+pub fn get_node_benchmark_family(benchmark: &str) -> Option<NodeBenchmarkFamily> {
+    if benchmark
+        .strip_prefix("cis-")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        return Some(NodeBenchmarkFamily::Cis);
+    }
+    MANAGED_NODE_BENCHMARK_FAMILIES
+        .into_iter()
+        .find(|family| benchmark.starts_with(&format!("{}-", family.as_str())))
+}
+
+/// `getNodeBenchmarkRequirement`: the requirement a family's check is scored under,
+/// "4.2.1", "EKS 3.2.1".
+pub fn get_node_benchmark_requirement(family: NodeBenchmarkFamily, check_id: &str) -> String {
+    format!("{}{check_id}", family.prefix())
+}
+
+/// `readNodeBenchmarkRequirement`: the family and check a requirement names, or `None`
+/// for one no family's checks are scored under.
+pub fn read_node_benchmark_requirement(requirement: &str) -> Option<(NodeBenchmarkFamily, String)> {
+    for family in MANAGED_NODE_BENCHMARK_FAMILIES {
+        if let Some(check_id) = requirement.strip_prefix(family.prefix()) {
+            return is_managed_node_check(check_id).then(|| (family, check_id.to_string()));
+        }
+    }
+    is_generic_node_check(requirement).then(|| (NodeBenchmarkFamily::Cis, requirement.to_string()))
+}
+
+/// `isNodeBenchmarkRequirement`.
+pub fn is_node_benchmark_requirement(requirement: &str) -> bool {
+    read_node_benchmark_requirement(requirement).is_some()
 }
 
 #[cfg(test)]

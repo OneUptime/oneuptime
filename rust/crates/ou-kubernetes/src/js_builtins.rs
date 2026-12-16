@@ -395,6 +395,17 @@ pub fn serialize_optional_number<S: Serializer>(
     }
 }
 
+/// How `Array.prototype.sort()` orders two strings with no comparer: by their UTF-16
+/// code units, which differs from Rust's byte order only past U+FFFF.
+pub fn compare_code_units(a: &str, b: &str) -> Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// `[...texts].sort()`: strings in JavaScript's default order.
+pub fn sort_code_units(texts: &mut [String]) {
+    texts.sort_by(|a, b| compare_code_units(a, b));
+}
+
 /// The ASCII spaces, punctuation and symbols, in the order ICU's root collation
 /// sorts them: all of them before the digits, which come before the letters.
 const ASCII_VARIABLE_ORDER: &[u8] = b"\t\n\x0b\x0c\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
@@ -650,5 +661,15 @@ mod tests {
             Ordering::Greater
         );
         assert_eq!(locale_compare("a\u{1}b", "ab"), Ordering::Equal);
+    }
+
+    #[test]
+    fn sorts_as_the_default_sort_does_by_utf16_code_units() {
+        // U+FF5E is one unit, U+1F600 two starting 0xD83D: JavaScript puts the emoji first.
+        assert_eq!(compare_code_units("\u{1F600}", "\u{FF5E}"), Ordering::Less);
+        assert_eq!(compare_code_units("b", "a"), Ordering::Greater);
+        let mut texts = vec!["web".to_string(), "Web".to_string(), "api".to_string()];
+        sort_code_units(&mut texts);
+        assert_eq!(texts, ["Web", "api", "web"]);
     }
 }

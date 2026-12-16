@@ -3,6 +3,8 @@
 //! a cluster's inventory (`KubernetesResource`, `KubernetesContainer`), and the rules
 //! that read those rows. Pure: no IO, so the ingest, the routes and the jobs share it.
 
+pub mod cluster_provider;
+pub mod compliance;
 pub mod health;
 pub mod inventory;
 pub mod js;
