@@ -11,6 +11,7 @@
 //! ingest request: a failure is logged, and the next snapshot writes it again.
 
 pub mod js;
+pub mod kubernetes;
 pub mod snapshot_throttle;
 
 use crate::otlp_codec::ResourceMetrics;
@@ -59,7 +60,9 @@ pub fn long_text(value: &str) -> String {
 
 /// What one log request's records say of the inventories, written by [`Self::flush`].
 #[derive(Debug, Default)]
-pub struct LogInventoryBatch {}
+pub struct LogInventoryBatch {
+    kubernetes: kubernetes::KubernetesLogBatch,
+}
 
 impl LogInventoryBatch {
     /// An empty batch.
@@ -78,23 +81,26 @@ impl LogInventoryBatch {
         body: &str,
         seen_at: DateTime<Utc>,
     ) {
-        let _ = (infra_ids, attributes, body, seen_at);
+        self.kubernetes
+            .observe(infra_ids, attributes, body, seen_at);
     }
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        true
+        self.kubernetes.is_empty()
     }
 
     /// Writes what the batch holds. Never fails: each failure is logged.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
-        let _ = (pool, project_id);
+        self.kubernetes.flush(pool, project_id).await;
     }
 }
 
 /// What one metrics request's readings say of the inventories, written by [`Self::flush`].
 #[derive(Debug, Default)]
-pub struct MetricInventoryBatch {}
+pub struct MetricInventoryBatch {
+    kubernetes: kubernetes::metrics::KubernetesMetricBatch,
+}
 
 impl MetricInventoryBatch {
     /// An empty batch.
@@ -103,24 +109,30 @@ impl MetricInventoryBatch {
     }
 
     /// Reads one resource's metrics (as received, before pipeline rules) into the
-    /// inventories of the parents `infra_ids` names.
+    /// inventories of the parents `infra_ids` names. `volume_claim` is the claim the
+    /// ingest stamped on a Kubernetes volume's rows
+    /// ([`kubernetes::volume_claims::name_volume_claim`]).
     pub fn observe_resource_metrics(
         &mut self,
         infra_ids: &InfraIds,
         resource_metrics: &ResourceMetrics,
+        volume_claim: Option<&str>,
         received_at: DateTime<Utc>,
     ) {
-        let _ = (infra_ids, resource_metrics, received_at);
+        if let Some(cluster_id) = kubernetes::cluster_id(infra_ids) {
+            self.kubernetes
+                .observe(cluster_id, resource_metrics, volume_claim, received_at);
+        }
     }
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        true
+        self.kubernetes.is_empty()
     }
 
     /// Writes what the batch holds. Never fails: each failure is logged.
     pub async fn flush(self, pool: &PgPool, project_id: &str) {
-        let _ = (pool, project_id);
+        self.kubernetes.flush(pool, project_id).await;
     }
 }
 

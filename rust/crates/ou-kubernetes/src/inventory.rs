@@ -49,14 +49,10 @@ pub fn kind_from_resource_type(resource_type: &str) -> Option<&'static str> {
         .map(|(_, kind)| *kind)
 }
 
-/// `INVENTORIED_RESOURCE_TYPES`: whether records of this resource type (as it came)
-/// fill the inventory.
+/// `INVENTORIED_RESOURCE_TYPES`, as the logs ingest read it (lowercased, like its
+/// `INVENTORIED_TYPE_SET`): whether records of this resource type fill the inventory.
 pub fn is_inventoried_resource_type(resource_type: &str) -> bool {
-    CORE_KIND_BY_RESOURCE_TYPE
-        .iter()
-        .chain(POLICY_KIND_BY_RESOURCE_TYPE.iter())
-        .chain(OPENSHIFT_KIND_BY_RESOURCE_TYPE.iter())
-        .any(|(resource, _)| *resource == resource_type)
+    kind_from_resource_type(resource_type).is_some()
 }
 
 /// `KUBECTL_LAST_APPLIED_ANNOTATION`.
@@ -491,7 +487,7 @@ mod tests {
         assert_eq!(kind_from_resource_type("events"), None);
         assert_eq!(kind_from_resource_type("constructor"), None);
         assert!(is_inventoried_resource_type("pods"));
-        assert!(!is_inventoried_resource_type("Pods"));
+        assert!(is_inventoried_resource_type("Pods"));
         assert!(!is_inventoried_resource_type("events"));
     }
 
