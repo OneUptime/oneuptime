@@ -148,6 +148,9 @@ pub struct Context<'a> {
     /// The log levels raised for a while from the Admin Dashboard, read every 10
     /// seconds and applied to this process's logs (#12835).
     pub log_levels: &'a Arc<DynamicLogLevelController>,
+    /// The pending migrations, run as this server's start runs them, where
+    /// it applies them as it starts.
+    pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -172,6 +175,9 @@ pub struct Composition {
     pub gate: StartupGate,
     /// What the boot's tries started.
     pub started: Started,
+    /// The pending migrations, run as this server's start runs them, where
+    /// it applies them as it starts: OneUptime Health runs them again.
+    pub migrations: Option<ou_admin::health_actions::MigrationsRunner>,
 }
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
@@ -445,6 +451,7 @@ impl Composition {
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
             log_levels,
+            migrations: self.migrations.as_ref(),
         };
         let _mqtt_broker = self
             .started
@@ -1258,7 +1265,33 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         app_role: context.config.role.as_str().to_string(),
         ..HealthSettings::from_env(env, context.edition.is_enterprise())
     })
+    // OneUptime Health's fixes: run once the master admin's own session
+    // confirmed it's theirs, the test email through the server's mail
+    // settings, and the migrations as this server's start runs them.
+    .with_session_confirmation(Arc::new(
+        crate::health_actions::CoreSessionConfirmation::new(crate::core_domain::state(
+            context.config,
+            env,
+            context.datastores,
+            context.database,
+            context.edition,
+            context.auth.clone(),
+            context.datastores.app_cache(),
+        )),
+    ))
+    .with_test_email(Arc::new(crate::health_actions::MailServerTestEmail::new(
+        Arc::new(crate::mail::mail_service(
+            context.config,
+            env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+    )))
     .with_pg_installation_health(HealthThresholds::default());
+    let state = match context.migrations {
+        Some(runner) => state.with_migrations_runner(runner.clone()),
+        None => state,
+    };
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

@@ -46,8 +46,8 @@ pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
 pub use reauthentication::{
-    CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationPurpose,
-    ReauthenticationStore,
+    assert_admin_session_confirmed, CacheReauthenticationStore, InMemoryReauthenticationStore,
+    ReauthenticationPurpose, ReauthenticationStore,
 };
 pub use server_config::ServerSettings;
 
