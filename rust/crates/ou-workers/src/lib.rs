@@ -13,6 +13,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod monitor_destination;
 pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
@@ -42,6 +43,7 @@ pub mod executors {
     pub mod instance_health_notification;
     pub mod monitors;
     pub mod on_call;
+    pub mod owner_added;
     pub mod owner_notifications;
     pub mod platform_jobs;
     pub mod retention;
