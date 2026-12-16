@@ -1241,14 +1241,92 @@
     "instanceHealthLogWho.masterAdmin": "Master admin {{userId}}",
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
-    "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running."
+    "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
+    "servedCertificate.unnamedIssuer": "an unnamed issuer"
   },
   "sentences": {
     "databaseMigratedBy": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know, and OneUptime {{version}} ran on it from {{time}}.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
+    "tlsExpiredReason": "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections. Its last order failed: {{reason}}",
+    "tlsExpiring": "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
+    "tlsExpiringReason": "The TLS certificate for {{domain}} expires in {{expiresIn}}, and its last renewal failed: {{reason}}",
+    "tlsNotIssued": "People who open https://{{domain}} get a temporary certificate: Let's Encrypt has not issued one yet.",
+    "tlsNotIssuedReason": "People who open https://{{domain}} get a temporary certificate: Let's Encrypt has not issued one yet: {{reason}}",
+    "tlsRenewalFailing": "Automatic TLS certificate renewal for {{domain}} has failed repeatedly, risking HTTPS expiration.",
+    "tlsRenewalFailingReason": "Automatic TLS certificate renewal for {{domain}} has failed repeatedly: {{reason}}",
     "trustedCaExpiring": "{{subject}}, a certificate authority OneUptime trusts as your own, expires in {{expiresIn}}, on {{expiresAt}}. From then on OneUptime refuses the servers it signed.",
     "trustedCaNoCertificates": "The file of certificate authorities OneUptime was given to trust holds no certificate, so OneUptime refuses the servers your own certificate authority signed.",
     "unusedGlobalProbeFix": "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it."
+  },
+  "tlsFixByCause": {
+    "account-rate-limit": "Nothing to change: OneUptime orders again once Let's Encrypt's limit has passed. Look for CoreSSL in the app or worker logs for each attempt.",
+    "caa": "Add letsencrypt.org to the CAA record of {{domain}}, or remove the record. Look for CoreSSL in the app or worker logs for each attempt.",
+    "connection": "Open port 80 of this server to the internet, so Let's Encrypt can check {{domain}}. Look for CoreSSL in the app or worker logs for each attempt.",
+    "dns": "Point the A or AAAA record of {{domain}} at this server. Look for CoreSSL in the app or worker logs for each attempt.",
+    "incorrect-response": "Have port 80 of {{domain}} reach OneUptime: a proxy in front of it must pass /.well-known/acme-challenge/ on. Look for CoreSSL in the app or worker logs for each attempt.",
+    "lets-encrypt-unreachable": "Let this server reach acme-v02.api.letsencrypt.org over HTTPS, directly or through HTTPS_PROXY. Look for CoreSSL in the app or worker logs for each attempt.",
+    "name-rate-limit": "Nothing to change: OneUptime orders again once Let's Encrypt's limit has passed. Look for CoreSSL in the app or worker logs for each attempt.",
+    "rejected-name": "Set HOST to a public domain name: Let's Encrypt does not issue certificates for {{domain}}.",
+    "self-check": "Let OneUptime reach http://{{domain}}/ from inside its own network: hairpin NAT, split DNS or the outbound proxy can stop it. Look for CoreSSL in the app or worker logs for each attempt."
+  },
+  "servedCertificate": {
+    "expired": {
+      "level": "fix",
+      "words": "The certificate people get at {{address}}, issued by {{issuer}}, expired on {{expiresAt}}, so browsers refuse it.",
+      "fix": "Renew it where it is issued: your proxy, load balancer or cert-manager. OneUptime renews the certificates it orders by itself, and its CoreSSL log lines say why a renewal failed."
+    },
+    "expiring-soon": {
+      "level": "warn",
+      "words": "The certificate people get at {{address}}, issued by {{issuer}}, expires in {{expiresIn}}, on {{expiresAt}}.",
+      "fix": "Renew it where it is issued: your proxy, load balancer or cert-manager. OneUptime renews the certificates it orders by itself, and its CoreSSL log lines say why a renewal failed."
+    },
+    "placeholder": {
+      "level": "fix",
+      "words": "People who open https://{{address}} get a temporary certificate, which browsers refuse: Let's Encrypt has not issued one yet.",
+      "fix": "OneUptime orders one by itself while PROVISION_SSL=true: look for CoreSSL in the app or worker logs for each attempt. If it holds one already, the ingress has not loaded it: look for CoreSSL in the ingress's logs."
+    },
+    "unreachable": {
+      "level": "warn",
+      "words": "OneUptime could not check the certificate people get at https://{{address}}: this server could not open it ({{reason}}).",
+      "fix": "Nothing to change if https://{{address}} opens in a browser without a warning: hairpin NAT or split DNS can keep a server from opening its own address. To watch its certificate anyway, add an SSL Certificate monitor on https://{{address}} in any project."
+    },
+    "untrusted": {
+      "level": "fix",
+      "words": "People who open https://{{address}} get a certificate browsers do not trust, issued by {{issuer}} ({{reason}}).",
+      "fix": "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager."
+    },
+    "wrong-name": {
+      "level": "fix",
+      "words": "People who open https://{{address}} get a certificate for another name, issued by {{issuer}}, so browsers refuse it.",
+      "fix": "Serve a certificate whose names include {{address}} where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager."
+    }
+  },
+  "servedOwnCertificate": {
+    "expired": {
+      "fix": "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.",
+      "fixOn": {
+        "docker-compose-quickstart": "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name in .env beside compose.quickstart.yml, in the certs folder beside it: the ingress serves them within a minute or two, with no restart."
+      }
+    },
+    "expiring-soon": {
+      "fix": "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.",
+      "fixOn": {
+        "docker-compose-quickstart": "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name in .env beside compose.quickstart.yml, in the certs folder beside it: the ingress serves them within a minute or two, with no restart."
+      }
+    },
+    "placeholder": {
+      "words": "People who open https://{{address}} get a temporary certificate, which browsers refuse: the ingress cannot serve your own certificate.",
+      "fix": "The ingress's log says why, as npm run doctor (Docker Compose) and diagnose.sh (Kubernetes) do: a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read. Fix that, and the ingress serves your certificate within a minute or two, with no restart.",
+      "fixOn": {
+        "docker-compose-quickstart": "The ingress's log says why (docker compose -f compose.quickstart.yml logs ingress): a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read. Fix that, and the ingress serves your certificate within a minute or two, with no restart."
+      }
+    },
+    "untrusted": {
+      "fix": "Put your certificate, followed by its whole chain, in the file SSL_CERTIFICATE_FILE names (Docker Compose) or the Secret ssl.certificate.existingSecret names (Kubernetes). If your own certificate authority issued it, have OneUptime trust that authority too: TRUSTED_CA_CERTIFICATES_FILE, or ssl.trustedCaBundle.",
+      "fixOn": {
+        "docker-compose-quickstart": "Put your certificate, followed by its whole chain, in the file SSL_CERTIFICATE_FILE names in .env beside compose.quickstart.yml. If your own certificate authority issued it, have OneUptime trust that authority too: TRUSTED_CA_CERTIFICATES_FILE in .env, then run docker compose -f compose.quickstart.yml up -d."
+      }
+    }
   },
   "plurals": {
     "days": {
@@ -1287,6 +1365,9 @@
     "clickhouseDiskFixFreePercent": 10,
     "queueJobFailuresFailingCount": 10,
     "queueJobFailuresRecentMs": 900000,
-    "globalProbeLeftBehindAfterMs": 2592000000
+    "globalProbeLeftBehindAfterMs": 2592000000,
+    "tlsCertRepeatedFailureFixCount": 3,
+    "tlsReasonLength": 400,
+    "servedCertificateWarningDays": 14
   }
 }
