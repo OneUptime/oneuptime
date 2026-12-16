@@ -158,7 +158,8 @@ async fn shared() -> TestResult<Option<Shared>> {
             billing_enabled: false,
             subscription_plans: Vec::new(),
             mcp_oauth_enabled: false,
-            enterprise_edition: false,
+            // Custom roles are the Enterprise Edition's.
+            enterprise_edition: true,
         },
         SECRET.to_string(),
     )
