@@ -421,10 +421,14 @@ fn find_base_path_for_tag(
                 .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(tag_name)))
         });
         if matches_tag {
-            if let Some(base) = path_key.strip_suffix("/get-list") {
+            if let Some(base) = path_key
+                .strip_suffix("/get-list")
+                .or_else(|| path_key.strip_suffix("/count-by-group"))
+                .or_else(|| path_key.strip_suffix("/count"))
+            {
                 return Some(base.to_string());
             }
-            if !path_key.contains('{') && !path_key.ends_with("/count") {
+            if !path_key.contains('{') {
                 return Some(path_key.clone());
             }
         }

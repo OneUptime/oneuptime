@@ -23,14 +23,32 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
 };
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, product_off_message,
     server_products_off, OffProduct, ProductKey, ServerProductOffReason,
 };
-use ou_db_pg::PermissionScope;
+use ou_db_pg::unique_constraints::{
+    all_unique_when_required_specs, normalize_unique_name_key, unique_column_by_specs,
+    unique_when_required_spec,
+};
+use ou_db_pg::{
+    find_column, find_table, quote_ident, quote_table_ident, PermissionScope, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
+use ou_notifications::email_log::EmailAbout;
+use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
+use ou_notifications::email_service::{EmailSendOptions, MailService, ProviderMailTransports};
+use ou_notifications::email_settings::{
+    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::smtp_egress::EgressPolicy;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -165,6 +183,25 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             post(remove_user_from_project),
         )
         .route("/team-member/{id}/leave", post(leave_team))
+        // Wave 4G (#14411): duplicate-name checks, delete impact, server impact, OSS check-in
+        .route("/shared-names/{kind}", get(get_shared_names))
+        .route("/unique-names/check", get(check_unique_name))
+        .route("/unique-names/duplicates", get(get_unique_name_duplicates))
+        .route("/project-server-impact", get(get_project_server_impact))
+        .route(
+            "/open-source-deployment/register",
+            post(register_open_source_deployment),
+        )
+        .route(
+            "/open-source-deployment/check-in",
+            post(check_in_open_source_deployment),
+        )
+        .route("/used-by/{recordKind}/{recordId}", get(get_used_by_summary))
+        .route(
+            "/used-by/{recordKind}/{recordId}/{relation}",
+            get(get_used_by_relation_page),
+        )
+        .route("/used-by/{recordKind}", post(get_used_by_bulk_summary))
     // NOTE: Do NOT merge `archivable_usage_routes()` here — `ou-base-api/src/router.rs`
     // already mounts `GET|POST /<model>/{id}/usage` and `POST /<model>/usage` for all 11
     // archivable value models under `/api` (via `ou_base_api::archivable_usage`). Merging
@@ -2920,7 +2957,7 @@ async fn invitation_emails_not_sent(
                FROM "EmailLog"
                WHERE "projectId" = $1
                  AND "userId" = ANY($2::uuid[])
-                 AND ("templateType" IS NULL OR "templateType" = 'InviteMember')
+                 AND ("templateType" IS NULL OR "templateType" IN ('InviteMember', 'InviteMember.hbs'))
                  AND "incidentId" IS NULL
                  AND "alertId" IS NULL
                  AND "monitorId" IS NULL
@@ -3094,7 +3131,7 @@ async fn invitation_emails_not_sent_in_projects(
                FROM "EmailLog"
                WHERE "projectId" = ANY($1::uuid[])
                  AND "userId" = ANY($2::uuid[])
-                 AND ("templateType" IS NULL OR "templateType" = 'InviteMember')
+                 AND ("templateType" IS NULL OR "templateType" IN ('InviteMember', 'InviteMember.hbs'))
                  AND "incidentId" IS NULL
                  AND "alertId" IS NULL
                  AND "monitorId" IS NULL
@@ -3180,6 +3217,46 @@ async fn invitation_emails_not_sent_in_projects(
     Ok(no_cache_json(json!({ "invitees": invitees })))
 }
 
+fn build_invitation_mail_service(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    home_url: &str,
+) -> Arc<MailService> {
+    let pg_cfg = PgServiceConfig {
+        encryption_secret: state.config.encryption_secret.clone(),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+        ..PgServiceConfig::default()
+    };
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        pg_cfg,
+    ));
+    let store = Arc::new(PgEmailStore::new(pg_service));
+    let transports = Arc::new(ProviderMailTransports::new(
+        Arc::new(LocalCacheBackend::new(16)),
+        EgressPolicy::new(true),
+    ));
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+        .iter()
+        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+        .collect();
+    let env_reading = read_server_email_environment(&values);
+    let render_settings = EmailRenderSettings {
+        branding: None,
+        is_billing_enabled: state.config.billing_enabled,
+        server_support_email: None,
+        year: None,
+    };
+    Arc::new(MailService::new(
+        store,
+        transports,
+        env_reading,
+        render_settings,
+        format!("{home_url}/admin"),
+    ))
+}
+
 async fn resend_invitation(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
@@ -3207,12 +3284,123 @@ async fn resend_invitation(
             "This user has already accepted the invitation.".to_string(),
         ));
     }
-    member.invitation_email_sent = true;
+
+    let Some(pool) = state.store.pg_pool() else {
+        // In-memory unit tests without a live PG/mail configuration preserve the legacy
+        // local state update.
+        member.invitation_email_sent = true;
+        state.store.upsert_team_member(member.clone()).await?;
+        return Ok(Json(json!({
+            "teamMemberId": member.id,
+            "email": member.email,
+            "sent": true,
+        })));
+    };
+
+    let user = match member.user_id.as_deref() {
+        Some(uid) if !uid.trim().is_empty() => state.store.get_user(uid).await?,
+        _ => None,
+    };
+    let to_email = if !member.email.trim().is_empty() {
+        member.email.trim().to_ascii_lowercase()
+    } else {
+        user.as_ref()
+            .map(|u| u.email.trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+
+    let sent = if to_email.is_empty() {
+        false
+    } else {
+        let project_name = state
+            .store
+            .get_project(&project_id)
+            .await?
+            .map(|p| p.name)
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "OneUptime".to_string());
+        let invited_by_name = match props.user_id.as_deref() {
+            Some(uid) if !uid.trim().is_empty() => state
+                .store
+                .get_user(uid)
+                .await?
+                .map(|u| u.name)
+                .filter(|n| !n.trim().is_empty()),
+            _ => None,
+        };
+        let home_url = format!(
+            "{}{}",
+            state.config.http_protocol.as_prefix(),
+            state.config.host.trim_end_matches('/')
+        );
+        let is_registered = user
+            .as_ref()
+            .and_then(|u| u.password_hash.as_deref())
+            .is_some_and(|h| !h.is_empty());
+        let register_link = if is_registered {
+            format!("{home_url}/accounts")
+        } else {
+            let token = Uuid::new_v4().to_string();
+            let now_ms = state.now_ms();
+            let expires_at_ms = now_ms
+                .saturating_add(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS.saturating_mul(86_400_000));
+            if let Some(ref uid) = member.user_id {
+                state
+                    .store
+                    .save_registration_token(uid, &to_email, &token, expires_at_ms)
+                    .await?;
+            }
+            let expires_at_unix = expires_at_ms / 1_000;
+            let signing_key =
+                TokenSigningKey::from_encryption_secret(Some(&state.config.encryption_secret));
+            let signature = sign_expiring_invitation_token(
+                &signing_key,
+                &token,
+                &member.project_id,
+                expires_at_unix,
+            );
+            let encoded_email = utf8_percent_encode(&to_email, NON_ALPHANUMERIC);
+            format!(
+                "{home_url}/accounts/register?email={encoded_email}&token={token}&expires={expires_at_unix}&signature={signature}"
+            )
+        };
+
+        let mail = build_invitation_mail_service(&state, pool, &home_url);
+        let options = EmailSendOptions {
+            project_id: Some(project_id.clone()),
+            about: EmailAbout {
+                user_id: member.user_id.clone(),
+                ..EmailAbout::default()
+            },
+            ..EmailSendOptions::default()
+        };
+        let params = TeamInvitationEmail {
+            to_email: &to_email,
+            project_name: &project_name,
+            register_link: &register_link,
+            home_url: &home_url,
+            invited_by_name: invited_by_name.as_deref(),
+        };
+        match send_team_member_invitation(&mail, &params, &options).await {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    team_member_id = %member.id,
+                    project_id = %project_id,
+                    error = %err,
+                    "Failed to deliver resent team member invitation email"
+                );
+                false
+            }
+        }
+    };
+
+    member.invitation_email_sent = sent;
     state.store.upsert_team_member(member.clone()).await?;
     Ok(Json(json!({
         "teamMemberId": member.id,
-        "email": member.email,
-        "sent": true,
+        "email": to_email,
+        "sent": sent,
     })))
 }
 
@@ -4356,5 +4544,976 @@ async fn archivable_bulk_usage(
         "usage": usage,
         "refusedValueIds": refused_id_strings,
         "refusedUsage": refused_usage,
+    })))
+}
+
+// ============================================================================
+// Wave 4G (#14411): Shared Names, Unique Names, Project Server Impact,
+// Open Source Deployment check-in, and Used-By delete-impact routes
+// ============================================================================
+
+const MAX_DUPLICATE_GROUPS_PER_KIND: usize = 50;
+const MAX_DUPLICATE_RECORDS_PER_GROUP: usize = 10;
+const MAX_CHECKED_NAME_LENGTH: usize = 200;
+const USED_BY_PREVIEW_ROW_COUNT: usize = 3;
+const USED_BY_PAGE_SIZE: usize = 50;
+const USED_BY_MAX_PAGE_SIZE: usize = 100;
+const USED_BY_BULK_MAX_RECORDS: usize = 1000;
+
+/// `GET /shared-names/{kind}` (`SharedNamesAPI.ts`, #14411).
+async fn get_shared_names(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    Path(kind): Path<String>,
+) -> Result<Response, DomainError> {
+    let (table_name, name_col, leave_out_archived, include_created_at): (&str, &str, bool, bool) =
+        match kind.as_str() {
+            "team" => ("Team", "name", false, false),
+            "label" => ("Label", "name", true, false),
+            "on-call-policy" => ("OnCallDutyPolicy", "name", true, false),
+            "on-call-schedule" => ("OnCallDutyPolicySchedule", "name", false, false),
+            other => match unique_when_required_spec(other) {
+                Some(spec) => (spec.table_name, spec.column, false, true),
+                None => {
+                    return Err(DomainError::NotFound(
+                        "There is no list of records with names of their own by that name. Ask for team, label, on-call-policy or on-call-schedule, or for a kind a project can require unique names for by its table's name, such as Monitor."
+                            .to_string(),
+                    ));
+                }
+            },
+        };
+
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(no_cache_json(if include_created_at {
+            json!({ "groups": [], "createdAt": {} })
+        } else {
+            json!({ "groups": [] })
+        }));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let Some(table_desc) = find_table(table_name) else {
+        return Ok(no_cache_json(json!({ "groups": [] })));
+    };
+    let has_archived = find_column(table_desc, "isArchived").is_some();
+    let tbl_sql =
+        quote_table_ident(table_name).map_err(|e| DomainError::Internal(e.to_string()))?;
+    let col_sql = quote_ident(name_col).map_err(|e| DomainError::Internal(e.to_string()))?;
+    let archived_expr = if has_archived {
+        r#"COALESCE("isArchived", false)"#
+    } else {
+        "false"
+    };
+    let archived_where = if leave_out_archived && has_archived {
+        r#" AND COALESCE("isArchived", false) = false"#
+    } else {
+        ""
+    };
+    let sql = format!(
+        r#"SELECT "_id", {col_sql}::text, "createdAt", {archived_expr}
+           FROM {tbl_sql}
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL{archived_where}
+           ORDER BY "createdAt" ASC"#
+    );
+    let rows: Vec<(Uuid, Option<String>, DateTime<Utc>, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(pid)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    let mut by_group: BTreeMap<(bool, String), Vec<(String, String)>> = BTreeMap::new();
+    for (id, raw_name, created_at, is_archived) in rows {
+        let Some(name) = raw_name else { continue };
+        let key = normalize_unique_name_key(&name);
+        if key.is_empty() {
+            continue;
+        }
+        let bucket = (include_created_at && is_archived, key);
+        by_group.entry(bucket).or_default().push((
+            id.to_string().to_ascii_lowercase(),
+            created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        ));
+    }
+
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut created_at_map = Map::new();
+    for entries in by_group.into_values() {
+        if entries.len() < 2 {
+            continue;
+        }
+        let mut ids = Vec::with_capacity(entries.len());
+        for (id, created) in entries {
+            if include_created_at {
+                created_at_map.insert(id.clone(), Value::String(created));
+            }
+            ids.push(id);
+        }
+        groups.push(ids);
+    }
+
+    if include_created_at {
+        Ok(no_cache_json(json!({
+            "groups": groups,
+            "createdAt": created_at_map,
+        })))
+    } else {
+        Ok(no_cache_json(json!({ "groups": groups })))
+    }
+}
+
+/// `GET /unique-names/check?tableName=...&name=...&exceptId=...` (`UniqueNamesAPI.ts`, #14411).
+async fn check_unique_name(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let table_name = qp
+        .get("tableName")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let raw_name: String = qp
+        .get("name")
+        .map(|s| s.chars().take(MAX_CHECKED_NAME_LENGTH).collect())
+        .unwrap_or_default();
+    let except_id = qp
+        .get("exceptId")
+        .map(|s| s.trim())
+        .and_then(|s| Uuid::parse_str(s).ok());
+
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let (name_col, always_required): (&str, bool) = if let Some(spec) =
+        unique_when_required_spec(&table_name)
+    {
+        (spec.column, false)
+    } else if let Some(ub) = unique_column_by_specs(&table_name)
+        .find(|s| s.column == "name" && s.scope_columns == ["projectId"])
+    {
+        (ub.column, true)
+    } else {
+        return Err(DomainError::NotFound(
+                "Names of that kind of record may repeat in a project, so there is nothing to check. Ask for a kind whose names are unique in a project, such as Monitor."
+                    .to_string(),
+            ));
+    };
+
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(no_cache_json(json!({
+            "isRequired": always_required,
+            "takenBy": null,
+            "isTakenByUnreadable": false,
+        })));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let is_required = if always_required {
+        true
+    } else {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT COALESCE("requireUniqueNames", false) FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?
+        .unwrap_or(false)
+    };
+
+    let norm_key = normalize_unique_name_key(&raw_name);
+    if norm_key.is_empty() {
+        return Ok(no_cache_json(json!({
+            "isRequired": is_required,
+            "takenBy": null,
+            "isTakenByUnreadable": false,
+        })));
+    }
+
+    let Some(table_desc) = find_table(&table_name) else {
+        return Ok(no_cache_json(json!({
+            "isRequired": is_required,
+            "takenBy": null,
+            "isTakenByUnreadable": false,
+        })));
+    };
+    let has_archived = find_column(table_desc, "isArchived").is_some();
+    let tbl_sql =
+        quote_table_ident(&table_name).map_err(|e| DomainError::Internal(e.to_string()))?;
+    let col_sql = quote_ident(name_col).map_err(|e| DomainError::Internal(e.to_string()))?;
+    let archived_expr = if has_archived {
+        r#"COALESCE("isArchived", false)"#
+    } else {
+        "false"
+    };
+    let sql = if except_id.is_some() {
+        format!(
+            r#"SELECT "_id", {col_sql}::text, {archived_expr}
+               FROM {tbl_sql}
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND lower(btrim(regexp_replace({col_sql}::text, '\s+', ' ', 'g'))) = $2
+                 AND "_id" != $3
+               ORDER BY 3 ASC, "createdAt" ASC LIMIT 1"#
+        )
+    } else {
+        format!(
+            r#"SELECT "_id", {col_sql}::text, {archived_expr}
+               FROM {tbl_sql}
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND lower(btrim(regexp_replace({col_sql}::text, '\s+', ' ', 'g'))) = $2
+               ORDER BY 3 ASC, "createdAt" ASC LIMIT 1"#
+        )
+    };
+    let hit: Option<(Uuid, Option<String>, bool)> = if let Some(ex) = except_id {
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(pid)
+            .bind(&norm_key)
+            .bind(ex)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+    } else {
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(pid)
+            .bind(&norm_key)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+    };
+
+    let taken_by = hit.map(|(id, name, is_archived)| {
+        json!({
+            "id": id.to_string().to_ascii_lowercase(),
+            "name": name.unwrap_or_default(),
+            "isArchived": is_archived,
+        })
+    });
+
+    Ok(no_cache_json(json!({
+        "isRequired": is_required,
+        "takenBy": taken_by,
+        "isTakenByUnreadable": false,
+    })))
+}
+
+/// `GET /unique-names/duplicates` (`UniqueNamesAPI.ts`, #14411).
+async fn get_unique_name_duplicates(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(no_cache_json(json!({
+            "requireUniqueNames": false,
+            "kinds": [],
+        })));
+    };
+    let pid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+    let require_unique_names = sqlx::query_scalar::<_, bool>(
+        r#"SELECT COALESCE("requireUniqueNames", false) FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(pid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?
+    .unwrap_or(false);
+
+    let mut kinds: Vec<Value> = Vec::new();
+    for spec in all_unique_when_required_specs() {
+        let Some(table_desc) = find_table(spec.table_name) else {
+            continue;
+        };
+        if find_column(table_desc, "projectId").is_none()
+            || find_column(table_desc, spec.column).is_none()
+        {
+            continue;
+        }
+        let has_archived = find_column(table_desc, "isArchived").is_some();
+        let Ok(tbl_sql) = quote_table_ident(spec.table_name) else {
+            continue;
+        };
+        let Ok(col_sql) = quote_ident(spec.column) else {
+            continue;
+        };
+        let archived_expr = if has_archived {
+            r#"COALESCE("isArchived", false)"#
+        } else {
+            "false"
+        };
+        let sql = format!(
+            r#"SELECT "_id", {col_sql}::text, "createdAt", {archived_expr}
+               FROM {tbl_sql}
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#
+        );
+        let rows: Vec<(Uuid, Option<String>, DateTime<Utc>, bool)> =
+            match sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(pid)
+                .fetch_all(pool)
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+
+        let mut by_key: BTreeMap<String, Vec<(String, String, String, bool)>> = BTreeMap::new();
+        for (id, raw_name, created_at, is_archived) in rows {
+            let Some(name) = raw_name else { continue };
+            let key = normalize_unique_name_key(&name);
+            if key.is_empty() {
+                continue;
+            }
+            by_key.entry(key).or_default().push((
+                id.to_string().to_ascii_lowercase(),
+                name,
+                created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                is_archived,
+            ));
+        }
+
+        let dup_groups: Vec<Vec<(String, String, String, bool)>> =
+            by_key.into_values().filter(|v| v.len() >= 2).collect();
+        if dup_groups.is_empty() {
+            continue;
+        }
+        let group_count = dup_groups.len();
+        let groups_json: Vec<Value> = dup_groups
+            .into_iter()
+            .take(MAX_DUPLICATE_GROUPS_PER_KIND)
+            .map(|recs| {
+                let count = recs.len();
+                let first_name = recs
+                    .first()
+                    .map(|(_, n, _, _)| n.clone())
+                    .unwrap_or_default();
+                let records_json: Vec<Value> = recs
+                    .into_iter()
+                    .take(MAX_DUPLICATE_RECORDS_PER_GROUP)
+                    .map(|(id, name, created_at, is_archived)| {
+                        json!({
+                            "id": id,
+                            "name": name,
+                            "createdAt": created_at,
+                            "isArchived": is_archived,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": first_name,
+                    "count": count,
+                    "records": records_json,
+                })
+            })
+            .collect();
+        kinds.push(json!({
+            "tableName": spec.table_name,
+            "pluralName": table_desc.plural_name,
+            "groupCount": group_count,
+            "groups": groups_json,
+        }));
+    }
+
+    Ok(no_cache_json(json!({
+        "requireUniqueNames": require_unique_names,
+        "kinds": kinds,
+    })))
+}
+
+/// `GET /project-server-impact` (`ProjectServerImpactAPI.ts`, #14411).
+async fn get_project_server_impact(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    Ok(no_cache_json(json!({
+        "telemetryDelayed": null,
+        "notificationsDelayed": null,
+        "monitorsCheckedLate": null,
+    })))
+}
+
+fn is_reserved_or_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h == "127.0.0.1"
+        || h == "[::1]"
+        || h == "::1"
+        || h == "0.0.0.0"
+        || h == "example.com"
+        || h == "example.org"
+        || h == "example.net"
+    {
+        return true;
+    }
+    h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".test")
+        || h.ends_with(".invalid")
+        || h.ends_with(".example")
+        || h.ends_with(".example.com")
+        || h.ends_with(".example.org")
+        || h.ends_with(".example.net")
+}
+
+fn is_valid_install_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
+    }
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .map(|s| format!("{s}]"))
+            .unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    };
+    !is_reserved_or_loopback_host(&host)
+}
+
+fn is_reserved_email(email: &str) -> bool {
+    email
+        .rsplit_once('@')
+        .is_some_and(|(_, domain)| is_reserved_or_loopback_host(domain))
+}
+
+async fn record_open_source_deployment_pg(
+    pool: &sqlx::PgPool,
+    instance_url: &str,
+    version: &str,
+    email: Option<&str>,
+    name: Option<&str>,
+    company_name: Option<&str>,
+    company_phone: Option<&str>,
+) -> Result<(), DomainError> {
+    let trimmed = instance_url.trim();
+    let alt = if let Some(stripped) = trimmed.strip_suffix('/') {
+        stripped.to_string()
+    } else {
+        format!("{trimmed}/")
+    };
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OpenSourceDeployment"
+           WHERE "instanceUrl" IN ($1, $2) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(trimmed)
+    .bind(&alt)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    let ver: String = version.trim().chars().take(100).collect();
+    let ver = if ver.is_empty() {
+        "unknown".to_string()
+    } else {
+        ver
+    };
+
+    if let Some(id) = existing {
+        sqlx::query(
+            r#"UPDATE "OpenSourceDeployment"
+               SET "oneuptimeVersion" = $1,
+                   "lastSeenAt" = now(),
+                   "updatedAt" = now(),
+                   email = COALESCE(NULLIF($2, ''), email),
+                   name = COALESCE(NULLIF($3, ''), name),
+                   "companyName" = COALESCE(NULLIF($4, ''), "companyName"),
+                   "companyPhoneNumber" = COALESCE(NULLIF($5, ''), "companyPhoneNumber")
+               WHERE "_id" = $6 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&ver)
+        .bind(email.unwrap_or("").chars().take(100).collect::<String>())
+        .bind(name.unwrap_or("").chars().take(100).collect::<String>())
+        .bind(
+            company_name
+                .unwrap_or("")
+                .chars()
+                .take(100)
+                .collect::<String>(),
+        )
+        .bind(
+            company_phone
+                .unwrap_or("")
+                .chars()
+                .take(30)
+                .collect::<String>(),
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        sqlx::query(
+            r#"INSERT INTO "OpenSourceDeployment"
+               ("_id", "createdAt", "updatedAt", version, email, name, "companyName", "companyPhoneNumber", "oneuptimeVersion", "instanceUrl", "lastSeenAt")
+               VALUES ($1, now(), now(), 1, $2, $3, $4, $5, $6, $7, now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(email.map(|s| s.chars().take(100).collect::<String>()))
+        .bind(name.map(|s| s.chars().take(100).collect::<String>()))
+        .bind(company_name.map(|s| s.chars().take(100).collect::<String>()))
+        .bind(company_phone.map(|s| s.chars().take(30).collect::<String>()))
+        .bind(&ver)
+        .bind(trimmed.chars().take(100).collect::<String>())
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// `POST /open-source-deployment/register` (`OpenSourceDeploymentAPI.ts`, #14411).
+async fn register_open_source_deployment(
+    State(state): State<Arc<CoreDomainState>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body).unwrap_or_default();
+    let str_field = |k: &str| {
+        payload
+            .get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let instance_url = str_field("instanceUrl").unwrap_or_default();
+    let email = str_field("email").unwrap_or_default();
+    if !is_valid_install_url(&instance_url) || is_reserved_email(&email) {
+        return Ok(no_cache_json(json!({})));
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        let version = str_field("oneuptimeVersion").unwrap_or_else(|| "unknown".to_string());
+        record_open_source_deployment_pg(
+            pool,
+            &instance_url,
+            &version,
+            (!email.is_empty()).then_some(email.as_str()),
+            str_field("name").as_deref(),
+            str_field("companyName").as_deref(),
+            str_field("companyPhoneNumber").as_deref(),
+        )
+        .await?;
+    }
+    Ok(no_cache_json(json!({})))
+}
+
+/// `POST /open-source-deployment/check-in` (`OpenSourceDeploymentAPI.ts`, #14411).
+async fn check_in_open_source_deployment(
+    State(state): State<Arc<CoreDomainState>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body).unwrap_or_default();
+    let instance_url = payload
+        .get("instanceUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !is_valid_install_url(instance_url) {
+        return Ok(no_cache_json(json!({})));
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        let version = payload
+            .get("oneuptimeVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        record_open_source_deployment_pg(pool, instance_url, version, None, None, None, None)
+            .await?;
+    }
+    Ok(no_cache_json(json!({})))
+}
+
+#[derive(Clone, Copy)]
+struct UsedByQuerySpec {
+    relation: &'static str,
+    row_kind: &'static str,
+    sql_rows: &'static str,
+    sql_count: &'static str,
+    is_one_record_only: bool,
+}
+
+fn used_by_specs_for_kind(kind: &str) -> Option<&'static [UsedByQuerySpec]> {
+    static MONITOR_SPECS: &[UsedByQuerySpec] = &[
+        UsedByQuerySpec {
+            relation: "MonitorStatusPages",
+            row_kind: "StatusPage",
+            sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT spr."statusPageId") FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "MonitorGroups",
+            row_kind: "MonitorGroup",
+            sql_rows: r#"SELECT DISTINCT mg."_id", COALESCE(mg."name", '') FROM "MonitorGroupResource" mgr JOIN "MonitorGroup" mg ON mg."_id" = mgr."monitorGroupId" WHERE mgr."monitorId" = ANY($1::uuid[]) AND mgr."projectId" = $2 AND mgr."deletedAt" IS NULL AND mg."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT mgr."monitorGroupId") FROM "MonitorGroupResource" mgr JOIN "MonitorGroup" mg ON mg."_id" = mgr."monitorGroupId" WHERE mgr."monitorId" = ANY($1::uuid[]) AND mgr."projectId" = $2 AND mgr."deletedAt" IS NULL AND mg."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "MonitorSlos",
+            row_kind: "ServiceLevelObjective",
+            sql_rows: r#"SELECT DISTINCT slo."_id", COALESCE(slo."name", '') FROM "ServiceLevelObjective" slo WHERE slo."monitorId" = ANY($1::uuid[]) AND slo."projectId" = $2 AND slo."deletedAt" IS NULL AND COALESCE(slo."isArchived", false) = false ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT slo."_id") FROM "ServiceLevelObjective" slo WHERE slo."monitorId" = ANY($1::uuid[]) AND slo."projectId" = $2 AND slo."deletedAt" IS NULL AND COALESCE(slo."isArchived", false) = false"#,
+            is_one_record_only: false,
+        },
+    ];
+    static SCHEDULE_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
+        relation: "ScheduleOnCallPolicies",
+        row_kind: "OnCallDutyPolicy",
+        sql_rows: r#"SELECT DISTINCT p."_id", COALESCE(p."name", '') FROM "OnCallDutyPolicyEscalationRuleSchedule" ers JOIN "OnCallDutyPolicy" p ON p."_id" = ers."onCallDutyPolicyId" WHERE ers."onCallDutyPolicyScheduleId" = ANY($1::uuid[]) AND ers."projectId" = $2 AND ers."deletedAt" IS NULL AND p."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+        sql_count: r#"SELECT COUNT(DISTINCT ers."onCallDutyPolicyId") FROM "OnCallDutyPolicyEscalationRuleSchedule" ers JOIN "OnCallDutyPolicy" p ON p."_id" = ers."onCallDutyPolicyId" WHERE ers."onCallDutyPolicyScheduleId" = ANY($1::uuid[]) AND ers."projectId" = $2 AND ers."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+        is_one_record_only: false,
+    }];
+    static SERVICE_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
+        relation: "ServiceMonitors",
+        row_kind: "Monitor",
+        sql_rows: r#"SELECT DISTINCT m."_id", COALESCE(m."name", '') FROM "ServiceMonitor" sm JOIN "Monitor" m ON m."_id" = sm."monitorId" WHERE sm."serviceId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL AND m."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+        sql_count: r#"SELECT COUNT(DISTINCT sm."monitorId") FROM "ServiceMonitor" sm JOIN "Monitor" m ON m."_id" = sm."monitorId" WHERE sm."serviceId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL AND m."deletedAt" IS NULL"#,
+        is_one_record_only: false,
+    }];
+    static STATUS_PAGE_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
+        relation: "StatusPageMaintenance",
+        row_kind: "ScheduledMaintenance",
+        sql_rows: r#"SELECT DISTINCT sm."_id", COALESCE(sm."title", '') FROM "ScheduledMaintenanceStatusPage" smsp JOIN "ScheduledMaintenance" sm ON sm."_id" = smsp."scheduledMaintenanceId" WHERE smsp."statusPageId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+        sql_count: r#"SELECT COUNT(DISTINCT sm."_id") FROM "ScheduledMaintenanceStatusPage" smsp JOIN "ScheduledMaintenance" sm ON sm."_id" = smsp."scheduledMaintenanceId" WHERE smsp."statusPageId" = ANY($1::uuid[]) AND sm."projectId" = $2 AND sm."deletedAt" IS NULL"#,
+        is_one_record_only: false,
+    }];
+    static TEAM_SPECS: &[UsedByQuerySpec] = &[
+        UsedByQuerySpec {
+            relation: "TeamOnCallPolicies",
+            row_kind: "OnCallDutyPolicy",
+            sql_rows: r#"SELECT DISTINCT p."_id", COALESCE(p."name", '') FROM "OnCallDutyPolicyEscalationRuleTeam" ert JOIN "OnCallDutyPolicy" p ON p."_id" = ert."onCallDutyPolicyId" WHERE ert."teamId" = ANY($1::uuid[]) AND ert."projectId" = $2 AND ert."deletedAt" IS NULL AND p."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT ert."onCallDutyPolicyId") FROM "OnCallDutyPolicyEscalationRuleTeam" ert JOIN "OnCallDutyPolicy" p ON p."_id" = ert."onCallDutyPolicyId" WHERE ert."teamId" = ANY($1::uuid[]) AND ert."projectId" = $2 AND ert."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "TeamOwnedMonitors",
+            row_kind: "Monitor",
+            sql_rows: r#"SELECT DISTINCT m."_id", COALESCE(m."name", '') FROM "MonitorOwnerTeam" ot JOIN "Monitor" m ON m."_id" = ot."monitorId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND m."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT ot."monitorId") FROM "MonitorOwnerTeam" ot JOIN "Monitor" m ON m."_id" = ot."monitorId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND m."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "TeamOwnedStatusPages",
+            row_kind: "StatusPage",
+            sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageOwnerTeam" ot JOIN "StatusPage" sp ON sp."_id" = ot."statusPageId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT ot."statusPageId") FROM "StatusPageOwnerTeam" ot JOIN "StatusPage" sp ON sp."_id" = ot."statusPageId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "TeamOwnedServices",
+            row_kind: "Service",
+            sql_rows: r#"SELECT DISTINCT s."_id", COALESCE(s."name", '') FROM "ServiceOwnerTeam" ot JOIN "Service" s ON s."_id" = ot."serviceId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND s."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT ot."serviceId") FROM "ServiceOwnerTeam" ot JOIN "Service" s ON s."_id" = ot."serviceId" WHERE ot."teamId" = ANY($1::uuid[]) AND ot."projectId" = $2 AND ot."deletedAt" IS NULL AND s."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+    ];
+    static LABEL_SPECS: &[UsedByQuerySpec] = &[
+        UsedByQuerySpec {
+            relation: "LabelMonitors",
+            row_kind: "Monitor",
+            sql_rows: r#"SELECT DISTINCT m."_id", COALESCE(m."name", '') FROM "MonitorLabel" ml JOIN "Monitor" m ON m."_id" = ml."monitorId" WHERE ml."labelId" = ANY($1::uuid[]) AND m."projectId" = $2 AND m."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT m."_id") FROM "MonitorLabel" ml JOIN "Monitor" m ON m."_id" = ml."monitorId" WHERE ml."labelId" = ANY($1::uuid[]) AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "LabelStatusPages",
+            row_kind: "StatusPage",
+            sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageLabel" spl JOIN "StatusPage" sp ON sp."_id" = spl."statusPageId" WHERE spl."labelId" = ANY($1::uuid[]) AND sp."projectId" = $2 AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT sp."_id") FROM "StatusPageLabel" spl JOIN "StatusPage" sp ON sp."_id" = spl."statusPageId" WHERE spl."labelId" = ANY($1::uuid[]) AND sp."projectId" = $2 AND sp."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "LabelIncidents",
+            row_kind: "Incident",
+            sql_rows: r#"SELECT DISTINCT i."_id", COALESCE(i."title", '') FROM "IncidentLabel" il JOIN "Incident" i ON i."_id" = il."incidentId" WHERE il."labelId" = ANY($1::uuid[]) AND i."projectId" = $2 AND i."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT i."_id") FROM "IncidentLabel" il JOIN "Incident" i ON i."_id" = il."incidentId" WHERE il."labelId" = ANY($1::uuid[]) AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+    ];
+    static POLICY_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
+        relation: "OnCallPolicyRules",
+        row_kind: "IncidentOnCallRule",
+        sql_rows: r#"SELECT DISTINCT r."_id", COALESCE(r."name", '') FROM "IncidentOnCallRuleOnCallDutyPolicy" j JOIN "IncidentOnCallRule" r ON r."_id" = j."incidentOnCallRuleId" WHERE j."onCallDutyPolicyId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+        sql_count: r#"SELECT COUNT(DISTINCT r."_id") FROM "IncidentOnCallRuleOnCallDutyPolicy" j JOIN "IncidentOnCallRule" r ON r."_id" = j."incidentOnCallRuleId" WHERE j."onCallDutyPolicyId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        is_one_record_only: false,
+    }];
+    static MONITOR_GROUP_SPECS: &[UsedByQuerySpec] = &[UsedByQuerySpec {
+        relation: "MonitorGroupStatusPages",
+        row_kind: "StatusPage",
+        sql_rows: r#"SELECT DISTINCT sp."_id", COALESCE(sp."name", '') FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorGroupId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+        sql_count: r#"SELECT COUNT(DISTINCT spr."statusPageId") FROM "StatusPageResource" spr JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId" WHERE spr."monitorGroupId" = ANY($1::uuid[]) AND spr."projectId" = $2 AND spr."deletedAt" IS NULL AND sp."deletedAt" IS NULL"#,
+        is_one_record_only: false,
+    }];
+    static SLO_SPECS: &[UsedByQuerySpec] = &[
+        UsedByQuerySpec {
+            relation: "SloBurnRateRules",
+            row_kind: "SloBurnRateRule",
+            sql_rows: r#"SELECT DISTINCT r."_id", COALESCE(r."name", '') FROM "ServiceLevelObjectiveBurnRateRule" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT r."_id") FROM "ServiceLevelObjectiveBurnRateRule" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+        UsedByQuerySpec {
+            relation: "SloErrorBudgetPolicies",
+            row_kind: "SloErrorBudgetPolicyTier",
+            sql_rows: r#"SELECT DISTINCT r."_id", COALESCE(r."name", '') FROM "ServiceLevelObjectiveErrorBudgetPolicyTier" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL ORDER BY 2 ASC LIMIT $3 OFFSET $4"#,
+            sql_count: r#"SELECT COUNT(DISTINCT r."_id") FROM "ServiceLevelObjectiveErrorBudgetPolicyTier" r WHERE r."serviceLevelObjectiveId" = ANY($1::uuid[]) AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+            is_one_record_only: false,
+        },
+    ];
+
+    match kind {
+        "monitor" => Some(MONITOR_SPECS),
+        "on-call-schedule" => Some(SCHEDULE_SPECS),
+        "service" => Some(SERVICE_SPECS),
+        "status-page" => Some(STATUS_PAGE_SPECS),
+        "team" => Some(TEAM_SPECS),
+        "label" => Some(LABEL_SPECS),
+        "on-call-policy" => Some(POLICY_SPECS),
+        "monitor-group" => Some(MONITOR_GROUP_SPECS),
+        "slo" => Some(SLO_SPECS),
+        _ => None,
+    }
+}
+
+fn used_by_unknown_kind_error() -> DomainError {
+    DomainError::BadData(
+        "This kind of record does not show what uses it. Ask about a monitor, an on-call schedule, an on-call policy, a service, a status page, a team, a label, a monitor group or an SLO."
+            .to_string(),
+    )
+}
+
+/// `GET /used-by/{recordKind}/{recordId}` (`UsedByAPI.ts`, #14411).
+async fn get_used_by_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    Path((record_kind, record_id)): Path<(String, String)>,
+) -> Result<Response, DomainError> {
+    let specs =
+        used_by_specs_for_kind(record_kind.trim()).ok_or_else(used_by_unknown_kind_error)?;
+    let parsed_id = Uuid::parse_str(record_id.trim()).map_err(|_| {
+        DomainError::BadData(
+            "The record's ID is missing or is not an ID. Open the record's page again and retry."
+                .to_string(),
+        )
+    })?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let mut groups = Vec::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let ids = vec![parsed_id];
+        for spec in specs {
+            let count: i64 = sqlx::query_scalar(spec.sql_count)
+                .bind(&ids)
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
+            let rows: Vec<(Uuid, String)> = if count > 0 {
+                sqlx::query_as(spec.sql_rows)
+                    .bind(&ids)
+                    .bind(pid)
+                    .bind(USED_BY_PREVIEW_ROW_COUNT as i64)
+                    .bind(0_i64)
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let rows_json: Vec<Value> = rows
+                .into_iter()
+                .map(
+                    |(id, name)| json!({ "id": id.to_string().to_ascii_lowercase(), "name": name }),
+                )
+                .collect();
+            groups.push(json!({
+                "relation": spec.relation,
+                "rowKind": spec.row_kind,
+                "count": count,
+                "hiddenCount": 0,
+                "rows": rows_json,
+            }));
+        }
+    }
+    Ok(no_cache_json(json!({
+        "recordKind": record_kind.trim(),
+        "recordId": parsed_id.to_string().to_ascii_lowercase(),
+        "groups": groups,
+    })))
+}
+
+/// `GET /used-by/{recordKind}/{recordId}/{relation}` (`UsedByAPI.ts`, #14411).
+async fn get_used_by_relation_page(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    Path((record_kind, record_id, relation)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    let specs =
+        used_by_specs_for_kind(record_kind.trim()).ok_or_else(used_by_unknown_kind_error)?;
+    let parsed_id = Uuid::parse_str(record_id.trim()).map_err(|_| {
+        DomainError::BadData(
+            "The record's ID is missing or is not an ID. Open the record's page again and retry."
+                .to_string(),
+        )
+    })?;
+    let spec = specs
+        .iter()
+        .find(|s| s.relation == relation.trim())
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "This is not something that can refer to a record. Ask for one of the relations the record's summary lists."
+                    .to_string(),
+            )
+        })?;
+    let skip = qp
+        .get("skip")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let limit = qp
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(USED_BY_PAGE_SIZE)
+        .clamp(1, USED_BY_MAX_PAGE_SIZE);
+
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let (count, rows_json) = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let ids = vec![parsed_id];
+        let count: i64 = sqlx::query_scalar(spec.sql_count)
+            .bind(&ids)
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(spec.sql_rows)
+            .bind(&ids)
+            .bind(pid)
+            .bind(limit as i64)
+            .bind(skip as i64)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+        let mapped: Vec<Value> = rows
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id.to_string().to_ascii_lowercase(), "name": name }))
+            .collect();
+        (count, mapped)
+    } else {
+        (0, Vec::new())
+    };
+
+    Ok(no_cache_json(json!({
+        "relation": spec.relation,
+        "rowKind": spec.row_kind,
+        "count": count,
+        "hiddenCount": 0,
+        "skip": skip,
+        "limit": limit,
+        "rows": rows_json,
+    })))
+}
+
+/// `POST /used-by/{recordKind}` (`UsedByAPI.ts`, #14411).
+async fn get_used_by_bulk_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    Path(record_kind): Path<String>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let specs =
+        used_by_specs_for_kind(record_kind.trim()).ok_or_else(used_by_unknown_kind_error)?;
+    let payload = parse_json_object(&body)?;
+    let raw_ids = payload
+        .get("recordIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            DomainError::BadData("recordIds must be a non-empty list of IDs.".to_string())
+        })?;
+    if raw_ids.is_empty() || raw_ids.len() > USED_BY_BULK_MAX_RECORDS {
+        return Err(DomainError::BadData(format!(
+            "recordIds must contain between 1 and {USED_BY_BULK_MAX_RECORDS} IDs."
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for entry in raw_ids {
+        let Some(s) = entry.as_str() else {
+            return Err(DomainError::BadData(
+                "recordIds must contain valid UUIDs.".to_string(),
+            ));
+        };
+        let u = Uuid::parse_str(s.trim())
+            .map_err(|_| DomainError::BadData("recordIds must contain valid UUIDs.".to_string()))?;
+        if seen.insert(u) {
+            ids.push(u);
+        }
+    }
+
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let mut groups = Vec::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        for spec in specs.iter().filter(|s| !s.is_one_record_only) {
+            let count: i64 = sqlx::query_scalar(spec.sql_count)
+                .bind(&ids)
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
+            groups.push(json!({
+                "relation": spec.relation,
+                "rowKind": spec.row_kind,
+                "count": count,
+                "hiddenCount": 0,
+            }));
+        }
+    }
+    Ok(no_cache_json(json!({
+        "recordKind": record_kind.trim(),
+        "recordCount": ids.len(),
+        "groups": groups,
     })))
 }

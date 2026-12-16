@@ -210,6 +210,15 @@ pub enum AuthError {
     /// HTTP 503 Service Unavailable (fail-closed store / config outage).
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// HTTP 400 Bad Data with structured wire details (e.g. `refusalCode`,
+    /// `reauthenticationPurpose`), matching `ReauthenticationRequiredException` (#14490).
+    #[error("{message}")]
+    Refused {
+        /// Human-readable refusal reason.
+        message: String,
+        /// Extra JSON fields serialized alongside `error`.
+        details: Map<String, Value>,
+    },
     /// A refusal its route throws, answered as Node's error handler answers
     /// one (`expressErrorHandler`): its words in `error`, and when it says
     /// when to come back, `Retry-After`
@@ -235,7 +244,7 @@ impl AuthError {
     /// Maps this error to OneUptime's exact `ExceptionCode`.
     pub fn exception_code(&self) -> ExceptionCode {
         match self {
-            Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::BadData(_) | Self::Refused { .. } => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
@@ -259,15 +268,16 @@ impl AuthError {
     /// (`Response.sendErrorResponse`), or in `error` for one it throws
     /// ([`AuthError::Thrown`]).
     pub fn to_wire_body(&self) -> Map<String, Value> {
-        let field = match self {
-            Self::Thrown { .. } => ErrorField::Error,
-            _ => ErrorField::Message,
+        let (field, details) = match self {
+            Self::Thrown { .. } => (ErrorField::Error, None),
+            Self::Refused { details, .. } => (ErrorField::Error, Some(details)),
+            _ => (ErrorField::Message, None),
         };
         let resp = build_error_response(
             self.exception_code(),
             &self.to_string(),
             field,
-            None,
+            details,
             None,
             None,
         );

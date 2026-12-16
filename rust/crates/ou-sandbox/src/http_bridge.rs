@@ -5,6 +5,8 @@ use crate::error::SandboxError;
 use crate::js::eval::parse_int;
 use crate::js::value::JsValue;
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
@@ -374,12 +376,25 @@ impl HttpBridge for PinnedHttpBridge {
 
         let mut headers = HeaderMap::new();
         for (k, v) in &request.headers {
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(v),
-            ) {
-                headers.insert(name, val);
-            }
+            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| {
+                SandboxError::HttpError(format!("Invalid character in header name [\"{k}\"]"))
+            })?;
+            let val = HeaderValue::from_str(v).map_err(|_| {
+                SandboxError::HttpError(format!("Invalid character in header content [\"{k}\"]"))
+            })?;
+            headers.insert(name, val);
+        }
+        if !headers.contains_key(http::header::ACCEPT) {
+            headers.insert(
+                http::header::ACCEPT,
+                HeaderValue::from_static("application/json, text/plain, */*"),
+            );
+        }
+        if !headers.contains_key(http::header::USER_AGENT) {
+            headers.insert(
+                http::header::USER_AGENT,
+                HeaderValue::from_static("axios/1.20.0"),
+            );
         }
 
         let retry = RetryConfig {
@@ -710,16 +725,50 @@ pub fn validate_and_strip_config(
     if let Some(hdrs) = map.get("headers").and_then(Value::as_object) {
         for (k, v) in hdrs {
             if let Some(s) = value_to_header_string(v) {
-                sanitized.headers.insert(k.clone(), s);
+                HeaderName::from_bytes(k.as_bytes()).map_err(|_| {
+                    SandboxError::HttpError(format!("Invalid character in header name [\"{k}\"]"))
+                })?;
+                HeaderValue::from_str(&s).map_err(|_| {
+                    SandboxError::HttpError(format!(
+                        "Invalid character in header content [\"{k}\"]"
+                    ))
+                })?;
+                sanitized.headers.insert(k.to_ascii_lowercase(), s);
             }
         }
     }
 
+    // Axios `auth: { username, password }` -> Basic Authorization header unless caller set one.
+    if let Some(auth_obj) = map.get("auth").and_then(Value::as_object) {
+        if !sanitized.headers.contains_key("authorization") {
+            let username = auth_obj
+                .get("username")
+                .and_then(value_to_header_string)
+                .unwrap_or_default();
+            let password = auth_obj
+                .get("password")
+                .and_then(value_to_header_string)
+                .unwrap_or_default();
+            let encoded = BASE64_STANDARD.encode(format!("{username}:{password}"));
+            sanitized
+                .headers
+                .insert("authorization".to_owned(), format!("Basic {encoded}"));
+        }
+    }
+
+    // Axios default headers (applied unless the caller supplied them).
+    sanitized
+        .headers
+        .entry("accept".to_owned())
+        .or_insert_with(|| "application/json, text/plain, */*".to_owned());
+    sanitized
+        .headers
+        .entry("user-agent".to_owned())
+        .or_insert_with(|| "axios/1.20.0".to_owned());
+
     if let Some(params) = map.get("params").and_then(Value::as_object) {
         for (k, v) in params {
-            if let Some(s) = value_to_header_string(v) {
-                sanitized.query_params.push((k.clone(), s));
-            }
+            flatten_query_param(k, v, &mut sanitized.query_params);
         }
     }
 
@@ -895,7 +944,41 @@ fn value_to_header_string(val: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().filter_map(value_to_header_string).collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
         _ => None,
+    }
+}
+
+/// Recursively serializes axios `params` objects and arrays in axios 1.x bracket notation
+/// (`ids[]=1&ids[]=2`, `filter[status]=open`, `#14459` Finding 3).
+fn flatten_query_param(prefix: &str, val: &Value, out: &mut Vec<(String, String)>) {
+    match val {
+        Value::Null => {}
+        Value::String(s) => out.push((prefix.to_owned(), s.clone())),
+        Value::Number(n) => out.push((prefix.to_owned(), n.to_string())),
+        Value::Bool(b) => out.push((prefix.to_owned(), b.to_string())),
+        Value::Array(items) => {
+            let arr_key = format!("{prefix}[]");
+            for item in items {
+                match item {
+                    Value::Object(_) | Value::Array(_) => flatten_query_param(&arr_key, item, out),
+                    other => {
+                        if let Some(s) = value_to_header_string(other) {
+                            out.push((arr_key.clone(), s));
+                        }
+                    }
+                }
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                let nested_key = format!("{prefix}[{k}]");
+                flatten_query_param(&nested_key, v, out);
+            }
+        }
     }
 }
 

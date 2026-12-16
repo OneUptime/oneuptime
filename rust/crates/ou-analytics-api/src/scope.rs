@@ -581,6 +581,32 @@ pub struct TelemetryServiceFilter {
     pub excluded_service_ids: Option<Vec<String>>,
 }
 
+impl TelemetryServiceFilter {
+    /// Returns `true` when this filter denies every real resource (`[NO_RESOURCE_ID]` or empty).
+    pub fn denies_all(&self) -> bool {
+        self.service_ids.as_ref().is_some_and(|ids| {
+            ids.is_empty() || ids.iter().all(|id| id.eq_ignore_ascii_case(NO_RESOURCE_ID))
+        })
+    }
+
+    /// Returns `true` if `entity_id` satisfies both allow-list and block-list predicates.
+    pub fn allows(&self, entity_id: &str) -> bool {
+        let norm = TelemetryReadScope::normalize_id(entity_id);
+        if norm.is_empty() || norm == NO_RESOURCE_ID {
+            return false;
+        }
+        if let Some(ref excluded) = self.excluded_service_ids {
+            if excluded.iter().any(|id| id.eq_ignore_ascii_case(&norm)) {
+                return false;
+            }
+        }
+        match &self.service_ids {
+            None => true,
+            Some(allowed) => allowed.iter().any(|id| id.eq_ignore_ascii_case(&norm)),
+        }
+    }
+}
+
 impl TelemetryReadScope {
     /// Unrestricted project-wide scope.
     pub const fn unrestricted() -> Self {

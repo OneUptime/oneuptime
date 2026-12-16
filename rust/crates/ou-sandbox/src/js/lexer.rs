@@ -5,19 +5,21 @@ use crate::error::SandboxError;
 /// Maximum token count permitted in a single script to guard against DoS inputs.
 pub const MAX_SCRIPT_TOKENS: usize = 200_000;
 
-/// Parsed raw template literal segments `(literal_text, Option<expr_source>)`.
-pub type RawTemplateParts = Vec<(String, Option<String>)>;
+/// Parsed raw template literal segments `(cooked_text, raw_text, Option<expr_source>)`.
+pub type RawTemplateParts = Vec<(String, String, Option<String>)>;
 
 /// Token variant produced by `tokenize`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Literals & identifiers
     Ident(String),
+    PrivateIdent(String),
     Number(f64),
+    BigInt(i128),
     String(String),
     /// Regular expression literal `(pattern, flags)`.
     RegExp(String, String),
-    /// Raw template literal pieces: `(literal_text, Option<expr_source>)` pairs.
+    /// Raw template literal pieces: `(cooked_text, raw_text, Option<expr_source>)` pairs.
     Template(RawTemplateParts),
 
     // Keywords
@@ -81,6 +83,7 @@ pub enum TokenKind {
     MinusEq,
     Star,
     StarStar,
+    StarStarEq,
     StarEq,
     Slash,
     SlashEq,
@@ -96,17 +99,23 @@ pub enum TokenKind {
     Lt,
     Le,
     Shl,
+    ShlEq,
     Gt,
     Ge,
     Shr,
+    ShrEq,
     Ushr,
+    UshrEq,
     Amp,
+    AmpEq,
     AmpAmp,
     AmpAmpEq,
     Pipe,
+    PipeEq,
     PipePipe,
     PipePipeEq,
     Caret,
+    CaretEq,
     QuestionQuestion,
     QuestionQuestionEq,
     Eof,
@@ -154,10 +163,14 @@ static KEYWORDS: [(&str, TokenKind); 36] = [
 
 /// The punctuators the interpreter reads, as written: longest first, so the
 /// longest one the source has is read.
-static PUNCTUATORS: [(&str, TokenKind); 50] = [
+static PUNCTUATORS: [(&str, TokenKind); 57] = [
+    (">>>=", TokenKind::UshrEq),
     ("===", TokenKind::EqEqEq),
     ("!==", TokenKind::BangEqEq),
     (">>>", TokenKind::Ushr),
+    ("<<=", TokenKind::ShlEq),
+    (">>=", TokenKind::ShrEq),
+    ("**=", TokenKind::StarStarEq),
     ("...", TokenKind::Spread),
     ("??=", TokenKind::QuestionQuestionEq),
     ("||=", TokenKind::PipePipeEq),
@@ -181,6 +194,9 @@ static PUNCTUATORS: [(&str, TokenKind); 50] = [
     ("*=", TokenKind::StarEq),
     ("/=", TokenKind::SlashEq),
     ("%=", TokenKind::PercentEq),
+    ("&=", TokenKind::AmpEq),
+    ("|=", TokenKind::PipeEq),
+    ("^=", TokenKind::CaretEq),
     ("(", TokenKind::LParen),
     (")", TokenKind::RParen),
     ("{", TokenKind::LBrace),
@@ -220,13 +236,15 @@ impl TokenKind {
     /// "Unexpected token ';'", "Unexpected identifier 'x'".
     pub fn unexpected(&self) -> SandboxError {
         let message = match self {
-            Self::Ident(name) => format!("Unexpected identifier '{name}'"),
+            Self::Ident(name) | Self::PrivateIdent(name) => {
+                format!("Unexpected identifier '{name}'")
+            }
             // Names to sloppy-mode JavaScript, not reserved words.
             Self::Let | Self::Undefined => format!(
                 "Unexpected identifier '{}'",
                 self.keyword().unwrap_or_default()
             ),
-            Self::Number(_) => "Unexpected number".to_string(),
+            Self::Number(_) | Self::BigInt(_) => "Unexpected number".to_string(),
             Self::String(_) => "Unexpected string".to_string(),
             Self::RegExp(_, _) => "Invalid regular expression".to_string(),
             Self::Template(_) => "Unexpected template string".to_string(),
@@ -284,14 +302,37 @@ fn unicode_space(c: char) -> Option<bool> {
     }
 }
 
-/// Whether `/` immediately following `prev` begins a regular expression literal
+/// Whether `/` immediately following `tokens` begins a regular expression literal
 /// rather than a division operator.
-fn slash_starts_regex(prev: Option<&TokenKind>) -> bool {
-    match prev {
+fn slash_starts_regex(tokens: &[TokenKind]) -> bool {
+    match tokens.last() {
         None => true,
+        Some(TokenKind::RParen) => {
+            // `if (cond) /re/`, `while (cond) /re/`, `for (...) /re/` start a regex!
+            let mut depth = 0usize;
+            for idx in (0..tokens.len()).rev() {
+                match tokens[idx] {
+                    TokenKind::RParen => depth += 1,
+                    TokenKind::LParen => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            return idx > 0
+                                && matches!(
+                                    tokens[idx - 1],
+                                    TokenKind::If | TokenKind::While | TokenKind::For
+                                );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
         Some(
             TokenKind::Ident(_)
+            | TokenKind::PrivateIdent(_)
             | TokenKind::Number(_)
+            | TokenKind::BigInt(_)
             | TokenKind::String(_)
             | TokenKind::RegExp(_, _)
             | TokenKind::Template(_)
@@ -301,7 +342,6 @@ fn slash_starts_regex(prev: Option<&TokenKind>) -> bool {
             | TokenKind::Undefined
             | TokenKind::This
             | TokenKind::Super
-            | TokenKind::RParen
             | TokenKind::RBracket
             | TokenKind::RBrace
             | TokenKind::PlusPlus
@@ -367,7 +407,7 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
         }
 
         // Regular expression literal `/pattern/flags` when `/` cannot be division.
-        if b == b'/' && slash_starts_regex(tokens.last()) {
+        if b == b'/' && slash_starts_regex(&tokens) {
             let start = pos;
             let (pattern, flags, next_pos) = read_regexp(source, pos)?;
             tokens.push(TokenKind::RegExp(pattern, flags));
@@ -396,14 +436,36 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
             continue;
         }
 
-        // Number literal
+        // Number or BigInt literal
         if b.is_ascii_digit() || (b == b'.' && pos + 1 < len && bytes[pos + 1].is_ascii_digit()) {
             let start = pos;
-            let (num, next_pos) = read_number(source, pos)?;
-            tokens.push(TokenKind::Number(num));
+            let (tok, next_pos) = read_number(source, pos)?;
+            tokens.push(tok);
             spans.push((start, next_pos));
             pos = next_pos;
             continue;
+        }
+
+        // Private identifier `#field`
+        if b == b'#' {
+            if let Some(next_ch) = source[pos + 1..]
+                .chars()
+                .next()
+                .filter(|c| is_ident_start(*c))
+            {
+                let start = pos;
+                pos += 1 + next_ch.len_utf8();
+                while let Some(next) = source[pos..]
+                    .chars()
+                    .next()
+                    .filter(|c| is_ident_continue(*c))
+                {
+                    pos += next.len_utf8();
+                }
+                tokens.push(TokenKind::PrivateIdent(source[start..pos].to_string()));
+                spans.push((start, pos));
+                continue;
+            }
         }
 
         // Identifier or keyword
@@ -622,25 +684,43 @@ fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize)
     let bytes = source.as_bytes();
     let mut parts = Vec::new();
     let mut current_text = String::new();
+    let mut current_raw = String::new();
 
     while pos < bytes.len() {
         let b = bytes[pos];
         if b == b'`' {
-            parts.push((current_text, None));
+            parts.push((current_text, current_raw, None));
             return Ok((parts, pos + 1));
         }
         if b == b'\\' {
+            let esc_start = pos;
             let (ch, next) = read_escape(source, pos + 1)?;
             current_text.extend(ch);
+            // Raw text preserves backslash and normalizes CRLF/CR to LF.
+            let raw_slice = &source[esc_start..next];
+            current_raw.push_str(&raw_slice.replace("\r\n", "\n").replace('\r', "\n"));
             pos = next;
+        } else if b == b'\r' {
+            current_text.push('\n');
+            current_raw.push('\n');
+            if pos + 1 < bytes.len() && bytes[pos + 1] == b'\n' {
+                pos += 2;
+            } else {
+                pos += 1;
+            }
         } else if b == b'$' && pos + 1 < bytes.len() && bytes[pos + 1] == b'{' {
             pos += 2;
             let expr_start = pos;
             let mut depth = 1usize;
+            let mut prev_sig: u8 = b'{';
             while pos < bytes.len() && depth > 0 {
                 match bytes[pos] {
+                    b' ' | b'\t' | b'\n' | b'\r' => {
+                        pos += 1;
+                    }
                     b'{' => {
                         depth += 1;
+                        prev_sig = b'{';
                         pos += 1;
                     }
                     b'}' => {
@@ -648,17 +728,64 @@ fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize)
                         if depth == 0 {
                             break;
                         }
+                        prev_sig = b'}';
                         pos += 1;
                     }
                     b'\'' | b'"' => {
                         let (_, next) = read_string(source, pos, bytes[pos])?;
+                        prev_sig = b'"';
                         pos = next;
                     }
                     b'`' => {
                         let (_, next) = read_template(source, pos)?;
+                        prev_sig = b'`';
                         pos = next;
                     }
-                    _ => {
+                    b'/' if pos + 1 < bytes.len() && bytes[pos + 1] == b'/' => {
+                        pos += 2;
+                        while pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
+                            pos += 1;
+                        }
+                    }
+                    b'/' if pos + 1 < bytes.len() && bytes[pos + 1] == b'*' => {
+                        if let Some(len) = source[pos + 2..].find("*/") {
+                            pos += len + 4;
+                        } else {
+                            return Err(invalid_token());
+                        }
+                    }
+                    b'/' if matches!(
+                        prev_sig,
+                        b'{' | b'('
+                            | b'['
+                            | b','
+                            | b';'
+                            | b':'
+                            | b'?'
+                            | b'!'
+                            | b'='
+                            | b'&'
+                            | b'|'
+                            | b'^'
+                            | b'~'
+                            | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'%'
+                            | b'<'
+                            | b'>'
+                    ) =>
+                    {
+                        if let Ok((_, _, next)) = read_regexp(source, pos) {
+                            prev_sig = b'/';
+                            pos = next;
+                        } else {
+                            prev_sig = b'/';
+                            pos += 1;
+                        }
+                    }
+                    other => {
+                        prev_sig = other;
                         pos += 1;
                     }
                 }
@@ -668,17 +795,22 @@ fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize)
             }
             let expr_src = source[expr_start..pos].to_string();
             pos += 1; // skip '}'
-            parts.push((std::mem::take(&mut current_text), Some(expr_src)));
+            parts.push((
+                std::mem::take(&mut current_text),
+                std::mem::take(&mut current_raw),
+                Some(expr_src),
+            ));
         } else {
             let ch = source[pos..].chars().next().unwrap_or_default();
             current_text.push(ch);
+            current_raw.push(ch);
             pos += ch.len_utf8();
         }
     }
     Err(unexpected_end())
 }
 
-fn read_number(source: &str, start: usize) -> Result<(f64, usize), SandboxError> {
+fn read_number(source: &str, start: usize) -> Result<(TokenKind, usize), SandboxError> {
     let bytes = source.as_bytes();
     let radix = match bytes.get(start + 1) {
         _ if bytes[start] != b'0' => 10,
@@ -688,23 +820,38 @@ fn read_number(source: &str, start: usize) -> Result<(f64, usize), SandboxError>
         _ => 10,
     };
     if radix != 10 {
-        let (value, digits, end) = read_digits(source, start + 2, radix);
+        let (value, exact, digits, end) = read_digits(source, start + 2, radix);
         if digits == 0 {
             return Err(invalid_token());
         }
-        return Ok((value, end));
+        if bytes.get(end) == Some(&b'n') {
+            let bi = exact
+                .and_then(|v| i128::try_from(v).ok())
+                .ok_or_else(invalid_token)?;
+            return Ok((TokenKind::BigInt(bi), end + 1));
+        }
+        return Ok((TokenKind::Number(value), end));
     }
     // A legacy octal literal, as sloppy-mode code reads it: 017 is 15, but
     // 018 is eighteen.
-    let (_, digits, end) = read_digits(source, start, 10);
+    let (_, exact, digits, end) = read_digits(source, start, 10);
+    if bytes.get(end) == Some(&b'n') {
+        if digits == 0 || (bytes[start] == b'0' && digits > 1) {
+            return Err(invalid_token());
+        }
+        let bi = exact
+            .and_then(|v| i128::try_from(v).ok())
+            .ok_or_else(invalid_token)?;
+        return Ok((TokenKind::BigInt(bi), end + 1));
+    }
     if bytes[start] == b'0'
         && digits > 1
         && source[start..end]
             .bytes()
             .all(|b| (b'0'..=b'7').contains(&b))
     {
-        let (value, _, _) = read_digits(source, start, 8);
-        return Ok((value, end));
+        let (value, _, _, _) = read_digits(source, start, 8);
+        return Ok((TokenKind::Number(value), end));
     }
 
     let mut pos = end;
@@ -726,13 +873,12 @@ fn read_number(source: &str, start: usize) -> Result<(f64, usize), SandboxError>
 
     let cleaned: String = source[start..pos].chars().filter(|c| *c != '_').collect();
     let num = cleaned.parse::<f64>().map_err(|_| invalid_token())?;
-    Ok((num, pos))
+    Ok((TokenKind::Number(num), pos))
 }
 
 /// The digits of `radix` from `start`, separators skipped: their value,
-/// rounded once as JavaScript rounds a literal, how many there are, and
-/// where they end.
-fn read_digits(source: &str, start: usize, radix: u32) -> (f64, usize, usize) {
+/// optional exact `u128` value, how many there are, and where they end.
+fn read_digits(source: &str, start: usize, radix: u32) -> (f64, Option<u128>, usize, usize) {
     let mut exact: Option<u128> = Some(0);
     let mut approximate = 0.0f64;
     let mut digits = 0;
@@ -750,5 +896,10 @@ fn read_digits(source: &str, start: usize, radix: u32) -> (f64, usize, usize) {
         }
         end += 1;
     }
-    (exact.map_or(approximate, |value| value as f64), digits, end)
+    (
+        exact.map_or(approximate, |value| value as f64),
+        exact,
+        digits,
+        end,
+    )
 }

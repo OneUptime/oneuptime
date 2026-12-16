@@ -773,15 +773,42 @@ pub struct WorkflowEngineConfig {
     pub ssrf_policy: SsrfPolicy,
 }
 
-impl Default for WorkflowEngineConfig {
-    fn default() -> Self {
+impl WorkflowEngineConfig {
+    /// Builds a [`WorkflowEngineConfig`] reading `WORKFLOW_TIMEOUT_IN_MS`,
+    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and
+    /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` from `lookup` (`#14456` F3/F4, `#14459` F8).
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let parse_u64 = |key: &str, default: u64| {
+            lookup(key)
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(default)
+        };
+        let workflow_timeout_ms = parse_u64("WORKFLOW_TIMEOUT_IN_MS", DEFAULT_WORKFLOW_TIMEOUT_MS);
+        let script_timeout_ms =
+            parse_u64("WORKFLOW_SCRIPT_TIMEOUT_IN_MS", DEFAULT_SCRIPT_TIMEOUT_MS);
+        let ssrf_policy = ou_notifications::custom_channel::ssrf_policy_from_webhook_env(
+            lookup("ALLOW_PRIVATE_NETWORK_WEBHOOKS").as_deref(),
+            lookup("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST").as_deref(),
+        );
         Self {
-            workflow_timeout_ms: DEFAULT_WORKFLOW_TIMEOUT_MS,
-            script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
+            workflow_timeout_ms,
+            script_timeout_ms,
             max_log_chars: DEFAULT_MAX_WORKFLOW_LOG_CHARS,
             max_resume_data_bytes: WORKFLOW_MAX_RESUME_DATA_BYTES,
-            ssrf_policy: SsrfPolicy::default(),
+            ssrf_policy,
         }
+    }
+
+    /// Builds a [`WorkflowEngineConfig`] from the current process environment.
+    pub fn from_process_env() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+}
+
+impl Default for WorkflowEngineConfig {
+    fn default() -> Self {
+        Self::from_process_env()
     }
 }
 

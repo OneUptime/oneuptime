@@ -20,8 +20,7 @@ use crate::config::ProbeConfig;
 use crate::discovery::{
     execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
 };
-use crate::interface_addresses::list_local_interface_addresses;
-use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
+use crate::interface_addresses::{is_valid_capture_interface_name, list_capture_interfaces};
 use crate::monitors::MonitorExecutor;
 use crate::pending_work::{ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::server_busy::{
@@ -33,11 +32,13 @@ use base64::Engine as _;
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
-use reqwest::Client;
 use serde_json::{json, Value};
+use sqlx::{Connection as _, PgConnection, Row as _};
 use std::collections::{BTreeMap, BTreeSet};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
 
 /// Maximum concurrent packet captures allowed on one probe (`PACKET_CAPTURE_PROBE_CONCURRENCY`).
@@ -62,7 +63,6 @@ pub struct AgentlessCoordinator {
     executor: MonitorExecutor,
     pending_work: ProbePendingWorkGate,
     server_busy: ServerBusyTracker,
-    http: Client,
     running_discovery_scans: Arc<Mutex<BTreeSet<String>>>,
     running_packet_captures: Arc<Mutex<BTreeMap<String, oneshot::Sender<()>>>>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
@@ -83,18 +83,12 @@ impl AgentlessCoordinator {
         pending_work: ProbePendingWorkGate,
         server_busy: ServerBusyTracker,
     ) -> Self {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(15))
-            .danger_accept_invalid_certs(false)
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
             config,
             client,
             executor,
             pending_work,
             server_busy,
-            http,
             running_discovery_scans: Arc::default(),
             running_packet_captures: Arc::default(),
             running_host_ids: Arc::default(),
@@ -163,14 +157,21 @@ impl AgentlessCoordinator {
             })
         } else {
             let tool_version = detect_tcpdump_version().await;
-            let interfaces: Vec<Value> = list_local_interface_addresses()
+            let interfaces: Vec<Value> = list_capture_interfaces()
+                .await
                 .into_iter()
-                .enumerate()
-                .map(|(idx, addr)| {
-                    json!({
-                        "name": format!("if{idx}"),
-                        "addresses": [addr],
-                    })
+                .map(|iface| {
+                    let mut obj = json!({
+                        "name": iface.name,
+                        "addresses": iface.addresses,
+                    });
+                    if let Some(is_up) = iface.is_up {
+                        obj["isUp"] = Value::Bool(is_up);
+                    }
+                    if let Some(is_loopback) = iface.is_loopback {
+                        obj["isLoopback"] = Value::Bool(is_loopback);
+                    }
+                    obj
                 })
                 .collect();
             let mut obj = json!({
@@ -262,14 +263,17 @@ impl AgentlessCoordinator {
                 }
             };
             if slot_state == 0 {
-                let _ = self
+                if let Err(err) = self
                     .client
                     .ingest_packet_capture_result(json!({
                         "packetCaptureId": job_id,
                         "status": "Failed",
                         "statusMessage": format!("The probe is already running {PACKET_CAPTURE_PROBE_CONCURRENCY} captures."),
                     }))
-                    .await;
+                    .await
+                {
+                    tracing::warn!(packet_capture_id = %job_id, error = %err, "failed to report packet capture concurrency refusal");
+                }
                 continue;
             }
             if slot_state == 1 {
@@ -396,7 +400,7 @@ impl AgentlessCoordinator {
             if !self.running_host_ids.lock().insert(host_id.clone()) {
                 continue;
             }
-            let report = execute_host_collection(&self.http, &job, &host_id).await;
+            let report = execute_host_collection(&job, &host_id);
             self.running_host_ids.lock().remove(&host_id);
             if let Err(err) = self.client.ingest_host_collection(report).await {
                 tracing::warn!(host_id, error = %err, "failed to report host collection");
@@ -406,7 +410,7 @@ impl AgentlessCoordinator {
             let Some(test_id) = extract_string_id(&job, &["hostConnectionTestId", "id"]) else {
                 continue;
             };
-            let report = execute_host_test(&self.http, &job, &test_id).await;
+            let report = execute_host_test(&job, &test_id);
             if let Err(err) = self.client.ingest_host_test(report).await {
                 tracing::warn!(test_id, error = %err, "failed to report host test");
             }
@@ -495,7 +499,7 @@ impl AgentlessCoordinator {
         let stores = extract_array(&body, "stores");
         let count = stores.len();
         for store in stores {
-            let report = scan_data_security_store(&self.http, &store, env_lookup).await;
+            let report = scan_data_security_store(&store, env_lookup);
             if let Err(err) = self.client.ingest_data_security_result(report).await {
                 tracing::warn!(error = %err, "failed to report data security result");
             }
@@ -542,30 +546,31 @@ impl AgentlessCoordinator {
             if !self.running_vmware_ids.lock().insert(id.clone()) {
                 continue;
             }
-            let report = probe_http_platform_collection(
-                &self.http,
+            let report = unsupported_platform_collection(
                 &job,
                 "vmwareVCenterId",
                 &id,
-                "vcenterUrl",
-            )
-            .await;
+                "Internal",
+                "VMware vCenter collection is not yet supported by the Rust probe.",
+            );
             self.running_vmware_ids.lock().remove(&id);
-            let _ = self.client.ingest_vmware_collection(report).await;
+            if let Err(err) = self.client.ingest_vmware_collection(report).await {
+                tracing::warn!(vmware_vcenter_id = %id, error = %err, "failed to report VMware collection");
+            }
         }
         for job in tests {
             let Some(id) = extract_string_id(&job, &["vmwareConnectionTestId", "id"]) else {
                 continue;
             };
-            let report = probe_http_platform_test(
-                &self.http,
-                &job,
+            let report = unsupported_platform_test(
                 "vmwareConnectionTestId",
                 &id,
-                "vcenterUrl",
-            )
-            .await;
-            let _ = self.client.ingest_vmware_test(report).await;
+                "Internal",
+                "VMware vCenter connection testing is not yet supported by the Rust probe.",
+            );
+            if let Err(err) = self.client.ingest_vmware_test(report).await {
+                tracing::warn!(vmware_test_id = %id, error = %err, "failed to report VMware test");
+            }
         }
         Ok(total)
     }
@@ -609,30 +614,31 @@ impl AgentlessCoordinator {
             if !self.running_xcp_ng_ids.lock().insert(id.clone()) {
                 continue;
             }
-            let report = probe_http_platform_collection(
-                &self.http,
+            let report = unsupported_platform_collection(
                 &job,
                 "xcpNgConnectionId",
                 &id,
-                "endpointUrl",
-            )
-            .await;
+                "Internal",
+                "XCP-ng collection is not yet supported by the Rust probe.",
+            );
             self.running_xcp_ng_ids.lock().remove(&id);
-            let _ = self.client.ingest_xcp_ng_collection(report).await;
+            if let Err(err) = self.client.ingest_xcp_ng_collection(report).await {
+                tracing::warn!(xcp_ng_connection_id = %id, error = %err, "failed to report XCP-ng collection");
+            }
         }
         for job in tests {
             let Some(id) = extract_string_id(&job, &["xcpNgConnectionTestId", "id"]) else {
                 continue;
             };
-            let report = probe_http_platform_test(
-                &self.http,
-                &job,
+            let report = unsupported_platform_test(
                 "xcpNgConnectionTestId",
                 &id,
-                "endpointUrl",
-            )
-            .await;
-            let _ = self.client.ingest_xcp_ng_test(report).await;
+                "Internal",
+                "XCP-ng connection testing is not yet supported by the Rust probe.",
+            );
+            if let Err(err) = self.client.ingest_xcp_ng_test(report).await {
+                tracing::warn!(xcp_ng_test_id = %id, error = %err, "failed to report XCP-ng test");
+            }
         }
         Ok(total)
     }
@@ -684,30 +690,31 @@ impl AgentlessCoordinator {
             if !self.running_storage_array_ids.lock().insert(id.clone()) {
                 continue;
             }
-            let report = probe_http_platform_collection(
-                &self.http,
+            let report = unsupported_platform_collection(
                 &job,
                 "storageArrayConnectionId",
                 &id,
-                "managementUrl",
-            )
-            .await;
+                "PlatformNotSupported",
+                "Storage array collection is not yet supported by the Rust probe.",
+            );
             self.running_storage_array_ids.lock().remove(&id);
-            let _ = self.client.ingest_storage_array_collection(report).await;
+            if let Err(err) = self.client.ingest_storage_array_collection(report).await {
+                tracing::warn!(storage_array_connection_id = %id, error = %err, "failed to report storage array collection");
+            }
         }
         for job in tests {
             let Some(id) = extract_string_id(&job, &["storageArrayConnectionTestId", "id"]) else {
                 continue;
             };
-            let report = probe_http_platform_test(
-                &self.http,
-                &job,
+            let report = unsupported_platform_test(
                 "storageArrayConnectionTestId",
                 &id,
-                "managementUrl",
-            )
-            .await;
-            let _ = self.client.ingest_storage_array_test(report).await;
+                "PlatformNotSupported",
+                "Storage array connection testing is not yet supported by the Rust probe.",
+            );
+            if let Err(err) = self.client.ingest_storage_array_test(report).await {
+                tracing::warn!(storage_array_test_id = %id, error = %err, "failed to report storage array test");
+            }
         }
         Ok(total)
     }
@@ -751,30 +758,31 @@ impl AgentlessCoordinator {
             if !self.running_openstack_ids.lock().insert(id.clone()) {
                 continue;
             }
-            let report = probe_http_platform_collection(
-                &self.http,
+            let report = unsupported_platform_collection(
                 &job,
                 "openStackCloudId",
                 &id,
-                "authUrl",
-            )
-            .await;
+                "Internal",
+                "OpenStack cloud collection is not yet supported by the Rust probe.",
+            );
             self.running_openstack_ids.lock().remove(&id);
-            let _ = self.client.ingest_openstack_collection(report).await;
+            if let Err(err) = self.client.ingest_openstack_collection(report).await {
+                tracing::warn!(openstack_cloud_id = %id, error = %err, "failed to report OpenStack collection");
+            }
         }
         for job in tests {
             let Some(id) = extract_string_id(&job, &["openStackConnectionTestId", "id"]) else {
                 continue;
             };
-            let report = probe_http_platform_test(
-                &self.http,
-                &job,
+            let report = unsupported_platform_test(
                 "openStackConnectionTestId",
                 &id,
-                "authUrl",
-            )
-            .await;
-            let _ = self.client.ingest_openstack_test(report).await;
+                "Internal",
+                "OpenStack connection testing is not yet supported by the Rust probe.",
+            );
+            if let Err(err) = self.client.ingest_openstack_test(report).await {
+                tracing::warn!(openstack_test_id = %id, error = %err, "failed to report OpenStack test");
+            }
         }
         Ok(total)
     }
@@ -833,9 +841,11 @@ impl AgentlessCoordinator {
             if !self.running_openstack_api_checks.lock().insert(id.clone()) {
                 continue;
             }
-            let report = run_openstack_api_check(&self.http, &job, &id).await;
+            let report = run_openstack_api_check(&job, &id);
             self.running_openstack_api_checks.lock().remove(&id);
-            let _ = self.client.ingest_openstack_checks_report(report).await;
+            if let Err(err) = self.client.ingest_openstack_checks_report(report).await {
+                tracing::warn!(openstack_cloud_id = %id, error = %err, "failed to report OpenStack API check");
+            }
         }
         for job in lifecycle_checks {
             let Some(id) = extract_string_id(&job, &["openStackCloudId", "id"]) else {
@@ -848,9 +858,11 @@ impl AgentlessCoordinator {
             {
                 continue;
             }
-            let report = run_openstack_lifecycle_check(&self.http, &job, &id).await;
+            let report = run_openstack_lifecycle_check(&job, &id);
             self.running_openstack_lifecycle_checks.lock().remove(&id);
-            let _ = self.client.ingest_openstack_checks_report(report).await;
+            if let Err(err) = self.client.ingest_openstack_checks_report(report).await {
+                tracing::warn!(openstack_cloud_id = %id, error = %err, "failed to report OpenStack lifecycle check");
+            }
         }
         Ok(total)
     }
@@ -905,7 +917,75 @@ async fn detect_tcpdump_version() -> Option<String> {
         .map(ToString::to_string)
 }
 
+const PCAP_GLOBAL_HEADER_LEN: usize = 24;
+const PCAP_RECORD_HEADER_LEN: usize = 16;
+const MAX_TCPDUMP_STDERR_BYTES: usize = 8192;
+
+/// Parses a standard libpcap buffer, counting whole packets and trimming cleanly
+/// at the last whole packet under `max_bytes` so the resulting file opens in Wireshark.
+/// Returns `None` if `bytes` does not begin with a recognized 24-byte libpcap header.
+fn trim_pcap_to_whole_packets(bytes: &[u8], max_bytes: usize) -> Option<(&[u8], usize, bool)> {
+    if bytes.len() < PCAP_GLOBAL_HEADER_LEN {
+        return None;
+    }
+    let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+    let little_endian = match magic {
+        [0xd4, 0xc3, 0xb2, 0xa1] | [0x4d, 0x3c, 0xb2, 0xa1] => true,
+        [0xa1, 0xb2, 0xc3, 0xd4] | [0xa1, 0xb2, 0x3c, 0x4d] => false,
+        _ => return None,
+    };
+
+    let limit = max_bytes.max(PCAP_GLOBAL_HEADER_LEN).min(bytes.len());
+    let mut offset = PCAP_GLOBAL_HEADER_LEN;
+    let mut packet_count = 0usize;
+    let mut hit_size_limit = false;
+
+    while offset + PCAP_RECORD_HEADER_LEN <= bytes.len() {
+        let len_bytes = [
+            bytes[offset + 8],
+            bytes[offset + 9],
+            bytes[offset + 10],
+            bytes[offset + 11],
+        ];
+        let incl_len = if little_endian {
+            u32::from_le_bytes(len_bytes) as usize
+        } else {
+            u32::from_be_bytes(len_bytes) as usize
+        };
+        let Some(next_offset) = offset
+            .checked_add(PCAP_RECORD_HEADER_LEN)
+            .and_then(|n| n.checked_add(incl_len))
+        else {
+            break;
+        };
+        if next_offset > bytes.len() {
+            break;
+        }
+        if next_offset > limit {
+            hit_size_limit = true;
+            break;
+        }
+        offset = next_offset;
+        packet_count += 1;
+    }
+
+    if bytes.len() > limit {
+        hit_size_limit = true;
+    }
+
+    Some((&bytes[..offset], packet_count, hit_size_limit))
+}
+
 async fn run_packet_capture_job(
+    job: &Value,
+    config: &ProbeConfig,
+    stop_rx: oneshot::Receiver<()>,
+) -> Value {
+    run_packet_capture_with_program("tcpdump", job, config, stop_rx).await
+}
+
+async fn run_packet_capture_with_program(
+    program: &str,
     job: &Value,
     config: &ProbeConfig,
     stop_rx: oneshot::Receiver<()>,
@@ -920,12 +1000,7 @@ async fn run_packet_capture_job(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    if iface.is_empty()
-        || iface.starts_with('-')
-        || !iface
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
-    {
+    if !is_valid_capture_interface_name(iface) {
         return json!({
             "packetCaptureId": id,
             "status": "Failed",
@@ -933,17 +1008,37 @@ async fn run_packet_capture_job(
         });
     }
     let duration_secs = job
-        .get("durationInSeconds")
+        .get("maxDurationInSeconds")
+        .or_else(|| job.get("durationInSeconds"))
         .and_then(Value::as_u64)
         .unwrap_or(30)
-        .clamp(1, u64::from(config.packet_capture_max_duration_seconds));
-    let max_bytes = u64::from(config.packet_capture_max_file_size_mb) * 1024 * 1024;
-    let tmp_path = std::env::temp_dir().join(format!("ou-pcap-{id}.pcap"));
-    let mut cmd = tokio::process::Command::new("tcpdump");
-    cmd.args(["-i", iface, "-w"])
+        .clamp(
+            1,
+            u64::from(config.packet_capture_max_duration_seconds).max(1),
+        );
+    let probe_max_bytes = u64::from(config.packet_capture_max_file_size_mb).max(1) * 1024 * 1024;
+    let max_bytes = job
+        .get("maxFileSizeInBytes")
+        .and_then(Value::as_u64)
+        .map(|requested| requested.clamp(1, probe_max_bytes))
+        .unwrap_or(probe_max_bytes);
+    let max_packets = job
+        .get("maxPackets")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0);
+
+    let tmp_path =
+        std::env::temp_dir().join(format!("ou-pcap-{}-{}.pcap", id, uuid::Uuid::new_v4()));
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(["-U", "-s", "262144", "-i", iface, "-w"])
         .arg(&tmp_path)
         .args(["-G", &duration_secs.to_string(), "-W", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(limit) = max_packets {
+        cmd.args(["-c", &limit.to_string()]);
+    }
     if let Some(bpf) = job
         .get("bpfFilter")
         .and_then(Value::as_str)
@@ -959,161 +1054,184 @@ async fn run_packet_capture_job(
             return json!({
                 "packetCaptureId": id,
                 "status": "Failed",
-                "statusMessage": format!("Could not start tcpdump: {err}"),
+                "statusMessage": format!("Could not start {program}: {err}"),
             });
         }
     };
 
-    let end_reason = tokio::select! {
+    let stderr_handle = child.stderr.take().map(|pipe| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut limited = pipe.take(MAX_TCPDUMP_STDERR_BYTES as u64);
+            let _ = limited.read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf).trim().to_string()
+        })
+    });
+
+    enum CaptureExit {
+        StoppedFromDashboard,
+        CleanExit,
+        NonZeroExit(Option<i32>),
+        WaitError(String),
+        TimedOut,
+    }
+
+    let exit_outcome = tokio::select! {
         _ = stop_rx => {
             let _ = child.kill().await;
-            "stopped"
+            let _ = child.wait().await;
+            CaptureExit::StoppedFromDashboard
         }
         status = tokio::time::timeout(Duration::from_secs(duration_secs + 5), child.wait()) => {
             match status {
-                Ok(Ok(exit)) if exit.success() => "durationReached",
-                Ok(Ok(_)) => "durationReached",
-                Ok(Err(_)) | Err(_) => {
+                Ok(Ok(exit)) if exit.success() => CaptureExit::CleanExit,
+                Ok(Ok(exit)) => CaptureExit::NonZeroExit(exit.code()),
+                Ok(Err(err)) => {
                     let _ = child.kill().await;
-                    "durationReached"
+                    CaptureExit::WaitError(err.to_string())
+                }
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    CaptureExit::TimedOut
                 }
             }
         }
     };
 
-    let bytes = tokio::fs::read(&tmp_path).await.unwrap_or_default();
-    let _ = tokio::fs::remove_file(&tmp_path).await;
-    let capped = if bytes.len() as u64 > max_bytes {
-        &bytes[..usize::try_from(max_bytes).unwrap_or(bytes.len())]
-    } else {
-        &bytes
+    let stderr_text = match stderr_handle {
+        Some(handle) => handle.await.unwrap_or_default(),
+        None => String::new(),
     };
-    let mut report = json!({
+    let read_res = tokio::fs::read(&tmp_path).await;
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+
+    let bytes = match read_res {
+        Ok(b) => b,
+        Err(err) => {
+            let detail = if !stderr_text.is_empty() {
+                stderr_text
+            } else {
+                format!("Packet capture produced no readable capture file: {err}")
+            };
+            return json!({
+                "packetCaptureId": id,
+                "status": "Failed",
+                "statusMessage": detail,
+            });
+        }
+    };
+
+    // Non-zero tcpdump exit or OS wait error must report Failed unless we were explicitly stopped.
+    match &exit_outcome {
+        CaptureExit::NonZeroExit(code) => {
+            let detail = if !stderr_text.is_empty() {
+                stderr_text
+            } else if let Some(c) = code {
+                format!("{program} failed with exit code {c}.")
+            } else {
+                format!("{program} terminated unexpectedly.")
+            };
+            return json!({
+                "packetCaptureId": id,
+                "status": "Failed",
+                "statusMessage": detail,
+            });
+        }
+        CaptureExit::WaitError(err) => {
+            let detail = if !stderr_text.is_empty() {
+                stderr_text
+            } else {
+                format!("Packet capture process error: {err}")
+            };
+            return json!({
+                "packetCaptureId": id,
+                "status": "Failed",
+                "statusMessage": detail,
+            });
+        }
+        CaptureExit::StoppedFromDashboard | CaptureExit::CleanExit | CaptureExit::TimedOut => {}
+    }
+
+    let max_bytes_usize = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let Some((pcap_slice, packet_count, hit_size_limit)) =
+        trim_pcap_to_whole_packets(&bytes, max_bytes_usize)
+    else {
+        let detail = if !stderr_text.is_empty() {
+            stderr_text
+        } else {
+            "Packet capture produced no valid pcap file.".to_string()
+        };
+        return json!({
+            "packetCaptureId": id,
+            "status": "Failed",
+            "statusMessage": detail,
+        });
+    };
+
+    let end_reason = match exit_outcome {
+        CaptureExit::StoppedFromDashboard => "StoppedFromDashboard",
+        _ if hit_size_limit => "FileSizeLimitReached",
+        _ if max_packets.is_some_and(|limit| packet_count as u64 >= limit) => "PacketLimitReached",
+        CaptureExit::CleanExit | CaptureExit::TimedOut => "DurationReached",
+        CaptureExit::NonZeroExit(_) | CaptureExit::WaitError(_) => "CaptureToolStopped",
+    };
+
+    json!({
         "packetCaptureId": id,
         "status": "Completed",
         "endReason": end_reason,
-    });
-    if !capped.is_empty() {
-        report["pcapBase64"] =
-            Value::String(base64::engine::general_purpose::STANDARD.encode(capped));
-    }
-    report
+        "packetCount": packet_count,
+        "fileSizeInBytes": pcap_slice.len(),
+        "pcapBase64": base64::engine::general_purpose::STANDARD.encode(pcap_slice),
+    })
 }
 
-async fn execute_host_collection(http: &Client, job: &Value, host_id: &str) -> Value {
+fn execute_host_collection(job: &Value, host_id: &str) -> Value {
     let start = Instant::now();
     let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
     let protocol = job
         .get("protocol")
         .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let host = job
-        .get("hostname")
-        .or_else(|| job.get("host"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("configured protocol");
 
-    if protocol.eq_ignore_ascii_case("snmp") {
-        let mut snmp_cfg = SnmpPollConfig::from_json(job.get("snmpConfig").unwrap_or(job));
-        if snmp_cfg.hostname.is_empty() {
-            snmp_cfg.hostname = host.to_string();
-        }
-        let res = poll_snmp_monitor(&snmp_cfg).await;
-        return json!({
-            "hostId": host_id,
-            "settingsVersion": settings_version,
-            "succeeded": res.is_online,
-            "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-            "durationMs": start.elapsed().as_millis() as u64,
-            "resourceMetrics": [],
-            "systemInfo": res.system_info,
-            "errorCode": (!res.is_online).then_some("ConnectionFailed"),
-            "errorMessage": (!res.is_online).then_some(res.failure_cause),
-        });
-    }
-
-    if protocol.eq_ignore_ascii_case("redfish") {
-        if let Some(url) = job
-            .get("redfishUrl")
-            .or_else(|| job.get("endpointUrl"))
-            .and_then(Value::as_str)
-        {
-            match http.get(url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    return json!({
-                        "hostId": host_id,
-                        "settingsVersion": settings_version,
-                        "succeeded": true,
-                        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                        "durationMs": start.elapsed().as_millis() as u64,
-                        "resourceMetrics": [],
-                    });
-                }
-                Ok(resp) => {
-                    return json!({
-                        "hostId": host_id,
-                        "settingsVersion": settings_version,
-                        "succeeded": false,
-                        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                        "durationMs": start.elapsed().as_millis() as u64,
-                        "errorCode": "ConnectionFailed",
-                        "errorMessage": format!("Redfish endpoint returned HTTP {}", resp.status().as_u16()),
-                    });
-                }
-                Err(err) => {
-                    return json!({
-                        "hostId": host_id,
-                        "settingsVersion": settings_version,
-                        "succeeded": false,
-                        "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                        "durationMs": start.elapsed().as_millis() as u64,
-                        "errorCode": "ConnectionFailed",
-                        "errorMessage": err.to_string(),
-                    });
-                }
-            }
-        }
-    }
-
-    // Fallback TCP reachability check on configured host:port so claimed host jobs always settle.
-    let port = job
-        .get("port")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok())
-        .unwrap_or(22);
-    let tcp_ok = !host.is_empty()
-        && tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::net::TcpStream::connect((host, port)),
-        )
-        .await
-        .is_ok_and(|res| res.is_ok());
-
+    // Agentless host collectors (SSH, WinRM, Redfish, SNMP) are tracked in #14256-#14263.
+    // Never mark a host healthy or collected when no metrics were actually collected (#14427).
     json!({
         "hostId": host_id,
         "settingsVersion": settings_version,
-        "succeeded": tcp_ok,
+        "succeeded": false,
+        "collectionStatus": "Failed",
         "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         "durationMs": start.elapsed().as_millis() as u64,
         "resourceMetrics": [],
-        "errorCode": (!tcp_ok).then_some("ConnectionFailed"),
-        "errorMessage": (!tcp_ok).then(|| format!("Host {host}:{port} ({protocol}) could not be reached")),
+        "errorCode": "ProtocolError",
+        "errorMessage": format!(
+            "Agentless host collection over {protocol} is not yet supported by the Rust probe."
+        ),
     })
 }
 
-async fn execute_host_test(http: &Client, job: &Value, test_id: &str) -> Value {
+fn execute_host_test(job: &Value, test_id: &str) -> Value {
     let start = Instant::now();
-    let res = execute_host_collection(http, job, test_id).await;
-    let succeeded = res
-        .get("succeeded")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let protocol = job
+        .get("protocol")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("configured protocol");
+
     json!({
         "hostConnectionTestId": test_id,
-        "succeeded": succeeded,
+        "succeeded": false,
+        "status": "Failed",
         "durationMs": start.elapsed().as_millis() as u64,
-        "errorCode": res.get("errorCode").cloned().unwrap_or(Value::Null),
-        "errorMessage": res.get("errorMessage").cloned().unwrap_or(Value::Null),
+        "errorCode": "ProtocolError",
+        "errorMessage": format!(
+            "Agentless host connection testing over {protocol} is not yet supported by the Rust probe."
+        ),
     })
 }
 
@@ -1191,14 +1309,13 @@ async fn collect_data_observability_store(
     json!({
         "dataStoreId": store_id,
         "succeeded": false,
-        "error": "Unsupported database connection URL scheme for catalog table-health collection.",
+        "error": "Table health collection for this database engine is not yet supported by the Rust probe.",
         "tables": [],
         "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
     })
 }
 
 async fn collect_postgres_table_health(conn_str: &str) -> Result<Vec<Value>, String> {
-    use sqlx::{Connection, PgConnection, Row};
     let mut conn = tokio::time::timeout(Duration::from_secs(10), PgConnection::connect(conn_str))
         .await
         .map_err(|_| "Timed out connecting to PostgreSQL".to_string())?
@@ -1229,8 +1346,7 @@ async fn collect_postgres_table_health(conn_str: &str) -> Result<Vec<Value>, Str
     Ok(tables)
 }
 
-async fn scan_data_security_store(
-    http: &Client,
+fn scan_data_security_store(
     store: &Value,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
@@ -1246,7 +1362,7 @@ async fn scan_data_security_store(
             "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         });
     }
-    let Some(conn_str) = env_lookup(var_name).filter(|s| !s.trim().is_empty()) else {
+    let Some(_conn_str) = env_lookup(var_name).filter(|s| !s.trim().is_empty()) else {
         return json!({
             "dataStoreId": store_id,
             "succeeded": false,
@@ -1256,134 +1372,35 @@ async fn scan_data_security_store(
         });
     };
 
-    // Search store (Elasticsearch/OpenSearch) read-only GET posture check (#11140).
-    if conn_str.starts_with("http://") || conn_str.starts_with("https://") {
-        let unauth = http.get(conn_str.trim()).send().await;
-        let (succeeded, exposed, err_msg) = match unauth {
-            Ok(resp) => (true, resp.status().is_success(), None),
-            Err(err) => (
-                false,
-                false,
-                Some(sanitize_conn_error(&err.to_string(), &conn_str)),
-            ),
-        };
-        return json!({
-            "dataStoreId": store_id,
-            "succeeded": succeeded,
-            "error": err_msg,
-            "unauthenticatedAccess": exposed,
-            "findings": [],
-            "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        });
-    }
-
-    if conn_str.starts_with("postgres://") || conn_str.starts_with("postgresql://") {
-        match scan_postgres_column_metadata(&conn_str).await {
-            Ok(findings) => {
-                return json!({
-                    "dataStoreId": store_id,
-                    "succeeded": true,
-                    "findings": findings,
-                    "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                });
-            }
-            Err(err) => {
-                return json!({
-                    "dataStoreId": store_id,
-                    "succeeded": false,
-                    "error": sanitize_conn_error(&err, &conn_str),
-                    "findings": [],
-                    "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                });
-            }
-        }
-    }
-
+    // Content sampling and search-store scanning are not yet implemented in the Rust probe (#14427).
+    // Never mark a scan Completed based on column-name heuristics or an unauthenticated HTTP GET.
     json!({
         "dataStoreId": store_id,
         "succeeded": false,
-        "error": "Unsupported data store connection URL scheme.",
+        "error": "Data security content scanning is not yet supported by the Rust probe.",
         "findings": [],
         "scannedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
     })
-}
-
-async fn scan_postgres_column_metadata(conn_str: &str) -> Result<Vec<Value>, String> {
-    use sqlx::{Connection, PgConnection, Row};
-    let mut conn = tokio::time::timeout(Duration::from_secs(10), PgConnection::connect(conn_str))
-        .await
-        .map_err(|_| "Timed out connecting to PostgreSQL".to_string())?
-        .map_err(|e| e.to_string())?;
-
-    let rows = sqlx::query(
-        "SELECT table_schema, table_name, column_name \
-         FROM information_schema.columns \
-         WHERE table_schema NOT IN ('pg_catalog', 'information_schema') \
-         ORDER BY table_schema, table_name, ordinal_position LIMIT 2000",
-    )
-    .fetch_all(&mut conn)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let mut findings = Vec::new();
-    for row in rows {
-        let schema: String = row.try_get("table_schema").unwrap_or_default();
-        let table: String = row.try_get("table_name").unwrap_or_default();
-        let col: String = row.try_get("column_name").unwrap_or_default();
-        if let Some(category) = classify_sensitive_column_name(&col) {
-            findings.push(json!({
-                "schemaName": schema,
-                "tableName": table,
-                "columnName": col,
-                "category": category,
-            }));
-        }
-    }
-    Ok(findings)
-}
-
-fn classify_sensitive_column_name(column: &str) -> Option<&'static str> {
-    let lower = column.to_ascii_lowercase();
-    if lower.contains("email") {
-        Some("email")
-    } else if lower.contains("ssn") || lower.contains("social_security") {
-        Some("ssn")
-    } else if lower.contains("phone") || lower.contains("mobile") {
-        Some("phone")
-    } else if lower.contains("credit_card") || lower.contains("card_number") {
-        Some("credit_card")
-    } else if lower.contains("password") || lower.contains("secret") || lower.contains("api_key") {
-        Some("credential")
-    } else {
-        None
-    }
 }
 
 fn sanitize_conn_error(error: &str, conn_str: &str) -> String {
     error.replace(conn_str, "[REDACTED_CONNECTION]")
 }
 
-async fn probe_http_platform_collection(
-    http: &Client,
+fn unsupported_platform_collection(
     job: &Value,
     id_field: &str,
     id_value: &str,
-    url_field: &str,
+    error_code: &'static str,
+    error_message: &'static str,
 ) -> Value {
     let start = Instant::now();
     let settings_version = job.get("settingsVersion").cloned().unwrap_or(json!(1));
-    let url = job
-        .get(url_field)
-        .or_else(|| job.get("url"))
-        .or_else(|| job.get("endpoint"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    let (succeeded, error_code, error_message) = check_platform_http_endpoint(http, url).await;
     json!({
         id_field: id_value,
         "settingsVersion": settings_version,
-        "succeeded": succeeded,
+        "succeeded": false,
+        "collectionStatus": "Failed",
         "collectedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         "durationMs": start.elapsed().as_millis() as u64,
         "resourceMetrics": [],
@@ -1392,98 +1409,48 @@ async fn probe_http_platform_collection(
     })
 }
 
-async fn probe_http_platform_test(
-    http: &Client,
-    job: &Value,
+fn unsupported_platform_test(
     id_field: &str,
     id_value: &str,
-    url_field: &str,
+    error_code: &'static str,
+    error_message: &'static str,
 ) -> Value {
     let start = Instant::now();
-    let url = job
-        .get(url_field)
-        .or_else(|| job.get("url"))
-        .or_else(|| job.get("endpoint"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    let (succeeded, error_code, error_message) = check_platform_http_endpoint(http, url).await;
     json!({
         id_field: id_value,
-        "succeeded": succeeded,
+        "succeeded": false,
+        "status": "Failed",
         "durationMs": start.elapsed().as_millis() as u64,
         "errorCode": error_code,
         "errorMessage": error_message,
     })
 }
 
-async fn run_openstack_api_check(http: &Client, job: &Value, cloud_id: &str) -> Value {
+fn run_openstack_api_check(_job: &Value, cloud_id: &str) -> Value {
     let start = Instant::now();
-    let url = job
-        .get("authUrl")
-        .or_else(|| job.get("endpointUrl"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let (succeeded, error_code, error_message) = check_platform_http_endpoint(http, url).await;
     json!({
         "kind": "api",
         "openStackCloudId": cloud_id,
-        "succeeded": succeeded,
+        "succeeded": false,
         "durationMs": start.elapsed().as_millis() as u64,
         "checkedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "errorCode": error_code,
-        "errorMessage": error_message,
+        "errorCode": "Internal",
+        "errorMessage": "OpenStack API checks are not yet supported by the Rust probe.",
     })
 }
 
-async fn run_openstack_lifecycle_check(http: &Client, job: &Value, cloud_id: &str) -> Value {
+fn run_openstack_lifecycle_check(_job: &Value, cloud_id: &str) -> Value {
     let start = Instant::now();
-    let url = job
-        .get("authUrl")
-        .or_else(|| job.get("endpointUrl"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let (succeeded, error_code, error_message) = check_platform_http_endpoint(http, url).await;
     json!({
         "kind": "lifecycle",
         "openStackCloudId": cloud_id,
-        "succeeded": succeeded,
+        "succeeded": false,
         "durationMs": start.elapsed().as_millis() as u64,
         "checkedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         "runs": [],
-        "errorCode": error_code,
-        "errorMessage": error_message,
+        "errorCode": "Internal",
+        "errorMessage": "OpenStack lifecycle checks are not yet supported by the Rust probe.",
     })
-}
-
-async fn check_platform_http_endpoint(
-    http: &Client,
-    url: &str,
-) -> (bool, Option<&'static str>, Option<String>) {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return (
-            false,
-            Some("InvalidConfiguration"),
-            Some("Endpoint URL is not specified.".to_string()),
-        );
-    }
-    match http.get(trimmed).send().await {
-        Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 300 => {
-            (true, None, None)
-        }
-        Ok(resp) if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 => (
-            false,
-            Some("AuthenticationFailed"),
-            Some(format!("Endpoint returned HTTP {}", resp.status().as_u16())),
-        ),
-        Ok(resp) => (
-            false,
-            Some("ConnectionFailed"),
-            Some(format!("Endpoint returned HTTP {}", resp.status().as_u16())),
-        ),
-        Err(err) => (false, Some("ConnectionFailed"), Some(err.to_string())),
-    }
 }
 
 fn extract_array(body: &Value, key: &str) -> Vec<Value> {
@@ -1548,10 +1515,12 @@ mod tests {
         struct MockCp {
             target_url: String,
             reported_routes: Arc<Mutex<Vec<String>>>,
+            reported_payloads: Arc<Mutex<BTreeMap<String, Value>>>,
         }
         let cp_state = MockCp {
             target_url: target_url.clone(),
             reported_routes: Arc::default(),
+            reported_payloads: Arc::default(),
         };
 
         let app = Router::new()
@@ -1593,15 +1562,21 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/host/collection",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("host-collection".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("host-collection".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
             .route(
                 "/probe-ingest/probe/host/test",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("host-test".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("host-test".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
@@ -1615,8 +1590,11 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/data-security/result",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("data-security".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("data-security".to_string(), body);
                     Json(json!({ "ok": true }))
                 }),
             )
@@ -1630,8 +1608,11 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/data-observability/result",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("data-observability".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("data-observability".to_string(), body);
                     Json(json!({ "ok": true }))
                 }),
             )
@@ -1646,15 +1627,21 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/vmware/collection",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("vmware-collection".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("vmware-collection".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
             .route(
                 "/probe-ingest/probe/vmware/test",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("vmware-test".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("vmware-test".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
@@ -1669,8 +1656,11 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/xcp-ng/collection",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("xcp-collection".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("xcp-collection".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
@@ -1685,8 +1675,11 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/storage-array/collection",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("storage-collection".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("storage-collection".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
@@ -1701,8 +1694,11 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/openstack/collection",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("openstack-collection".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("openstack-collection".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
@@ -1717,8 +1713,11 @@ mod tests {
             )
             .route(
                 "/probe-ingest/probe/openstack/checks/report",
-                post(|State(s): State<MockCp>| async move {
+                post(|State(s): State<MockCp>, Json(body): Json<Value>| async move {
                     s.reported_routes.lock().push("openstack-checks".to_string());
+                    s.reported_payloads
+                        .lock()
+                        .insert("openstack-checks".to_string(), body);
                     Json(json!({ "accepted": true }))
                 }),
             )
@@ -1785,6 +1784,43 @@ mod tests {
                 "missing expected route {expected} in {routes:?}"
             );
         }
+
+        // #14427: Never mark unimplemented agentless collectors, connection tests, OpenStack
+        // checks, or Data Security scans healthy/succeeded when nothing was actually collected.
+        let payloads = cp_state.reported_payloads.lock().clone();
+        for route in [
+            "host-collection",
+            "host-test",
+            "vmware-collection",
+            "vmware-test",
+            "xcp-collection",
+            "storage-collection",
+            "openstack-collection",
+            "openstack-checks",
+            "data-security",
+        ] {
+            let body = payloads
+                .get(route)
+                .ok_or_else(|| format!("missing payload for {route}"))?;
+            assert_eq!(
+                body["succeeded"],
+                json!(false),
+                "{route} must not report succeeded=true before collector exists: {body}"
+            );
+            let msg = body
+                .get("errorMessage")
+                .or_else(|| body.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                msg.contains("not yet supported"),
+                "{route} must report an honest unsupported message, got: {body}"
+            );
+        }
+        assert_eq!(
+            payloads["storage-collection"]["errorCode"],
+            json!("PlatformNotSupported")
+        );
         Ok(())
     }
 
@@ -2004,22 +2040,38 @@ mod tests {
         let app = Router::new().route("/", axum::routing::get(|| async { "ok" }));
         let addr = serve(app).await?;
         let endpoint = format!("http://{addr}/");
-        let http = Client::new();
 
-        // Data security scan: prefers `probeConnectionVariable` over `connectionEnvironmentVariable`.
+        // Data security scan: prefers `probeConnectionVariable` over `connectionEnvironmentVariable`,
+        // and reports honest unsupported failure instead of false success (#14427).
         let sec_store = json!({
             "dataStoreId": "store-sec-1",
             "probeConnectionVariable": "SEARCH_STORE_CONN",
             "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
         });
         let endpoint_c = endpoint.clone();
-        let sec_res = scan_data_security_store(&http, &sec_store, &move |name| {
+        let sec_res = scan_data_security_store(&sec_store, &move |name| {
             (name == "SEARCH_STORE_CONN").then(|| endpoint_c.clone())
-        })
-        .await;
+        });
         assert_eq!(sec_res["dataStoreId"], json!("store-sec-1"));
-        assert_eq!(sec_res["succeeded"], json!(true));
-        assert_eq!(sec_res["unauthenticatedAccess"], json!(true));
+        assert_eq!(sec_res["succeeded"], json!(false));
+        assert!(
+            sec_res["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not yet supported"),
+            "expected honest unsupported scan error, got: {sec_res}"
+        );
+
+        // Missing env var still references `probeConnectionVariable` by exact name.
+        let sec_missing = scan_data_security_store(&sec_store, &|_| None);
+        assert_eq!(sec_missing["succeeded"], json!(false));
+        assert!(
+            sec_missing["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("SEARCH_STORE_CONN"),
+            "expected error to reference probeConnectionVariable, got: {sec_missing}"
+        );
 
         // Data security scan: falls back to `connectionEnvironmentVariable` when `probeConnectionVariable` is absent.
         let legacy_sec_store = json!({
@@ -2027,12 +2079,17 @@ mod tests {
             "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
         });
         let endpoint_c2 = endpoint.clone();
-        let legacy_res = scan_data_security_store(&http, &legacy_sec_store, &move |name| {
+        let legacy_res = scan_data_security_store(&legacy_sec_store, &move |name| {
             (name == "LEGACY_FALLBACK_CONN").then(|| endpoint_c2.clone())
-        })
-        .await;
-        assert_eq!(legacy_res["succeeded"], json!(true));
-        assert_eq!(legacy_res["unauthenticatedAccess"], json!(true));
+        });
+        assert_eq!(legacy_res["succeeded"], json!(false));
+        assert!(
+            legacy_res["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not yet supported"),
+            "expected honest unsupported scan error on fallback var, got: {legacy_res}"
+        );
 
         // Data observability collect: reads `probeConnectionVariable` first (reports missing env var by that exact name).
         let obs_store = json!({
@@ -2063,5 +2120,72 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn packet_capture_fails_honestly_when_tool_exits_nonzero_or_writes_no_file() -> TestResult
+    {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:9999"),
+            ("PROBE_ID", "probe-pcap"),
+            ("PROBE_KEY", "a-strong-random-key-pcap-12345"),
+            ("PROBE_PACKET_CAPTURE_ENABLED", "true"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let (_tx, rx) = oneshot::channel();
+        // `false` exits with code 1 without producing a pcap file.
+        let job = json!({
+            "id": "pcap-fail-1",
+            "interfaceName": "eth0",
+            "maxDurationInSeconds": 2,
+        });
+        let report = run_packet_capture_with_program("false", &job, &cfg, rx).await;
+        assert_eq!(
+            report["status"],
+            json!("Failed"),
+            "non-zero exit without pcap must report Failed, never Completed: {report}"
+        );
+        assert!(report.get("pcapBase64").is_none());
+
+        // `true` exits 0 without writing any pcap file -> must ALSO report Failed.
+        let (_tx2, rx2) = oneshot::channel();
+        let report_empty = run_packet_capture_with_program("true", &job, &cfg, rx2).await;
+        assert_eq!(
+            report_empty["status"],
+            json!("Failed"),
+            "missing pcap file must report Failed, never Completed: {report_empty}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pcap_trimmer_counts_whole_packets_and_rejects_non_pcap_bytes() {
+        assert!(trim_pcap_to_whole_packets(b"not a pcap", 1024).is_none());
+
+        // Build a valid little-endian libpcap header (24 bytes) + 2 packets of 4 bytes each.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&[0xd4, 0xc3, 0xb2, 0xa1]); // magic LE
+        buf.extend_from_slice(&[0x02, 0x00, 0x04, 0x00]); // v2.4
+        buf.extend_from_slice(&[0u8; 16]); // zone, sigfigs, snaplen, network
+        for payload in [[1u8, 2, 3, 4], [5u8, 6, 7, 8]] {
+            buf.extend_from_slice(&0u32.to_le_bytes()); // ts_sec
+            buf.extend_from_slice(&0u32.to_le_bytes()); // ts_usec
+            buf.extend_from_slice(&4u32.to_le_bytes()); // incl_len
+            buf.extend_from_slice(&4u32.to_le_bytes()); // orig_len
+            buf.extend_from_slice(&payload);
+        }
+        // Full buffer: 24 + 2*(16+4) = 64 bytes, 2 packets.
+        let (full_slice, count, hit_limit) =
+            trim_pcap_to_whole_packets(&buf, 1024).unwrap_or((&[], 0, false));
+        assert_eq!(full_slice.len(), 64);
+        assert_eq!(count, 2);
+        assert!(!hit_limit);
+
+        // Size limit of 50 bytes must cut cleanly after packet 1 (44 bytes).
+        let (trimmed, count_trimmed, hit_limit_trimmed) =
+            trim_pcap_to_whole_packets(&buf, 50).unwrap_or((&[], 0, false));
+        assert_eq!(trimmed.len(), 44);
+        assert_eq!(count_trimmed, 1);
+        assert!(hit_limit_trimmed);
     }
 }

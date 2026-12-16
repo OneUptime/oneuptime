@@ -10,11 +10,17 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Tz;
+use ou_db_pg::{
+    find_table, CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnUpdate, PgHookRegistry, PgService, UpdateBy,
+};
 use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Default template fields synced when `fields` is omitted (Node omits `customFields` by default).
 pub const DEFAULT_TEMPLATE_SYNC_FIELDS: &[&str] = &[
@@ -2486,6 +2492,432 @@ pub fn parse_list_telemetry_monitor_ids(
         out.push(u.to_string());
     }
     Ok(out)
+}
+
+/// Snapshot of a `Monitor` row captured before update so `MonitorLifecycleHooks`
+/// can auto-resolve open incidents and alerts when criteria/templates are removed
+/// or when a monitor is disabled or archived (`#14433`).
+#[derive(Debug, Clone)]
+struct MonitorUpdateSnapshot {
+    id: Uuid,
+    project_id: Uuid,
+    name: String,
+    monitor_steps: Option<Value>,
+    disable_active_monitoring: bool,
+    is_archived: bool,
+}
+
+struct MonitorLifecycleCarry {
+    before: Vec<MonitorUpdateSnapshot>,
+    new_steps: Option<Value>,
+    sets_disabled: Option<bool>,
+    sets_archived: Option<bool>,
+}
+
+/// `ModelHooks` for `"Monitor"` handling monitor lifecycle transitions (`#14433`):
+/// - When `disableActiveMonitoring` flips `false -> true` or `isArchived` flips `false -> true`,
+///   auto-resolves open auto-resolvable incidents and alerts through `PgService`.
+/// - When `monitorSteps` removes criteria or auto-resolve templates, auto-resolves open
+///   incidents and alerts created by those removed criteria or templates through `PgService`.
+#[derive(Debug, Default)]
+pub struct MonitorLifecycleHooks;
+
+/// Registers [`MonitorLifecycleHooks`] on `"Monitor"`.
+///
+/// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
+/// `crate::monitors_parity::register_monitor_lifecycle_hooks(registry)?;`
+pub fn register_monitor_lifecycle_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register("Monitor", Arc::new(MonitorLifecycleHooks))
+}
+
+#[async_trait]
+impl ModelHooks for MonitorLifecycleHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_steps = update_by.data.contains_key("monitorSteps");
+        let sets_disabled = update_by
+            .data
+            .get("disableActiveMonitoring")
+            .and_then(Value::as_bool);
+        let sets_archived = update_by.data.get("isArchived").and_then(Value::as_bool);
+
+        if !touches_steps && sets_disabled != Some(true) && sets_archived != Some(true) {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let mut select = Map::new();
+        for col in [
+            "_id",
+            "projectId",
+            "name",
+            "monitorSteps",
+            "disableActiveMonitoring",
+            "isArchived",
+        ] {
+            select.insert(col.to_string(), Value::Bool(true));
+        }
+        let mut root_no_hooks = InteractionProps::root();
+        root_no_hooks.ignore_hooks = true;
+        let rows = ctx
+            .service
+            .find_by(
+                ctx.table,
+                update_by.query.clone(),
+                Some(&select),
+                None,
+                0,
+                1_000,
+                &root_no_hooks,
+                false,
+            )
+            .await?
+            .rows;
+
+        let mut before = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row
+                .get("_id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            let Some(project_id) = row
+                .get("projectId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            before.push(MonitorUpdateSnapshot {
+                id,
+                project_id,
+                name: row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Monitor")
+                    .to_string(),
+                monitor_steps: row.get("monitorSteps").cloned(),
+                disable_active_monitoring: row
+                    .get("disableActiveMonitoring")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                is_archived: row
+                    .get("isArchived")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+
+        if before.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let new_steps = touches_steps
+            .then(|| update_by.data.get("monitorSteps").cloned())
+            .flatten();
+        let carry = MonitorLifecycleCarry {
+            before,
+            new_steps,
+            sets_disabled,
+            sets_archived,
+        };
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(carry),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<MonitorLifecycleCarry>() else {
+            return Ok(());
+        };
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+        let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
+
+        for snap in carry.before {
+            if !updated_set.is_empty() && !updated_set.contains(&snap.id) {
+                continue;
+            }
+            let newly_archived = carry.sets_archived == Some(true) && !snap.is_archived;
+            let newly_disabled =
+                carry.sets_disabled == Some(true) && !snap.disable_active_monitoring;
+
+            if newly_archived || newly_disabled {
+                let templates = extract_auto_resolve_templates(snap.monitor_steps.as_ref());
+                if !templates.is_empty() {
+                    let cause = if newly_archived {
+                        "Monitor was archived."
+                    } else {
+                        "Monitor was disabled."
+                    };
+                    resolve_monitor_records_via_service(
+                        pool,
+                        ctx.service,
+                        snap.project_id,
+                        snap.id,
+                        &templates,
+                        cause,
+                    )
+                    .await;
+                }
+                continue;
+            }
+
+            if let Some(after_steps) = carry.new_steps.as_ref() {
+                let removed_criteria = auto_resolve_templates_of_criteria_removed(
+                    snap.monitor_steps.as_ref(),
+                    Some(after_steps),
+                );
+                if !removed_criteria.is_empty() {
+                    let inc_cause = criteria_replaced_root_cause(
+                        true,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        false,
+                    );
+                    let alert_cause = criteria_replaced_root_cause(
+                        false,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        false,
+                    );
+                    resolve_monitor_records_with_causes(
+                        pool,
+                        ctx.service,
+                        snap.project_id,
+                        snap.id,
+                        &removed_criteria,
+                        &inc_cause,
+                        &alert_cause,
+                    )
+                    .await;
+                }
+
+                let removed_templates = auto_resolve_templates_of_templates_removed(
+                    snap.monitor_steps.as_ref(),
+                    Some(after_steps),
+                );
+                if !removed_templates.is_empty() {
+                    let inc_cause = criteria_replaced_root_cause(
+                        true,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        true,
+                    );
+                    let alert_cause = criteria_replaced_root_cause(
+                        false,
+                        CriteriaReplacedBecause::CriteriaChanged,
+                        &snap.name,
+                        "",
+                        true,
+                    );
+                    resolve_monitor_records_with_causes(
+                        pool,
+                        ctx.service,
+                        snap.project_id,
+                        snap.id,
+                        &removed_templates,
+                        &inc_cause,
+                        &alert_cause,
+                    )
+                    .await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn resolve_monitor_records_via_service(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    templates: &AutoResolveTemplateIds,
+    root_cause: &str,
+) {
+    resolve_monitor_records_with_causes(
+        pool, service, project_id, monitor_id, templates, root_cause, root_cause,
+    )
+    .await;
+}
+
+/// Resolves open auto-resolvable incidents and alerts for `monitor_id` matching
+/// `templates`, writing state timeline rows through `service` so downstream
+/// incident/alert hooks (feeds, workflows, realtime, status pages) fire.
+pub async fn resolve_monitor_records_with_causes(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    templates: &AutoResolveTemplateIds,
+    incident_root_cause: &str,
+    alert_root_cause: &str,
+) {
+    // 1. Resolve matching open incidents.
+    if !templates.incidents.is_empty() {
+        if let Some((resolved_id, unresolved_ids)) =
+            load_project_state_ids(pool, "IncidentState", project_id).await
+        {
+            if let Ok(rows) = sqlx::query(
+                r#"SELECT i."_id", i."createdCriteriaId", i."createdIncidentTemplateId"
+                   FROM "Incident" i
+                   JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+                   WHERE im."monitorId" = $1
+                     AND i."projectId" = $2
+                     AND i."currentIncidentStateId" = ANY($3)
+                     AND i."deletedAt" IS NULL
+                   LIMIT 1000"#,
+            )
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(&unresolved_ids)
+            .fetch_all(pool)
+            .await
+            {
+                if let Some(table) = find_table("IncidentStateTimeline") {
+                    for row in rows {
+                        let Ok(inc_id) = row.try_get::<Uuid, _>("_id") else {
+                            continue;
+                        };
+                        let cid: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
+                        let tid: Option<String> =
+                            row.try_get("createdIncidentTemplateId").ok().flatten();
+                        if !templates.matches_incident(cid.as_deref(), tid.as_deref()) {
+                            continue;
+                        }
+                        let mut data = Map::new();
+                        data.insert("projectId".to_string(), json!(project_id));
+                        data.insert("incidentId".to_string(), json!(inc_id));
+                        data.insert("incidentStateId".to_string(), json!(resolved_id));
+                        data.insert("rootCause".to_string(), json!(incident_root_cause));
+                        if let Err(err) = service
+                            .create_with(table, CreateBy::new(data, InteractionProps::root()))
+                            .await
+                        {
+                            tracing::warn!(
+                                monitor_id = %monitor_id,
+                                incident_id = %inc_id,
+                                error = %err,
+                                "failed to auto-resolve incident on monitor update"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Resolve matching open alerts.
+    if !templates.alerts.is_empty() {
+        if let Some((resolved_id, unresolved_ids)) =
+            load_project_state_ids(pool, "AlertState", project_id).await
+        {
+            if let Ok(rows) = sqlx::query(
+                r#"SELECT "_id", "createdCriteriaId"
+                   FROM "Alert"
+                   WHERE "monitorId" = $1
+                     AND "projectId" = $2
+                     AND "currentAlertStateId" = ANY($3)
+                     AND "deletedAt" IS NULL
+                   LIMIT 1000"#,
+            )
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(&unresolved_ids)
+            .fetch_all(pool)
+            .await
+            {
+                if let Some(table) = find_table("AlertStateTimeline") {
+                    for row in rows {
+                        let Ok(alert_id) = row.try_get::<Uuid, _>("_id") else {
+                            continue;
+                        };
+                        let cid: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
+                        if !templates.matches_alert(cid.as_deref()) {
+                            continue;
+                        }
+                        let mut data = Map::new();
+                        data.insert("projectId".to_string(), json!(project_id));
+                        data.insert("alertId".to_string(), json!(alert_id));
+                        data.insert("alertStateId".to_string(), json!(resolved_id));
+                        data.insert("rootCause".to_string(), json!(alert_root_cause));
+                        if let Err(err) = service
+                            .create_with(table, CreateBy::new(data, InteractionProps::root()))
+                            .await
+                        {
+                            tracing::warn!(
+                                monitor_id = %monitor_id,
+                                alert_id = %alert_id,
+                                error = %err,
+                                "failed to auto-resolve alert on monitor update"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn load_project_state_ids(
+    pool: &PgPool,
+    state_table: &str,
+    project_id: Uuid,
+) -> Option<(Uuid, Vec<Uuid>)> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "order", COALESCE("isResolvedState", FALSE) AS "isResolvedState"
+           FROM "{state_table}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC NULLS LAST, "_id" ASC"#
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    let mut resolved_id: Option<Uuid> = None;
+    let mut resolved_order: Option<i16> = None;
+    let mut parsed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let order: Option<i16> = row.try_get("order").ok().flatten();
+        let is_res: bool = row.try_get("isResolvedState").unwrap_or(false);
+        if resolved_id.is_none() && is_res {
+            resolved_id = Some(id);
+            resolved_order = order;
+        }
+        parsed.push((id, order, is_res));
+    }
+    let res_id = resolved_id?;
+    let unresolved: Vec<Uuid> = parsed
+        .into_iter()
+        .filter(|&(_, ord, is_res)| {
+            !is_res && !matches!((ord, resolved_order), (Some(o), Some(r)) if o >= r)
+        })
+        .map(|(id, _, _)| id)
+        .collect();
+    if unresolved.is_empty() {
+        return None;
+    }
+    Some((res_id, unresolved))
 }
 
 #[cfg(test)]

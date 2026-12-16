@@ -1,24 +1,30 @@
 //! The incidents and alerts a monitor's criteria open and resolve, as Node's
-//! `MonitorIncident` and `MonitorAlert` open and resolve them for a check
-//! judged on its own (no series): read from Node's tables, and written
-//! through the app's shared [`PgService`] as `IncidentService.create`,
-//! `AlertService.create` and the state timeline services write them, so the
-//! models' hooks run there.
+//! `MonitorIncident` and `MonitorAlert` open and resolve them: read from Node's
+//! tables, and written through the app's shared [`PgService`] as
+//! `IncidentService.create`, `AlertService.create` and the state timeline
+//! services write them, so the models' hooks run there.
 //!
-//! Not written yet, each for want of a port: the stored copy of the check
-//! (`createdStateLog`, `stateChangeLog`: `MonitorStoredCheck`), the
-//! monitor's summary and the evaluation's details (`monitorSummary`,
-//! `evaluationDetails`), and the resources a record links to.
+//! Writes full record evidence (`createdStateLog`, `monitorSummary`,
+//! `evaluationDetails`, `telemetryQuery`, `seriesLabels`,
+//! `rolledUpSeriesFingerprints`, and `stateChangeLog` on state timelines),
+//! links affected resources (from both monitor bindings and per-series labels),
+//! and merges owning users/teams from linked `NetworkDevice` records.
 
 use crate::criteria::stored_id;
+use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
+use crate::incoming_request::to_storable_json;
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{
-    js_trim, render_markdown, render_title, storage_map, Json, MonitorIdentity,
+    build_series_debug_commands, js_trim, render_markdown, render_title, storage_map,
+    title_storage_map, Json, MonitorIdentity,
 };
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +33,38 @@ use uuid::Uuid;
 
 /// How many open records Node reads of a monitor (`LIMIT_PER_PROJECT`).
 const OPEN_RECORDS_READ: i64 = 10_000;
+
+/// Maximum incidents (and separately alerts) one Incoming Email monitor may
+/// open from individual emails per hour (`IncomingEmailOpenForEveryEmail.MAX_OPENED_FROM_EMAILS_PER_HOUR`).
+pub const MAX_OPENED_FROM_EMAILS_PER_HOUR: i64 = 60;
+
+/// Stored monitor evidence attached to a newly opened incident or alert
+/// (`createdStateLog`, `monitorSummary`, `evaluationDetails`, `telemetryQuery`,
+/// `rolledUpSeriesFingerprints`).
+#[derive(Debug, Clone)]
+pub struct RecordEvidence<'a> {
+    pub keep_response_content: bool,
+    pub configured_destination: Option<&'a str>,
+    pub monitor_summary: Option<Value>,
+    pub evaluation_details: Option<Value>,
+    pub telemetry_query: Option<Value>,
+    pub rolled_up_fingerprints: Option<Vec<String>>,
+    pub probe_name: Option<&'a str>,
+}
+
+impl Default for RecordEvidence<'_> {
+    fn default() -> Self {
+        Self {
+            keep_response_content: true,
+            configured_destination: None,
+            monitor_summary: None,
+            evaluation_details: None,
+            telemetry_query: None,
+            rolled_up_fingerprints: None,
+            probe_name: None,
+        }
+    }
+}
 
 /// An incident or an alert, with the names Node gives its tables and texts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,16 +498,20 @@ fn owner_ids(template: &Map<String, Value>, key: &str) -> Vec<Value> {
 }
 
 /// What Node hands a record's create beside the record (`miscDataProps`):
-/// its owners (`HandedOverOwners`) and, for an incident, the monitor's name
-/// and the roles its template gives people (`MonitorCreateAdditions`).
+/// its owners (`HandedOverOwners`, merged with any extra owner user/team IDs
+/// inherited from linked resources such as `NetworkDevice`) and, for an
+/// incident, the monitor's name and the roles its template gives people
+/// (`MonitorCreateAdditions`).
 fn misc_data_props(
     kind: RecordKind,
     opening: &Opening<'_>,
     template: &Map<String, Value>,
+    extra_owner_user_ids: &[Uuid],
+    extra_owner_team_ids: &[Uuid],
 ) -> Map<String, Value> {
     let mut misc = Map::new();
-    let users = owner_ids(template, "ownerUserIds");
-    let teams = owner_ids(template, "ownerTeamIds");
+    let users = merge_owner_ids(owner_ids(template, "ownerUserIds"), extra_owner_user_ids);
+    let teams = merge_owner_ids(owner_ids(template, "ownerTeamIds"), extra_owner_team_ids);
     if !users.is_empty() || !teams.is_empty() {
         misc.insert("ownerUsers".to_string(), Value::Array(users));
         misc.insert("ownerTeams".to_string(), Value::Array(teams));
@@ -656,6 +698,17 @@ impl MonitorRecords {
         kind: RecordKind,
         resolving: Resolving<'_>,
     ) -> Result<Resolution, RecordsError> {
+        self.resolve_open_with_log(kind, resolving, None).await
+    }
+
+    /// Resolves open records of `kind`, writing `state_change_log` onto each
+    /// created `IncidentStateTimeline` / `AlertStateTimeline` row when supplied.
+    pub async fn resolve_open_with_log(
+        &self,
+        kind: RecordKind,
+        resolving: Resolving<'_>,
+        state_change_log: Option<&Value>,
+    ) -> Result<Resolution, RecordsError> {
         let states = self.project_states(kind, resolving.project_id).await?;
         let mut resolution = Resolution::default();
         let open = self
@@ -676,7 +729,7 @@ impl MonitorRecords {
                 .resolved
                 .as_deref()
                 .ok_or(RecordsError::NoResolvedState)?;
-            self.resolve_one(kind, record.id, resolving, resolved)
+            self.resolve_one(kind, record.id, resolving, resolved, state_change_log)
                 .await?;
             resolution.resolved.push(record.id);
         }
@@ -690,6 +743,18 @@ impl MonitorRecords {
         kind: RecordKind,
         resolving: Resolving<'_>,
         recoveries: &IncomingRequestRecoveries,
+    ) -> Result<Resolution, RecordsError> {
+        self.resolve_grouped_recoveries_with_log(kind, resolving, recoveries, None)
+            .await
+    }
+
+    /// Resolves open records matching recovered grouping keys, attaching `state_change_log`.
+    pub async fn resolve_grouped_recoveries_with_log(
+        &self,
+        kind: RecordKind,
+        resolving: Resolving<'_>,
+        recoveries: &IncomingRequestRecoveries,
+        state_change_log: Option<&Value>,
     ) -> Result<Resolution, RecordsError> {
         let states = self.project_states(kind, resolving.project_id).await?;
         let mut resolution = Resolution::default();
@@ -726,7 +791,7 @@ impl MonitorRecords {
                 .resolved
                 .as_deref()
                 .ok_or(RecordsError::NoResolvedState)?;
-            self.resolve_one(kind, record.id, resolving, resolved)
+            self.resolve_one(kind, record.id, resolving, resolved, state_change_log)
                 .await?;
             resolution.resolved.push(record.id);
         }
@@ -764,6 +829,27 @@ impl MonitorRecords {
         breaching_by_criteria_id: &HashMap<String, HashSet<String>>,
         explicit_resolved_only: Option<&HashSet<String>>,
     ) -> Result<Resolution, RecordsError> {
+        self.resolve_open_per_series_with_log(
+            kind,
+            resolving,
+            evaluated_criteria_ids,
+            breaching_by_criteria_id,
+            explicit_resolved_only,
+            None,
+        )
+        .await
+    }
+
+    /// Per-series auto-resolution attaching `state_change_log` to each timeline entry.
+    pub async fn resolve_open_per_series_with_log(
+        &self,
+        kind: RecordKind,
+        resolving: Resolving<'_>,
+        evaluated_criteria_ids: &HashSet<String>,
+        breaching_by_criteria_id: &HashMap<String, HashSet<String>>,
+        explicit_resolved_only: Option<&HashSet<String>>,
+        state_change_log: Option<&Value>,
+    ) -> Result<Resolution, RecordsError> {
         let states = self.project_states(kind, resolving.project_id).await?;
         let mut resolution = Resolution::default();
         let open = self
@@ -799,7 +885,7 @@ impl MonitorRecords {
                 .resolved
                 .as_deref()
                 .ok_or(RecordsError::NoResolvedState)?;
-            self.resolve_one(kind, record.id, resolving, resolved)
+            self.resolve_one(kind, record.id, resolving, resolved, state_change_log)
                 .await?;
             resolution.resolved.push(record.id);
         }
@@ -813,6 +899,7 @@ impl MonitorRecords {
         record_id: Uuid,
         resolving: Resolving<'_>,
         resolved_state: &str,
+        state_change_log: Option<&Value>,
     ) -> Result<(), RecordsError> {
         let root_cause = resolving.root_cause;
         let mut data = Map::new();
@@ -826,6 +913,12 @@ impl MonitorRecords {
             data.insert(
                 "rootCause".to_string(),
                 json!(format!("{}{root_cause}", kind.resolved_prefix())),
+            );
+        }
+        if let Some(log) = state_change_log.filter(|v| v.is_object()) {
+            data.insert(
+                "stateChangeLog".to_string(),
+                to_storable_json(&strip_screenshots_from_state_log(log.clone())),
             );
         }
         match self.create(kind.timeline_table(), data, Map::new()).await {
@@ -893,6 +986,35 @@ impl MonitorRecords {
         series_labels: Option<&Map<String, Value>>,
         series_context: Option<&Map<String, Value>>,
     ) -> Vec<Uuid> {
+        self.open_for_criteria_with_evidence(
+            kind,
+            opening,
+            open,
+            suppression,
+            series_fingerprint,
+            series_labels,
+            series_context,
+            None,
+        )
+        .await
+    }
+
+    /// Opens a record of `kind` for each template of `opening.criteria`, attaching
+    /// full monitor evidence (`createdStateLog`, `monitorSummary`, `evaluationDetails`,
+    /// `telemetryQuery`, `rolledUpSeriesFingerprints`), affected resources, and
+    /// network device owners (`#14433`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_for_criteria_with_evidence(
+        &self,
+        kind: RecordKind,
+        opening: Opening<'_>,
+        open: &[OpenRecord],
+        suppression: &DependencySuppression,
+        series_fingerprint: Option<&str>,
+        series_labels: Option<&Map<String, Value>>,
+        series_context: Option<&Map<String, Value>>,
+        evidence: Option<&RecordEvidence<'_>>,
+    ) -> Vec<Uuid> {
         let monitor_id = opening.monitor_id;
         let noun = kind.noun();
         if !truthy(opening.criteria.get(kind.creates_key())) || self.is_disabled(kind) {
@@ -947,6 +1069,7 @@ impl MonitorRecords {
                     normalized_fp,
                     series_labels,
                     series_context,
+                    evidence,
                 )
                 .await
             {
@@ -973,6 +1096,7 @@ impl MonitorRecords {
         series_fingerprint: Option<&str>,
         series_labels: Option<&Map<String, Value>>,
         series_context: Option<&Map<String, Value>>,
+        evidence: Option<&RecordEvidence<'_>>,
     ) -> Result<Option<Uuid>, RecordsError> {
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
@@ -980,13 +1104,14 @@ impl MonitorRecords {
         let criteria_name = opening.criteria_name();
         let mut map = storage_map(opening.monitor, opening.check);
         if let Some(labels) = series_labels {
-            inject_series_labels_into_storage_map(&mut map, labels);
+            inject_series_labels_into_storage_map(&mut map, &opening.monitor.monitor_type, labels);
         }
         if let Some(ctx) = series_context {
             inject_flat_map_into_storage_map(&mut map, ctx);
         }
         let text = |key: &str| template.get(key).and_then(Value::as_str);
-        let title = render_title(text("title").unwrap_or_default(), &map);
+        let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
+        let title = render_title(text("title").unwrap_or_default(), &title_map);
         if js_trim(&title.text).is_empty() {
             tracing::error!(
                 "{monitor_id} - Cannot create {noun}: rendered {noun} title is blank for criteria \"{criteria_name}\". Skipping {noun} creation."
@@ -1023,6 +1148,67 @@ impl MonitorRecords {
         if let Some(labels) = series_labels.filter(|l| !l.is_empty()) {
             data.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
         }
+
+        // Evidence columns (`#14433`): createdStateLog, monitorSummary, evaluationDetails,
+        // telemetryQuery, rolledUpSeriesFingerprints. Populated whenever evaluation evidence
+        // is attached (`open_for_criteria_with_evidence`); left absent for legacy fixture calls
+        // to `open_for_criteria(..., None)`.
+        if let Some(ev) = evidence {
+            let stored_check = strip_screenshots_from_state_log(to_stored_check(
+                opening.check,
+                Some(&opening.monitor.monitor_type),
+                ev.configured_destination,
+                ev.keep_response_content,
+                false,
+            ));
+            if stored_check.is_object() {
+                data.insert(
+                    "createdStateLog".to_string(),
+                    to_storable_json(&stored_check),
+                );
+            }
+            if let Some(summary) = &ev.monitor_summary {
+                if summary.is_object() {
+                    data.insert("monitorSummary".to_string(), to_storable_json(summary));
+                }
+            }
+            if let Some(details) = &ev.evaluation_details {
+                if details.is_object() {
+                    data.insert("evaluationDetails".to_string(), to_storable_json(details));
+                }
+            }
+            if let Some(tq) = &ev.telemetry_query {
+                if tq.is_object() {
+                    data.insert("telemetryQuery".to_string(), to_storable_json(tq));
+                }
+            }
+            if let Some(rolled_up) = ev
+                .rolled_up_fingerprints
+                .as_ref()
+                .filter(|fps| !fps.is_empty())
+            {
+                data.insert("rolledUpSeriesFingerprints".to_string(), json!(rolled_up));
+            }
+        }
+
+        // Link affected infrastructure/service/network resources from both the monitor
+        // and the breaching series labels (`SeriesResourceLinker`, `#14433`), and
+        // inherit owners from linked `NetworkDevice` records.
+        let linked = self
+            .resolve_linked_resources(project_id, monitor_id, series_labels)
+            .await;
+        for (relation_prop, ids) in &linked.by_relation {
+            if !ids.is_empty() {
+                data.insert(relation_prop.clone(), json!(ids));
+            }
+        }
+        let (extra_owner_users, extra_owner_teams) = if linked.network_device_ids.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            self.resolve_network_device_owners(project_id, &linked.network_device_ids)
+                .await
+        };
+
         for (key, relation, table_name, model) in [
             (
                 "onCallPolicyIds",
@@ -1052,7 +1238,13 @@ impl MonitorRecords {
         if let Some(notes) = notes {
             data.insert("remediationNotes".to_string(), json!(notes.text));
         }
-        let misc = misc_data_props(kind, opening, template);
+        let misc = misc_data_props(
+            kind,
+            opening,
+            template,
+            &extra_owner_users,
+            &extra_owner_teams,
+        );
         let created = self.create(kind.table(), data, misc).await?;
         let id = created
             .get("_id")
@@ -1073,6 +1265,543 @@ impl MonitorRecords {
             }
         }
         Ok(id)
+    }
+
+    /// Checks whether ANY record of `kind` (open or resolved) already exists for
+    /// `monitor_id` with the given `series_fingerprint` (used by Incoming Email
+    /// `openForEveryEmail` to deduplicate retried deliveries).
+    pub async fn has_any_record_for_fingerprint(
+        &self,
+        kind: RecordKind,
+        monitor_id: Uuid,
+        series_fingerprint: &str,
+    ) -> Result<bool, RecordsError> {
+        let of_monitor = match kind {
+            RecordKind::Incident => {
+                r#"EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = r."_id" AND m."monitorId" = $1)"#
+            }
+            RecordKind::Alert => r#"r."monitorId" = $1"#,
+        };
+        let found: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT 1 FROM "{table}" r
+               WHERE {of_monitor} AND r."seriesFingerprint" = $2 AND r."deletedAt" IS NULL
+               LIMIT 1"#,
+            table = kind.table(),
+        )))
+        .bind(monitor_id)
+        .bind(series_fingerprint)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
+    /// Finds currently open records of `kind` matching any fingerprint in `fingerprints`
+    /// (used by Incoming Email `openForEveryEmail` reply threading).
+    pub async fn find_open_records_by_fingerprints(
+        &self,
+        kind: RecordKind,
+        monitor_id: Uuid,
+        unresolved: &[String],
+        fingerprints: &[String],
+    ) -> Result<Vec<OpenRecord>, RecordsError> {
+        if fingerprints.is_empty() || unresolved.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unresolved_uuids: Vec<Uuid> = unresolved
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        if unresolved_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (template, of_monitor) = match kind {
+            RecordKind::Incident => (
+                r#"r."createdIncidentTemplateId""#,
+                r#"EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = r."_id" AND m."monitorId" = $1)"#,
+            ),
+            RecordKind::Alert => (r#"NULL::varchar"#, r#"r."monitorId" = $1"#),
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId", r."seriesFingerprint"
+               FROM "{table}" r
+               WHERE {of_monitor}
+                 AND r."{state}" = ANY($2)
+                 AND r."seriesFingerprint" = ANY($3)
+                 AND r."deletedAt" IS NULL
+               ORDER BY r."createdAt" DESC LIMIT $4"#,
+            table = kind.table(),
+            state = kind.current_state_column(),
+        )))
+        .bind(monitor_id)
+        .bind(unresolved_uuids)
+        .bind(fingerprints)
+        .bind(OPEN_RECORDS_READ)
+        .fetch_all(&self.pool)
+        .await?;
+        let records: Result<Vec<OpenRecord>, sqlx::Error> = rows.iter().map(open_record).collect();
+        Ok(records?)
+    }
+
+    /// Counts records of `kind` opened from emails (`seriesFingerprint LIKE 'email:%'`)
+    /// for `monitor_id` in the past hour (`MAX_OPENED_FROM_EMAILS_PER_HOUR`).
+    pub async fn count_email_opened_in_last_hour(
+        &self,
+        kind: RecordKind,
+        monitor_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<i64, RecordsError> {
+        let cutoff = now - ChronoDuration::hours(1);
+        let of_monitor = match kind {
+            RecordKind::Incident => {
+                r#"EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = r."_id" AND m."monitorId" = $1)"#
+            }
+            RecordKind::Alert => r#"r."monitorId" = $1"#,
+        };
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*)::bigint FROM "{table}" r
+               WHERE {of_monitor}
+                 AND r."seriesFingerprint" LIKE 'email:%'
+                 AND r."createdAt" >= $2
+                 AND r."deletedAt" IS NULL"#,
+            table = kind.table(),
+        )))
+        .bind(monitor_id)
+        .bind(cutoff)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
+    }
+
+    /// Appends an email reply as an internal note on an open incident or alert.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_email_reply_internal_note(
+        &self,
+        kind: RecordKind,
+        project_id: Uuid,
+        record_id: Uuid,
+        email_from: Option<&str>,
+        email_subject: Option<&str>,
+        email_body: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<(), RecordsError> {
+        let table = match kind {
+            RecordKind::Incident => "IncidentInternalNote",
+            RecordKind::Alert => "AlertInternalNote",
+        };
+        let mut lines = Vec::new();
+        let from = email_from.map(str::trim).filter(|s| !s.is_empty());
+        let subject = email_subject.map(str::trim).filter(|s| !s.is_empty());
+        match (from, subject) {
+            (Some(f), Some(s)) => lines.push(format!("**Email reply from `{f}` — {s}**")),
+            (Some(f), None) => lines.push(format!("**Email reply from `{f}`**")),
+            (None, Some(s)) => lines.push(format!("**Email reply — {s}**")),
+            (None, None) => lines.push("**Email reply received**".to_string()),
+        }
+        if let Some(body) = email_body.map(str::trim).filter(|s| !s.is_empty()) {
+            let truncated: String = body.chars().take(4000).collect();
+            lines.push(String::new());
+            lines.push(truncated);
+        }
+        let mut data = Map::new();
+        data.insert("projectId".to_string(), json!(project_id));
+        data.insert(kind.timeline_record_column().to_string(), json!(record_id));
+        data.insert("note".to_string(), json!(lines.join("\n")));
+        data.insert("postedAt".to_string(), json!(now.to_rfc3339()));
+        self.create(table, data, Map::new()).await?;
+        Ok(())
+    }
+
+    /// Resolves affected infrastructure, service, and network device resource IDs
+    /// from both the monitor's own bindings AND per-series labels (`SeriesResourceLinker`).
+    /// Best-effort: database lookup failures are logged and never fail record creation.
+    async fn resolve_linked_resources(
+        &self,
+        project_id: Uuid,
+        monitor_id: Uuid,
+        series_labels: Option<&Map<String, Value>>,
+    ) -> LinkedResources {
+        let mut sets: HashMap<&'static str, HashSet<Uuid>> = HashMap::new();
+
+        // 1. Monitor-level join tables (bare join tables).
+        const MONITOR_JOIN_TABLES: &[(&str, &str, &str)] = &[
+            ("hosts", "MonitorHost", "hostId"),
+            ("dockerHosts", "MonitorDockerHost", "dockerHostId"),
+            ("podmanHosts", "MonitorPodmanHost", "podmanHostId"),
+            (
+                "kubernetesClusters",
+                "MonitorKubernetesCluster",
+                "kubernetesClusterId",
+            ),
+            ("services", "MonitorService", "serviceId"),
+            (
+                "proxmoxClusters",
+                "MonitorProxmoxCluster",
+                "proxmoxClusterId",
+            ),
+            (
+                "openStackClouds",
+                "MonitorOpenStackCloud",
+                "openStackCloudId",
+            ),
+            ("vmwareVCenters", "MonitorVMwareVCenter", "vmwareVCenterId"),
+            ("xcpNgPools", "MonitorXcpNgPool", "xcpNgPoolId"),
+            ("cephClusters", "MonitorCephCluster", "cephClusterId"),
+            (
+                "dockerSwarmClusters",
+                "MonitorDockerSwarmCluster",
+                "dockerSwarmClusterId",
+            ),
+            ("iotFleets", "MonitorIoTFleet", "iotFleetId"),
+            (
+                "databaseServers",
+                "MonitorDatabaseServer",
+                "databaseServerId",
+            ),
+            ("storageArrays", "MonitorStorageArray", "storageArrayId"),
+            ("cloudResources", "MonitorCloudResource", "cloudResourceId"),
+        ];
+
+        for &(prop, join_table, fk_col) in MONITOR_JOIN_TABLES {
+            match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "{fk_col}" FROM "{join_table}" WHERE "monitorId" = $1"#
+            )))
+            .bind(monitor_id)
+            .fetch_all(&self.pool)
+            .await
+            {
+                Ok(ids) if !ids.is_empty() => {
+                    sets.entry(prop).or_default().extend(ids);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::debug!(
+                        monitor_id = %monitor_id,
+                        table = join_table,
+                        error = %err,
+                        "could not read monitor resource join links"
+                    );
+                }
+            }
+        }
+
+        // NetworkDevice links on Monitor (direct FK columns + MonitorNetworkDevice model table).
+        match sqlx::query(
+            r#"SELECT "networkDeviceId", "autoProvisionedNetworkDeviceId"
+               FROM "Monitor"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        {
+            Ok(Some(row)) => {
+                if let Ok(Some(id)) = row.try_get::<Option<Uuid>, _>("networkDeviceId") {
+                    sets.entry("networkDevices").or_default().insert(id);
+                }
+                if let Ok(Some(id)) =
+                    row.try_get::<Option<Uuid>, _>("autoProvisionedNetworkDeviceId")
+                {
+                    sets.entry("networkDevices").or_default().insert(id);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::debug!(monitor_id = %monitor_id, error = %err, "could not read Monitor.networkDeviceId");
+            }
+        }
+        match sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "networkDeviceId" FROM "MonitorNetworkDevice"
+               WHERE "monitorId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_id)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(ids) if !ids.is_empty() => {
+                sets.entry("networkDevices").or_default().extend(ids);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(monitor_id = %monitor_id, error = %err, "could not read MonitorNetworkDevice links");
+            }
+        }
+
+        // 2. Per-series label links (`SeriesResourceLabels` key mappings).
+        if let Some(labels) = series_labels.filter(|l| !l.is_empty()) {
+            const SERIES_RESOURCE_SPECS: &[SeriesResourceSpec] = &[
+                SeriesResourceSpec {
+                    relation_prop: "hosts",
+                    table: "Host",
+                    id_keys: &["resource.oneuptime.host.id", "oneuptime.host.id"],
+                    name_col: Some("hostIdentifier"),
+                    name_keys: &[
+                        "resource.oneuptime.host.name",
+                        "oneuptime.host.name",
+                        "resource.host.name",
+                        "host.name",
+                    ],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "dockerHosts",
+                    table: "DockerHost",
+                    id_keys: &[
+                        "resource.oneuptime.docker.host.id",
+                        "oneuptime.docker.host.id",
+                    ],
+                    name_col: Some("hostIdentifier"),
+                    name_keys: &[
+                        "resource.oneuptime.docker.host.name",
+                        "oneuptime.docker.host.name",
+                    ],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "podmanHosts",
+                    table: "PodmanHost",
+                    id_keys: &[
+                        "resource.oneuptime.podman.host.id",
+                        "oneuptime.podman.host.id",
+                    ],
+                    name_col: Some("hostIdentifier"),
+                    name_keys: &[
+                        "resource.oneuptime.podman.host.name",
+                        "oneuptime.podman.host.name",
+                    ],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "kubernetesClusters",
+                    table: "KubernetesCluster",
+                    id_keys: &[
+                        "resource.oneuptime.kubernetes.cluster.id",
+                        "oneuptime.kubernetes.cluster.id",
+                    ],
+                    name_col: Some("clusterIdentifier"),
+                    name_keys: &[
+                        "resource.oneuptime.kubernetes.cluster.name",
+                        "oneuptime.kubernetes.cluster.name",
+                        "resource.k8s.cluster.name",
+                        "k8s.cluster.name",
+                    ],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "services",
+                    table: "Service",
+                    id_keys: &["resource.oneuptime.service.id", "oneuptime.service.id"],
+                    name_col: Some("name"),
+                    name_keys: &[
+                        "resource.oneuptime.service.name",
+                        "oneuptime.service.name",
+                        "resource.service.name",
+                        "service.name",
+                    ],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "proxmoxClusters",
+                    table: "ProxmoxCluster",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &["resource.proxmox.cluster.name", "proxmox.cluster.name"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "openStackClouds",
+                    table: "OpenStackCloud",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &["resource.openstack.cloud.name", "openstack.cloud.name"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "vmwareVCenters",
+                    table: "VMwareVCenter",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &["resource.vmware.vcenter.name", "vmware.vcenter.name"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "xcpNgPools",
+                    table: "XcpNgPool",
+                    id_keys: &[],
+                    name_col: Some("poolIdentifier"),
+                    name_keys: &["resource.xcp_ng.pool.id", "xcp_ng.pool.id"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "cephClusters",
+                    table: "CephCluster",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &["resource.ceph.cluster.name", "ceph.cluster.name"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "dockerSwarmClusters",
+                    table: "DockerSwarmCluster",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &[
+                        "resource.docker.swarm.cluster.name",
+                        "docker.swarm.cluster.name",
+                    ],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "iotFleets",
+                    table: "IoTFleet",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &["resource.iot.fleet.name", "iot.fleet.name"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "databaseServers",
+                    table: "DatabaseServer",
+                    id_keys: &[
+                        "resource.oneuptime.database.server.id",
+                        "oneuptime.database.server.id",
+                    ],
+                    name_col: None,
+                    name_keys: &[],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "storageArrays",
+                    table: "StorageArray",
+                    id_keys: &[],
+                    name_col: Some("name"),
+                    name_keys: &["resource.storage.array.name", "storage.array.name"],
+                },
+                SeriesResourceSpec {
+                    relation_prop: "networkDevices",
+                    table: "NetworkDevice",
+                    id_keys: &[
+                        "resource.oneuptime.network.device.id",
+                        "oneuptime.network.device.id",
+                    ],
+                    name_col: Some("name"),
+                    name_keys: &[
+                        "resource.oneuptime.network.device.name",
+                        "oneuptime.network.device.name",
+                    ],
+                },
+            ];
+
+            for spec in SERIES_RESOURCE_SPECS {
+                let id_candidates: Vec<Uuid> = extract_label_strings(labels, spec.id_keys)
+                    .into_iter()
+                    .filter_map(|s| Uuid::parse_str(&s).ok())
+                    .collect();
+                let name_candidates = extract_label_strings(labels, spec.name_keys);
+                if id_candidates.is_empty() && name_candidates.is_empty() {
+                    continue;
+                }
+                if !id_candidates.is_empty() {
+                    match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
+                        r#"SELECT "_id" FROM "{table}"
+                           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+                        table = spec.table,
+                    )))
+                    .bind(project_id)
+                    .bind(&id_candidates)
+                    .fetch_all(&self.pool)
+                    .await
+                    {
+                        Ok(ids) if !ids.is_empty() => {
+                            sets.entry(spec.relation_prop).or_default().extend(ids);
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::debug!(
+                                table = spec.table,
+                                error = %err,
+                                "could not resolve series resource by id"
+                            );
+                        }
+                    }
+                }
+                if let (Some(name_col), false) = (spec.name_col, name_candidates.is_empty()) {
+                    match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
+                        r#"SELECT "_id" FROM "{table}"
+                           WHERE "projectId" = $1 AND "{name_col}" = ANY($2) AND "deletedAt" IS NULL"#,
+                        table = spec.table,
+                    )))
+                    .bind(project_id)
+                    .bind(&name_candidates)
+                    .fetch_all(&self.pool)
+                    .await
+                    {
+                        Ok(ids) if !ids.is_empty() => {
+                            sets.entry(spec.relation_prop).or_default().extend(ids);
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::debug!(
+                                table = spec.table,
+                                error = %err,
+                                "could not resolve series resource by identifier"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut network_device_ids: Vec<Uuid> = sets
+            .get("networkDevices")
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        network_device_ids.sort();
+
+        let by_relation: Vec<(String, Vec<Uuid>)> = sets
+            .into_iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(k, ids)| {
+                let mut sorted: Vec<Uuid> = ids.into_iter().collect();
+                sorted.sort();
+                (k.to_string(), sorted)
+            })
+            .collect();
+
+        LinkedResources {
+            by_relation,
+            network_device_ids,
+        }
+    }
+
+    /// Reads user & team owners of linked `NetworkDevice` rows so monitor-opened
+    /// incidents/alerts notify and assign device owners automatically (`#14433`).
+    async fn resolve_network_device_owners(
+        &self,
+        project_id: Uuid,
+        device_ids: &[Uuid],
+    ) -> (Vec<Uuid>, Vec<Uuid>) {
+        let users = sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT DISTINCT "userId"
+               FROM "NetworkDeviceOwnerUser"
+               WHERE "projectId" = $1
+                 AND "networkDeviceId" = ANY($2)
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(device_ids)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::debug!(error = %err, "could not read NetworkDeviceOwnerUser rows");
+            Vec::new()
+        });
+
+        let teams = sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT DISTINCT "teamId"
+               FROM "NetworkDeviceOwnerTeam"
+               WHERE "projectId" = $1
+                 AND "networkDeviceId" = ANY($2)
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(device_ids)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::debug!(error = %err, "could not read NetworkDeviceOwnerTeam rows");
+            Vec::new()
+        });
+
+        (users, teams)
     }
 
     /// Fallback real on-call policy scheduling for monitor-opened incidents and alerts (`#14413`).
@@ -1416,7 +2145,11 @@ fn upsert_nested_json_path(entries: &mut Vec<(String, Json)>, segments: &[&str],
 /// along `.` segments (so `{{resource.host.name}}`, `{{resource.k8s.pod.name}}`,
 /// and `{{diskPath}}` all resolve cleanly), along with `seriesLabels`,
 /// `seriesResourceSummary`, `seriesResourceSuffix`, and `seriesResourceBlock`.
-pub(crate) fn inject_series_labels_into_storage_map(map: &mut Json, labels: &Map<String, Value>) {
+pub(crate) fn inject_series_labels_into_storage_map(
+    map: &mut Json,
+    monitor_type: &str,
+    labels: &Map<String, Value>,
+) {
     let Json::Object(entries) = map else {
         return;
     };
@@ -1485,6 +2218,17 @@ pub(crate) fn inject_series_labels_into_storage_map(map: &mut Json, labels: &Map
         "seriesResourceBlock".to_string(),
         Json::String(block),
     );
+    let debug_commands = build_series_debug_commands(monitor_type, labels);
+    upsert_json_object_entry(
+        entries,
+        "seriesDebugCommands".to_string(),
+        Json::String(debug_commands.clone()),
+    );
+    upsert_json_object_entry(
+        entries,
+        "seriesResourceDebugCommands".to_string(),
+        Json::String(debug_commands),
+    );
 }
 
 fn inject_flat_map_into_storage_map(map: &mut Json, ctx: &Map<String, Value>) {
@@ -1494,6 +2238,229 @@ fn inject_flat_map_into_storage_map(map: &mut Json, ctx: &Map<String, Value>) {
     for (k, v) in ctx {
         upsert_json_object_entry(entries, k.clone(), Json::from(v));
     }
+}
+
+struct LinkedResources {
+    by_relation: Vec<(String, Vec<Uuid>)>,
+    network_device_ids: Vec<Uuid>,
+}
+
+struct SeriesResourceSpec {
+    relation_prop: &'static str,
+    table: &'static str,
+    id_keys: &'static [&'static str],
+    name_col: Option<&'static str>,
+    name_keys: &'static [&'static str],
+}
+
+fn extract_label_strings(labels: &Map<String, Value>, keys: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for key in keys {
+        let Some(val) = labels.get(*key) else {
+            continue;
+        };
+        match val {
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                    out.push(trimmed.to_string());
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if seen.insert(s.to_string()) {
+                            out.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn merge_owner_ids(mut existing: Vec<Value>, extra: &[Uuid]) -> Vec<Value> {
+    let mut seen: HashSet<String> = existing
+        .iter()
+        .filter_map(id_text)
+        .map(|id| id.to_lowercase())
+        .collect();
+    for id in extra {
+        let lower = id.to_string().to_lowercase();
+        if seen.insert(lower) {
+            existing.push(json!({"_type": "ObjectID", "value": id.to_string()}));
+        }
+    }
+    existing
+}
+
+/// Removes synthetic screenshots from `createdStateLog` / `stateChangeLog`
+/// (`StateChangeLogScreenshots`), keeping the stored row small and matching Node.
+fn strip_screenshots_from_state_log(mut value: Value) -> Value {
+    if let Some(synth) = value
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("syntheticMonitorResponse"))
+        .and_then(Value::as_array_mut)
+    {
+        for item in synth {
+            if let Some(item_obj) = item.as_object_mut() {
+                item_obj.remove("screenshots");
+            }
+        }
+    }
+    value
+}
+
+/// Computes the canonical `email:<sha256>` fingerprint for an RFC 5322 `Message-ID`.
+pub fn email_message_fingerprint(raw_message_id: &str) -> Option<String> {
+    let cleaned = raw_message_id
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(cleaned.as_bytes());
+    let digest = HEXLOWER.encode(&hasher.finalize());
+    Some(format!("email:{digest}"))
+}
+
+/// Extracts `(self_message_fingerprint, ancestor_thread_fingerprints)` from
+/// an incoming email's `emailHeaders` (supporting both object maps and `{name, value}` arrays).
+pub fn extract_email_thread_fingerprints(headers: Option<&Value>) -> (Option<String>, Vec<String>) {
+    let Some(headers) = headers else {
+        return (None, Vec::new());
+    };
+    let message_id = header_value_ci(headers, "message-id");
+    let self_fp = message_id.as_deref().and_then(email_message_fingerprint);
+
+    let mut ancestors = Vec::new();
+    let mut seen = HashSet::new();
+    for header_name in ["in-reply-to", "references"] {
+        if let Some(raw) = header_value_ci(headers, header_name) {
+            for token in parse_message_id_tokens(&raw) {
+                if let Some(fp) = email_message_fingerprint(&token) {
+                    if self_fp.as_deref() != Some(fp.as_str()) && seen.insert(fp.clone()) {
+                        ancestors.push(fp);
+                    }
+                }
+            }
+        }
+    }
+    (self_fp, ancestors)
+}
+
+/// Detects automated replies / bounces / out-of-office messages so `openForEveryEmail`
+/// does not open incidents from mail loops (`IncomingEmailOpenForEveryEmail`).
+pub fn is_auto_reply_email(headers: Option<&Value>) -> bool {
+    let Some(headers) = headers else {
+        return false;
+    };
+    if let Some(v) = header_value_ci(headers, "auto-submitted") {
+        let lower = v.trim().to_ascii_lowercase();
+        if !lower.is_empty() && lower != "no" {
+            return true;
+        }
+    }
+    if let Some(v) = header_value_ci(headers, "precedence") {
+        let lower = v.trim().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "auto_reply" | "auto-reply" | "bulk" | "junk" | "list"
+        ) {
+            return true;
+        }
+    }
+    for name in [
+        "x-auto-response-suppress",
+        "x-autoreply",
+        "x-autorespond",
+        "x-autoreply-from",
+    ] {
+        if let Some(v) = header_value_ci(headers, name) {
+            let lower = v.trim().to_ascii_lowercase();
+            if !lower.is_empty() && lower != "none" && lower != "no" && lower != "false" {
+                return true;
+            }
+        }
+    }
+    if let Some(v) = header_value_ci(headers, "return-path") {
+        let trimmed = v.trim();
+        if trimmed == "<>" {
+            return true;
+        }
+    }
+    false
+}
+
+fn header_value_ci(headers: &Value, target_lower: &str) -> Option<String> {
+    match headers {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k.eq_ignore_ascii_case(target_lower) {
+                    return match v {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Array(arr) => {
+                            let joined: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                            (!joined.is_empty()).then(|| joined.join(" "))
+                        }
+                        _ => None,
+                    };
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let name = obj
+                    .get("name")
+                    .or_else(|| obj.get("key"))
+                    .and_then(Value::as_str);
+                if name.is_some_and(|n| n.eq_ignore_ascii_case(target_lower)) {
+                    if let Some(val) = obj.get("value").and_then(Value::as_str) {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn parse_message_id_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('>') {
+            let candidate = after[..end].trim();
+            if !candidate.is_empty() {
+                tokens.push(candidate.to_string());
+            }
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+    if tokens.is_empty() {
+        for part in raw.split_whitespace() {
+            let cleaned = part.trim_matches(|c| c == '<' || c == '>' || c == ',');
+            if cleaned.contains('@') {
+                tokens.push(cleaned.to_string());
+            }
+        }
+    }
+    tokens
 }
 
 #[cfg(test)]
@@ -1534,5 +2501,53 @@ mod tests {
             "parent monitors \"Database\" is Offline, \"Cache\" is Offline"
         );
         assert!(!DependencySuppression::default().is_suppressed());
+    }
+
+    #[test]
+    fn incoming_email_fingerprints_threading_and_auto_reply_detection() {
+        let headers = json!({
+            "Message-ID": " <MSG-123@Example.COM> ",
+            "In-Reply-To": "<root-1@example.com>",
+            "References": "<root-1@example.com> <mid-2@example.com>",
+        });
+        let (self_fp, ancestors) = extract_email_thread_fingerprints(Some(&headers));
+        assert_eq!(self_fp, email_message_fingerprint("msg-123@example.com"));
+        assert!(self_fp.as_deref().is_some_and(|s| s.starts_with("email:")));
+        assert_eq!(ancestors.len(), 2);
+        assert_eq!(
+            ancestors.first(),
+            email_message_fingerprint("root-1@example.com").as_ref()
+        );
+        assert!(!is_auto_reply_email(Some(&headers)));
+
+        assert!(is_auto_reply_email(Some(&json!({
+            "Auto-Submitted": "auto-replied"
+        }))));
+        assert!(!is_auto_reply_email(Some(&json!({
+            "Auto-Submitted": "no"
+        }))));
+        assert!(is_auto_reply_email(Some(&json!({
+            "Precedence": "bulk"
+        }))));
+        assert!(is_auto_reply_email(Some(&json!({
+            "Return-Path": "<>"
+        }))));
+    }
+
+    #[test]
+    fn series_labels_inject_debug_commands_for_k8s_and_hosts() {
+        let mut map = Json::Object(Vec::new());
+        let mut labels = Map::new();
+        labels.insert("resource.k8s.pod.name".to_string(), json!("api-7f9b"));
+        labels.insert("resource.k8s.namespace.name".to_string(), json!("prod"));
+        inject_series_labels_into_storage_map(&mut map, "Kubernetes", &labels);
+        let rendered = render_markdown(Some("{{seriesResourceDebugCommands}}"), &map);
+        assert!(
+            rendered
+                .text
+                .contains("kubectl describe pod api-7f9b -n prod"),
+            "expected kubectl debug command, got: {}",
+            rendered.text
+        );
     }
 }

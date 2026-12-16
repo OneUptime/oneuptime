@@ -855,7 +855,7 @@ fn collect_host_attention_reasons(row: &PgRow) -> Result<Vec<String>, sqlx::Erro
         reasons.push("Failed systemd units".to_string());
     }
     let cfg_status: Option<String> = row.try_get("collectorConfigStatus")?;
-    if cfg_status.as_deref() == Some("Failed") {
+    if cfg_status.as_deref() == Some("failed") {
         reasons.push("Collector config failed".to_string());
     }
     if row.try_get::<Option<bool>, _>("isCollectorHealthy")? == Some(false) {
@@ -1226,7 +1226,7 @@ impl NetworkInventoryStore for PgCoreStore {
                    OR "latestSwapPercent" > 80
                    OR ("latestLoadAverage15m" IS NOT NULL AND "cpuCores" IS NOT NULL AND "cpuCores" > 0 AND "latestLoadAverage15m" > ("cpuCores" * 2))
                    OR COALESCE("failedSystemdUnitCount", 0) > 0
-                   OR "collectorConfigStatus" = 'Failed'
+                   OR "collectorConfigStatus" = 'failed'
                    OR "isCollectorHealthy" = false
                  )
                ORDER BY "createdAt" DESC, "_id" ASC

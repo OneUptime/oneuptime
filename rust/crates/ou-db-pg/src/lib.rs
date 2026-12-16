@@ -30,6 +30,7 @@ pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod unique_constraints;
 pub mod workspace_messaging;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};

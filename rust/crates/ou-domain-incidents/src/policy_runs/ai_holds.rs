@@ -706,11 +706,19 @@ async fn resolve_record_by_ai(
                    SET "{current_col}" = $2, "updatedAt" = NOW()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL AND "{current_col}" IS DISTINCT FROM $2"#
             );
-            let _ = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
+            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
                 .bind(record_id)
                 .bind(state_id)
                 .execute(deps.pool)
-                .await;
+                .await
+            {
+                tracing::error!(
+                    table = parent_table,
+                    record_id = %record_id,
+                    error = %err,
+                    "Failed syncing parent current state after AI hold transition"
+                );
+            }
             Ok(())
         }
         Err(DbError::BadData(msg))
@@ -819,7 +827,7 @@ async fn hand_off_record_runs(
 
         // Step 4: Start first escalation rule (or fail cleanly if policy has none).
         let Some(pid) = policy_id else {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = 'Error',
                        "statusMessage" = $2,
@@ -830,7 +838,14 @@ async fn hand_off_record_runs(
             .bind(run_id)
             .bind(NO_ESCALATION_RULES_MESSAGE)
             .execute(deps.pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    run_id = %run_id,
+                    error = %err,
+                    "Failed marking missing-policy execution log as Error"
+                );
+            }
             continue;
         };
 
@@ -846,7 +861,7 @@ async fn hand_off_record_runs(
         .unwrap_or(false);
 
         if !has_rule {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = 'Error',
                        "statusMessage" = $2,
@@ -857,7 +872,14 @@ async fn hand_off_record_runs(
             .bind(run_id)
             .bind(NO_ESCALATION_RULES_MESSAGE)
             .execute(deps.pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    run_id = %run_id,
+                    error = %err,
+                    "Failed marking no-escalation-rule execution log as Error"
+                );
+            }
             let _ =
                 refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
                     .await;
@@ -891,7 +913,7 @@ async fn hand_off_record_runs(
                         error = %err,
                         "Hand-off escalation advance failed; handing back for ExecutePendingExecutions retry"
                     );
-                    let _ = sqlx::query(
+                    if let Err(err) = sqlx::query(
                         r#"UPDATE "OnCallDutyPolicyExecutionLog"
                            SET "lastEscalationRuleExecutedAt" = COALESCE("lastEscalationRuleExecutedAt", $2),
                                "executeNextEscalationRuleInMinutes" = COALESCE("executeNextEscalationRuleInMinutes", 0),
@@ -901,7 +923,14 @@ async fn hand_off_record_runs(
                     .bind(run_id)
                     .bind(due_at)
                     .execute(deps.pool)
-                    .await;
+                    .await
+                    {
+                        tracing::error!(
+                            run_id = %run_id,
+                            error = %err,
+                            "Failed scheduling hand-off retry on OnCallDutyPolicyExecutionLog"
+                        );
+                    }
                 }
             }
             _ => {

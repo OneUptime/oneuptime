@@ -128,8 +128,9 @@ async fn an_optional_call_of_a_missing_method_is_undefined() {
 }
 
 /// Array indices stop at 2^32 - 2: a larger integer key names an ordinary
-/// property, which an array here does not keep. A key at the very top of
-/// the machine's integers used to stop the interpreter's thread.
+/// property, kept on the array without altering `length` or JSON array
+/// elements (matching Node / V8). A key at the very top of the machine's
+/// integers used to stop the interpreter's thread.
 #[tokio::test]
 async fn an_integer_key_past_the_array_indices_names_a_property() {
     for (code, expected) in [
@@ -143,7 +144,7 @@ async fn an_integer_key_past_the_array_indices_names_a_property() {
         ),
         (
             "const a = []; a['4294967295'] = 1; return [a.length, a, a['4294967295']];",
-            json!([0, [], null]),
+            json!([0, [], 1]),
         ),
     ] {
         let result = run(code).await;

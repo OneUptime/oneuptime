@@ -2255,3 +2255,1099 @@ async fn runbook_timeout_stuck_executions_handles_waiting_on_runner_steps_and_jo
 
     Ok(())
 }
+
+// ============================================================================
+// 9. #14397 Finding 2 & #14409 Finding 3 — Full 14-table inventory retention
+//    parity, batched UNNEST deletes, and ReceivingCoverage outage protection
+// ============================================================================
+
+#[tokio::test]
+async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receiving_coverage(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let project_id = create_project(&pool, "AllInventoryCoverage").await?;
+    let now = Utc::now();
+
+    // -----------------------------------------------------------------------
+    // A. ReceivingCoverage outage protection: OneUptime was down from
+    //    (now - 30m) to (now - 5m). A DockerHost and RumApplication last seen
+    //    at (now - 32m) only experienced ~7 minutes of receiving silence
+    //    (2m before outage + 5m after outage), NOT 15m -> MUST STAY connected!
+    // -----------------------------------------------------------------------
+    sqlx::query(
+        r#"INSERT INTO "InstanceReceivingPeriod" (version, "startedAt", "lastReceivingAt")
+           VALUES (1, $1, $2), (1, $3, $4)"#,
+    )
+    .bind(now - ChronoDuration::minutes(90))
+    .bind(now - ChronoDuration::minutes(30))
+    .bind(now - ChronoDuration::minutes(5))
+    .bind(now)
+    .execute(&pool)
+    .await?;
+
+    let docker_outage_host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost"
+           (version, "projectId", name, slug, "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Outage Docker', 'outage-docker', 'host-outage', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now - ChronoDuration::minutes(32))
+    .fetch_one(&pool)
+    .await?;
+
+    let rum_outage_app: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RumApplication"
+           (version, "projectId", name, slug, "appIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Outage RUM', 'outage-rum', 'rum-outage', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now - ChronoDuration::minutes(32))
+    .fetch_one(&pool)
+    .await?;
+
+    run_job(&deps, "Docker:CleanupStaleResources", JobDeadline::none()).await?;
+    run_job(&deps, "Rum:CleanupStaleResources", JobDeadline::none()).await?;
+
+    let docker_outage_status: String =
+        sqlx::query_scalar(r#"SELECT "otelCollectorStatus" FROM "DockerHost" WHERE _id = $1"#)
+            .bind(docker_outage_host)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        docker_outage_status, "connected",
+        "ReceivingCoverage must prevent false disconnect during OneUptime downtime"
+    );
+    let rum_outage_status: String =
+        sqlx::query_scalar(r#"SELECT "otelCollectorStatus" FROM "RumApplication" WHERE _id = $1"#)
+            .bind(rum_outage_app)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        rum_outage_status, "connected",
+        "ReceivingCoverage must prevent false RUM disconnect during OneUptime downtime"
+    );
+
+    // Clear receiving periods so remaining tests evaluate steady-state receiving time.
+    sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
+        .execute(&pool)
+        .await?;
+
+    // -----------------------------------------------------------------------
+    // B. Docker, Podman, DockerSwarm, Ceph, VMware: connected prunes stale &
+    //    spares fresh; disconnected preserves last-known inventory.
+    // -----------------------------------------------------------------------
+    let docker_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost"
+           (version, "projectId", name, slug, "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Docker Conn', 'docker-conn', 'dh-conn', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let docker_disc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost"
+           (version, "projectId", name, slug, "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Docker Disc', 'docker-disc', 'dh-disc', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now - ChronoDuration::hours(2))
+    .fetch_one(&pool)
+    .await?;
+    let docker_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerResource" (version, "projectId", "dockerHostId", kind, name, "lastSeenAt")
+           VALUES (1, $1, $2, 'Container', 'old-ctr', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(docker_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let docker_fresh: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerResource" (version, "projectId", "dockerHostId", kind, name, "lastSeenAt")
+           VALUES (1, $1, $2, 'Container', 'live-ctr', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(docker_conn)
+    .bind(now - ChronoDuration::minutes(2))
+    .fetch_one(&pool)
+    .await?;
+    let docker_disc_kept: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerResource" (version, "projectId", "dockerHostId", kind, name, "lastSeenAt")
+           VALUES (1, $1, $2, 'Container', 'kept-ctr', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(docker_disc)
+    .bind(now - ChronoDuration::hours(3))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "Docker:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "DockerResource" WHERE _id = $1)"#
+        )
+        .bind(docker_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "DockerResource" WHERE _id = $1)"#
+        )
+        .bind(docker_fresh)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "DockerResource" WHERE _id = $1)"#
+        )
+        .bind(docker_disc_kept)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // Podman
+    let podman_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "PodmanHost"
+           (version, "projectId", name, slug, "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Podman Conn', 'podman-conn', 'ph-conn', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let podman_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "PodmanResource" (version, "projectId", "podmanHostId", kind, name, "lastSeenAt")
+           VALUES (1, $1, $2, 'Container', 'old-podman', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(podman_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let podman_fresh: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "PodmanResource" (version, "projectId", "podmanHostId", kind, name, "lastSeenAt")
+           VALUES (1, $1, $2, 'Container', 'fresh-podman', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(podman_conn)
+    .bind(now - ChronoDuration::minutes(2))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "Podman:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "PodmanResource" WHERE _id = $1)"#
+        )
+        .bind(podman_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "PodmanResource" WHERE _id = $1)"#
+        )
+        .bind(podman_fresh)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // DockerSwarm
+    let swarm_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerSwarmCluster"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Swarm', 'swarm', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let swarm_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerSwarmResource"
+           (version, "projectId", "dockerSwarmClusterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Service', 'svc-old', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(swarm_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let swarm_fresh: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerSwarmResource"
+           (version, "projectId", "dockerSwarmClusterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Service', 'svc-fresh', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(swarm_conn)
+    .bind(now - ChronoDuration::minutes(2))
+    .fetch_one(&pool)
+    .await?;
+    run_job(
+        &deps,
+        "DockerSwarm:CleanupStaleResources",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "DockerSwarmResource" WHERE _id = $1)"#
+        )
+        .bind(swarm_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "DockerSwarmResource" WHERE _id = $1)"#
+        )
+        .bind(swarm_fresh)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // Ceph
+    let ceph_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CephCluster"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Ceph', 'ceph', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let ceph_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CephResource"
+           (version, "projectId", "cephClusterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Osd', 'osd.0', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(ceph_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let ceph_fresh: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CephResource"
+           (version, "projectId", "cephClusterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Osd', 'osd.1', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(ceph_conn)
+    .bind(now - ChronoDuration::minutes(2))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "Ceph:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "CephResource" WHERE _id = $1)"#
+        )
+        .bind(ceph_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "CephResource" WHERE _id = $1)"#
+        )
+        .bind(ceph_fresh)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // VMware
+    let vmware_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "VMwareVCenter"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'vCenter', 'vcenter', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let vmware_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "VMwareResource"
+           (version, "projectId", "vmwareVCenterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'VirtualMachine', 'vm-old', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(vmware_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let vmware_fresh: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "VMwareResource"
+           (version, "projectId", "vmwareVCenterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'VirtualMachine', 'vm-live', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(vmware_conn)
+    .bind(now - ChronoDuration::minutes(2))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "VMware:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "VMwareResource" WHERE _id = $1)"#
+        )
+        .bind(vmware_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "VMwareResource" WHERE _id = $1)"#
+        )
+        .bind(vmware_fresh)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // -----------------------------------------------------------------------
+    // C. XcpNg: never wipes whole inventory; prunes stale ONLY when fresh exists
+    // -----------------------------------------------------------------------
+    let xcp_all_stale_pool: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "XcpNgPool"
+           (version, "projectId", name, slug, "poolIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'XCP Guard', 'xcp-guard', 'pool-guard', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let xcp_guarded_vm: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "XcpNgResource"
+           (version, "projectId", "xcpNgPoolId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Vm', 'vm-only', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(xcp_all_stale_pool)
+    .bind(now - ChronoDuration::hours(1))
+    .fetch_one(&pool)
+    .await?;
+    let xcp_healthy_pool: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "XcpNgPool"
+           (version, "projectId", name, slug, "poolIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'XCP Live', 'xcp-live', 'pool-live', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let xcp_stale_vm: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "XcpNgResource"
+           (version, "projectId", "xcpNgPoolId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Vm', 'vm-stale', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(xcp_healthy_pool)
+    .bind(now - ChronoDuration::hours(1))
+    .fetch_one(&pool)
+    .await?;
+    let xcp_fresh_host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "XcpNgResource"
+           (version, "projectId", "xcpNgPoolId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Host', 'host-live', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(xcp_healthy_pool)
+    .bind(now - ChronoDuration::minutes(2))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "XcpNg:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "XcpNgResource" WHERE _id = $1)"#
+        )
+        .bind(xcp_guarded_vm)
+        .fetch_one(&pool)
+        .await?,
+        "XcpNg whole-inventory guard must spare pool when no fresh row exists"
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "XcpNgResource" WHERE _id = $1)"#
+        )
+        .bind(xcp_stale_vm)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "XcpNgResource" WHERE _id = $1)"#
+        )
+        .bind(xcp_fresh_host)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // -----------------------------------------------------------------------
+    // D. StorageArray: normal kinds pruned at 15m, Directory spared until 90m
+    // -----------------------------------------------------------------------
+    let array_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "StorageArray"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'FlashArray', 'flasharray', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let stale_vol: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "StorageArrayResource"
+           (version, "projectId", "storageArrayId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Volume', 'vol-old', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(array_id)
+    .bind(now - ChronoDuration::minutes(45))
+    .fetch_one(&pool)
+    .await?;
+    let kept_dir: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "StorageArrayResource"
+           (version, "projectId", "storageArrayId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Directory', 'dir-45m', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(array_id)
+    .bind(now - ChronoDuration::minutes(45))
+    .fetch_one(&pool)
+    .await?;
+    let stale_dir: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "StorageArrayResource"
+           (version, "projectId", "storageArrayId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Directory', 'dir-120m', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(array_id)
+    .bind(now - ChronoDuration::minutes(120))
+    .fetch_one(&pool)
+    .await?;
+    run_job(
+        &deps,
+        "StorageArray:CleanupStaleResources",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "StorageArrayResource" WHERE _id = $1)"#
+        )
+        .bind(stale_vol)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "StorageArrayResource" WHERE _id = $1)"#
+        )
+        .bind(kept_dir)
+        .fetch_one(&pool)
+        .await?,
+        "StorageArray Directory must be spared for 90 minutes"
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "StorageArrayResource" WHERE _id = $1)"#
+        )
+        .bind(stale_dir)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // -----------------------------------------------------------------------
+    // E. OpenStack: failing API preserves its service's resources; healthy
+    //    vouched API prunes stale parts of its own service/region only
+    // -----------------------------------------------------------------------
+    let os_cloud: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OpenStackCloud"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'OS Prod', 'os-prod', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    // Compute API is UP and vouched -> stale compute Instance goes, fresh stays
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource"
+           (version, "projectId", "openStackCloudId", kind, "externalId", name, "regionName", status, facts, "lastSeenAt")
+           VALUES (1, $1, $2, 'Api', 'api:compute:RegionOne', 'compute', 'RegionOne', 'up', $3, $4)"#,
+    )
+    .bind(project_id)
+    .bind(os_cloud)
+    .bind(json!({ "previousVouchedAt": now.to_rfc3339(), "previousRefreshCycleMinutes": "2" }))
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    // Volume API is DOWN -> stale Volume MUST BE KEPT
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource"
+           (version, "projectId", "openStackCloudId", kind, "externalId", name, "regionName", status, facts, "lastSeenAt")
+           VALUES (1, $1, $2, 'Api', 'api:volume:RegionOne', 'volume', 'RegionOne', 'down', $3, $4)"#,
+    )
+    .bind(project_id)
+    .bind(os_cloud)
+    .bind(json!({ "previousVouchedAt": now.to_rfc3339() }))
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    let os_stale_inst: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OpenStackResource"
+           (version, "projectId", "openStackCloudId", kind, "externalId", "regionName", "lastSeenAt")
+           VALUES (1, $1, $2, 'Instance', 'inst-old', 'RegionOne', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(os_cloud)
+    .bind(now - ChronoDuration::minutes(40))
+    .fetch_one(&pool)
+    .await?;
+    let os_fresh_inst: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OpenStackResource"
+           (version, "projectId", "openStackCloudId", kind, "externalId", "regionName", "lastSeenAt")
+           VALUES (1, $1, $2, 'Instance', 'inst-live', 'RegionOne', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(os_cloud)
+    .bind(now - ChronoDuration::minutes(5))
+    .fetch_one(&pool)
+    .await?;
+    let os_kept_vol: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OpenStackResource"
+           (version, "projectId", "openStackCloudId", kind, "externalId", "regionName", "lastSeenAt")
+           VALUES (1, $1, $2, 'Volume', 'vol-down-api', 'RegionOne', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(os_cloud)
+    .bind(now - ChronoDuration::hours(2))
+    .fetch_one(&pool)
+    .await?;
+    run_job(
+        &deps,
+        "OpenStack:CleanupStaleResources",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "OpenStackResource" WHERE _id = $1)"#
+        )
+        .bind(os_stale_inst)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "OpenStackResource" WHERE _id = $1)"#
+        )
+        .bind(os_fresh_inst)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "OpenStackResource" WHERE _id = $1)"#
+        )
+        .bind(os_kept_vol)
+        .fetch_one(&pool)
+        .await?,
+        "OpenStack resources whose API is down must be preserved"
+    );
+
+    // -----------------------------------------------------------------------
+    // F. Proxmox native-push Node kept for 7 days even while fresh guest exists
+    // -----------------------------------------------------------------------
+    let pve_cluster: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProxmoxCluster"
+           (version, "projectId", name, slug, "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'PVE Native', 'pve-native', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let pve_native_node: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProxmoxResource"
+           (version, "projectId", "proxmoxClusterId", kind, "externalId", "isNativePush", "lastSeenAt")
+           VALUES (1, $1, $2, 'Node', 'node/pve-silent', TRUE, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(pve_cluster)
+    .bind(now - ChronoDuration::hours(48))
+    .fetch_one(&pool)
+    .await?;
+    let pve_stale_guest: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProxmoxResource"
+           (version, "projectId", "proxmoxClusterId", kind, "externalId", "lastSeenAt")
+           VALUES (1, $1, $2, 'Guest', 'qemu/200', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(pve_cluster)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let pve_fresh_node: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProxmoxResource"
+           (version, "projectId", "proxmoxClusterId", kind, "externalId", "isNativePush", "lastSeenAt")
+           VALUES (1, $1, $2, 'Node', 'node/pve-live', TRUE, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(pve_cluster)
+    .bind(now - ChronoDuration::minutes(1))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "Proxmox:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "ProxmoxResource" WHERE _id = $1)"#
+        )
+        .bind(pve_native_node)
+        .fetch_one(&pool)
+        .await?,
+        "Proxmox native-push Node must be kept for 7 days"
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "ProxmoxResource" WHERE _id = $1)"#
+        )
+        .bind(pve_stale_guest)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "ProxmoxResource" WHERE _id = $1)"#
+        )
+        .bind(pve_fresh_node)
+        .fetch_one(&pool)
+        .await?
+    );
+
+    // -----------------------------------------------------------------------
+    // G. Cloud (`environment` 15m + instances vs `resource` 60m) & Serverless
+    // -----------------------------------------------------------------------
+    let cloud_env_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResource"
+           (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'ECS Env', 'ecs-env', 'ecs:1', 'environment', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let cloud_res_30m: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResource"
+           (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "healthSeverity", "lastSeenAt")
+           VALUES (1, $1, 'RDS 30m', 'rds-30m', 'rds:30m', 'resource', 'connected', 'warning', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let cloud_res_75m: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResource"
+           (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "healthSeverity", "lastSeenAt")
+           VALUES (1, $1, 'RDS 75m', 'rds-75m', 'rds:75m', 'resource', 'connected', 'critical', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now - ChronoDuration::minutes(75))
+    .fetch_one(&pool)
+    .await?;
+    let cloud_inst_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResourceInstance"
+           (version, "projectId", "cloudResourceId", "instanceName", "lastSeenAt")
+           VALUES (1, $1, $2, 'task-old', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(cloud_env_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let cloud_inst_fresh: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResourceInstance"
+           (version, "projectId", "cloudResourceId", "instanceName", "lastSeenAt")
+           VALUES (1, $1, $2, 'task-live', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(cloud_env_conn)
+    .bind(now - ChronoDuration::minutes(3))
+    .fetch_one(&pool)
+    .await?;
+    run_job(&deps, "Cloud:CleanupStaleResources", JobDeadline::none()).await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "CloudResourceInstance" WHERE _id = $1)"#
+        )
+        .bind(cloud_inst_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "CloudResourceInstance" WHERE _id = $1)"#
+        )
+        .bind(cloud_inst_fresh)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT "otelCollectorStatus" FROM "CloudResource" WHERE _id = $1"#
+        )
+        .bind(cloud_res_30m)
+        .fetch_one(&pool)
+        .await?,
+        "connected",
+        "Cloud Resource (cloudResourceKind = 'resource') has a 60m disconnect window, not 15m"
+    );
+    let res75_row = sqlx::query(
+        r#"SELECT "otelCollectorStatus", "healthSeverity" FROM "CloudResource" WHERE _id = $1"#,
+    )
+    .bind(cloud_res_75m)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        res75_row.try_get::<String, _>("otelCollectorStatus")?,
+        "disconnected"
+    );
+    assert_eq!(
+        res75_row.try_get::<Option<String>, _>("healthSeverity")?,
+        None
+    );
+
+    // Serverless: idle/disconnected function keeps its instance; connected function prunes stale
+    let fn_conn: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ServerlessFunction"
+           (version, "projectId", name, slug, "functionIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Fn Active', 'fn-active', 'fn:active', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    let fn_idle: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ServerlessFunction"
+           (version, "projectId", name, slug, "functionIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES (1, $1, 'Fn Idle', 'fn-idle', 'fn:idle', 'connected', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now - ChronoDuration::hours(2))
+    .fetch_one(&pool)
+    .await?;
+    let fn_inst_stale: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ServerlessFunctionInstance"
+           (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
+           VALUES (1, $1, $2, 'env-old', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(fn_conn)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+    let fn_inst_idle_kept: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ServerlessFunctionInstance"
+           (version, "projectId", "serverlessFunctionId", "instanceName", "lastSeenAt")
+           VALUES (1, $1, $2, 'env-idle-kept', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(fn_idle)
+    .bind(now - ChronoDuration::hours(3))
+    .fetch_one(&pool)
+    .await?;
+    run_job(
+        &deps,
+        "Serverless:CleanupStaleResources",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunctionInstance" WHERE _id = $1)"#
+        )
+        .bind(fn_inst_stale)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "ServerlessFunctionInstance" WHERE _id = $1)"#
+        )
+        .bind(fn_inst_idle_kept)
+        .fetch_one(&pool)
+        .await?,
+        "Idle ServerlessFunction must preserve its last-known instances"
+    );
+
+    Ok(())
+}
+
+// ============================================================================
+// 10. #14407 & #14409 — Never swallow ClickHouse failures in GDPR erasure or
+//     CloudBudget evaluation; scope MoveOffRetiredCloudMetrics to Metrics
+// ============================================================================
+
+#[tokio::test]
+async fn clickhouse_failure_never_marks_gdpr_erasure_completed_or_zeroes_cloud_budgets_and_metrics_migration_is_scoped(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch, _queries) = spawn_mock_clickhouse(Arc::new(|_body| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "simulated ClickHouse outage".to_string(),
+        )
+    }))
+    .await?;
+    let (base_deps, _cache) = deps(&pool, Vec::new());
+    let failing_ch_deps = base_deps.clone().with_clickhouse(ch);
+
+    let project_id = create_project(&pool, "ChFailureSafety").await?;
+    let now = Utc::now();
+
+    // 1. SecurityEvents:EraseUsers MUST mark Failed (NEVER Completed) on ClickHouse error!
+    let erasure_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "SecurityUserErasureRequest"
+           (version, "projectId", "userToErase", tokens, status, "requestedAt")
+           VALUES (1, $1, 'alice@example.com', '[]'::jsonb, 'Pending', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    run_job(
+        &failing_ch_deps,
+        "SecurityEvents:EraseUsers",
+        JobDeadline::none(),
+    )
+    .await?;
+    let erasure_row = sqlx::query(
+        r#"SELECT status, "failureReason", "completedAt" FROM "SecurityUserErasureRequest" WHERE _id = $1"#,
+    )
+    .bind(erasure_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(erasure_row.try_get::<String, _>("status")?, "Failed");
+    assert!(erasure_row
+        .try_get::<Option<String>, _>("failureReason")?
+        .is_some());
+    assert!(erasure_row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("completedAt")?
+        .is_none());
+
+    // 2. Cloud:EvaluateCloudBudgets MUST NOT overwrite spentThisMonth with 0 on ClickHouse error!
+    let budget_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudBudget"
+           (version, "projectId", name, "monthlyAmount", "spentThisMonth", "isEnabled")
+           VALUES (1, $1, 'Prod Spend', 1000, 420.50, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let budget_res = run_job(
+        &failing_ch_deps,
+        "Cloud:EvaluateCloudBudgets",
+        JobDeadline::none(),
+    )
+    .await;
+    assert!(
+        budget_res.is_err(),
+        "Cloud:EvaluateCloudBudgets must surface ClickHouse failure"
+    );
+    let preserved_spend: f64 =
+        sqlx::query_scalar(r#"SELECT "spentThisMonth"::float8 FROM "CloudBudget" WHERE _id = $1"#)
+            .bind(budget_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        (preserved_spend - 420.50).abs() < 0.01,
+        "ClickHouse failure must not overwrite spentThisMonth with 0, got {preserved_spend}"
+    );
+
+    // 3. Cloud:MoveOffRetiredCloudMetrics migrates Metrics monitors only and leaves others alone.
+    let mon_status_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#10b981', 1, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let metrics_mon: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor"
+           (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES (1, $1, 'Cosmos Latency', 'cosmos-lat', 'Metrics', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(mon_status_id)
+    .bind(json!({"metric": "ServerSideLatency"}))
+    .fetch_one(&pool)
+    .await?;
+    let web_mon: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor"
+           (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES (1, $1, 'Web Check', 'web-check', 'Website', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(mon_status_id)
+    .bind(json!({"note": "ServerSideLatency"}))
+    .fetch_one(&pool)
+    .await?;
+
+    let moved = run_job(
+        &base_deps,
+        "Cloud:MoveOffRetiredCloudMetrics",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert_eq!(moved.records_processed, 1);
+    let updated_steps: Value =
+        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE _id = $1"#)
+            .bind(metrics_mon)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(updated_steps["metric"], "ServerSideLatencyGateway");
+    let untouched_steps: Value =
+        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE _id = $1"#)
+            .bind(web_mon)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(untouched_steps["note"], "ServerSideLatency");
+
+    Ok(())
+}
+
+// ============================================================================
+// 11. #14397 Finding 3 — Resolved retention refreshes surviving episode count
+//     and saves wrap-around project cursor
+// ============================================================================
+
+#[tokio::test]
+async fn resolved_retention_refreshes_surviving_episode_count_and_persists_cursor() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, cache) = deps(&pool, Vec::new());
+    let project_id = create_project(&pool, "RetentionEpCount").await?;
+    let now = Utc::now();
+    let old = now - ChronoDuration::days(120);
+
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "incidentRetentionInDays" = 30,
+               "keepIncidentsWithCompletedPostmortem" = TRUE
+           WHERE _id = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let resolved_state: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isResolvedState")
+           VALUES (1, $1, 'Resolved', 'resolved', '#10b981', 3, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let severity: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Sev1', 'sev1', '#ef4444', 1) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let pm_done: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentPostmortemStatus" (version, "projectId", name, slug, color, "order", "isCompletedStatus")
+           VALUES (1, $1, 'Published', 'published', '#10b981', 2, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let episode_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentEpisode"
+           (version, "projectId", title, "currentIncidentStateId", "incidentSeverityId",
+            "incidentCount", "resolvedAt", "createdAt")
+           VALUES (1, $1, 'Outage Episode', $2, $3, 2, $4, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(resolved_state)
+    .bind(severity)
+    .bind(old)
+    .fetch_one(&pool)
+    .await?;
+
+    let deletable_inc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident"
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "createdAt")
+           VALUES (1, $1, 'Old No PM', 'old-no-pm', $2, $3, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(resolved_state)
+    .bind(severity)
+    .bind(old)
+    .fetch_one(&pool)
+    .await?;
+    let kept_pm_inc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident"
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId",
+            "postmortemStatusId", "createdAt")
+           VALUES (1, $1, 'Old Completed PM', 'old-completed-pm', $2, $3, $4, $5) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(resolved_state)
+    .bind(severity)
+    .bind(pm_done)
+    .bind(old)
+    .fetch_one(&pool)
+    .await?;
+
+    for inc_id in [deletable_inc, kept_pm_inc] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisodeMember"
+               (version, "projectId", "incidentEpisodeId", "incidentId")
+               VALUES (1, $1, $2, $3)"#,
+        )
+        .bind(project_id)
+        .bind(episode_id)
+        .bind(inc_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    run_job(
+        &deps,
+        "Incident:DeleteResolvedIncidents",
+        JobDeadline::none(),
+    )
+    .await?;
+
+    assert!(
+        !sqlx::query_scalar::<_, bool>(r#"SELECT EXISTS(SELECT 1 FROM "Incident" WHERE _id = $1)"#)
+            .bind(deletable_inc)
+            .fetch_one(&pool)
+            .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(r#"SELECT EXISTS(SELECT 1 FROM "Incident" WHERE _id = $1)"#)
+            .bind(kept_pm_inc)
+            .fetch_one(&pool)
+            .await?
+    );
+    let refreshed_count: i32 =
+        sqlx::query_scalar(r#"SELECT "incidentCount" FROM "IncidentEpisode" WHERE _id = $1"#)
+            .bind(episode_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        refreshed_count, 1,
+        "surviving IncidentEpisode must refresh incidentCount after losing deleted members"
+    );
+    let saved_cursor =
+        ou_cache::CacheBackend::get(cache.as_ref(), "resolved-record-retention-cursor:incident")
+            .await?;
+    assert_eq!(
+        saved_cursor.as_deref(),
+        Some(project_id.to_string().as_str())
+    );
+
+    Ok(())
+}

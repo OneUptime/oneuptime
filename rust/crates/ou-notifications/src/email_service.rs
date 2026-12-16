@@ -14,11 +14,12 @@
 //! (`statusPageLogoReader`, `getCarriedProductLogo`), and sign in to Amazon SES with
 //! an IAM role. Each is a store or service of its own still to port.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
@@ -27,9 +28,12 @@ use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
 };
 use ou_wire::ExceptionCode;
+use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 
+use crate::aws_sts::AwsStsClient;
 use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::email::{
     EmailError, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport, SmtpAuth,
@@ -58,10 +62,72 @@ use crate::email_settings::{
 use crate::email_settings::{js_text, js_truthy, posted_email_server, posts_email_server};
 use crate::email_store::EmailStore;
 use crate::email_templates::{
-    record_link, render_email, EmailEnvelope, EmailRenderError, EmailRenderSettings,
+    record_link, render_email, EmailBranding, EmailEnvelope, EmailRenderError, EmailRenderSettings,
 };
 use crate::handlebars::is_js_space;
+use crate::router::user_routes::aws_ses_external_id_for_project;
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
+
+/// Maximum concurrent SMTP connections per mail server configuration (matches Node's
+/// nodemailer pool `maxConnections = 100`, `#14452` Finding 6).
+const MAX_SMTP_CONCURRENT_CONNECTIONS: usize = 100;
+
+/// How long Enterprise branding loaded from `GlobalConfig` is cached in memory.
+const BRANDING_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Concurrency-pooled wrapper around [`SmtpTransport`] enforcing bounded parallel
+/// SMTP sessions per `(host, port, username)` config key (`#14452` Finding 6).
+#[derive(Debug, Clone)]
+pub struct PooledSmtpTransport {
+    inner: SmtpTransport,
+    slots: Arc<Semaphore>,
+}
+
+#[async_trait]
+impl MailTransport for PooledSmtpTransport {
+    fn provider_name(&self) -> &'static str {
+        self.inner.provider_name()
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let _permit = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| EmailError::Transport("SMTP connection pool closed".to_owned()))?;
+        self.inner.send_mail(message).await
+    }
+}
+
+/// Process-level notification delivery telemetry counters matching Node's
+/// `NotificationDeliveryMetrics.ts` (`notification.send.count`, `notification.time_to_send`,
+/// `#14452` Finding 6).
+#[derive(Debug, Default)]
+pub struct MailDeliveryMetrics {
+    pub sent_total: AtomicU64,
+    pub failed_total: AtomicU64,
+    pub total_duration_ms: AtomicU64,
+}
+
+impl MailDeliveryMetrics {
+    pub fn record(&self, succeeded: bool, elapsed: Duration) {
+        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.total_duration_ms.fetch_add(ms, Ordering::Relaxed);
+        if succeeded {
+            self.sent_total.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.failed_total.fetch_add(1, Ordering::Relaxed);
+        }
+        tracing::info!(
+            target: "notification.delivery.metrics",
+            metric = "notification.send.count",
+            channel = "email",
+            outcome = if succeeded { "success" } else { "error" },
+            time_to_send_ms = ms,
+            "Recorded email delivery metric"
+        );
+    }
+}
 
 /// How long nodemailer waits for an SMTP server's greeting at most
 /// (`DEFAULT_SMTP_GREETING_TIMEOUT_MS`).
@@ -245,6 +311,10 @@ pub struct ProviderMailTransports {
     pub mailgun_origin: Option<String>,
     /// Amazon SES's origin, else its region's.
     pub amazon_ses_origin: Option<String>,
+    /// AWS STS client used for Amazon SES server IAM role and project cross-account role sign-in.
+    pub aws_sts: AwsStsClient,
+    /// Per-SMTP-server bounded concurrency semaphores (`<= 100` active sessions per server).
+    smtp_pools: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
 }
 
 impl ProviderMailTransports {
@@ -262,7 +332,25 @@ impl ProviderMailTransports {
             resend_origin: RESEND_ORIGIN.to_string(),
             mailgun_origin: None,
             amazon_ses_origin: None,
+            aws_sts: AwsStsClient::default(),
+            smtp_pools: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn smtp_pool_for(&self, server: &EmailServer) -> Arc<Semaphore> {
+        let key = format!(
+            "{}:{}:{}:{}",
+            server.id.as_deref().unwrap_or("server"),
+            server.host.as_deref().unwrap_or(""),
+            server.port.unwrap_or(0),
+            server.username.as_deref().unwrap_or("")
+        );
+        let mut pools = self.smtp_pools.lock();
+        Arc::clone(
+            pools
+                .entry(key)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_SMTP_CONCURRENT_CONNECTIONS))),
+        )
     }
 
     /// The HTTP client the API providers use, waiting `timeout` when one is given.
@@ -387,8 +475,10 @@ impl ProviderMailTransports {
         })
     }
 
-    /// The Amazon SES transport for `server` (`AmazonSesMailProvider.send`'s sign-in).
-    fn amazon_ses(
+    /// The Amazon SES transport for `server` (`AmazonSesMailProvider.send`'s sign-in):
+    /// supports static access keys, the server's own IAM role (`AMAZON_SES_SERVER_IAM_ROLE`),
+    /// and cross-account project IAM role assumption via AWS STS `AssumeRole` (`#14452` F3).
+    async fn amazon_ses(
         &self,
         server: &EmailServer,
         timeout: Option<Duration>,
@@ -405,20 +495,54 @@ impl ProviderMailTransports {
         let region = trimmed(&server.aws_region).to_lowercase();
         let refused = |message: &str| Err(EmailSendError::BadData(message.to_string()));
         if server.aws_authentication_type.as_deref() == Some(AMAZON_SES_SERVER_IAM_ROLE) {
-            return match (server.id.is_some(), region.is_empty()) {
-                (true, _) => refused(AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE),
-                (false, true) => refused(AMAZON_SES_IAM_ROLE_REGION_MESSAGE),
-                (false, false) => refused(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE),
-            };
+            if server.id.is_some() {
+                return refused(AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE);
+            }
+            if region.is_empty() {
+                return refused(AMAZON_SES_IAM_ROLE_REGION_MESSAGE);
+            }
+            let creds = self
+                .aws_sts
+                .resolve_server_credentials(&region)
+                .await
+                .map_err(|_| {
+                    EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
+                })?;
+            return Ok(AmazonSesTransport {
+                region,
+                access_key_id: creds.access_key_id,
+                secret_access_key: creds.secret_access_key,
+                session_token: creds.session_token,
+                base_url: self.amazon_ses_origin.clone(),
+                api: self.api_for(timeout),
+            });
         }
-        if !trimmed(&server.aws_role_arn).is_empty() {
-            let complete = server.id.is_some()
-                && !trimmed(&server.aws_role_project_id).is_empty()
-                && !region.is_empty();
-            return refused(if complete {
-                AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE
-            } else {
-                AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE
+        let role_arn = trimmed(&server.aws_role_arn);
+        if !role_arn.is_empty() {
+            let role_project_id = trimmed(&server.aws_role_project_id);
+            let complete = server.id.is_some() && !role_project_id.is_empty() && !region.is_empty();
+            if !complete {
+                return refused(AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE);
+            }
+            let external_id = aws_ses_external_id_for_project(&role_project_id);
+            let creds = self
+                .aws_sts
+                .assume_role(&role_arn, Some(&external_id), &region)
+                .await
+                .map_err(|err| {
+                    if err.contains("No AWS credentials") {
+                        EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
+                    } else {
+                        EmailSendError::BadData(err)
+                    }
+                })?;
+            return Ok(AmazonSesTransport {
+                region,
+                access_key_id: creds.access_key_id,
+                secret_access_key: creds.secret_access_key,
+                session_token: creds.session_token,
+                base_url: self.amazon_ses_origin.clone(),
+                api: self.api_for(timeout),
             });
         }
         Ok(AmazonSesTransport {
@@ -442,7 +566,10 @@ impl MailTransports for ProviderMailTransports {
         let key = server.api_key.clone().unwrap_or_default();
         let api = self.api_for(timeout);
         Ok(match server.transport_type {
-            MailTransportType::Smtp => Box::new(self.smtp_transport(server, timeout).await?),
+            MailTransportType::Smtp => Box::new(PooledSmtpTransport {
+                inner: self.smtp_transport(server, timeout).await?,
+                slots: self.smtp_pool_for(server),
+            }),
             MailTransportType::MicrosoftGraph => {
                 let subject = server
                     .username
@@ -459,7 +586,7 @@ impl MailTransports for ProviderMailTransports {
                     api,
                 })
             }
-            MailTransportType::AmazonSes => Box::new(self.amazon_ses(server, timeout)?),
+            MailTransportType::AmazonSes => Box::new(self.amazon_ses(server, timeout).await?),
             MailTransportType::Mailgun => {
                 let region = server.mailgun_region.unwrap_or_default();
                 Box::new(MailgunTransport {
@@ -525,6 +652,13 @@ struct Sender {
     is_server_settings: bool,
 }
 
+#[derive(Debug, Clone)]
+struct CachedBranding {
+    fetched_at: Instant,
+    branding: Option<EmailBranding>,
+    support_email: Option<String>,
+}
+
 /// Node's `MailService`: sends an email and keeps what Node keeps of it.
 #[derive(Debug, Clone)]
 pub struct MailService {
@@ -534,6 +668,8 @@ pub struct MailService {
     render_settings: EmailRenderSettings,
     admin_dashboard_url: String,
     blocked_projects: Arc<BlockedProjectCache>,
+    branding_cache: Arc<Mutex<Option<CachedBranding>>>,
+    metrics: Arc<MailDeliveryMetrics>,
 }
 
 impl MailService {
@@ -555,6 +691,51 @@ impl MailService {
             render_settings,
             admin_dashboard_url,
             blocked_projects: Arc::default(),
+            branding_cache: Arc::new(Mutex::new(None)),
+            metrics: Arc::new(MailDeliveryMetrics::default()),
+        }
+    }
+
+    /// Delivery telemetry metrics recorded by this `MailService`.
+    pub fn delivery_metrics(&self) -> &Arc<MailDeliveryMetrics> {
+        &self.metrics
+    }
+
+    async fn effective_render_settings(&self) -> EmailRenderSettings {
+        if self.render_settings.branding.is_some() {
+            return self.render_settings.clone();
+        }
+        if let Some(cached) = self.branding_cache.lock().clone() {
+            if cached.fetched_at.elapsed() < BRANDING_CACHE_TTL {
+                return EmailRenderSettings {
+                    branding: cached.branding,
+                    server_support_email: self
+                        .render_settings
+                        .server_support_email
+                        .clone()
+                        .or(cached.support_email),
+                    ..self.render_settings.clone()
+                };
+            }
+        }
+        let loaded = self.store.saved_email_branding().await.ok().flatten();
+        let (branding, support_email) = match loaded {
+            Some((b, s)) => (Some(b), s),
+            None => (None, None),
+        };
+        *self.branding_cache.lock() = Some(CachedBranding {
+            fetched_at: Instant::now(),
+            branding: branding.clone(),
+            support_email: support_email.clone(),
+        });
+        EmailRenderSettings {
+            branding,
+            server_support_email: self
+                .render_settings
+                .server_support_email
+                .clone()
+                .or(support_email),
+            ..self.render_settings.clone()
         }
     }
 
@@ -613,13 +794,16 @@ impl MailService {
         });
         let mut server_log_subject = email.envelope.subject.clone();
         let timeline = options.about.user_on_call_log_timeline_id.as_deref();
+        let started_at = Instant::now();
         let attempt = self
             .attempt(email, options, &mut email_log, &mut server_log_subject)
             .await;
         let Err(error) = attempt else {
+            self.metrics.record(true, started_at.elapsed());
             self.record_sending_outcome(options, true, None).await;
             return Ok(());
         };
+        self.metrics.record(false, started_at.elapsed());
         let status_message = failure_status(&error);
         self.record_sending_outcome(options, false, Some(&status_message))
             .await;
@@ -753,7 +937,8 @@ impl MailService {
         };
         let read = ServerEmailSettingsRead::new(&self.environment, saved);
         let server_type = email_server_type(&read);
-        let prepared = self.prepare(&email.envelope)?;
+        let render_settings = self.effective_render_settings().await;
+        let prepared = self.prepare(&email.envelope, &render_settings)?;
         server_log_subject.clone_from(&prepared.subject);
         let sender = self.sender(&read, server_type, options).await?;
         if let Some(row) = email_log.as_mut() {
@@ -774,7 +959,12 @@ impl MailService {
             idempotency_key: None,
         };
         let (provider_message_id, images_refused) = self
-            .send_even_without_images(sender.transport.as_ref(), message, &email.envelope)
+            .send_even_without_images(
+                sender.transport.as_ref(),
+                message,
+                &email.envelope,
+                &render_settings,
+            )
             .await?;
         let status_message = sent_status_message(images_refused.as_deref());
         self.record_in_server_email_log(email, options, server_log_subject, true, &status_message)
@@ -798,8 +988,12 @@ impl MailService {
 
     /// The email rendered with OneUptime's logo, its images attached within
     /// `MAX_EMAIL_BYTES` and its cut text's note linking to its record.
-    fn prepare(&self, envelope: &EmailEnvelope) -> Result<Prepared, EmailSendError> {
-        let rendered = render_email(envelope, &self.render_settings, true)?;
+    fn prepare(
+        &self,
+        envelope: &EmailEnvelope,
+        render_settings: &EmailRenderSettings,
+    ) -> Result<Prepared, EmailSendError> {
+        let rendered = render_email(envelope, render_settings, true)?;
         let attached = EmailSize::attach_within_limit(&rendered.body, MAX_EMAIL_BYTES, &[]);
         let html = if attached.was_fitted {
             tracing::warn!(
@@ -882,6 +1076,7 @@ impl MailService {
         transport: &dyn MailTransport,
         mut message: EmailMessage,
         envelope: &EmailEnvelope,
+        render_settings: &EmailRenderSettings,
     ) -> Result<(Option<String>, Option<String>), EmailSendError> {
         let refusal = match transport.send_mail(&message).await {
             Ok(id) => return Ok((id, None)),
@@ -893,7 +1088,7 @@ impl MailService {
         tracing::error!(
             "The mail service refused an email for its inline images, so it is sent again without them: {refusal}"
         );
-        message.html = self.render_without_images(envelope)?;
+        message.html = self.render_without_images(envelope, render_settings)?;
         message.text = Some(EmailPlainText::from_html(&message.html, None));
         message.inline_images.clear();
         let id = transport
@@ -905,8 +1100,12 @@ impl MailService {
 
     /// The email again without any image to attach (`renderWithoutImages`): rendered
     /// without OneUptime's logo, every inline image left out, and cut to fit.
-    fn render_without_images(&self, envelope: &EmailEnvelope) -> Result<String, EmailSendError> {
-        let rendered = render_email(envelope, &self.render_settings, false)?;
+    fn render_without_images(
+        &self,
+        envelope: &EmailEnvelope,
+        render_settings: &EmailRenderSettings,
+    ) -> Result<String, EmailSendError> {
+        let rendered = render_email(envelope, render_settings, false)?;
         let html = EmailInlineImages::leave_out(&rendered.body);
         let fitted = EmailSize::cut_html(&html, MAX_EMAIL_BYTES);
         Ok(if fitted == html {

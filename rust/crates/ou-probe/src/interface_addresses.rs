@@ -1,8 +1,9 @@
 //! Probe network interface & host IP address collection and normalization matching
 //! `packages/Common/Types/Probe/ProbeInterfaceAddresses.ts` (`#10429`, `#10633`, `#14222`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
 
 /// Field name sent in `POST /alive` check-ins.
 pub const PROBE_INTERFACE_ADDRESSES_FIELD: &str = "probeInterfaceAddresses";
@@ -79,6 +80,303 @@ pub fn list_local_interface_addresses() -> Vec<String> {
         addrs.extend(parse_proc_if_inet6(&if_inet6));
     }
     for_check_in(&addrs, &[])
+}
+
+/// Pseudo-interface on Linux that captures on every interface at once (`ALL_INTERFACES_NAME`).
+pub const ALL_CAPTURE_INTERFACES_NAME: &str = "any";
+/// Maximum interfaces reported in packet capture capability (`MAX_REPORTED_INTERFACES`).
+pub const MAX_REPORTED_CAPTURE_INTERFACES: usize = 128;
+/// Maximum addresses reported per capture interface (`MAX_REPORTED_ADDRESSES_PER_INTERFACE`).
+pub const MAX_REPORTED_ADDRESSES_PER_INTERFACE: usize = 16;
+
+// Linux <net/if.h> interface flags as exposed in `/sys/class/net/<if>/flags`.
+const IFF_UP: u64 = 0x1;
+const IFF_LOOPBACK: u64 = 0x8;
+
+/// One OS network interface eligible for packet capture (`PacketCaptureInterface`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureInterfaceInfo {
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub is_up: Option<bool>,
+    pub is_loopback: Option<bool>,
+}
+
+/// Validates a packet capture interface name matching `PacketCaptureCapabilityUtil.isInterfaceName`:
+/// `^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,63}$` (never starts with `-`).
+pub fn is_valid_capture_interface_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'+' | b'-'))
+}
+
+/// Discovers real OS network interfaces for packet capture (`NetworkInterfaces.ts` parity),
+/// reading `/sys/class/net`, `/proc/net/if_inet6`, and `ip -o addr show` when available —
+/// never fabricating fake interface names like `if0`.
+pub async fn list_capture_interfaces() -> Vec<CaptureInterfaceInfo> {
+    let mut addresses_by_iface: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    if let Ok(Ok(output)) = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("ip")
+            .args(["-o", "addr", "show"])
+            .output(),
+    )
+    .await
+    {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            merge_interface_addresses(&mut addresses_by_iface, parse_ip_addr_oneline(&stdout));
+        }
+    }
+
+    if let Ok(if_inet6) = std::fs::read_to_string("/proc/net/if_inet6") {
+        merge_interface_addresses(
+            &mut addresses_by_iface,
+            parse_proc_if_inet6_by_interface(&if_inet6),
+        );
+    }
+
+    let sys_entries = read_sys_class_net();
+    build_capture_interfaces(cfg!(target_os = "linux"), &sys_entries, &addresses_by_iface)
+}
+
+/// Raw Linux `/sys/class/net/<iface>` metadata for one interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SysNetInterfaceEntry {
+    pub name: String,
+    pub operstate: Option<String>,
+    pub flags: Option<u64>,
+}
+
+fn read_sys_class_net() -> Vec<SysNetInterfaceEntry> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let base = entry.path();
+        let operstate = std::fs::read_to_string(base.join("operstate"))
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let flags = std::fs::read_to_string(base.join("flags"))
+            .ok()
+            .and_then(|raw| {
+                let trimmed = raw.trim();
+                let hex_part = trimmed
+                    .strip_prefix("0x")
+                    .or_else(|| trimmed.strip_prefix("0X"))
+                    .unwrap_or(trimmed);
+                u64::from_str_radix(hex_part, 16).ok()
+            });
+        out.push(SysNetInterfaceEntry {
+            name,
+            operstate,
+            flags,
+        });
+    }
+    out
+}
+
+/// Builds and ranks packet capture interfaces matching `NetworkInterfaces.ts`:
+/// `"any"` first on Linux, then up non-loopback, down non-loopback, loopback, sorted by name.
+pub fn build_capture_interfaces(
+    is_linux: bool,
+    sys_entries: &[SysNetInterfaceEntry],
+    addresses_by_iface: &BTreeMap<String, Vec<String>>,
+) -> Vec<CaptureInterfaceInfo> {
+    let sys_map: BTreeMap<&str, &SysNetInterfaceEntry> =
+        sys_entries.iter().map(|e| (e.name.as_str(), e)).collect();
+
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for entry in sys_entries {
+        if entry.name != ALL_CAPTURE_INTERFACES_NAME && is_valid_capture_interface_name(&entry.name)
+        {
+            names.insert(entry.name.clone());
+        }
+    }
+    for name in addresses_by_iface.keys() {
+        if name != ALL_CAPTURE_INTERFACES_NAME && is_valid_capture_interface_name(name) {
+            names.insert(name.clone());
+        }
+    }
+
+    let mut interfaces: Vec<CaptureInterfaceInfo> = names
+        .into_iter()
+        .map(|name| {
+            let addrs: Vec<String> = addresses_by_iface
+                .get(&name)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .take(MAX_REPORTED_ADDRESSES_PER_INTERFACE)
+                .collect();
+            let sys = sys_map.get(name.as_str()).copied();
+            let flags = sys.and_then(|s| s.flags);
+            let operstate = sys.and_then(|s| s.operstate.as_deref());
+
+            let is_loopback = if let Some(f) = flags {
+                Some((f & IFF_LOOPBACK) != 0)
+            } else if name == "lo" || name == "lo0" {
+                Some(true)
+            } else {
+                None
+            };
+
+            let is_up = match operstate {
+                Some("up") => Some(true),
+                Some("down" | "lowerlayerdown") => Some(false),
+                _ => flags.map(|f| (f & IFF_UP) != 0),
+            };
+
+            CaptureInterfaceInfo {
+                name,
+                addresses: addrs,
+                is_up,
+                is_loopback,
+            }
+        })
+        .collect();
+
+    if is_linux && !interfaces.is_empty() {
+        interfaces.push(CaptureInterfaceInfo {
+            name: ALL_CAPTURE_INTERFACES_NAME.to_string(),
+            addresses: Vec::new(),
+            is_up: Some(true),
+            is_loopback: Some(false),
+        });
+    }
+
+    interfaces.sort_by(|a, b| {
+        capture_interface_rank(a)
+            .cmp(&capture_interface_rank(b))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    interfaces.truncate(MAX_REPORTED_CAPTURE_INTERFACES);
+    interfaces
+}
+
+fn capture_interface_rank(iface: &CaptureInterfaceInfo) -> u8 {
+    if iface.name == ALL_CAPTURE_INTERFACES_NAME {
+        0
+    } else if iface.is_loopback == Some(true) {
+        3
+    } else if iface.is_up == Some(false) {
+        2
+    } else {
+        1
+    }
+}
+
+fn merge_interface_addresses(
+    target: &mut BTreeMap<String, Vec<String>>,
+    source: BTreeMap<String, Vec<String>>,
+) {
+    for (iface, addrs) in source {
+        let entry = target.entry(iface).or_default();
+        for addr in addrs {
+            if entry.len() >= MAX_REPORTED_ADDRESSES_PER_INTERFACE {
+                break;
+            }
+            if !entry.contains(&addr) {
+                entry.push(addr);
+            }
+        }
+    }
+}
+
+/// Parses `ip -o addr show` output into interface-name -> CIDR address lists.
+pub fn parse_ip_addr_oneline(content: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in content.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        // Format: `<idx>: <ifname> <inet|inet6> <addr[/prefix]> ...`
+        if tokens.len() < 4 {
+            continue;
+        }
+        let raw_iface = tokens[1].trim_end_matches(':');
+        // Strip `@peer` VLAN/veth suffix (e.g. `eth0@if12` -> `eth0`).
+        let iface = raw_iface.split('@').next().unwrap_or(raw_iface);
+        let family = tokens[2];
+        if family != "inet" && family != "inet6" {
+            continue;
+        }
+        let addr_token = tokens[3];
+        if !is_valid_capture_address(addr_token) {
+            continue;
+        }
+        let entry = out.entry(iface.to_string()).or_default();
+        if entry.len() < MAX_REPORTED_ADDRESSES_PER_INTERFACE
+            && !entry.iter().any(|existing| existing == addr_token)
+        {
+            entry.push(addr_token.to_string());
+        }
+    }
+    out
+}
+
+/// Parses `/proc/net/if_inet6` into interface-name -> `<ipv6>/<prefix>` lists.
+pub fn parse_proc_if_inet6_by_interface(content: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 6 {
+            continue;
+        }
+        let hex_addr = parts[0];
+        let hex_prefix = parts[2];
+        let iface = parts[5];
+        if hex_addr.len() != 32 {
+            continue;
+        }
+        let Ok(bytes) = hex::decode(hex_addr) else {
+            continue;
+        };
+        let Ok(octets): Result<[u8; 16], _> = bytes.try_into() else {
+            continue;
+        };
+        let ip = Ipv6Addr::from(octets);
+        let formatted = match u8::from_str_radix(hex_prefix, 16) {
+            Ok(prefix) if prefix <= 128 => format!("{ip}/{prefix}"),
+            _ => ip.to_string(),
+        };
+        let entry = out.entry(iface.to_string()).or_default();
+        if entry.len() < MAX_REPORTED_ADDRESSES_PER_INTERFACE && !entry.contains(&formatted) {
+            entry.push(formatted);
+        }
+    }
+    out
+}
+
+fn is_valid_capture_address(value: &str) -> bool {
+    if value.is_empty() || value.len() > 70 {
+        return false;
+    }
+    match value.split_once('/') {
+        Some((addr, prefix)) => {
+            let Ok(prefix_len) = prefix.parse::<u8>() else {
+                return false;
+            };
+            match addr.parse::<IpAddr>() {
+                Ok(IpAddr::V4(_)) => prefix_len <= 32,
+                Ok(IpAddr::V6(_)) => prefix_len <= 128,
+                Err(_) => false,
+            }
+        }
+        None => value.parse::<IpAddr>().is_ok(),
+    }
 }
 
 /// Parses local host IPv4 addresses (`host LOCAL`) from Linux `/proc/net/fib_trie`.
@@ -261,5 +559,47 @@ fe8000000000000002155dfffe001234 02 40 20 80     eth0
 fd000000000000000000000000000042 02 40 00 80     eth0
 ";
         assert_eq!(parse_proc_if_inet6(inet6), vec!["fd00::42"]);
+    }
+
+    #[test]
+    fn builds_real_capture_interfaces_without_inventing_if0_names() {
+        let ip_output = "\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: eth0@if9    inet 10.24.0.8/24 brd 10.24.0.255 scope global eth0\\       valid_lft forever preferred_lft forever
+2: eth0    inet6 fd00::42/64 scope global\\       valid_lft forever preferred_lft forever
+";
+        let addrs = parse_ip_addr_oneline(ip_output);
+        let sys_entries = vec![
+            SysNetInterfaceEntry {
+                name: "lo".to_string(),
+                operstate: Some("unknown".to_string()),
+                flags: Some(IFF_UP | IFF_LOOPBACK),
+            },
+            SysNetInterfaceEntry {
+                name: "eth0".to_string(),
+                operstate: Some("up".to_string()),
+                flags: Some(IFF_UP),
+            },
+            SysNetInterfaceEntry {
+                name: "mirror0".to_string(),
+                operstate: Some("down".to_string()),
+                flags: Some(0),
+            },
+        ];
+
+        let ifaces = build_capture_interfaces(true, &sys_entries, &addrs);
+        let names: Vec<&str> = ifaces.iter().map(|i| i.name.as_str()).collect();
+        // Linux lists "any" first, then up non-loopback, then down non-loopback, then loopback.
+        assert_eq!(names, vec!["any", "eth0", "mirror0", "lo"]);
+        assert_eq!(ifaces[1].addresses, vec!["10.24.0.8/24", "fd00::42/64"]);
+        assert_eq!(ifaces[1].is_up, Some(true));
+        assert_eq!(ifaces[1].is_loopback, Some(false));
+        assert_eq!(ifaces[2].addresses, Vec::<String>::new());
+        assert_eq!(ifaces[2].is_up, Some(false));
+        assert_eq!(ifaces[3].is_loopback, Some(true));
+        assert!(
+            !names.iter().any(|n| n.starts_with("if")),
+            "must never invent synthetic if0/if1 names: {names:?}"
+        );
     }
 }

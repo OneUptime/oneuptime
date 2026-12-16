@@ -1256,7 +1256,7 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
     assert_eq!(status, StatusCode::OK, "{body}");
     let buckets = serde_json::from_str::<Value>(&body)?["buckets"].clone();
     assert_eq!(
-        (buckets[0]["count"].clone(), buckets[0]["series"].clone()),
+        (buckets[0]["count"].clone(), buckets[0]["severity"].clone()),
         (json!(1), json!("ERROR")),
         "{body}"
     );

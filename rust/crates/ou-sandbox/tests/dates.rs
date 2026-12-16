@@ -164,18 +164,18 @@ async fn date_strings_are_read_as_v8_reads_its_date_format() {
     ] {
         returns(&format!("return new Date({text:?}).getTime();"), time).await;
     }
-    // V8 reads other forms too, by a lenient parser of its own, which the
-    // sandbox has not ported: they are invalid dates here.
-    for text in [
-        "2024-1-5",
-        "Jan 15 2024",
-        "Monday, 15-Jan-24 10:00:00 GMT",
-        "5",
+    // V8 lenient date formats (#14459 F6).
+    for (text, expected) in [
+        ("2024-1-5", json!(1_704_412_800_000_i64)),
+        ("Jan 15 2024", json!(1_705_276_800_000_i64)),
+        (
+            "Monday, 15-Jan-24 10:00:00 GMT",
+            json!(1_705_312_800_000_i64),
+        ),
+        ("2024-01-15 10:20:30 UTC", json!(1_705_314_030_000_i64)),
+        ("2024/01/15", json!(1_705_276_800_000_i64)),
+        ("01/15/2024", json!(1_705_276_800_000_i64)),
     ] {
-        returns(
-            &format!("return new Date({text:?}).getTime();"),
-            json!(null),
-        )
-        .await;
+        returns(&format!("return new Date({text:?}).getTime();"), expected).await;
     }
 }

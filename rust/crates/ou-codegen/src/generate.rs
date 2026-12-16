@@ -270,7 +270,7 @@ pub fn generate_target(
 ) -> Result<GeneratedFiles, GenerateError> {
     let openapi = || {
         generate_openapi_spec(&OpenApiBuildOptions {
-            version: OpenApiVersion::V3_1,
+            version: OpenApiVersion::V3_0,
             api_version: context.version.clone(),
             server_url: OPENAPI_FILE_SERVER_URL.to_string(),
             groups: None,

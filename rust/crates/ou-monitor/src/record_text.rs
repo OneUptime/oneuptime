@@ -7,10 +7,11 @@
 //! neutralized with `FeedMarkdown.reportedValue`
 //! ([`neutralize_reported_value`]), and titles kept to 500 UTF-16 units.
 
+use crate::criteria_types::is_metric_backed_monitor_type;
 use crate::json::{js_number_text, parse_int};
 use ou_markdown::escape::{neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::fmt;
 
 /// Maximum `{{#each}}` blocks expanded per expansion (`MAX_EACH_BLOCKS_PER_EXPANSION`).
@@ -18,14 +19,19 @@ const MAX_EACH_BLOCKS_PER_EXPANSION: usize = 100;
 
 /// The longest title Node keeps (`TableColumnType.LongText`), in UTF-16 units.
 pub const MAX_RECORD_TITLE_LENGTH: usize = 500;
+/// Maximum length of sender-written email or exception fields in a title (`MaxEmailValueLengthInTitle`).
+pub const MAX_EMAIL_VALUE_LENGTH_IN_TITLE: usize = 150;
 
 /// The storage map's values Node writes into Markdown as they are
 /// (`MarkdownTemplateStorageMapKeys`).
-const MARKDOWN_KEYS: [&str; 3] = [
+const MARKDOWN_KEYS: [&str; 4] = [
     "seriesResourceBlock",
     "seriesDebugCommands",
+    "seriesResourceDebugCommands",
     "monitorDescription",
 ];
+
+const SENDER_WRITTEN_EMAIL_KEYS: [&str; 4] = ["emailSubject", "emailFrom", "emailTo", "emailBody"];
 
 /// A JSON value as JavaScript holds one: numbers as doubles, an object's
 /// keys in the order JavaScript keeps them (whole-number keys first, the
@@ -977,15 +983,186 @@ fn response_body(body: Option<&Value>) -> Json {
     }
 }
 
-/// The values a check's templates read (`buildTemplateStorageMap`), for the
-/// monitor types whose checks are judged here: what the check says, the
-/// series renderings (empty: these checks have no series) and the monitor.
-/// A value the check does not carry is not there, so its placeholder stays.
+/// Truncates `text` to one line of at most `MAX_EMAIL_VALUE_LENGTH_IN_TITLE` UTF-16 units
+/// without splitting surrogate pairs (`MonitorTemplateUtil.toTitleLine`).
+pub fn to_title_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    let mut prev_ws = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                line.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            line.push(ch);
+            prev_ws = false;
+        }
+    }
+    let trimmed = line.trim_end();
+    let units: Vec<u16> = trimmed.encode_utf16().collect();
+    if units.len() <= MAX_EMAIL_VALUE_LENGTH_IN_TITLE {
+        return trimmed.to_string();
+    }
+    let mut end = MAX_EMAIL_VALUE_LENGTH_IN_TITLE - 3;
+    if (0xd800..=0xdbff).contains(&units[end - 1]) {
+        end -= 1;
+    }
+    format!("{}...", String::from_utf16_lossy(&units[..end]))
+}
+
+/// Builds the storage map a title renders against (`MonitorTemplateUtil.buildTitleStorageMap`):
+/// cuts sender-written Incoming Email fields and Exceptions fields to 150-char single lines so
+/// they cannot crowd out a 500-char title.
+pub fn title_storage_map(monitor_type: &str, map: &Json) -> Json {
+    if monitor_type == "Incoming Email" {
+        let Json::Object(entries) = map else {
+            return map.clone();
+        };
+        let out = entries
+            .iter()
+            .map(|(k, v)| {
+                if SENDER_WRITTEN_EMAIL_KEYS.contains(&k.as_str()) {
+                    if let Json::String(s) = v {
+                        return (k.clone(), Json::String(to_title_line(s)));
+                    }
+                }
+                (k.clone(), v.clone())
+            })
+            .collect();
+        return Json::Object(out);
+    }
+    if monitor_type == "Exceptions" {
+        let Json::Object(entries) = map else {
+            return map.clone();
+        };
+        let out = entries
+            .iter()
+            .map(|(k, v)| {
+                if k == "exceptions" {
+                    if let Json::Array(items) = v {
+                        let mapped = items
+                            .iter()
+                            .map(|item| {
+                                let Json::Object(fields) = item else {
+                                    return item.clone();
+                                };
+                                Json::Object(
+                                    fields
+                                        .iter()
+                                        .map(|(fk, fv)| {
+                                            if fk != "url" {
+                                                if let Json::String(s) = fv {
+                                                    return (
+                                                        fk.clone(),
+                                                        Json::String(to_title_line(s)),
+                                                    );
+                                                }
+                                            }
+                                            (fk.clone(), fv.clone())
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .collect();
+                        return (k.clone(), Json::Array(mapped));
+                    }
+                }
+                (k.clone(), v.clone())
+            })
+            .collect();
+        return Json::Object(out);
+    }
+    map.clone()
+}
+
+/// Builds helpful read-only debugging commands (`SeriesDebugHints.buildMarkdownBlock`)
+/// for a breaching series based on its labels and monitor type.
+pub fn build_series_debug_commands(monitor_type: &str, labels: &Map<String, Value>) -> String {
+    let pick = |keys: &[&str]| -> Option<String> {
+        for key in keys {
+            if let Some(s) = labels
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_string());
+            }
+        }
+        None
+    };
+
+    let mut commands: Vec<String> = Vec::new();
+    let k8s_ns = pick(&["resource.k8s.namespace.name", "k8s.namespace.name"]);
+    let k8s_pod = pick(&["resource.k8s.pod.name", "k8s.pod.name"]);
+    let k8s_node = pick(&["resource.k8s.node.name", "k8s.node.name"]);
+    let k8s_container = pick(&["resource.k8s.container.name", "k8s.container.name"]);
+    let docker_container = pick(&[
+        "resource.container.name",
+        "container.name",
+        "resource.container.id",
+        "container.id",
+    ]);
+    let host_name = pick(&[
+        "resource.host.name",
+        "host.name",
+        "resource.oneuptime.host.name",
+        "oneuptime.host.name",
+    ]);
+
+    if let Some(pod) = k8s_pod {
+        let ns_flag = k8s_ns
+            .as_deref()
+            .map(|ns| format!(" -n {ns}"))
+            .unwrap_or_default();
+        commands.push(format!("- `kubectl describe pod {pod}{ns_flag}`"));
+        if let Some(container) = k8s_container {
+            commands.push(format!(
+                "- `kubectl logs {pod}{ns_flag} -c {container} --tail=100`"
+            ));
+        } else {
+            commands.push(format!("- `kubectl logs {pod}{ns_flag} --tail=100`"));
+        }
+    } else if let Some(node) = k8s_node {
+        commands.push(format!("- `kubectl describe node {node}`"));
+        commands.push(format!("- `kubectl top node {node}`"));
+    } else if let Some(container) = docker_container {
+        let cli = if monitor_type == "Podman" {
+            "podman"
+        } else {
+            "docker"
+        };
+        commands.push(format!("- `{cli} inspect {container}`"));
+        commands.push(format!("- `{cli} logs --tail 100 {container}`"));
+    } else if let Some(host) = host_name {
+        if let Some(disk) = pick(&["diskPath", "system.filesystem.mountpoint"]) {
+            commands.push(format!("- `ssh {host} df -h {disk}`"));
+        } else {
+            commands.push(format!("- `ssh {host} uptime && df -h && free -m`"));
+        }
+    }
+
+    commands.join("\n")
+}
+
+/// The values a check's templates read (`MonitorTemplateUtil.buildTemplateStorageMap`)
+/// across EVERY monitor type supported by OneUptime.
 pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
     let mut entries: Vec<(String, Json)> = Vec::new();
     let copy = |entries: &mut Vec<(String, Json)>, key: &str, value: Option<&Value>| {
         if let Some(value) = value {
             entries.push((key.to_string(), Json::from(value)));
+        }
+    };
+    let copy_if_present = |entries: &mut Vec<(String, Json)>, key: &str, value: Option<&Value>| {
+        if let Some(value) = value.filter(|v| !v.is_null()) {
+            entries.push((key.to_string(), Json::from(value)));
+        }
+    };
+    let copy_date = |entries: &mut Vec<(String, Json)>, key: &str, value: Option<&Value>| {
+        if let Some(value) = value.filter(|v| !v.is_null()) {
+            entries.push((key.to_string(), date_text(value)));
         }
     };
     match monitor.monitor_type.as_str() {
@@ -1010,6 +1187,58 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
                 check.get("responseTimeInMs"),
             );
             copy(&mut entries, "isOnline", check.get("isOnline"));
+        }
+        "Incoming Request" => {
+            if let Some(body) = check.get("requestBody") {
+                let parsed_body = match body {
+                    Value::String(s) if !s.is_empty() => {
+                        Json::parse(s).unwrap_or_else(|| Json::String(s.clone()))
+                    }
+                    other => Json::from(other),
+                };
+                entries.push(("requestBody".to_string(), parsed_body));
+            }
+            copy(&mut entries, "requestHeaders", check.get("requestHeaders"));
+            copy(&mut entries, "requestMethod", check.get("requestMethod"));
+            copy_date(
+                &mut entries,
+                "incomingRequestReceivedAt",
+                check.get("incomingRequestReceivedAt"),
+            );
+        }
+        "Incoming Email" => {
+            let text_or_empty = |key: &str| -> String {
+                check
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let subject = text_or_empty("emailSubject");
+            let from = text_or_empty("emailFrom");
+            let to = text_or_empty("emailTo");
+            let body = text_or_empty("emailBody");
+            let has_email = !subject.is_empty()
+                || !from.is_empty()
+                || !to.is_empty()
+                || !body.is_empty()
+                || check.get("onlyCheckForIncomingEmailReceivedAt") != Some(&Value::Bool(true));
+            let received_at = if has_email {
+                check
+                    .get("emailReceivedAt")
+                    .and_then(|v| match date_text(v) {
+                        Json::String(s) => Some(s),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            entries.push(("emailSubject".to_string(), Json::String(subject)));
+            entries.push(("emailFrom".to_string(), Json::String(from)));
+            entries.push(("emailTo".to_string(), Json::String(to)));
+            entries.push(("emailBody".to_string(), Json::String(body)));
+            entries.push(("emailReceivedAt".to_string(), Json::String(received_at)));
         }
         "Ping" | "IP" | "Port" => {
             for key in ["isOnline", "responseTimeInMs", "failureCause", "isTimeout"] {
@@ -1084,6 +1313,460 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
                 entries.push(("processes".to_string(), Json::Array(mapped)));
             }
         }
+        "Custom JavaScript Code" => {
+            let cc = check.get("customCodeMonitorResponse");
+            let exec_ms = cc.and_then(|c| {
+                c.get("executionTimeInMS")
+                    .or_else(|| c.get("executionTimeInMs"))
+            });
+            copy_if_present(&mut entries, "executionTimeInMs", exec_ms);
+            copy_if_present(&mut entries, "result", cc.and_then(|c| c.get("result")));
+            copy_if_present(
+                &mut entries,
+                "scriptError",
+                cc.and_then(|c| c.get("scriptError")),
+            );
+            let logs = cc
+                .and_then(|c| c.get("logMessages"))
+                .and_then(Value::as_array)
+                .map(|arr| Json::Array(arr.iter().map(Json::from).collect()))
+                .unwrap_or_else(|| Json::Array(Vec::new()));
+            entries.push(("logMessages".to_string(), logs));
+            copy_if_present(&mut entries, "failureCause", check.get("failureCause"));
+        }
+        "Synthetic Monitor" => {
+            let runs = check
+                .get("syntheticMonitorResponse")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|run| {
+                            let mut fields = Vec::new();
+                            let exec_ms = run
+                                .get("executionTimeInMS")
+                                .or_else(|| run.get("executionTimeInMs"));
+                            copy_if_present(&mut fields, "executionTimeInMs", exec_ms);
+                            copy_if_present(&mut fields, "result", run.get("result"));
+                            copy_if_present(&mut fields, "scriptError", run.get("scriptError"));
+                            let logs = run
+                                .get("logMessages")
+                                .and_then(Value::as_array)
+                                .map(|l| Json::Array(l.iter().map(Json::from).collect()))
+                                .unwrap_or_else(|| Json::Array(Vec::new()));
+                            fields.push(("logMessages".to_string(), logs));
+                            copy_if_present(&mut fields, "screenshots", run.get("screenshots"));
+                            copy_if_present(&mut fields, "browserType", run.get("browserType"));
+                            copy_if_present(
+                                &mut fields,
+                                "screenSizeType",
+                                run.get("screenSizeType"),
+                            );
+                            object(fields)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            entries.push(("syntheticResponses".to_string(), Json::Array(runs)));
+            copy_if_present(&mut entries, "failureCause", check.get("failureCause"));
+        }
+        "Network Device" => {
+            populate_network_device_storage_map(&mut entries, check);
+        }
+        "DNS" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let dns = check.get("dnsResponse");
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                dns.and_then(|d| d.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                dns.and_then(|d| d.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            copy_if_present(
+                &mut entries,
+                "isTimeout",
+                dns.and_then(|d| d.get("isTimeout"))
+                    .or_else(|| check.get("isTimeout")),
+            );
+            copy_if_present(
+                &mut entries,
+                "isDnssecValid",
+                dns.and_then(|d| d.get("isDnssecValid")),
+            );
+            if let Some(records) = dns.and_then(|d| d.get("records")).and_then(Value::as_array) {
+                let mapped: Vec<Json> = records
+                    .iter()
+                    .map(|rec| {
+                        let mut fields = Vec::new();
+                        copy_if_present(&mut fields, "type", rec.get("type"));
+                        copy_if_present(&mut fields, "value", rec.get("value"));
+                        copy_if_present(&mut fields, "ttl", rec.get("ttl"));
+                        object(fields)
+                    })
+                    .collect();
+                let values: Vec<Json> = records
+                    .iter()
+                    .filter_map(|rec| rec.get("value").map(Json::from))
+                    .collect();
+                entries.push(("records".to_string(), Json::Array(mapped)));
+                entries.push(("recordValues".to_string(), Json::Array(values)));
+            }
+        }
+        "NTP" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let ntp = check.get("ntpResponse");
+            copy_if_present(
+                &mut entries,
+                "isSynchronized",
+                ntp.and_then(|n| n.get("isSynchronized")),
+            );
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                ntp.and_then(|n| n.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                ntp.and_then(|n| n.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            copy_if_present(
+                &mut entries,
+                "isTimeout",
+                ntp.and_then(|n| n.get("isTimeout"))
+                    .or_else(|| check.get("isTimeout")),
+            );
+            for key in [
+                "serverAddress",
+                "port",
+                "stratum",
+                "kissCode",
+                "leapIndicator",
+                "referenceId",
+                "clockOffsetInMs",
+                "roundTripDelayInMs",
+                "rootDelayInMs",
+                "rootDispersionInMs",
+            ] {
+                copy_if_present(&mut entries, key, ntp.and_then(|n| n.get(key)));
+            }
+            for date_key in ["serverTime", "referenceTime"] {
+                copy_date(&mut entries, date_key, ntp.and_then(|n| n.get(date_key)));
+            }
+        }
+        "Domain" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let dom = check.get("domainResponse");
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                dom.and_then(|d| d.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                dom.and_then(|d| d.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            for key in [
+                "domainName",
+                "registrar",
+                "nameServers",
+                "domainStatus",
+                "dnssec",
+                "lookupMethod",
+            ] {
+                copy_if_present(&mut entries, key, dom.and_then(|d| d.get(key)));
+            }
+            for date_key in ["createdDate", "updatedDate", "expiresDate"] {
+                copy_date(&mut entries, date_key, dom.and_then(|d| d.get(date_key)));
+            }
+        }
+        "DNSSEC" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let dnssec = check.get("dnssecResponse");
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                dnssec
+                    .and_then(|d| d.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                dnssec
+                    .and_then(|d| d.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            for key in [
+                "domainName",
+                "isZoneSigned",
+                "isParentDsPresent",
+                "isChainValid",
+                "resolverConsensusAd",
+                "isNameserverConsistent",
+                "daysUntilSignatureExpiry",
+            ] {
+                copy_if_present(&mut entries, key, dnssec.and_then(|d| d.get(key)));
+            }
+            copy_date(
+                &mut entries,
+                "earliestSignatureExpiration",
+                dnssec.and_then(|d| d.get("earliestSignatureExpiration")),
+            );
+            if let Some(arr) = dnssec
+                .and_then(|d| d.get("dnskeys"))
+                .and_then(Value::as_array)
+            {
+                entries.push(("dnskeyCount".to_string(), Json::Number(arr.len() as f64)));
+            }
+            if let Some(arr) = dnssec
+                .and_then(|d| d.get("parentDsRecords"))
+                .and_then(Value::as_array)
+            {
+                entries.push(("dsRecordCount".to_string(), Json::Number(arr.len() as f64)));
+            }
+            if let Some(arr) = dnssec
+                .and_then(|d| d.get("rrsigs"))
+                .and_then(Value::as_array)
+            {
+                entries.push(("rrsigCount".to_string(), Json::Number(arr.len() as f64)));
+            }
+        }
+        "SQL Query" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let sql = check
+                .get("sqlQueryResponse")
+                .or_else(|| check.get("sqlResponse"));
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                sql.and_then(|s| s.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                sql.and_then(|s| s.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            copy_if_present(
+                &mut entries,
+                "isTimeout",
+                sql.and_then(|s| s.get("isTimeout"))
+                    .or_else(|| check.get("isTimeout")),
+            );
+            copy_if_present(
+                &mut entries,
+                "connectionError",
+                sql.and_then(|s| s.get("connectionError")),
+            );
+            copy_if_present(
+                &mut entries,
+                "rowCount",
+                sql.and_then(|s| s.get("rowCount")),
+            );
+            copy_if_present(&mut entries, "rows", sql.and_then(|s| s.get("rows")));
+            copy_if_present(&mut entries, "columns", sql.and_then(|s| s.get("columns")));
+            if let Some(first) = sql
+                .and_then(|s| s.get("rows"))
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+            {
+                entries.push(("firstRow".to_string(), Json::from(first)));
+            }
+        }
+        "Database" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let db = check.get("databaseMonitorResponse");
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                db.and_then(|d| d.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                db.and_then(|d| d.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            copy_if_present(
+                &mut entries,
+                "connectionError",
+                db.and_then(|d| d.get("connectionError")),
+            );
+            copy_if_present(
+                &mut entries,
+                "engineVersion",
+                db.and_then(|d| d.get("engineVersion")),
+            );
+            let collected = db
+                .and_then(|d| d.get("collectedGroups"))
+                .and_then(Value::as_array)
+                .map(|arr| Json::Array(arr.iter().map(Json::from).collect()))
+                .unwrap_or_else(|| Json::Array(Vec::new()));
+            entries.push(("collectedGroups".to_string(), collected));
+            let unavailable_raw = db
+                .and_then(|d| d.get("unavailableGroups"))
+                .and_then(Value::as_array);
+            let mut unavailable_mapped = Vec::new();
+            let mut issue_parts = Vec::new();
+            if let Some(arr) = unavailable_raw {
+                for status in arr {
+                    let mut fields = Vec::new();
+                    copy_if_present(&mut fields, "group", status.get("group"));
+                    copy_if_present(&mut fields, "reason", status.get("reason"));
+                    copy_if_present(&mut fields, "message", status.get("message"));
+                    copy_if_present(&mut fields, "remediation", status.get("remediation"));
+                    unavailable_mapped.push(object(fields));
+                    let grp = status
+                        .get("group")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let msg = status
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if !grp.is_empty() || !msg.is_empty() {
+                        issue_parts.push(format!("{grp}: {msg}"));
+                    }
+                }
+            }
+            entries.push((
+                "unavailableGroups".to_string(),
+                Json::Array(unavailable_mapped),
+            ));
+            entries.push((
+                "collectionIssueSummary".to_string(),
+                Json::String(issue_parts.join("; ")),
+            ));
+            let metrics = db
+                .and_then(|d| d.get("metrics"))
+                .filter(|v| v.is_object())
+                .map(Json::from)
+                .unwrap_or_else(|| Json::Object(Vec::new()));
+            entries.push(("metrics".to_string(), metrics));
+        }
+        "External Status Page" => {
+            copy(&mut entries, "isOnline", check.get("isOnline"));
+            let esp = check.get("externalStatusPageResponse");
+            copy_if_present(
+                &mut entries,
+                "responseTimeInMs",
+                esp.and_then(|e| e.get("responseTimeInMs"))
+                    .or_else(|| check.get("responseTimeInMs")),
+            );
+            copy_if_present(
+                &mut entries,
+                "failureCause",
+                esp.and_then(|e| e.get("failureCause"))
+                    .or_else(|| check.get("failureCause")),
+            );
+            copy_if_present(
+                &mut entries,
+                "overallStatus",
+                esp.and_then(|e| e.get("overallStatus")),
+            );
+            copy_if_present(
+                &mut entries,
+                "activeIncidentCount",
+                esp.and_then(|e| e.get("activeIncidentCount")),
+            );
+            copy_if_present(
+                &mut entries,
+                "provider",
+                esp.and_then(|e| e.get("provider")),
+            );
+            copy_if_present(
+                &mut entries,
+                "componentGroup",
+                esp.and_then(|e| e.get("componentGroupName")),
+            );
+            let comp_names_vec: Vec<String> = esp
+                .and_then(|e| e.get("componentNames"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let single_comp = esp
+                .and_then(|e| e.get("componentName"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let Some(name) = single_comp {
+                entries.push(("componentName".to_string(), Json::String(name.to_string())));
+                let names_arr = if comp_names_vec.is_empty() {
+                    vec![Json::String(name.to_string())]
+                } else {
+                    comp_names_vec.into_iter().map(Json::String).collect()
+                };
+                entries.push(("componentNames".to_string(), Json::Array(names_arr)));
+            } else if !comp_names_vec.is_empty() {
+                entries.push((
+                    "componentName".to_string(),
+                    Json::String(comp_names_vec.join(", ")),
+                ));
+                entries.push((
+                    "componentNames".to_string(),
+                    Json::Array(comp_names_vec.into_iter().map(Json::String).collect()),
+                ));
+            }
+            if let Some(comps) = esp
+                .and_then(|e| e.get("componentStatuses"))
+                .and_then(Value::as_array)
+            {
+                let mapped: Vec<Json> = comps
+                    .iter()
+                    .map(|c| {
+                        let mut fields = Vec::new();
+                        copy_if_present(&mut fields, "name", c.get("name"));
+                        copy_if_present(&mut fields, "status", c.get("status"));
+                        copy_if_present(&mut fields, "description", c.get("description"));
+                        copy_if_present(&mut fields, "groupName", c.get("groupName"));
+                        object(fields)
+                    })
+                    .collect();
+                entries.push(("componentStatuses".to_string(), Json::Array(mapped)));
+            }
+        }
+        "Probe Status" => {
+            populate_probe_status_storage_map(&mut entries, check);
+        }
+        "Exceptions" => {
+            if let Some(cnt) = check.get("exceptionCount").and_then(Value::as_f64) {
+                if cnt.is_finite() {
+                    entries.push(("exceptionCount".to_string(), Json::Number(cnt)));
+                }
+            }
+            let exceptions = check
+                .get("exceptions")
+                .and_then(Value::as_array)
+                .map(|arr| Json::Array(arr.iter().map(Json::from).collect()))
+                .unwrap_or_else(|| Json::Array(Vec::new()));
+            entries.push(("exceptions".to_string(), exceptions));
+        }
+        other if is_metric_backed_monitor_type(other) => {
+            let metric_name = check
+                .pointer("/metricViewConfig/queryConfigs/0/metricQueryData/filterData/metricName")
+                .or_else(|| check.get("metricName"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            entries.push(("metricName".to_string(), Json::String(metric_name)));
+        }
         _ => {}
     }
     for key in [
@@ -1091,6 +1774,7 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
         "seriesResourceSummary",
         "seriesResourceBlock",
         "seriesDebugCommands",
+        "seriesResourceDebugCommands",
     ] {
         entries.push((key.to_string(), Json::String(String::new())));
     }
@@ -1105,6 +1789,449 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
     identity("monitorSlug", monitor.slug.as_deref());
     identity("monitorType", Some(&monitor.monitor_type));
     object(entries)
+}
+
+fn populate_network_device_storage_map(entries: &mut Vec<(String, Json)>, check: &Value) {
+    let copy_if_present = |entries: &mut Vec<(String, Json)>, key: &str, value: Option<&Value>| {
+        if let Some(value) = value.filter(|v| !v.is_null()) {
+            entries.push((key.to_string(), Json::from(value)));
+        }
+    };
+    if let Some(is_online) = check.get("isOnline") {
+        entries.push(("isOnline".to_string(), Json::from(is_online)));
+    }
+    let snmp = check.get("snmpResponse");
+    copy_if_present(
+        entries,
+        "responseTimeInMs",
+        snmp.and_then(|s| s.get("responseTimeInMs")),
+    );
+    copy_if_present(
+        entries,
+        "failureCause",
+        snmp.and_then(|s| s.get("failureCause"))
+            .or_else(|| check.get("failureCause")),
+    );
+    copy_if_present(entries, "isTimeout", snmp.and_then(|s| s.get("isTimeout")));
+
+    if let Some(oids) = snmp
+        .and_then(|s| s.get("oidResponses"))
+        .and_then(Value::as_array)
+    {
+        let mapped: Vec<Json> = oids
+            .iter()
+            .map(|o| {
+                let mut fields = Vec::new();
+                copy_if_present(&mut fields, "oid", o.get("oid"));
+                copy_if_present(&mut fields, "name", o.get("name"));
+                copy_if_present(&mut fields, "value", o.get("value"));
+                copy_if_present(&mut fields, "type", o.get("type"));
+                object(fields)
+            })
+            .collect();
+        entries.push(("oidResponses".to_string(), Json::Array(mapped)));
+        for o in oids {
+            if let (Some(name), Some(val)) = (o.get("name").and_then(Value::as_str), o.get("value"))
+            {
+                if !name.is_empty() {
+                    entries.push((name.to_string(), Json::from(val)));
+                }
+            }
+        }
+    }
+
+    if let Some(ifaces) = snmp
+        .and_then(|s| s.get("interfaces"))
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        let mut up_count = 0usize;
+        let mut down_list: Vec<Json> = Vec::new();
+        for iface in ifaces {
+            let admin_up = iface
+                .get("isAdministrativelyUp")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let oper_up = iface
+                .get("isOperationallyUp")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if admin_up && oper_up {
+                up_count += 1;
+            } else if admin_up && !oper_up {
+                let mut fields = Vec::new();
+                copy_if_present(&mut fields, "name", iface.get("name"));
+                let alias = iface
+                    .get("alias")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                fields.push(("alias".to_string(), Json::String(alias)));
+                copy_if_present(&mut fields, "interfaceIndex", iface.get("interfaceIndex"));
+                down_list.push(object(fields));
+            }
+        }
+        entries.push((
+            "interfacesTotal".to_string(),
+            Json::Number(ifaces.len() as f64),
+        ));
+        entries.push(("interfacesUp".to_string(), Json::Number(up_count as f64)));
+        entries.push((
+            "interfacesDown".to_string(),
+            Json::Number(down_list.len() as f64),
+        ));
+        entries.push(("downInterfaces".to_string(), Json::Array(down_list)));
+    }
+
+    copy_if_present(
+        entries,
+        "interfaceWalkFailure",
+        snmp.and_then(|s| s.get("interfaceWalkFailure")),
+    );
+
+    if let Some(tables) = snmp
+        .and_then(|s| s.get("tables"))
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        let mut table_entries: Vec<(String, Json)> = Vec::new();
+        for tbl in tables {
+            let Some(key) = tbl
+                .get("key")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let rows_raw = tbl
+                .get("rows")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut rows_json = Vec::with_capacity(rows_raw.len());
+            let mut unhealthy_json = Vec::new();
+            for row in &rows_raw {
+                let mut row_fields = Vec::new();
+                copy_if_present(
+                    &mut row_fields,
+                    "name",
+                    row.get("name").or_else(|| row.get("key")),
+                );
+                copy_if_present(&mut row_fields, "key", row.get("key"));
+                copy_if_present(&mut row_fields, "status", row.get("status"));
+                if let Some(cols) = row.get("columns").and_then(Value::as_object) {
+                    for (ck, cv) in cols {
+                        row_fields.push((ck.clone(), Json::from(cv)));
+                    }
+                }
+                let row_obj = object(row_fields);
+                let is_unhealthy = row
+                    .get("isHealthy")
+                    .and_then(Value::as_bool)
+                    .map(|h| !h)
+                    .or_else(|| {
+                        row.get("status").and_then(Value::as_str).map(|st| {
+                            matches!(
+                                st.to_ascii_lowercase().as_str(),
+                                "down" | "critical" | "error" | "failed" | "unhealthy"
+                            )
+                        })
+                    })
+                    .unwrap_or(false);
+                if is_unhealthy {
+                    unhealthy_json.push(row_obj.clone());
+                }
+                rows_json.push(row_obj);
+            }
+            let tbl_obj = object(vec![
+                ("rowCount".to_string(), Json::Number(rows_json.len() as f64)),
+                ("rows".to_string(), Json::Array(rows_json)),
+                (
+                    "unhealthyRowCount".to_string(),
+                    Json::Number(unhealthy_json.len() as f64),
+                ),
+                ("unhealthyRows".to_string(), Json::Array(unhealthy_json)),
+            ]);
+            table_entries.push((key.to_string(), tbl_obj));
+        }
+        if !table_entries.is_empty() {
+            entries.push(("tables".to_string(), object(table_entries)));
+        }
+    }
+
+    if let Some(sys) = snmp.and_then(|s| s.get("systemInfo")) {
+        for field in ["sysName", "sysDescr", "sysObjectId", "sysLocation"] {
+            let val = sys
+                .get(field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let already_set = entries.iter().any(|(k, _)| k == field);
+            if !val.is_empty() || !already_set {
+                if let Some(existing) = entries.iter_mut().find(|(k, _)| k == field) {
+                    existing.1 = Json::String(val);
+                } else {
+                    entries.push((field.to_string(), Json::String(val)));
+                }
+            }
+        }
+    }
+
+    if let Some(trap) = check.get("snmpTrapResponse").filter(|v| v.is_object()) {
+        copy_if_present(
+            entries,
+            "trapOid",
+            trap.get("trapOid").or_else(|| trap.get("oid")),
+        );
+        copy_if_present(
+            entries,
+            "trapSourceIp",
+            trap.get("sourceIpAddress").or_else(|| trap.get("sourceIp")),
+        );
+        let varbinds_raw = trap
+            .get("varbinds")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let varbinds: Vec<Json> = varbinds_raw
+            .iter()
+            .map(|vb| {
+                let mut fields = Vec::new();
+                copy_if_present(&mut fields, "oid", vb.get("oid"));
+                copy_if_present(&mut fields, "value", vb.get("value"));
+                object(fields)
+            })
+            .collect();
+        entries.push(("trapVarbinds".to_string(), Json::Array(varbinds)));
+
+        // Extract interface label and RMON alarm fields when present, defaulting to "".
+        let mut trap_iface = trap
+            .get("interfaceName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let mut alarm_counter = String::new();
+        let mut alarm_value = String::new();
+        let mut alarm_threshold = String::new();
+        let mut alarm_direction = String::new();
+        let trap_oid = trap
+            .get("trapOid")
+            .or_else(|| trap.get("oid"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if trap_oid == "1.3.6.1.2.1.16.0.1" {
+            alarm_direction = "rising".to_string();
+        } else if trap_oid == "1.3.6.1.2.1.16.0.2" {
+            alarm_direction = "falling".to_string();
+        }
+        for vb in &varbinds_raw {
+            let oid = vb.get("oid").and_then(Value::as_str).unwrap_or_default();
+            let val = vb
+                .get("value")
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default();
+            if trap_iface.is_none()
+                && (oid.starts_with("1.3.6.1.2.1.2.2.1.2.")
+                    || oid.starts_with("1.3.6.1.2.1.31.1.1.1.1."))
+                && !val.trim().is_empty()
+            {
+                trap_iface = Some(val.trim().to_string());
+            } else if oid.starts_with("1.3.6.1.2.1.16.3.1.1.3.") {
+                alarm_counter = val;
+            } else if oid.starts_with("1.3.6.1.2.1.16.3.1.1.5.") {
+                alarm_value = val;
+            } else if (oid.starts_with("1.3.6.1.2.1.16.3.1.1.7.")
+                || oid.starts_with("1.3.6.1.2.1.16.3.1.1.8."))
+                && alarm_threshold.is_empty()
+            {
+                alarm_threshold = val;
+            }
+        }
+        entries.push((
+            "trapInterface".to_string(),
+            Json::String(trap_iface.unwrap_or_default()),
+        ));
+        entries.push(("trapAlarmCounter".to_string(), Json::String(alarm_counter)));
+        entries.push(("trapAlarmValue".to_string(), Json::String(alarm_value)));
+        entries.push((
+            "trapAlarmThreshold".to_string(),
+            Json::String(alarm_threshold),
+        ));
+        entries.push((
+            "trapAlarmDirection".to_string(),
+            Json::String(alarm_direction),
+        ));
+    }
+}
+
+fn populate_probe_status_storage_map(entries: &mut Vec<(String, Json)>, check: &Value) {
+    let probes_raw = check
+        .get("probes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut connected_names: Vec<String> = Vec::new();
+    let mut disconnected_names: Vec<String> = Vec::new();
+    let mut behind_names: Vec<String> = Vec::new();
+    let mut first_behind_work: Vec<String> = Vec::new();
+    let mut probes_json: Vec<Json> = Vec::with_capacity(probes_raw.len());
+
+    for p in &probes_raw {
+        let name = p
+            .get("probeName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Probe")
+            .to_string();
+        let is_connected = p
+            .get("isConnected")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_behind = p.get("isBehind").and_then(Value::as_bool).unwrap_or(false);
+        let is_global = p
+            .get("isGlobalProbe")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let last_alive = p
+            .get("lastAliveAt")
+            .and_then(|v| match date_text(v) {
+                Json::String(s) => Some(s),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        if is_connected {
+            connected_names.push(name.clone());
+            if is_behind {
+                if behind_names.is_empty() {
+                    if let Some(arr) = p.get("behindOn").and_then(Value::as_array) {
+                        first_behind_work = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect();
+                    }
+                }
+                behind_names.push(name.clone());
+            }
+        } else {
+            disconnected_names.push(name.clone());
+        }
+
+        probes_json.push(object(vec![
+            ("probeName".to_string(), Json::String(name)),
+            ("isConnected".to_string(), Json::Bool(is_connected)),
+            ("isBehind".to_string(), Json::Bool(is_behind)),
+            ("isGlobalProbe".to_string(), Json::Bool(is_global)),
+            ("lastAliveAt".to_string(), Json::String(last_alive)),
+        ]));
+    }
+
+    let connected_count = if probes_raw.is_empty() {
+        check
+            .get("connectedProbeCount")
+            .or_else(|| check.get("connectedProbesCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize
+    } else {
+        connected_names.len()
+    };
+    let disconnected_count = if probes_raw.is_empty() {
+        check
+            .get("disconnectedProbeCount")
+            .or_else(|| check.get("disconnectedProbesCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize
+    } else {
+        disconnected_names.len()
+    };
+    let behind_count = if probes_raw.is_empty() {
+        check
+            .get("behindProbeCount")
+            .or_else(|| check.get("probesBehindCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize
+    } else {
+        behind_names.len()
+    };
+
+    let total = connected_count + disconnected_count;
+    let summary = if total == 0 {
+        "This monitor watches no probe that still exists.".to_string()
+    } else if disconnected_count == 0 {
+        if behind_count > 0 {
+            if total == 1 {
+                let on_monitors = first_behind_work.is_empty()
+                    || first_behind_work
+                        .iter()
+                        .any(|w| w.eq_ignore_ascii_case("MonitorChecks"));
+                let on_devices = first_behind_work
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case("DevicePolls"));
+                let work_clause = if on_monitors && on_devices {
+                    "its monitors and network devices are checked less often than set"
+                } else if on_devices {
+                    "its network devices are polled less often than set"
+                } else {
+                    "its monitors are checked less often than set"
+                };
+                format!(
+                    "{} is connected, but behind: {work_clause}.",
+                    behind_names.join(", ")
+                )
+            } else {
+                let verb = if behind_count == 1 { "is" } else { "are" };
+                format!(
+                    "All {total} probes are connected; {behind_count} {verb} behind: {}.",
+                    behind_names.join(", ")
+                )
+            }
+        } else if total == 1 {
+            format!("{} is connected.", connected_names.join(", "))
+        } else {
+            format!("All {total} probes are connected.")
+        }
+    } else if total == 1 {
+        format!("{} is disconnected.", disconnected_names.join(", "))
+    } else {
+        let verb = if disconnected_count == 1 { "is" } else { "are" };
+        format!(
+            "{disconnected_count} of {total} probes {verb} disconnected: {}.",
+            disconnected_names.join(", ")
+        )
+    };
+
+    entries.push(("probeStatusSummary".to_string(), Json::String(summary)));
+    entries.push((
+        "connectedProbeCount".to_string(),
+        Json::Number(connected_count as f64),
+    ));
+    entries.push((
+        "disconnectedProbeCount".to_string(),
+        Json::Number(disconnected_count as f64),
+    ));
+    entries.push((
+        "behindProbeCount".to_string(),
+        Json::Number(behind_count as f64),
+    ));
+    entries.push((
+        "connectedProbeNames".to_string(),
+        Json::String(connected_names.join(", ")),
+    ));
+    entries.push((
+        "disconnectedProbeNames".to_string(),
+        Json::String(disconnected_names.join(", ")),
+    ));
+    entries.push((
+        "behindProbeNames".to_string(),
+        Json::String(behind_names.join(", ")),
+    ));
+    entries.push(("probes".to_string(), Json::Array(probes_json)));
 }
 
 #[cfg(test)]
@@ -1366,8 +2493,11 @@ mod tests {
             &["isOnline", "commonName", "failureCause"]
         ));
         assert!(!has(&certificate, &["createdAt"]));
-        let other = map("DNS");
-        assert!(has(&other, &identity));
-        assert!(!has(&other, &["isOnline"]));
+        let dns = map("DNS");
+        assert!(has(&dns, &identity));
+        assert!(has(&dns, &["isOnline", "responseTimeInMs", "failureCause"]));
+        let manual = map("Manual");
+        assert!(has(&manual, &identity));
+        assert!(!has(&manual, &["isOnline"]));
     }
 }

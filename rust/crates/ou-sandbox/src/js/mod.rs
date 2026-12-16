@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod axios;
+pub mod builtins;
 pub mod date;
 pub mod eval;
 pub mod heap;
@@ -9,6 +10,7 @@ pub mod json;
 pub mod lexer;
 pub mod parser;
 pub mod regexp;
+pub mod regexp_backtrack;
 pub mod utf16;
 pub mod value;
 
@@ -95,9 +97,18 @@ async fn run_script(
     evaluator.cancel_all_timers();
 
     match res {
-        Ok(Ok(js_val)) => js_val
-            .to_json(&host.memory)
-            .map_err(|err| evaluator.report_error(err)),
+        Ok(Ok(js_val)) => match js_val.to_json(&host.memory) {
+            Ok(json_opt) => Ok(json_opt),
+            // Node's VMRunner.serializeReturnValue catches JSON.stringify failure on
+            // circular return values and resolves with `undefined` (no script error,
+            // `#14459` Finding 2).
+            Err(SandboxError::RuntimeError(ref msg))
+                if msg.contains("Converting circular structure to JSON") =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(evaluator.report_error(err)),
+        },
         Ok(Err(err)) => Err(err),
         Err(_) => Err(host.overall_timeout()),
     }

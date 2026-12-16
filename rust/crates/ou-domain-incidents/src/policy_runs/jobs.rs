@@ -585,7 +585,7 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                         .map_err(failed)?;
                         tx.commit().await.map_err(failed)?;
                         // Mark every schedule attached to this holiday calendar for roster refresh (#14417).
-                        let _ = sqlx::query(
+                        if let Err(err) = sqlx::query(
                             r#"UPDATE "OnCallDutyPolicySchedule"
                                SET "rosterRefreshDueAt" = LEAST(COALESCE("rosterRefreshDueAt", $2), $2),
                                    "updatedAt" = NOW()
@@ -595,13 +595,20 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                         .bind(cal_id)
                         .bind(now)
                         .execute(&self.deps.pool)
-                        .await;
+                        .await
+                        {
+                            tracing::error!(
+                                calendar_id = %cal_id,
+                                error = %err,
+                                "Failed marking schedule rosterRefreshDueAt after holiday sync"
+                            );
+                        }
                     }
                 }
                 Err(err) => {
                     let (code, http_status) = parse_calendar_read_error(&err);
                     let next_read = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_RETRY_MINUTES);
-                    let _ = sqlx::query(
+                    if let Err(db_err) = sqlx::query(
                         r#"UPDATE "HolidayCalendar"
                            SET "lastReadError" = $2,
                                "lastReadHttpStatus" = $3,
@@ -615,7 +622,14 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                     .bind(http_status.map(i32::from))
                     .bind(next_read)
                     .execute(&self.deps.pool)
-                    .await;
+                    .await
+                    {
+                        tracing::error!(
+                            calendar_id = %cal_id,
+                            error = %db_err,
+                            "Failed recording HolidayCalendar read error"
+                        );
+                    }
                 }
             }
             processed = processed.saturating_add(1);

@@ -27,9 +27,11 @@ use crate::pg::PgOnCallStore;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
+use crate::rules::load_state_definitions;
 use crate::state::{
-    DomainClock, DomainError, ManualClock, NotificationDispatcher, OnCallRuleKind,
-    OnCallRuleRecord, OnCallStore, RecordingNotificationDispatcher, SystemClock,
+    is_acknowledged_among, is_resolved_among, DomainClock, DomainError, ManualClock,
+    NotificationDispatcher, OnCallRuleKind, OnCallRuleRecord, OnCallStore,
+    RecordingNotificationDispatcher, SystemClock,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -527,7 +529,7 @@ async fn schedule_on_call_policies_for_record_with_clock(
                     if is_ai_hold {
                         // Mark AI first-responder hold outcome so ReviewAiFirstResponderHolds
                         // and Page Now track it (`#14414` Finding 4b).
-                        let _ = sqlx::query(
+                        if let Err(err) = sqlx::query(
                             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                                SET "aiHoldOutcome" = 'Holding',
                                    "statusMessage" = 'Waiting for OneUptime AI first-responder check.',
@@ -536,7 +538,14 @@ async fn schedule_on_call_policies_for_record_with_clock(
                         )
                         .bind(log_uuid)
                         .execute(pool)
-                        .await;
+                        .await
+                        {
+                            tracing::error!(
+                                execution_log_id = %log_uuid,
+                                error = %err,
+                                "Failed marking aiHoldOutcome='Holding' on OnCallDutyPolicyExecutionLog"
+                            );
+                        }
                     }
                     execution_log_ids.push(log_uuid);
                 }
@@ -1332,23 +1341,18 @@ pub async fn on_record_state_changed(
     let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
         return Ok(());
     };
-    let state_flags: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COALESCE("isAcknowledgedState", FALSE), COALESCE("isResolvedState", FALSE)
-           FROM "{state_table}"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
-    )))
-    .bind(new_state_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(pg_failed)?;
-    let Some((is_ack, is_resolved)) = state_flags else {
+    let states = load_state_definitions(pool, state_table, project_id).await?;
+    let state_str = new_state_id.to_string();
+    if !states.iter().any(|s| s.id.eq_ignore_ascii_case(&state_str)) {
         return Ok(());
-    };
+    }
+    let is_resolved = is_resolved_among(&states, &state_str);
+    let is_ack = is_acknowledged_among(&states, &state_str);
 
     if is_resolved {
-        // Record resolved: stop any acknowledgement timeout clocks and answer open person pages.
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        // Record resolved: stop any acknowledgement timeout clocks, stop pending/active
+        // execution logs, and answer open person pages.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                SET "acknowledgementTimeoutStartedAt" = NULL,
                    "updatedAt" = NOW()
@@ -1361,9 +1365,29 @@ pub async fn on_record_state_changed(
         .bind(project_id)
         .bind(record_id)
         .execute(pool)
-        .await;
+        .await
+        .map_err(pg_failed)?;
 
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "status" = 'Execution Completed',
+                   "statusMessage" = 'Execution completed because the record was resolved.',
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')
+                 AND COALESCE("isTestPage", FALSE) = FALSE
+                 AND COALESCE("aiHoldOutcome", '') <> 'Holding'
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "UserOnCallLog"
                SET "status" = 'Completed',
                    "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
@@ -1379,12 +1403,14 @@ pub async fn on_record_state_changed(
         .bind(record_id)
         .bind(now)
         .execute(pool)
-        .await;
+        .await
+        .map_err(pg_failed)?;
     } else if is_ack {
-        // Record acknowledged: start acknowledgement timeout clock on eligible policies
-        // (`OnCallAcknowledgementTimeout.onRecordStateChanged`, `#14414` Finding 6) and
-        // answer open person pages (`OnCallPersonPageAnswer`).
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        // Record acknowledged (including custom states placed after Acknowledged and before
+        // Resolved): start/keep acknowledgement timeout clock on eligible policies
+        // (`OnCallAcknowledgementTimeout.onRecordStateChanged`, `#14414` Finding 6), stop
+        // responder policy runs, and answer open person pages (`OnCallPersonPageAnswer`).
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog" AS log
                SET "acknowledgementTimeoutStartedAt" = COALESCE(log."acknowledgementTimeoutStartedAt", $3),
                    "updatedAt" = NOW()
@@ -1401,9 +1427,32 @@ pub async fn on_record_state_changed(
         .bind(record_id)
         .bind(now)
         .execute(pool)
-        .await;
+        .await
+        .map_err(pg_failed)?;
 
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "status" = 'Execution Completed',
+                   "statusMessage" = 'Execution completed because the record was acknowledged.',
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')
+                 AND COALESCE("isTestPage", FALSE) = FALSE
+                 AND COALESCE("isObserverPage", FALSE) = FALSE
+                 AND COALESCE("pageAgainNumber", 0) = 0
+                 AND "triggeredByUserId" IS NULL
+                 AND COALESCE("aiHoldOutcome", '') <> 'Holding'
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "UserOnCallLog"
                SET "status" = 'Completed',
                    "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
@@ -1419,10 +1468,11 @@ pub async fn on_record_state_changed(
         .bind(record_id)
         .bind(now)
         .execute(pool)
-        .await;
+        .await
+        .map_err(pg_failed)?;
     } else {
         // Record reopened / moved back before acknowledged: clear any armed ack timeout clock.
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                SET "acknowledgementTimeoutStartedAt" = NULL,
                    "updatedAt" = NOW()
@@ -1435,7 +1485,8 @@ pub async fn on_record_state_changed(
         .bind(project_id)
         .bind(record_id)
         .execute(pool)
-        .await;
+        .await
+        .map_err(pg_failed)?;
     }
 
     Ok(())
@@ -1565,7 +1616,15 @@ pub async fn reevaluate_waiting_runs_on_record_change(
     }
 
     // Also schedule any newly matching policies that hadn't been started yet!
-    let _ = schedule_on_call_policies_for_record(pool, kind, project_id, record_id).await;
+    if let Err(err) = schedule_on_call_policies_for_record(pool, kind, project_id, record_id).await
+    {
+        tracing::error!(
+            project_id = %project_id,
+            record_id = %record_id,
+            error = %err,
+            "Failed scheduling newly matching on-call policies on record update"
+        );
+    }
     Ok(released)
 }
 

@@ -548,6 +548,19 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert_ne!(reference.status, 404);
     let spec = get(router, "/api/openapi/spec", &own).await?;
     assert_eq!(spec.status, 200);
+    assert_eq!(spec.json()?["openapi"], json!("3.0.0"));
+    let spec_31 = get(router, "/api/openapi/spec?version=3.1", &own).await?;
+    assert_eq!(spec_31.status, 200);
+    assert_eq!(spec_31.json()?["openapi"], json!("3.1.0"));
+    // Real SQL TelemetryException dashboard-summary route is mounted under /api (zero conflict with ou-ai).
+    let exc_summary = post_json(
+        router,
+        "/api/telemetry-exception/dashboard-summary",
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_ne!(exc_summary.status, 404, "{}", exc_summary.body);
     // The jobs that run as the server starts may be queued already.
     let queue = get(router, "/worker/metrics/queue-size", &[]).await?;
     assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);

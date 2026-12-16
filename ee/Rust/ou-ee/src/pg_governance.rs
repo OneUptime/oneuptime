@@ -32,9 +32,17 @@ use crate::governance::{
     validate_readonly_query, BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS,
     AUDIT_LOG_OBJECT_FLUSH_AGE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
 };
+use crate::help_and_support::{
+    apply_help_item_change, apply_white_label_update, build_help_and_support_answer,
+    image_extension, read_help_and_support_seed, read_help_and_support_settings,
+    read_help_item_change, to_help_and_support_json, to_seeded_help_and_support_json,
+    to_white_label_settings_response, BrandingImageKind, HelpAndSupportAnswerJson,
+    HELP_AND_SUPPORT_LINKS_ITEMS,
+};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::pg_billing::BillingMailer;
 use crate::session_length::parse_session_length_preview;
+use crate::team_compliance::{evaluate_team_compliance_pg, TeamComplianceStatusJson};
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -60,7 +68,7 @@ use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
 use ou_workers::queues::QueueName;
 use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Column, PgPool, Row};
@@ -1454,25 +1462,9 @@ pub async fn run_postgres_tool(
 // AuditLogExport, Backup, CustomNotificationChannels, AdminHealth)
 // ============================================================================
 
-/// Evaluated team compliance summary returned by `PgGovernanceStore`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PgTeamComplianceStatus {
-    /// Team UUID.
-    pub team_id: String,
-    /// Team name.
-    pub team_name: String,
-    /// True when zero members are non-compliant.
-    pub compliant: bool,
-    /// Count of non-compliant accepted members.
-    pub non_compliant_members: usize,
-    /// Count of accepted team members.
-    pub total_members: usize,
-    /// Count of pending invited members.
-    pub invited_member_count: usize,
-    /// Count of enabled compliance rules.
-    pub enabled_rule_count: usize,
-}
+/// Evaluated team compliance status returned by `PgGovernanceStore`
+/// (Node's `TeamComplianceStatusJSON`).
+pub type PgTeamComplianceStatus = TeamComplianceStatusJson;
 
 /// PostgreSQL & ClickHouse store backing all Enterprise governance domains.
 pub struct PgGovernanceStore {
@@ -1501,6 +1493,8 @@ type BrandingRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
 );
 
 /// Loaded `"BackupSetting"` configuration row.
@@ -1576,7 +1570,8 @@ impl PgGovernanceStore {
     /// Reads white-label branding columns from zero `"GlobalConfig"` row and refreshes cache.
     pub async fn load_branding(&self) -> Result<BrandingSettings, sqlx::Error> {
         let row: Option<BrandingRow> = sqlx::query_as(
-            r#"SELECT "brandingProductName", "brandingLogo", "brandingDarkLogo", "brandingFavicon"
+            r#"SELECT "brandingProductName", "brandingWebsiteUrl", "brandingLogo",
+                      "brandingDarkLogo", "brandingFavicon", "brandingUpdatedAt"
                FROM "GlobalConfig"
                WHERE _id = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
@@ -1585,11 +1580,13 @@ impl PgGovernanceStore {
         .fetch_optional(&self.pool)
         .await?;
         let settings = match row {
-            Some((name, logo, dark_logo, favicon)) => BrandingSettings {
+            Some((name, website_url, logo, dark_logo, favicon, updated_at)) => BrandingSettings {
                 product_name: name,
+                website_url,
                 logo_data_url: logo,
                 dark_logo_data_url: dark_logo,
                 favicon_data_url: favicon,
+                updated_at,
             },
             None => BrandingSettings::default(),
         };
@@ -1599,24 +1596,30 @@ impl PgGovernanceStore {
 
     /// Writes validated white-label branding columns to zero `"GlobalConfig"` row and updates cache.
     pub async fn save_branding(&self, settings: &BrandingSettings) -> Result<(), sqlx::Error> {
+        let updated_at = settings.updated_at.unwrap_or_else(Utc::now);
         sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "brandingProductName" = $2,
-                   "brandingLogo" = $3,
-                   "brandingDarkLogo" = $4,
-                   "brandingFavicon" = $5,
-                   "brandingUpdatedAt" = NOW(),
+                   "brandingWebsiteUrl" = $3,
+                   "brandingLogo" = $4,
+                   "brandingDarkLogo" = $5,
+                   "brandingFavicon" = $6,
+                   "brandingUpdatedAt" = $7,
                    "updatedAt" = NOW()
                WHERE _id = $1"#,
         )
         .bind(Uuid::nil())
         .bind(&settings.product_name)
+        .bind(&settings.website_url)
         .bind(&settings.logo_data_url)
         .bind(&settings.dark_logo_data_url)
         .bind(&settings.favicon_data_url)
+        .bind(updated_at)
         .execute(&self.pool)
         .await?;
-        *self.branding_cache.write() = Some(settings.clone());
+        let mut stored = settings.clone();
+        stored.updated_at = Some(updated_at);
+        *self.branding_cache.write() = Some(stored);
         Ok(())
     }
 
@@ -1630,7 +1633,18 @@ impl PgGovernanceStore {
         if let Some(cached) = self.help_cache.read().clone() {
             return Ok(Some(cached));
         }
-        let val: Option<serde_json::Value> = sqlx::query_scalar(
+        let val = self.load_help_and_support_fresh().await?;
+        if let Some(ref v) = val {
+            *self.help_cache.write() = Some(v.clone());
+        }
+        Ok(val)
+    }
+
+    /// Reads `"GlobalConfig"."helpAndSupport"` directly from PostgreSQL (bypassing cache).
+    pub async fn load_help_and_support_fresh(
+        &self,
+    ) -> Result<Option<serde_json::Value>, sqlx::Error> {
+        sqlx::query_scalar::<_, Option<serde_json::Value>>(
             r#"SELECT "helpAndSupport"
                FROM "GlobalConfig"
                WHERE _id = $1 AND "deletedAt" IS NULL
@@ -1638,12 +1652,8 @@ impl PgGovernanceStore {
         )
         .bind(Uuid::nil())
         .fetch_optional(&self.pool)
-        .await?
-        .flatten();
-        if let Some(ref v) = val {
-            *self.help_cache.write() = Some(v.clone());
-        }
-        Ok(val)
+        .await
+        .map(Option::flatten)
     }
 
     /// Saves `"GlobalConfig"."helpAndSupport"` jsonb and refreshes cache.
@@ -1664,86 +1674,84 @@ impl PgGovernanceStore {
         Ok(())
     }
 
+    /// Seeds `"GlobalConfig"."helpAndSupport"` from `HELP_AND_SUPPORT_*` environment variables
+    /// on first boot when the column is still `NULL`, returning `true` if a row was seeded.
+    pub async fn seed_help_and_support_from_env(
+        &self,
+        env: &EnvSource,
+    ) -> Result<bool, sqlx::Error> {
+        let seed = read_help_and_support_seed(env);
+        let Some(seeded_json) = to_seeded_help_and_support_json(&seed) else {
+            return Ok(false);
+        };
+        let res = sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "helpAndSupport" = $2, "updatedAt" = NOW()
+               WHERE _id = $1 AND "helpAndSupport" IS NULL"#,
+        )
+        .bind(Uuid::nil())
+        .bind(&seeded_json)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() > 0 {
+            *self.help_cache.write() = Some(seeded_json);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Loads fresh `"GlobalConfig"` fields and builds Node's `HelpAndSupportAnswerJSON`.
+    pub async fn build_help_and_support_answer(
+        &self,
+        is_one_uptime_cloud: bool,
+        is_product_renamed: bool,
+    ) -> Result<HelpAndSupportAnswerJson, sqlx::Error> {
+        type HelpRow = (
+            Option<Value>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<HelpRow> = sqlx::query_as(
+            r#"SELECT "helpAndSupport", "adminNotificationEmail", "smtpHost", "smtpFromEmail"
+               FROM "GlobalConfig"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await?;
+        let (stored, admin_email, smtp_host, smtp_from) = row.unwrap_or((None, None, None, None));
+        let env = self.backup_env();
+        let has_db_smtp = smtp_host.as_deref().is_some_and(|s| !s.trim().is_empty())
+            && smtp_from.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_env_smtp = env.get_non_empty("GLOBAL_SMTP_HOST").is_some()
+            && env.get_non_empty("GLOBAL_SMTP_EMAIL").is_some();
+        let can_send_email = has_db_smtp || has_env_smtp;
+        Ok(build_help_and_support_answer(
+            stored.as_ref(),
+            is_one_uptime_cloud,
+            admin_email,
+            can_send_email,
+            is_product_renamed,
+            &env,
+        ))
+    }
+
     /// Clears the cached help-and-support settings.
     pub fn forget_help_and_support(&self) {
         *self.help_cache.write() = None;
     }
 
-    /// Evaluates team compliance strictly scoped by `(team_id, project_id)` in one query.
+    /// Evaluates team compliance strictly scoped by `(team_id, project_id)` using Node's
+    /// full 14-rule evaluator (`TeamComplianceEvaluator` + `TeamComplianceService`).
     pub async fn evaluate_team_compliance(
         &self,
         team_id: Uuid,
         project_id: Uuid,
+        custom_channels_active: bool,
     ) -> Result<Option<PgTeamComplianceStatus>, sqlx::Error> {
-        let team_name: Option<String> = sqlx::query_scalar(
-            r#"SELECT name FROM "Team"
-               WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(team_id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(team_name) = team_name else {
-            return Ok(None);
-        };
-
-        let accepted_users: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "userId" FROM "TeamMember"
-               WHERE "teamId" = $1 AND "projectId" = $2
-                 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
-        )
-        .bind(team_id)
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let invited_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "TeamMember"
-               WHERE "teamId" = $1 AND "projectId" = $2
-                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
-        )
-        .bind(team_id)
-        .bind(project_id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        let enabled_rules: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "TeamComplianceSetting"
-               WHERE "teamId" = $1 AND "projectId" = $2
-                 AND enabled = true AND "deletedAt" IS NULL"#,
-        )
-        .bind(team_id)
-        .bind(project_id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        let mut non_compliant = 0usize;
-        if enabled_rules > 0 {
-            for uid in &accepted_users {
-                let rule_count: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(*) FROM "UserNotificationRule"
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(uid)
-                .fetch_one(&self.pool)
-                .await?;
-                if rule_count == 0 {
-                    non_compliant += 1;
-                }
-            }
-        }
-
-        Ok(Some(PgTeamComplianceStatus {
-            team_id: team_id.to_string(),
-            team_name,
-            compliant: non_compliant == 0,
-            non_compliant_members: non_compliant,
-            total_members: accepted_users.len(),
-            invited_member_count: usize::try_from(invited_count).unwrap_or(0),
-            enabled_rule_count: usize::try_from(enabled_rules).unwrap_or(0),
-        }))
+        evaluate_team_compliance_pg(&self.pool, team_id, project_id, custom_channels_active).await
     }
 
     /// Previews how many distinct users would be signed out by `lengths` against live
@@ -3362,7 +3370,7 @@ async fn pg_branding_get_settings(
     }
     caller.master_admin().await?;
     let cfg = state.store.load_branding().await.map_err(gov_db_error)?;
-    Ok((StatusCode::OK, Json(cfg)).into_response())
+    Ok((StatusCode::OK, Json(to_white_label_settings_response(&cfg))).into_response())
 }
 
 async fn pg_branding_put_settings(
@@ -3374,49 +3382,27 @@ async fn pg_branding_put_settings(
         return Ok(stealth_not_found());
     }
     caller.master_admin().await?;
-    let Ok(body) = serde_json::from_slice::<BrandingSettings>(&raw_body) else {
-        return Ok(thrown(
-            StatusCode::BAD_REQUEST,
-            "Invalid branding settings JSON",
-        ));
+    let current = state.store.load_branding().await.map_err(gov_db_error)?;
+    let validated = match apply_white_label_update(&current, &raw_body, Utc::now()) {
+        Ok(next) => next,
+        Err(msg) => return Ok(thrown(StatusCode::BAD_REQUEST, &msg)),
     };
-    let mut validated = BrandingSettings {
-        product_name: body.product_name,
-        logo_data_url: None,
-        dark_logo_data_url: None,
-        favicon_data_url: None,
-    };
-    for (raw, allow_ico, target) in [
-        (&body.logo_data_url, false, &mut validated.logo_data_url),
-        (
-            &body.dark_logo_data_url,
-            false,
-            &mut validated.dark_logo_data_url,
-        ),
-        (
-            &body.favicon_data_url,
-            true,
-            &mut validated.favicon_data_url,
-        ),
-    ] {
-        if let Some(raw_url) = raw {
-            match validate_branding_image_data_url(raw_url, allow_ico) {
-                Ok(img) => *target = Some(img.canonical_data_url),
-                Err(e) => return Ok(thrown(StatusCode::BAD_REQUEST, &e.to_string())),
-            }
-        }
-    }
     state
         .store
         .save_branding(&validated)
         .await
         .map_err(gov_db_error)?;
-    Ok((StatusCode::OK, Json(validated)).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(to_white_label_settings_response(&validated)),
+    )
+        .into_response())
 }
 
 async fn pg_serve_branding_image<F>(
     state: &PgGovernanceApiState,
     selector: F,
+    kind: BrandingImageKind,
     allow_ico: bool,
 ) -> Response
 where
@@ -3434,6 +3420,11 @@ where
     let Ok(img) = validate_branding_image_data_url(&data_url, allow_ico) else {
         return stealth_not_found();
     };
+    let filename = format!("{}.{}", kind.file_stem(), image_extension(img.kind));
+    let disposition = format!(
+        "{}; filename=\"{filename}\"",
+        img.kind.content_disposition()
+    );
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -3452,23 +3443,42 @@ where
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=300"),
     );
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static(img.kind.content_disposition()),
+    headers.extend(
+        HeaderValue::from_str(&disposition)
+            .ok()
+            .map(|val| (header::CONTENT_DISPOSITION, val)),
     );
     (StatusCode::OK, headers, img.bytes).into_response()
 }
 
 async fn pg_branding_get_logo(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
-    pg_serve_branding_image(&state, |b| b.logo_data_url.clone(), false).await
+    pg_serve_branding_image(
+        &state,
+        |b| b.logo_data_url.clone(),
+        BrandingImageKind::Logo,
+        false,
+    )
+    .await
 }
 
 async fn pg_branding_get_dark_logo(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
-    pg_serve_branding_image(&state, |b| b.dark_logo_data_url.clone(), false).await
+    pg_serve_branding_image(
+        &state,
+        |b| b.dark_logo_data_url.clone(),
+        BrandingImageKind::DarkLogo,
+        false,
+    )
+    .await
 }
 
 async fn pg_branding_get_favicon(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
-    pg_serve_branding_image(&state, |b| b.favicon_data_url.clone(), true).await
+    pg_serve_branding_image(
+        &state,
+        |b| b.favicon_data_url.clone(),
+        BrandingImageKind::Favicon,
+        true,
+    )
+    .await
 }
 
 async fn run_audit_export_test_request(
@@ -3677,9 +3687,13 @@ async fn pg_team_compliance_status(
         ));
     };
     let project_id = Uuid::parse_str(caller_project_id).unwrap_or_default();
+    let custom_channels_active = state
+        .license
+        .is_feature_active(EnterpriseFeature::CustomNotificationChannels, Utc::now())
+        .await;
     let Some(status) = state
         .store
-        .evaluate_team_compliance(team_id, project_id)
+        .evaluate_team_compliance(team_id, project_id, custom_channels_active)
         .await
         .map_err(gov_db_error)?
     else {
@@ -3725,6 +3739,21 @@ async fn pg_session_length_preview(
         .into_response())
 }
 
+async fn pg_is_product_renamed(state: &PgGovernanceApiState) -> bool {
+    if !pg_stealth_branding_allowed(state).await {
+        return false;
+    }
+    state
+        .store
+        .load_branding()
+        .await
+        .ok()
+        .and_then(|branding| branding.product_name)
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|name| !name.is_empty() && name != "OneUptime")
+}
+
 async fn pg_help_and_support_links(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
@@ -3738,13 +3767,20 @@ async fn pg_help_and_support_links(
     {
         return Ok((StatusCode::OK, Json(serde_json::json!({}))).into_response());
     }
-    let value = state
+    let stored = state
         .store
         .load_help_and_support()
         .await
-        .map_err(gov_db_error)?
-        .unwrap_or_else(|| serde_json::json!({}));
-    Ok((StatusCode::OK, Json(value)).into_response())
+        .map_err(gov_db_error)?;
+    let cfg = read_help_and_support_settings(stored.as_ref());
+    Ok((
+        StatusCode::OK,
+        Json(to_help_and_support_json(
+            &cfg,
+            &HELP_AND_SUPPORT_LINKS_ITEMS,
+        )),
+    )
+        .into_response())
 }
 
 async fn pg_help_and_support_get(
@@ -3752,13 +3788,13 @@ async fn pg_help_and_support_get(
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     caller.master_admin_or_master_api_key().await?;
-    let value = state
+    let is_renamed = pg_is_product_renamed(&state).await;
+    let answer = state
         .store
-        .load_help_and_support()
+        .build_help_and_support_answer(state.is_billing_enabled, is_renamed)
         .await
-        .map_err(gov_db_error)?
-        .unwrap_or_else(|| serde_json::json!({}));
-    Ok((StatusCode::OK, Json(value)).into_response())
+        .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
 async fn pg_help_and_support_post(
@@ -3774,12 +3810,28 @@ async fn pg_help_and_support_post(
     {
         return Ok(license_required_response());
     }
-    state
+    let change = match read_help_item_change(&body) {
+        Ok(change) => change,
+        Err(problem) => return Ok(thrown(StatusCode::BAD_REQUEST, problem)),
+    };
+    let stored = state
         .store
-        .save_help_and_support(&body)
+        .load_help_and_support_fresh()
         .await
         .map_err(gov_db_error)?;
-    Ok((StatusCode::OK, Json(body)).into_response())
+    let merged = apply_help_item_change(stored.as_ref(), &change);
+    state
+        .store
+        .save_help_and_support(&merged)
+        .await
+        .map_err(gov_db_error)?;
+    let is_renamed = pg_is_product_renamed(&state).await;
+    let answer = state
+        .store
+        .build_help_and_support_answer(state.is_billing_enabled, is_renamed)
+        .await
+        .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
 async fn pg_backup_overview(

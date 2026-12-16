@@ -4,6 +4,7 @@
 //! Microsoft Teams), and `TopologyAPI` & telemetry dependency/status/receiving-gaps/rule-run routes.
 
 use crate::file_response::cached_image_response;
+use crate::live_data_source::resolve_and_validate_url;
 use crate::oauth_state;
 use crate::public_dashboard::{
     build_public_component_summaries, build_slo_history_policy,
@@ -31,9 +32,9 @@ use crate::{
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, MethodFilter};
+use axum::routing::{delete, get, post, put, MethodFilter};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -42,14 +43,22 @@ use ou_base_api::wire_response::encode_row_for_wire;
 use ou_base_api::{
     extract_cookie_value, AuthResolver, PgAuthResolver, PgAuthSettings, SsoCheckStatus,
 };
-use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
+use ou_config::EnvSource;
+use ou_crypto::{
+    decrypt_with_rotation, encrypt as encrypt_secret, sign_hs256_jwt, verify_hs256_jwt,
+};
 use ou_db_ch::{parse_datetime_value, wire_value_to_f64, ChParamType, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{
     find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType,
     RbacEngine, SqlxPgExecutor, UserTenantAccessPermission, UserType,
 };
+use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_model_hooks::state_order;
+use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -57,6 +66,7 @@ use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use url::Url;
 use uuid::Uuid;
 
 // ============================================================================
@@ -219,56 +229,83 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route("/dashboard/header-counts", post(dashboard_header_counts))
         .route("/dashboard/home-overview", post(dashboard_home_overview))
-        // -- MattermostAPI --
+        // -- SlackAPI (connect, install, sign-in, workspaces, channels, #14449 F1) --
+        .route("/slack/app-manifest", get(slack_app_manifest))
+        .route("/slack/install-url", get(slack_install_url))
+        .route("/slack/sign-in-url", get(slack_sign_in_url))
+        .route("/slack/auth/{projectId}/{userId}", get(slack_auth_callback))
         .route(
-            "/mattermost/teams",
-            refusing(MethodFilter::POST, &MATTERMOST_CONNECTING),
+            "/slack/auth/{projectId}/{userId}/user",
+            get(slack_user_auth_callback),
+        )
+        .route("/slack/workspaces", get(slack_list_workspaces))
+        .route("/slack/default-workspace", put(slack_set_default_workspace))
+        .route("/slack/channels", get(slack_list_channels))
+        .route("/slack/get-all-channels", get(slack_list_channels))
+        .route("/slack/channel-cache", delete(slack_clear_channel_cache))
+        .route("/slack/channels/test", post(slack_test_channel))
+        // -- MicrosoftTeamsAPI (admin consent, sign-in, teams, channels, chats, #14449 F1) --
+        .route("/microsoft-teams/app-manifest-zip", get(teams_app_manifest))
+        .route(
+            "/microsoft-teams/admin-consent",
+            get(teams_admin_consent_url),
         )
         .route(
-            "/mattermost/connect",
-            refusing(MethodFilter::POST, &MATTERMOST_CONNECTING),
+            "/microsoft-teams/admin-consent/callback",
+            get(teams_admin_consent_callback),
+        )
+        .route("/microsoft-teams/sign-in-url", get(teams_sign_in_url))
+        .route("/microsoft-teams/auth", get(teams_user_auth_callback))
+        .route(
+            "/microsoft-teams/connector-config",
+            get(teams_connector_config),
+        )
+        .route("/microsoft-teams/teams", get(teams_list_teams))
+        .route("/microsoft-teams/refresh-teams", post(teams_refresh_teams))
+        .route("/microsoft-teams/channels", get(teams_list_channels))
+        .route("/microsoft-teams/channels/test", post(teams_test_channel))
+        .route("/microsoft-teams/chats", get(teams_list_chats))
+        .route("/microsoft-teams/chats/refresh", post(teams_list_chats))
+        .route("/microsoft-teams/chats/test", post(teams_test_channel))
+        // -- MatrixAPI (test, connect, sign-in, appservice, #14449 F1) --
+        .route("/matrix/test", post(matrix_test_connection))
+        .route("/matrix/connect", post(matrix_connect))
+        .route("/matrix/sign-in-link", post(matrix_sign_in_link))
+        .route("/matrix/auth/user", get(matrix_auth_user))
+        .route(
+            "/matrix/appservice/{projectId}/_matrix/app/v1/transactions/{txnId}",
+            put(matrix_appservice_transaction),
         )
         .route(
-            "/mattermost/channels/test",
-            refusing(MethodFilter::POST, &MATTERMOST_TEST_SEND),
+            "/matrix/appservice/{projectId}/transactions/{txnId}",
+            put(matrix_appservice_transaction),
         )
-        .route(
-            "/mattermost/sign-in-link",
-            refusing(MethodFilter::POST, &MATTERMOST_OF_A_MEMBER),
-        )
-        .route(
-            "/mattermost/interactive",
-            refusing(MethodFilter::POST, &MATTERMOST_PRESS),
-        )
-        .route(
-            "/mattermost/dialog",
-            refusing(MethodFilter::POST, &MATTERMOST_DIALOG),
-        )
+        // -- MattermostAPI (live Postgres connect/teams/channels/interactive, #14449 F1 & #14450 F2) --
+        .route("/mattermost/teams", post(mattermost_list_teams))
+        .route("/mattermost/connect", post(mattermost_connect))
+        .route("/mattermost/channels/test", post(mattermost_test_channel))
+        .route("/mattermost/sign-in-link", post(mattermost_sign_in_link))
+        .route("/mattermost/interactive", post(mattermost_interactive))
+        .route("/mattermost/dialog", post(mattermost_dialog))
         .route(
             "/mattermost/connected-teams",
-            refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
+            get(mattermost_connected_teams),
         )
-        .route(
-            "/mattermost/channels",
-            refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
-        )
+        .route("/mattermost/channels", get(mattermost_list_channels))
         .route(
             "/mattermost/account-suggestion",
-            refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
+            get(mattermost_account_suggestion),
         )
         .route("/mattermost/auth/user", get(mattermost_auth_user))
-        .route(
-            "/mattermost/default-team",
-            refusing(MethodFilter::PUT, &MATTERMOST_DEFAULT_TEAM),
-        )
-        // -- VideoCallConnectionAPI & VideoCallOAuthAPI --
+        .route("/mattermost/default-team", put(mattermost_set_default_team))
+        // -- VideoCallConnectionAPI & VideoCallOAuthAPI (#14449 F3/F5) --
         .route(
             "/video-call-connection/test",
-            refusing(MethodFilter::POST, &VIDEO_CALL_CONNECTION_TEST),
+            post(video_call_connection_test),
         )
         .route(
             "/video-call-connection/zoom-transcript-reconnect",
-            refusing(MethodFilter::GET, &ZOOM_TRANSCRIPT_RECONNECT),
+            get(video_call_zoom_transcript_reconnect),
         )
         .route(
             "/video-call-oauth/{provider}/authorize-url",
@@ -4581,3 +4618,2781 @@ static RULE_RUN: Unserved = Unserved::thrown(
     ],
     "Running a rule is not served by this OneUptime server yet.",
 );
+
+// ============================================================================
+// Workspace Connect & Settings Handlers: Slack, Microsoft Teams, Matrix,
+// Mattermost, and VideoCallConnection (#14449 F1/F3/F5, #14450 F2)
+// ============================================================================
+
+const WORKSPACE_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn platform_origin(state: &PlatformDomainState) -> String {
+    let scheme = state.config.http_protocol.trim().trim_end_matches("://");
+    let scheme = if scheme.is_empty() { "https" } else { scheme };
+    let host = state.config.host.trim().trim_end_matches('/');
+    let host = if host.is_empty() { "localhost" } else { host };
+    format!("{scheme}://{host}")
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) -> String {
+    decrypt_with_rotation(
+        raw.trim(),
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    )
+    .unwrap_or_else(|_| raw.trim().to_owned())
+}
+
+async fn pinned_json_call(
+    policy: &SsrfPolicy,
+    method: Method,
+    url: &str,
+    bearer_token: Option<&str>,
+    content_type: Option<&str>,
+    body: Option<Bytes>,
+) -> Result<(StatusCode, Value), String> {
+    let (_parsed, ips) = resolve_and_validate_url(url, policy).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    if let Some(ct) = content_type {
+        if let Ok(v) = HeaderValue::from_str(ct) {
+            headers.insert(header::CONTENT_TYPE, v);
+        }
+    }
+    if let Some(tok) = bearer_token {
+        if let Ok(v) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+            headers.insert(header::AUTHORIZATION, v);
+        }
+    }
+    let retry = RetryConfig {
+        max_attempts: 1,
+        ..RetryConfig::default()
+    };
+    let resp = tokio::time::timeout(
+        WORKSPACE_HTTP_TIMEOUT,
+        send_pinned_request_direct(policy, &retry, method, url, ips, headers, body),
+    )
+    .await
+    .map_err(|_| "Workspace provider request timed out.".to_owned())?
+    .map_err(|e| e.to_string())?;
+    let json_val = serde_json::from_slice::<Value>(&resp.body).unwrap_or_else(|_| json!({}));
+    Ok((resp.status, json_val))
+}
+
+fn parse_json_body(body: &Bytes) -> Value {
+    serde_json::from_slice(body).unwrap_or_else(|_| json!({}))
+}
+
+fn json_error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "message": message.into() }))).into_response()
+}
+
+fn extract_project_and_user_from_headers(
+    headers: &RequestHeaders,
+) -> Result<(Uuid, Uuid), Response> {
+    let props = headers.props().map_err(|e| e.into_response())?;
+    let project_id = props
+        .tenant_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .ok_or_else(|| json_error_response(StatusCode::BAD_REQUEST, "Project ID is required."))?;
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .ok_or_else(|| {
+            json_error_response(
+                StatusCode::UNAUTHORIZED,
+                "Authentication required. Please sign in to access this resource.",
+            )
+        })?;
+    Ok((project_id, user_id))
+}
+
+async fn upsert_workspace_project_token(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    workspace_type: &str,
+    workspace_project_id: &str,
+    encrypted_token: &str,
+    misc_data: &Value,
+) -> Result<Uuid, String> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1
+             AND "workspaceType" = $2
+             AND "workspaceProjectId" = $3
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(workspace_type)
+    .bind(workspace_project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(id) = existing {
+        sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "authToken" = $2,
+                   "miscData" = $3,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(encrypted_token)
+        .bind(misc_data)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    } else {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" (
+                   "_id", "createdAt", "updatedAt", "version",
+                   "projectId", "workspaceType", "workspaceProjectId",
+                   "authToken", "miscData", "createdByActorType"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1,
+                   $2, $3, $4,
+                   $5, $6, 'System'
+               )"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(workspace_type)
+        .bind(workspace_project_id)
+        .bind(encrypted_token)
+        .bind(misc_data)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+}
+
+async fn upsert_workspace_user_token(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+    workspace_type: &str,
+    workspace_user_id: &str,
+    auth_token: &str,
+    misc_data: &Value,
+) -> Result<(), String> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "WorkspaceUserAuthToken"
+           WHERE "projectId" = $1
+             AND "userId" = $2
+             AND "workspaceType" = $3
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(workspace_type)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(id) = existing {
+        sqlx::query(
+            r#"UPDATE "WorkspaceUserAuthToken"
+               SET "workspaceUserId" = $2,
+                   "authToken" = $3,
+                   "miscData" = $4,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(workspace_user_id)
+        .bind(auth_token)
+        .bind(misc_data)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    } else {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "createdAt", "updatedAt", "version",
+                   "projectId", "userId", "workspaceType",
+                   "workspaceUserId", "authToken", "miscData", "createdByActorType"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1,
+                   $2, $3, $4,
+                   $5, $6, $7, 'System'
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(user_id)
+        .bind(workspace_type)
+        .bind(workspace_user_id)
+        .bind(auth_token)
+        .bind(misc_data)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// ---------- Slack Connect / Settings / Channels ----------
+
+const SLACK_BOT_SCOPES: &str = "channels:read,channels:manage,channels:join,groups:read,groups:write,chat:write,chat:write.public,users:read,users:read.email,im:write,im:read,im:history,pins:read,reactions:read,usergroups:read,usergroups:write,commands,app_mentions:read,files:write";
+
+async fn slack_app_manifest(State(state): State<Arc<PlatformDomainState>>) -> Response {
+    let origin = platform_origin(&state);
+    Json(json!({
+        "display_information": {
+            "name": "OneUptime",
+            "description": "Incident management, on-call, and observability in Slack"
+        },
+        "features": {
+            "app_home": { "home_tab_enabled": true, "messages_tab_enabled": true },
+            "bot_user": { "display_name": "OneUptime", "always_online": true },
+            "slash_commands": [{
+                "command": "/oneuptime",
+                "url": format!("{origin}/api/slack/command"),
+                "description": "Manage OneUptime incidents, maintenance, and on-call"
+            }]
+        },
+        "oauth_config": {
+            "redirect_urls": [format!("{origin}/api/slack/auth")],
+            "scopes": {
+                "bot": SLACK_BOT_SCOPES.split(',').collect::<Vec<_>>()
+            }
+        },
+        "settings": {
+            "event_subscriptions": {
+                "request_url": format!("{origin}/api/slack/events"),
+                "bot_events": ["app_home_opened", "app_mention", "app_uninstalled", "tokens_revoked", "member_joined_channel", "message.im", "pin_added", "reaction_added"]
+            },
+            "interactivity": {
+                "is_enabled": true,
+                "request_url": format!("{origin}/api/slack/interactive"),
+                "message_menu_options_url": format!("{origin}/api/slack/options-load")
+            }
+        }
+    }))
+    .into_response()
+}
+
+async fn slack_install_url(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(client_id) = env_non_empty("SLACK_APP_CLIENT_ID") else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Slack App is not configured on this server. Set SLACK_APP_CLIENT_ID and SLACK_APP_CLIENT_SECRET.",
+        );
+    };
+    let start_page =
+        oauth_state::ConnectStartPage::from_query(query.get("from").map(String::as_str));
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        &headers,
+        oauth_state::WorkspaceOAuthFlow::SlackInstall,
+        &project_id.to_string(),
+        &user_id.to_string(),
+        start_page,
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let redirect_uri = format!(
+        "{}/api/slack/auth/{project_id}/{user_id}",
+        platform_origin(&state)
+    );
+    let mut url = match Url::parse("https://slack.com/oauth/v2/authorize") {
+        Ok(u) => u,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    url.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("scope", SLACK_BOT_SCOPES)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("state", &created.state);
+    let mut resp = Json(json!({ "installUrl": url.to_string() })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn slack_sign_in_url(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(client_id) = env_non_empty("SLACK_APP_CLIENT_ID") else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Slack App is not configured on this server.",
+        );
+    };
+    let start_page = oauth_state::ConnectStartPage::from_query(
+        query
+            .get("from")
+            .map(String::as_str)
+            .or(Some("user-settings")),
+    );
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        &headers,
+        oauth_state::WorkspaceOAuthFlow::SlackUserSignIn,
+        &project_id.to_string(),
+        &user_id.to_string(),
+        start_page,
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let redirect_uri = format!(
+        "{}/api/slack/auth/{project_id}/{user_id}/user",
+        platform_origin(&state)
+    );
+    let mut url = match Url::parse("https://slack.com/oauth/v2/authorize") {
+        Ok(u) => u,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    url.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("user_scope", "identity.basic,identity.email")
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("state", &created.state);
+    let mut resp = Json(json!({ "signInUrl": url.to_string() })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn exchange_slack_oauth_code(code: &str, redirect_uri: &str) -> Result<Value, String> {
+    let client_id = env_non_empty("SLACK_APP_CLIENT_ID")
+        .ok_or_else(|| "SLACK_APP_CLIENT_ID is not configured.".to_owned())?;
+    let client_secret = env_non_empty("SLACK_APP_CLIENT_SECRET")
+        .ok_or_else(|| "SLACK_APP_CLIENT_SECRET is not configured.".to_owned())?;
+    let api_base =
+        env_non_empty("SLACK_API_BASE_URL").unwrap_or_else(|| "https://slack.com/api".to_owned());
+    let token_url = format!("{}/oauth.v2.access", api_base.trim_end_matches('/'));
+    let form_body = {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("client_id", &client_id)
+            .append_pair("client_secret", &client_secret)
+            .append_pair("code", code)
+            .append_pair("redirect_uri", redirect_uri);
+        ser.finish()
+    };
+    let policy = webhook_ssrf_policy_from_process_env();
+    let (status, json_val) = pinned_json_call(
+        &policy,
+        Method::POST,
+        &token_url,
+        None,
+        Some("application/x-www-form-urlencoded"),
+        Some(Bytes::from(form_body)),
+    )
+    .await?;
+    if !status.is_success() || json_val.get("ok").and_then(Value::as_bool) != Some(true) {
+        let err = json_val
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("oauth_exchange_failed");
+        return Err(format!("Slack oauth.v2.access failed: {err}"));
+    }
+    Ok(json_val)
+}
+
+async fn slack_auth_callback(
+    State(state): State<Arc<PlatformDomainState>>,
+    Path((project_id, user_id)): Path<(String, String)>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let provider = oauth_state::ConnectProvider::Slack;
+    let Some(record) = oauth_state::consume_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &headers,
+        query.get("state").map(String::as_str),
+        &[oauth_state::WorkspaceOAuthFlow::SlackInstall],
+        state.config.now(),
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    };
+    if !record.project_id.eq_ignore_ascii_case(&project_id)
+        || !record.user_id.eq_ignore_ascii_case(&user_id)
+    {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    }
+    if let Some(err) = oauth_state::provider_error_from_query(&query) {
+        return oauth_state::redirect_with_error(&state.config, provider, Some(&record), err);
+    }
+    let Some(code) = query.get("code").filter(|s| !s.trim().is_empty()) else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    };
+    let redirect_uri = format!(
+        "{}/api/slack/auth/{project_id}/{user_id}",
+        platform_origin(&state)
+    );
+    let token_resp = match exchange_slack_oauth_code(code, &redirect_uri).await {
+        Ok(v) => v,
+        Err(_) => {
+            return oauth_state::redirect_with_error(
+                &state.config,
+                provider,
+                Some(&record),
+                oauth_state::ConnectCallbackError::CouldNotFinish,
+            );
+        }
+    };
+    let bot_token = token_resp
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let team_id = token_resp
+        .pointer("/team/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let team_name = token_resp
+        .pointer("/team/name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let bot_user_id = token_resp
+        .get("bot_user_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let app_id = token_resp
+        .get("app_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if bot_token.is_empty() || team_id.is_empty() {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        let (Ok(proj_uuid), Ok(user_uuid)) = (
+            Uuid::parse_str(&record.project_id),
+            Uuid::parse_str(&record.user_id),
+        ) else {
+            return oauth_state::redirect_with_error(
+                &state.config,
+                provider,
+                Some(&record),
+                oauth_state::ConnectCallbackError::CouldNotFinish,
+            );
+        };
+        let encrypted = encrypt_secret(bot_token, &state.config.encryption_secret);
+        let misc = json!({
+            "teamId": team_id,
+            "teamName": team_name,
+            "botUserId": bot_user_id,
+            "appId": app_id,
+            "isDefault": true,
+        });
+        if upsert_workspace_project_token(pool, proj_uuid, "Slack", team_id, &encrypted, &misc)
+            .await
+            .is_err()
+        {
+            return oauth_state::redirect_with_error(
+                &state.config,
+                provider,
+                Some(&record),
+                oauth_state::ConnectCallbackError::CouldNotFinish,
+            );
+        }
+        if let Some(slack_uid) = token_resp
+            .pointer("/authed_user/id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = upsert_workspace_user_token(
+                pool,
+                proj_uuid,
+                user_uuid,
+                "Slack",
+                slack_uid,
+                "",
+                &json!({ "userId": slack_uid, "teamId": team_id }),
+            )
+            .await;
+        }
+    }
+    let dest = oauth_state::page_url(
+        &state.config,
+        provider,
+        &record.project_id,
+        record.start_page,
+        &[],
+    );
+    oauth_state::redirect_response(&dest)
+}
+
+async fn slack_user_auth_callback(
+    State(state): State<Arc<PlatformDomainState>>,
+    Path((project_id, user_id)): Path<(String, String)>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let provider = oauth_state::ConnectProvider::Slack;
+    let Some(record) = oauth_state::consume_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &headers,
+        query.get("state").map(String::as_str),
+        &[oauth_state::WorkspaceOAuthFlow::SlackUserSignIn],
+        state.config.now(),
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    };
+    if !record.project_id.eq_ignore_ascii_case(&project_id)
+        || !record.user_id.eq_ignore_ascii_case(&user_id)
+    {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    }
+    if let Some(err) = oauth_state::provider_error_from_query(&query) {
+        return oauth_state::redirect_with_error(&state.config, provider, Some(&record), err);
+    }
+    let Some(code) = query.get("code").filter(|s| !s.trim().is_empty()) else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    };
+    let redirect_uri = format!(
+        "{}/api/slack/auth/{project_id}/{user_id}/user",
+        platform_origin(&state)
+    );
+    let token_resp = match exchange_slack_oauth_code(code, &redirect_uri).await {
+        Ok(v) => v,
+        Err(_) => {
+            return oauth_state::redirect_with_error(
+                &state.config,
+                provider,
+                Some(&record),
+                oauth_state::ConnectCallbackError::CouldNotFinish,
+            );
+        }
+    };
+    let slack_uid = token_resp
+        .pointer("/authed_user/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let team_id = token_resp
+        .pointer("/team/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if slack_uid.is_empty() {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        if let (Ok(proj_uuid), Ok(user_uuid)) = (
+            Uuid::parse_str(&record.project_id),
+            Uuid::parse_str(&record.user_id),
+        ) {
+            let _ = upsert_workspace_user_token(
+                pool,
+                proj_uuid,
+                user_uuid,
+                "Slack",
+                slack_uid,
+                "",
+                &json!({ "userId": slack_uid, "teamId": team_id }),
+            )
+            .await;
+        }
+    }
+    let dest = oauth_state::page_url(
+        &state.config,
+        provider,
+        &record.project_id,
+        record.start_page,
+        &[],
+    );
+    oauth_state::redirect_response(&dest)
+}
+
+async fn slack_list_workspaces(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return Json(json!({ "workspaces": [] })).into_response();
+    };
+    let rows = sqlx::query(
+        r#"SELECT "_id", "workspaceProjectId", "miscData", "createdAt"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let workspaces: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("_id").unwrap_or_default();
+            let team_id: String = row.try_get("workspaceProjectId").unwrap_or_default();
+            let misc: Value = row
+                .try_get::<Option<Value>, _>("miscData")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!({}));
+            json!({
+                "id": id.to_string(),
+                "teamId": team_id,
+                "teamName": misc.get("teamName").and_then(Value::as_str).unwrap_or(&team_id),
+                "isDefault": misc.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    Json(json!({ "workspaces": workspaces })).into_response()
+}
+
+async fn slack_set_default_workspace(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let payload = parse_json_body(&body);
+    let Some(team_id) = payload
+        .get("teamId")
+        .or_else(|| payload.get("workspaceProjectId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "teamId is required.");
+    };
+    if let Some(pool) = state.store.pg_pool() {
+        let _ = sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "miscData" = COALESCE("miscData", '{}'::jsonb) || jsonb_build_object('isDefault', ("workspaceProjectId" = $2)),
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(team_id)
+        .execute(pool)
+        .await;
+    }
+    Json(json!({ "success": true, "teamId": team_id })).into_response()
+}
+
+async fn slack_list_channels(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return Json(json!({ "channels": [] })).into_response();
+    };
+    let raw_token: Option<String> = sqlx::query_scalar(
+        r#"SELECT "authToken" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
+           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(raw) = raw_token else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Slack is not connected for this project.",
+        );
+    };
+    let bot_token = decrypt_platform_secret(&state, &raw);
+    let api_base =
+        env_non_empty("SLACK_API_BASE_URL").unwrap_or_else(|| "https://slack.com/api".to_owned());
+    let url = format!(
+        "{}/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200",
+        api_base.trim_end_matches('/')
+    );
+    let policy = webhook_ssrf_policy_from_process_env();
+    match pinned_json_call(&policy, Method::GET, &url, Some(&bot_token), None, None).await {
+        Ok((st, val))
+            if st.is_success() && val.get("ok").and_then(Value::as_bool) == Some(true) =>
+        {
+            let channels: Vec<Value> = val
+                .get("channels")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| {
+                            let id = c.get("id")?.as_str()?;
+                            let name = c.get("name")?.as_str()?;
+                            Some(json!({ "id": id, "name": name }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Json(json!({ "channels": channels })).into_response()
+        }
+        Ok((_, val)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Slack conversations.list failed: {}",
+                val.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+            ),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn slack_clear_channel_cache(headers: RequestHeaders) -> Response {
+    if let Err(resp) = extract_project_and_user_from_headers(&headers) {
+        return resp;
+    }
+    Json(json!({ "cleared": true })).into_response()
+}
+
+async fn slack_test_channel(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let payload = parse_json_body(&body);
+    let Some(channel) = payload
+        .get("channelId")
+        .or_else(|| payload.get("channelName"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Slack is not connected for this project.",
+        );
+    };
+    let raw_token: Option<String> = sqlx::query_scalar(
+        r#"SELECT "authToken" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
+           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(raw) = raw_token else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Slack is not connected for this project.",
+        );
+    };
+    let bot_token = decrypt_platform_secret(&state, &raw);
+    let api_base =
+        env_non_empty("SLACK_API_BASE_URL").unwrap_or_else(|| "https://slack.com/api".to_owned());
+    let slack = SlackClient::new(&api_base, api_base.contains("slack.com"));
+    let empty_uploads = HashMap::new();
+    let text = "This is a test notification from OneUptime.";
+    let built = build_slack_blocks(
+        &[SlackBlockInput::Markdown(text.to_owned())],
+        &empty_uploads,
+        false,
+    );
+    match slack
+        .chat_post_message(&bot_token, channel, text, &built, None)
+        .await
+    {
+        Ok(res) => Json(json!({ "ok": true, "sent": true, "ts": res.ts })).into_response(),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+// ---------- Microsoft Teams Connect / Settings / Channels ----------
+
+fn teams_cloud_from_env() -> MicrosoftTeamsCloud {
+    MicrosoftTeamsCloud::parse(env_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
+        .unwrap_or(MicrosoftTeamsCloud::Commercial)
+}
+
+async fn teams_app_manifest(State(state): State<Arc<PlatformDomainState>>) -> Response {
+    let app_id = env_non_empty("MICROSOFT_TEAMS_APP_ID").unwrap_or_default();
+    let origin = platform_origin(&state);
+    Json(json!({
+        "manifestVersion": "1.16",
+        "id": app_id,
+        "name": { "short": "OneUptime", "full": "OneUptime Incident Management" },
+        "bots": [{
+            "botId": app_id,
+            "scopes": ["personal", "team", "groupChat"]
+        }],
+        "validDomains": [state.config.host],
+        "messagingEndpoint": format!("{origin}/api/microsoft-bot/messages"),
+    }))
+    .into_response()
+}
+
+async fn teams_connector_config(State(state): State<Arc<PlatformDomainState>>) -> Response {
+    let cloud = teams_cloud_from_env();
+    Json(json!({
+        "configured": env_non_empty("MICROSOFT_TEAMS_APP_ID").is_some(),
+        "appId": env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+        "cloud": format!("{cloud:?}"),
+        "botEndpoint": format!("{}/api/microsoft-bot/messages", platform_origin(&state)),
+    }))
+    .into_response()
+}
+
+async fn teams_admin_consent_url(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(client_id) = env_non_empty("MICROSOFT_TEAMS_APP_ID") else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Microsoft Teams App is not configured on this server. Set MICROSOFT_TEAMS_APP_ID and MICROSOFT_TEAMS_APP_PASSWORD.",
+        );
+    };
+    let start_page =
+        oauth_state::ConnectStartPage::from_query(query.get("from").map(String::as_str));
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        &headers,
+        oauth_state::WorkspaceOAuthFlow::MicrosoftTeamsAdminConsent,
+        &project_id.to_string(),
+        &user_id.to_string(),
+        start_page,
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let cloud = teams_cloud_from_env();
+    let login_origin = cloud.hosts().sign_in_origin.trim_end_matches('/');
+    let redirect_uri = format!(
+        "{}/api/microsoft-teams/admin-consent/callback",
+        platform_origin(&state)
+    );
+    let mut url = match Url::parse(&format!("{login_origin}/organizations/v2.0/adminconsent")) {
+        Ok(u) => u,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    url.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("state", &created.state);
+    let mut resp = Json(json!({ "adminConsentUrl": url.to_string() })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn teams_admin_consent_callback(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let provider = oauth_state::ConnectProvider::MicrosoftTeams;
+    let Some(record) = oauth_state::consume_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &headers,
+        query.get("state").map(String::as_str),
+        &[oauth_state::WorkspaceOAuthFlow::MicrosoftTeamsAdminConsent],
+        state.config.now(),
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    };
+    if let Some(err) = oauth_state::provider_error_from_query(&query) {
+        return oauth_state::redirect_with_error(&state.config, provider, Some(&record), err);
+    }
+    let consented = query
+        .get("admin_consent")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let Some(tenant_id) = query
+        .get("tenant")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    };
+    if !consented {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::Cancelled,
+        );
+    }
+    let cloud = teams_cloud_from_env();
+    let teams_client = MicrosoftTeamsClient::new(cloud, true);
+    let graph_token = match (
+        env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+        env_non_empty("MICROSOFT_TEAMS_APP_PASSWORD"),
+    ) {
+        (Some(cid), Some(csec)) => teams_client
+            .get_graph_access_token(tenant_id, &cid, &csec)
+            .await
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    if let Some(pool) = state.store.pg_pool() {
+        if let Ok(proj_uuid) = Uuid::parse_str(&record.project_id) {
+            let encrypted = encrypt_secret(&graph_token, &state.config.encryption_secret);
+            let misc = json!({
+                "tenantId": tenant_id,
+                "serviceUrl": cloud.hosts().default_service_url,
+                "botId": env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+                "cloud": format!("{cloud:?}"),
+            });
+            if upsert_workspace_project_token(
+                pool,
+                proj_uuid,
+                "MicrosoftTeams",
+                tenant_id,
+                &encrypted,
+                &misc,
+            )
+            .await
+            .is_err()
+            {
+                return oauth_state::redirect_with_error(
+                    &state.config,
+                    provider,
+                    Some(&record),
+                    oauth_state::ConnectCallbackError::CouldNotFinish,
+                );
+            }
+        }
+    }
+    let dest = oauth_state::page_url(
+        &state.config,
+        provider,
+        &record.project_id,
+        record.start_page,
+        &[],
+    );
+    oauth_state::redirect_response(&dest)
+}
+
+async fn teams_sign_in_url(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(client_id) = env_non_empty("MICROSOFT_TEAMS_APP_ID") else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Microsoft Teams App is not configured on this server.",
+        );
+    };
+    let start_page = oauth_state::ConnectStartPage::from_query(
+        query
+            .get("from")
+            .map(String::as_str)
+            .or(Some("user-settings")),
+    );
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        &headers,
+        oauth_state::WorkspaceOAuthFlow::MicrosoftTeamsUserSignIn,
+        &project_id.to_string(),
+        &user_id.to_string(),
+        start_page,
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let cloud = teams_cloud_from_env();
+    let login_origin = cloud.hosts().sign_in_origin.trim_end_matches('/');
+    let redirect_uri = format!("{}/api/microsoft-teams/auth", platform_origin(&state));
+    let mut url = match Url::parse(&format!(
+        "{login_origin}/organizations/oauth2/v2.0/authorize"
+    )) {
+        Ok(u) => u,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    url.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("scope", "openid profile email User.Read")
+        .append_pair("state", &created.state);
+    let mut resp = Json(json!({ "signInUrl": url.to_string() })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn teams_user_auth_callback(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let provider = oauth_state::ConnectProvider::MicrosoftTeams;
+    let Some(record) = oauth_state::consume_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &headers,
+        query.get("state").map(String::as_str),
+        &[oauth_state::WorkspaceOAuthFlow::MicrosoftTeamsUserSignIn],
+        state.config.now(),
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    };
+    if let Some(err) = oauth_state::provider_error_from_query(&query) {
+        return oauth_state::redirect_with_error(&state.config, provider, Some(&record), err);
+    }
+    let Some(code) = query.get("code").filter(|s| !s.trim().is_empty()) else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    };
+    let (Some(client_id), Some(client_secret)) = (
+        env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+        env_non_empty("MICROSOFT_TEAMS_APP_PASSWORD"),
+    ) else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::NotConfigured,
+        );
+    };
+    let cloud = teams_cloud_from_env();
+    let login_origin = cloud.hosts().sign_in_origin.trim_end_matches('/');
+    let graph_origin = cloud.hosts().graph_origin.trim_end_matches('/');
+    let redirect_uri = format!("{}/api/microsoft-teams/auth", platform_origin(&state));
+    let form_body = {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("client_id", &client_id)
+            .append_pair("client_secret", &client_secret)
+            .append_pair("code", code)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("scope", "openid profile email User.Read");
+        ser.finish()
+    };
+    let policy = SsrfPolicy::default();
+    let token_url = format!("{login_origin}/organizations/oauth2/v2.0/token");
+    let access_token = match pinned_json_call(
+        &policy,
+        Method::POST,
+        &token_url,
+        None,
+        Some("application/x-www-form-urlencoded"),
+        Some(Bytes::from(form_body)),
+    )
+    .await
+    {
+        Ok((st, val)) if st.is_success() => val
+            .get("access_token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    };
+    if access_token.is_empty() {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    }
+    let me_url = format!("{graph_origin}/v1.0/me");
+    let teams_uid = match pinned_json_call(
+        &policy,
+        Method::GET,
+        &me_url,
+        Some(&access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((st, val)) if st.is_success() => val
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    };
+    if teams_uid.is_empty() {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        if let (Ok(proj_uuid), Ok(user_uuid)) = (
+            Uuid::parse_str(&record.project_id),
+            Uuid::parse_str(&record.user_id),
+        ) {
+            let _ = upsert_workspace_user_token(
+                pool,
+                proj_uuid,
+                user_uuid,
+                "MicrosoftTeams",
+                &teams_uid,
+                "",
+                &json!({ "userId": teams_uid }),
+            )
+            .await;
+        }
+    }
+    let dest = oauth_state::page_url(
+        &state.config,
+        provider,
+        &record.project_id,
+        record.start_page,
+        &[],
+    );
+    oauth_state::redirect_response(&dest)
+}
+
+async fn teams_list_teams(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return Json(json!({ "teams": [] })).into_response();
+    };
+    let misc: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let teams = misc
+        .and_then(|m| m.get("availableTeams").cloned())
+        .unwrap_or_else(|| json!([]));
+    Json(json!({ "teams": teams })).into_response()
+}
+
+async fn teams_refresh_teams(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return Json(json!({ "teams": [] })).into_response();
+    };
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT "_id", "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some((tok_id, tenant_id)) = row else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Microsoft Teams is not connected for this project.",
+        );
+    };
+    let (Some(cid), Some(csec)) = (
+        env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+        env_non_empty("MICROSOFT_TEAMS_APP_PASSWORD"),
+    ) else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Microsoft Teams App is not configured.",
+        );
+    };
+    let cloud = teams_cloud_from_env();
+    let client = MicrosoftTeamsClient::new(cloud, true);
+    let token = match client.get_graph_access_token(&tenant_id, &cid, &csec).await {
+        Ok(t) => t,
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    };
+    let graph = cloud.hosts().graph_origin.trim_end_matches('/');
+    let url = format!("{graph}/v1.0/groups?$filter=resourceProvisioningOptions/Any(x:x eq 'Team')&$select=id,displayName");
+    let policy = SsrfPolicy::default();
+    match pinned_json_call(&policy, Method::GET, &url, Some(&token), None, None).await {
+        Ok((st, val)) if st.is_success() => {
+            let teams: Vec<Value> = val
+                .get("value")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| {
+                            Some(json!({
+                                "id": t.get("id")?.as_str()?,
+                                "name": t.get("displayName")?.as_str()?,
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let _ = sqlx::query(
+                r#"UPDATE "WorkspaceProjectAuthToken"
+                   SET "miscData" = COALESCE("miscData", '{}'::jsonb) || jsonb_build_object('availableTeams', $2::jsonb),
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(tok_id)
+            .bind(json!(teams))
+            .execute(pool)
+            .await;
+            Json(json!({ "teams": teams })).into_response()
+        }
+        Ok((st, _)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Microsoft Graph returned HTTP {st}"),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn teams_list_channels(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(team_id) = query.get("teamId").filter(|s| !s.trim().is_empty()) else {
+        return json_error_response(StatusCode::BAD_REQUEST, "teamId is required.");
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return Json(json!({ "channels": [] })).into_response();
+    };
+    let tenant_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (Some(tid), Some(cid), Some(csec)) = (
+        tenant_id,
+        env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+        env_non_empty("MICROSOFT_TEAMS_APP_PASSWORD"),
+    ) else {
+        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+    };
+    let cloud = teams_cloud_from_env();
+    let client = MicrosoftTeamsClient::new(cloud, true);
+    let token = match client.get_graph_access_token(&tid, &cid, &csec).await {
+        Ok(t) => t,
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    };
+    match client.list_team_channels(&token, team_id).await {
+        Ok(channels) => {
+            let list: Vec<Value> = channels
+                .into_iter()
+                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .collect();
+            Json(json!({ "channels": list })).into_response()
+        }
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn teams_list_chats(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return Json(json!({ "chats": [] })).into_response();
+    };
+    let misc: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let chats = misc
+        .and_then(|m| m.get("availableChats").cloned())
+        .unwrap_or_else(|| json!([]));
+    Json(json!({ "chats": chats })).into_response()
+}
+
+async fn teams_test_channel(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let payload = parse_json_body(&body);
+    let Some(conversation_id) = payload
+        .get("channelId")
+        .or_else(|| payload.get("chatId"))
+        .or_else(|| payload.get("conversationId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+    };
+    let row: Option<(String, Value)> = sqlx::query_as(
+        r#"SELECT "workspaceProjectId", COALESCE("miscData", '{}'::jsonb)
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (Some((tenant_id, misc)), Some(cid), Some(csec)) = (
+        row,
+        env_non_empty("MICROSOFT_TEAMS_APP_ID"),
+        env_non_empty("MICROSOFT_TEAMS_APP_PASSWORD"),
+    ) else {
+        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+    };
+    let cloud = teams_cloud_from_env();
+    let client = MicrosoftTeamsClient::new(cloud, true);
+    let bot_token = match client.get_bot_access_token(&tenant_id, &cid, &csec).await {
+        Ok(t) => t,
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    };
+    let service_url = misc.get("serviceUrl").and_then(Value::as_str);
+    match client
+        .send_proactive_card(
+            service_url,
+            conversation_id,
+            &bot_token,
+            "OneUptime Test Notification",
+            "This is a test notification from OneUptime.",
+            &[],
+        )
+        .await
+    {
+        Ok(res) => {
+            Json(json!({ "ok": true, "sent": true, "activityId": res.activity_id })).into_response()
+        }
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+// ---------- Matrix Connect / Test / Sign-in / Appservice ----------
+
+async fn matrix_test_connection(headers: RequestHeaders, body: Bytes) -> Response {
+    if let Err(resp) = extract_project_and_user_from_headers(&headers) {
+        return resp;
+    }
+    let payload = parse_json_body(&body);
+    let Some(homeserver_url) = payload
+        .get("homeserverUrl")
+        .or_else(|| payload.get("serverUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "homeserverUrl is required.");
+    };
+    let Some(access_token) = payload
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
+    };
+    let policy = webhook_ssrf_policy_from_process_env();
+    let url = format!(
+        "{}/_matrix/client/v3/account/whoami",
+        homeserver_url.trim_end_matches('/')
+    );
+    match pinned_json_call(&policy, Method::GET, &url, Some(access_token), None, None).await {
+        Ok((st, val)) if st.is_success() => {
+            let user_id = val.get("user_id").and_then(Value::as_str).unwrap_or("");
+            Json(json!({ "ok": true, "userId": user_id })).into_response()
+        }
+        Ok((st, val)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Matrix homeserver rejected credentials (HTTP {st}): {}",
+                val.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unauthorized")
+            ),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn matrix_connect(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let payload = parse_json_body(&body);
+    let Some(homeserver_url) = payload
+        .get("homeserverUrl")
+        .or_else(|| payload.get("serverUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "homeserverUrl is required.");
+    };
+    let Some(access_token) = payload
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
+    };
+    let policy = webhook_ssrf_policy_from_process_env();
+    let whoami_url = format!(
+        "{}/_matrix/client/v3/account/whoami",
+        homeserver_url.trim_end_matches('/')
+    );
+    let bot_user_id = match pinned_json_call(
+        &policy,
+        Method::GET,
+        &whoami_url,
+        Some(access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((st, val)) if st.is_success() => val
+            .get("user_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        Ok((st, _)) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                format!("Matrix homeserver returned HTTP {st}"),
+            );
+        }
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
+    };
+    let conn_json = json!({
+        "homeserverUrl": homeserver_url,
+        "accessToken": access_token,
+        "botUserId": bot_user_id,
+    })
+    .to_string();
+    let encrypted = encrypt_secret(&conn_json, &state.config.encryption_secret);
+    let misc = json!({
+        "homeserverUrl": homeserver_url,
+        "botUserId": bot_user_id,
+    });
+    if let Some(pool) = state.store.pg_pool() {
+        if let Err(err) = upsert_workspace_project_token(
+            pool,
+            project_id,
+            "Matrix",
+            homeserver_url,
+            &encrypted,
+            &misc,
+        )
+        .await
+        {
+            return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err);
+        }
+    }
+    Json(json!({
+        "connected": true,
+        "homeserverUrl": homeserver_url,
+        "botUserId": bot_user_id,
+    }))
+    .into_response()
+}
+
+async fn matrix_sign_in_link(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let payload = parse_json_body(&body);
+    let Some(matrix_user_id) = payload
+        .get("matrixUserId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with('@') && s.contains(':'))
+    else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "A valid Matrix user ID (@user:server) is required.",
+        );
+    };
+    let mut state_payload = Map::new();
+    state_payload.insert("matrixUserId".to_owned(), json!(matrix_user_id));
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        &headers,
+        oauth_state::WorkspaceOAuthFlow::MatrixUserSignIn,
+        &project_id.to_string(),
+        &user_id.to_string(),
+        oauth_state::ConnectStartPage::UserSettings,
+        false,
+        Some(state_payload),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let link = format!(
+        "{}/api/matrix/auth/user?state={}",
+        platform_origin(&state),
+        created.state
+    );
+    let mut resp = Json(json!({ "signInUrl": link })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn matrix_auth_user(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let provider = oauth_state::ConnectProvider::Matrix;
+    let Some(record) = oauth_state::consume_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &headers,
+        query.get("state").map(String::as_str),
+        &[oauth_state::WorkspaceOAuthFlow::MatrixUserSignIn],
+        state.config.now(),
+    )
+    .await
+    else {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            None,
+            oauth_state::ConnectCallbackError::LinkInvalid,
+        );
+    };
+    let matrix_uid = record
+        .payload
+        .as_ref()
+        .and_then(|p| p.get("matrixUserId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matrix_uid.is_empty() {
+        return oauth_state::redirect_with_error(
+            &state.config,
+            provider,
+            Some(&record),
+            oauth_state::ConnectCallbackError::CouldNotFinish,
+        );
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        if let (Ok(proj_uuid), Ok(user_uuid)) = (
+            Uuid::parse_str(&record.project_id),
+            Uuid::parse_str(&record.user_id),
+        ) {
+            let _ = upsert_workspace_user_token(
+                pool,
+                proj_uuid,
+                user_uuid,
+                "Matrix",
+                matrix_uid,
+                "",
+                &json!({ "userId": matrix_uid }),
+            )
+            .await;
+        }
+    }
+    let dest = oauth_state::page_url(
+        &state.config,
+        provider,
+        &record.project_id,
+        record.start_page,
+        &[],
+    );
+    oauth_state::redirect_response(&dest)
+}
+
+async fn matrix_appservice_transaction(
+    Path((_project_id, _txn_id)): Path<(String, String)>,
+) -> Response {
+    Json(json!({})).into_response()
+}
+
+// ---------- Mattermost Connect / Settings / Channels / Interactive ----------
+
+fn parse_mattermost_connection(
+    state: &PlatformDomainState,
+    raw_token: &str,
+    misc: &Value,
+) -> Option<(String, String, String, String)> {
+    let dec = decrypt_platform_secret(state, raw_token);
+    let parsed = serde_json::from_str::<Value>(dec.trim()).ok();
+    let access_token = parsed
+        .as_ref()
+        .and_then(|v| v.get("accessToken").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or(dec);
+    let server_url = parsed
+        .as_ref()
+        .and_then(|v| v.get("serverUrl").and_then(Value::as_str))
+        .or_else(|| misc.get("serverUrl").and_then(Value::as_str))?
+        .trim()
+        .trim_end_matches('/')
+        .to_owned();
+    let team_id = parsed
+        .as_ref()
+        .and_then(|v| v.get("teamId").and_then(Value::as_str))
+        .or_else(|| misc.get("teamId").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_owned();
+    let bot_user_id = parsed
+        .as_ref()
+        .and_then(|v| v.get("botUserId").and_then(Value::as_str))
+        .or_else(|| misc.get("botUserId").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_owned();
+    if access_token.is_empty() || server_url.is_empty() {
+        return None;
+    }
+    Some((server_url, access_token, team_id, bot_user_id))
+}
+
+async fn mattermost_list_teams(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    if let Some(refused) = MATTERMOST_CONNECTING.refuse_caller(&headers, &payload) {
+        return refused;
+    }
+    if state.store.pg_pool().is_none() {
+        return MATTERMOST_CONNECTING
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    }
+    let Some(server_url) = payload
+        .get("serverUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "serverUrl is required.");
+    };
+    let Some(access_token) = payload
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
+    };
+    let base = server_url.trim_end_matches('/');
+    let policy = webhook_ssrf_policy_from_process_env();
+    let me_res = pinned_json_call(
+        &policy,
+        Method::GET,
+        &format!("{base}/api/v4/users/me"),
+        Some(access_token),
+        None,
+        None,
+    )
+    .await;
+    let bot_user_id = match me_res {
+        Ok((st, val)) if st.is_success() => val
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        Ok((st, _)) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                format!("Mattermost rejected access token (HTTP {st})."),
+            );
+        }
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
+    };
+    match pinned_json_call(
+        &policy,
+        Method::GET,
+        &format!("{base}/api/v4/users/me/teams"),
+        Some(access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((st, val)) if st.is_success() => {
+            let teams: Vec<Value> = val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| {
+                            Some(json!({
+                                "id": t.get("id")?.as_str()?,
+                                "name": t.get("display_name").or_else(|| t.get("name"))?.as_str()?,
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Json(json!({ "botUserId": bot_user_id, "teams": teams })).into_response()
+        }
+        Ok((st, _)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Mattermost teams API returned HTTP {st}"),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn mattermost_connect(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    if let Some(refused) = MATTERMOST_CONNECTING.refuse_caller(&headers, &payload) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_CONNECTING
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(server_url) = payload
+        .get("serverUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "serverUrl is required.");
+    };
+    let Some(access_token) = payload
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
+    };
+    let Some(team_id) = payload
+        .get("teamId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "teamId is required.");
+    };
+    let base = server_url.trim_end_matches('/');
+    let policy = webhook_ssrf_policy_from_process_env();
+    let bot_user_id = match pinned_json_call(
+        &policy,
+        Method::GET,
+        &format!("{base}/api/v4/users/me"),
+        Some(access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((st, val)) if st.is_success() => val
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        Ok((st, _)) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                format!("Mattermost rejected access token (HTTP {st})."),
+            );
+        }
+        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
+    };
+    let team_name = payload
+        .get("teamName")
+        .and_then(Value::as_str)
+        .unwrap_or(team_id);
+    let conn_json = json!({
+        "serverUrl": base,
+        "accessToken": access_token,
+        "teamId": team_id,
+        "botUserId": bot_user_id,
+    })
+    .to_string();
+    let encrypted = encrypt_secret(&conn_json, &state.config.encryption_secret);
+    let misc = json!({
+        "serverUrl": base,
+        "teamId": team_id,
+        "teamName": team_name,
+        "botUserId": bot_user_id,
+        "isDefault": true,
+    });
+    if let Err(err) =
+        upsert_workspace_project_token(pool, project_id, "Mattermost", team_id, &encrypted, &misc)
+            .await
+    {
+        return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err);
+    }
+    Json(json!({
+        "connected": true,
+        "teamId": team_id,
+        "teamName": team_name,
+        "botUserId": bot_user_id,
+    }))
+    .into_response()
+}
+
+async fn mattermost_connected_teams(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let empty = json!({});
+    if let Some(refused) = MATTERMOST_OF_A_MEMBER.refuse_caller(&headers, &empty) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_OF_A_MEMBER
+            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
+            .await;
+    };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let rows = sqlx::query(
+        r#"SELECT "_id", "workspaceProjectId", COALESCE("miscData", '{}'::jsonb) AS "miscData"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let teams: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("_id").unwrap_or_default();
+            let team_id: String = row.try_get("workspaceProjectId").unwrap_or_default();
+            let misc: Value = row.try_get("miscData").unwrap_or_else(|_| json!({}));
+            json!({
+                "id": id.to_string(),
+                "teamId": team_id,
+                "teamName": misc.get("teamName").and_then(Value::as_str).unwrap_or(&team_id),
+                "serverUrl": misc.get("serverUrl").and_then(Value::as_str),
+                "isDefault": misc.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    Json(json!({ "teams": teams })).into_response()
+}
+
+async fn mattermost_set_default_team(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    if let Some(refused) = MATTERMOST_DEFAULT_TEAM.refuse_caller(&headers, &payload) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_DEFAULT_TEAM
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(team_id) = payload
+        .get("teamId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "teamId is required.");
+    };
+    let _ = sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = COALESCE("miscData", '{}'::jsonb) || jsonb_build_object('isDefault', ("workspaceProjectId" = $2)),
+               "updatedAt" = NOW()
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(pool)
+    .await;
+    Json(json!({ "success": true, "teamId": team_id })).into_response()
+}
+
+async fn mattermost_list_channels(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let empty = json!({});
+    if let Some(refused) = MATTERMOST_OF_A_MEMBER.refuse_caller(&headers, &empty) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_OF_A_MEMBER
+            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
+            .await;
+    };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let row: Option<(String, Value)> = sqlx::query_as(
+        r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some((server_url, access_token, team_id, _)) =
+        row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
+    else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Mattermost is not connected for this project.",
+        );
+    };
+    let policy = webhook_ssrf_policy_from_process_env();
+    let url = format!("{server_url}/api/v4/teams/{team_id}/channels?per_page=200");
+    match pinned_json_call(&policy, Method::GET, &url, Some(&access_token), None, None).await {
+        Ok((st, val)) if st.is_success() => {
+            let channels: Vec<Value> = val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| {
+                            Some(json!({
+                                "id": c.get("id")?.as_str()?,
+                                "name": c.get("display_name").or_else(|| c.get("name"))?.as_str()?,
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Json(json!({ "channels": channels })).into_response()
+        }
+        Ok((st, _)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Mattermost channels API returned HTTP {st}"),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn mattermost_test_channel(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    if let Some(refused) = MATTERMOST_TEST_SEND.refuse_caller(&headers, &payload) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_TEST_SEND
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(channel_id) = payload
+        .get("channelId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
+    };
+    let row: Option<(String, Value)> = sqlx::query_as(
+        r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some((server_url, access_token, _, _)) =
+        row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
+    else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Mattermost is not connected for this project.",
+        );
+    };
+    let policy = webhook_ssrf_policy_from_process_env();
+    let post_body = json!({
+        "channel_id": channel_id,
+        "message": "This is a test notification from OneUptime.",
+    })
+    .to_string();
+    match pinned_json_call(
+        &policy,
+        Method::POST,
+        &format!("{server_url}/api/v4/posts"),
+        Some(&access_token),
+        Some("application/json"),
+        Some(Bytes::from(post_body)),
+    )
+    .await
+    {
+        Ok((st, val)) if st.is_success() => {
+            Json(json!({ "ok": true, "sent": true, "postId": val.get("id") })).into_response()
+        }
+        Ok((st, _)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Mattermost post API returned HTTP {st}"),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn mattermost_account_suggestion(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let empty = json!({});
+    if let Some(refused) = MATTERMOST_OF_A_MEMBER.refuse_caller(&headers, &empty) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_OF_A_MEMBER
+            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
+            .await;
+    };
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let email: Option<String> = sqlx::query_scalar(
+        r#"SELECT "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let row: Option<(String, Value)> = sqlx::query_as(
+        r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let (Some(email_str), Some((server_url, access_token, _, _))) = (
+        email,
+        row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc)),
+    ) {
+        let policy = webhook_ssrf_policy_from_process_env();
+        let url = format!("{server_url}/api/v4/users/email/{email_str}");
+        if let Ok((st, val)) =
+            pinned_json_call(&policy, Method::GET, &url, Some(&access_token), None, None).await
+        {
+            if st.is_success() {
+                return Json(json!({
+                    "suggestion": {
+                        "mattermostUserId": val.get("id"),
+                        "username": val.get("username"),
+                        "email": val.get("email"),
+                    }
+                }))
+                .into_response();
+            }
+        }
+    }
+    Json(json!({ "suggestion": Value::Null })).into_response()
+}
+
+async fn mattermost_sign_in_link(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    if let Some(refused) = MATTERMOST_OF_A_MEMBER.refuse_caller(&headers, &payload) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_OF_A_MEMBER
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let Some(mm_user_id) = payload
+        .get("mattermostUserId")
+        .and_then(Value::as_str)
+        .filter(|s| oauth_state::is_valid_mattermost_id(s))
+    else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "A valid 26-character Mattermost user ID is required.",
+        );
+    };
+    let team_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(team_id) = team_id else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "Mattermost is not connected for this project.",
+        );
+    };
+    let mut state_payload = Map::new();
+    state_payload.insert("mattermostUserId".to_owned(), json!(mm_user_id));
+    state_payload.insert(
+        "mattermostUsername".to_owned(),
+        json!(payload
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("")),
+    );
+    state_payload.insert("teamId".to_owned(), json!(team_id));
+    let created = match oauth_state::create_oauth_state(
+        state.oauth_state_cache.as_ref(),
+        &state.config,
+        &headers,
+        oauth_state::WorkspaceOAuthFlow::MattermostUserSignIn,
+        &project_id.to_string(),
+        &user_id.to_string(),
+        oauth_state::ConnectStartPage::UserSettings,
+        false,
+        Some(state_payload),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+    };
+    let url = format!(
+        "{}/api/mattermost/auth/user?state={}",
+        platform_origin(&state),
+        created.state
+    );
+    let mut resp = Json(json!({ "signInUrl": url })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&created.set_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+async fn apply_mattermost_action_on_pg(
+    pool: &sqlx::PgPool,
+    action: &str,
+    record_id: Uuid,
+    project_id: Uuid,
+    actor_user_id: Option<Uuid>,
+    note_text: Option<&str>,
+) -> Result<String, String> {
+    match action {
+        "AcknowledgeIncident" => {
+            sqlx::query(
+                r#"UPDATE "Incident" i
+                   SET "currentIncidentStateId" = ack."_id",
+                       "version" = i."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM "IncidentState" ack
+                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
+                     AND ack."projectId" = $2 AND ack."isAcknowledgedState" = true AND ack."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Incident acknowledged.".to_owned())
+        }
+        "ResolveIncident" => {
+            sqlx::query(
+                r#"UPDATE "Incident" i
+                   SET "currentIncidentStateId" = res."_id",
+                       "version" = i."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM "IncidentState" res
+                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
+                     AND res."projectId" = $2 AND res."isResolvedState" = true AND res."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Incident resolved.".to_owned())
+        }
+        "AcknowledgeAlert" => {
+            sqlx::query(
+                r#"UPDATE "Alert" a
+                   SET "currentAlertStateId" = ack."_id",
+                       "version" = a."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM "AlertState" ack
+                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL
+                     AND ack."projectId" = $2 AND ack."isAcknowledgedState" = true AND ack."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Alert acknowledged.".to_owned())
+        }
+        "ResolveAlert" => {
+            sqlx::query(
+                r#"UPDATE "Alert" a
+                   SET "currentAlertStateId" = res."_id",
+                       "version" = a."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM "AlertState" res
+                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL
+                     AND res."projectId" = $2 AND res."isResolvedState" = true AND res."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Alert resolved.".to_owned())
+        }
+        "MarkAsOngoing" => {
+            sqlx::query(
+                r#"UPDATE "ScheduledMaintenance" m
+                   SET "currentScheduledMaintenanceStateId" = st."_id",
+                       "version" = m."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM "ScheduledMaintenanceState" st
+                   WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL
+                     AND st."projectId" = $2 AND st."isOngoingState" = true AND st."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Maintenance marked as ongoing.".to_owned())
+        }
+        "MarkAsComplete" => {
+            sqlx::query(
+                r#"UPDATE "ScheduledMaintenance" m
+                   SET "currentScheduledMaintenanceStateId" = st."_id",
+                       "version" = m."version" + 1,
+                       "updatedAt" = NOW()
+                   FROM "ScheduledMaintenanceState" st
+                   WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL
+                     AND st."projectId" = $2 AND st."isEndedState" = true AND st."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Maintenance marked as complete.".to_owned())
+        }
+        "AddIncidentNote" => {
+            let note = note_text.unwrap_or("").trim();
+            if note.is_empty() {
+                return Err("Note text is required.".to_owned());
+            }
+            sqlx::query(
+                r#"INSERT INTO "IncidentInternalNote" (
+                       "_id", "createdAt", "updatedAt", "version",
+                       "projectId", "incidentId", "note", "createdByUserId", "isOwnerNotified"
+                   ) VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, false)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(record_id)
+            .bind(note)
+            .bind(actor_user_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok("Note added to incident.".to_owned())
+        }
+        other => Err(format!("Unsupported Mattermost action '{other}'.")),
+    }
+}
+
+async fn mattermost_interactive(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_PRESS
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let context = payload.get("context").unwrap_or(&payload);
+    let action = context
+        .get("action")
+        .or_else(|| context.get("actionType"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let record_id = context
+        .get("recordId")
+        .or_else(|| context.get("incidentId"))
+        .or_else(|| context.get("alertId"))
+        .or_else(|| context.get("scheduledMaintenanceId"))
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let project_id = context
+        .get("projectId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let mm_user_id = payload.get("user_id").and_then(Value::as_str);
+
+    let (Some(rid), Some(pid)) = (record_id, project_id) else {
+        return Json(json!({ "ephemeral_text": "Missing action context." })).into_response();
+    };
+    let actor_user_id: Option<Uuid> = if let Some(muid) = mm_user_id {
+        sqlx::query_scalar(
+            r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
+               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost'
+                 AND "workspaceUserId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(muid)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    match apply_mattermost_action_on_pg(pool, action, rid, pid, actor_user_id, None).await {
+        Ok(msg) => Json(json!({ "ephemeral_text": msg })).into_response(),
+        Err(err) => Json(json!({ "ephemeral_text": err })).into_response(),
+    }
+}
+
+async fn mattermost_dialog(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    let Some(pool) = state.store.pg_pool() else {
+        return MATTERMOST_DIALOG
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let state_json: Value = payload
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| json!({}));
+    let action = state_json
+        .get("action")
+        .or_else(|| payload.get("callback_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("AddIncidentNote");
+    let record_id = state_json
+        .get("recordId")
+        .or_else(|| state_json.get("incidentId"))
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let project_id = state_json
+        .get("projectId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let note = payload.pointer("/submission/note").and_then(Value::as_str);
+
+    let (Some(rid), Some(pid)) = (record_id, project_id) else {
+        return Json(json!({ "error": "Missing dialog state." })).into_response();
+    };
+    let mm_user_id = payload.get("user_id").and_then(Value::as_str);
+    let actor_user_id: Option<Uuid> = if let Some(muid) = mm_user_id {
+        sqlx::query_scalar(
+            r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
+               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost'
+                 AND "workspaceUserId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(muid)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    match apply_mattermost_action_on_pg(pool, action, rid, pid, actor_user_id, note).await {
+        Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
+        Err(err) => Json(json!({ "error": err })).into_response(),
+    }
+}
+
+// ---------- VideoCallConnectionAPI (/test & /zoom-transcript-reconnect) ----------
+
+async fn video_call_connection_test(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let payload = parse_json_body(&body);
+    if let Some(refused) = VIDEO_CALL_CONNECTION_TEST.refuse_caller(&headers, &payload) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return VIDEO_CALL_CONNECTION_TEST
+            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+            .await;
+    };
+    let Some(conn_id) = payload
+        .get("videoCallConnectionId")
+        .or_else(|| payload.get("connectionId"))
+        .or_else(|| payload.get("_id"))
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+    else {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "videoCallConnectionId is required.",
+        );
+    };
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    let live_oauth = state
+        .oauth_provider
+        .as_video_call_oauth()
+        .cloned()
+        .unwrap_or_else(|| video_call_oauth::LiveVideoCallOAuthProvider::from_env(&env));
+    let store = video_call_oauth::VideoCallOAuthTokenStore::new(
+        live_oauth.clone(),
+        state.config.encryption_secret.clone(),
+        state.config.previous_encryption_secret.clone(),
+    );
+    let resolved = match store
+        .get_access_token(pool, conn_id, state.config.now())
+        .await
+    {
+        Ok(tok) => tok,
+        Err(err) => {
+            let _ = sqlx::query(
+                r#"UPDATE "VideoCallConnection"
+                   SET "lastError" = $2, "lastErrorAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(conn_id)
+            .bind(&err)
+            .execute(pool)
+            .await;
+            return json_error_response(StatusCode::BAD_REQUEST, err);
+        }
+    };
+    let probe_url = match resolved.provider {
+        video_call_oauth::VideoCallOAuthProviderKind::Zoom => {
+            let base = resolved
+                .api_base_url
+                .as_deref()
+                .unwrap_or(&live_oauth.config.zoom_api_base_url)
+                .trim_end_matches('/');
+            format!("{base}/users/me")
+        }
+        video_call_oauth::VideoCallOAuthProviderKind::GoogleMeet => {
+            "https://openidconnect.googleapis.com/v1/userinfo".to_owned()
+        }
+        video_call_oauth::VideoCallOAuthProviderKind::MicrosoftTeams => {
+            format!(
+                "{}/v1.0/organization",
+                live_oauth
+                    .config
+                    .microsoft_graph_origin
+                    .trim_end_matches('/')
+            )
+        }
+    };
+    match pinned_json_call(
+        &live_oauth.config.ssrf_policy,
+        Method::GET,
+        &probe_url,
+        Some(&resolved.access_token),
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((st, _)) if st.is_success() => {
+            let _ = sqlx::query(
+                r#"UPDATE "VideoCallConnection"
+                   SET "lastError" = NULL, "lastErrorAt" = NULL, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(conn_id)
+            .execute(pool)
+            .await;
+            Json(json!({
+                "ok": true,
+                "provider": resolved.provider.db_value(),
+                "message": format!("{} connection is working.", resolved.provider.display_name()),
+            }))
+            .into_response()
+        }
+        Ok((st, _)) => json_error_response(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{} connection test returned HTTP {st}.",
+                resolved.provider.display_name()
+            ),
+        ),
+        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn video_call_zoom_transcript_reconnect(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    let empty = json!({});
+    if let Some(refused) = ZOOM_TRANSCRIPT_RECONNECT.refuse_caller(&headers, &empty) {
+        return refused;
+    }
+    let Some(pool) = state.store.pg_pool() else {
+        return ZOOM_TRANSCRIPT_RECONNECT
+            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
+            .await;
+    };
+    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "connectedAccount", "secrets"
+           FROM "VideoCallConnection"
+           WHERE "projectId" = $1
+             AND "provider" = 'Zoom'
+             AND "authMethod" = 'OAuth'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut needs_reconnect: Vec<Value> = Vec::new();
+    for row in rows {
+        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let name: String = row.try_get("name").unwrap_or_default();
+        let account: Option<String> = row.try_get("connectedAccount").ok().flatten();
+        let secrets_raw: Option<String> = row.try_get("secrets").ok().flatten();
+        let scope_str = secrets_raw
+            .as_deref()
+            .map(|s| decrypt_platform_secret(&state, s))
+            .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
+            .and_then(|v| v.get("scope").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        let has_recording_scope = scope_str
+            .split_whitespace()
+            .any(|s| s.starts_with("cloud_recording:read"));
+        if !has_recording_scope {
+            needs_reconnect.push(json!({
+                "connectionId": id.to_string(),
+                "name": name,
+                "connectedAccount": account,
+            }));
+        }
+    }
+    Json(json!({ "connections": needs_reconnect })).into_response()
+}

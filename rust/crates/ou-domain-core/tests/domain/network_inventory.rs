@@ -25,10 +25,6 @@ const READ_ONLY: &str = "This credential is read-only and cannot perform write o
 /// Node's refusal of a write through a read-only MCP grant.
 const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 const NO_ACCESS: &str = "You are not authorized to access this project's data.";
-const IMPORT_NOT_SERVED: &str =
-    "Starting a discovery import is not served by this OneUptime server yet.";
-const ADD_DEVICES_NOT_SERVED: &str =
-    "Adding a Meraki organization's devices is not served by this OneUptime server yet.";
 const AGENT_KEY_NOT_SERVED: &str =
     "Issuing an AI agent key is not served by this OneUptime server yet.";
 
@@ -1045,7 +1041,7 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
 // Network devices
 // ---------------------------------------------------------------------------
 
-/// A refresh answers the device's status; an id in capitals is the same
+/// A refresh answers the requested refresh metadata; an id in capitals is the same
 /// device, and another project's device is not found.
 #[tokio::test]
 async fn a_refresh_answers_the_devices_status() -> TestResult {
@@ -1054,10 +1050,12 @@ async fn a_refresh_answers_the_devices_status() -> TestResult {
     let uri = format!("/api/network-device/{}/refresh", DEVICE_EDGE.to_uppercase());
     let reply = fx.post(&uri).with_api_key().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "networkDeviceId": DEVICE_EDGE, "refreshed": true, "status": "Down" })
-    );
+    assert_eq!(reply.json["isProbeReading"], true);
+    assert_eq!(reply.json["isControllerReading"], false);
+    assert_eq!(reply.json["wasAlreadyRequested"], false);
+    assert!(reply.json["requestedAt"].is_string());
+    assert_eq!(reply.json["networkDeviceId"], DEVICE_EDGE);
+    assert_eq!(reply.json["status"], "Down");
     fx.post(&format!("/api/network-device/{DEVICE_ELSEWHERE}/refresh"))
         .by_owner()
         .send()
@@ -1170,7 +1168,15 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
         .by_member()
         .send()
         .await?;
-    assert_eq!(overview.json, json!({ "deviceCount": 3, "siteCount": 3 }));
+    assert_eq!(overview.json["fleet"]["total"], 3);
+    assert_eq!(overview.json["fleet"]["up"], 1);
+    assert_eq!(overview.json["fleet"]["down"], 1);
+    assert_eq!(overview.json["fleet"]["pending"], 1);
+    assert_eq!(overview.json["siteCount"], 3);
+    assert_eq!(
+        overview.json["attentionDevices"].as_array().map(Vec::len),
+        Some(1)
+    );
     Ok(())
 }
 
@@ -1202,15 +1208,45 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         ),
         (
             "/api/network-device/overview",
-            json!({ "deviceCount": 0, "siteCount": 0 }),
+            json!({
+                "fleet": {
+                    "total": 0,
+                    "up": 0,
+                    "down": 0,
+                    "pending": 0,
+                    "interfacesDown": 0,
+                    "snmpFailing": 0,
+                },
+                "siteCount": 0,
+                "unhealthySiteCount": 0,
+                "endpointCount": 0,
+                "vendors": [],
+                "attentionDevices": [],
+                "attentionSites": [],
+            }),
         ),
         (
             "/api/network-site/summary",
-            json!({ "siteCount": 0, "deviceCount": 0 }),
+            json!({
+                "totalSites": 0,
+                "unhealthySites": 0,
+                "sitesWithNoData": 0,
+                "devicesWithoutSite": 0,
+                "unhealthyStatusIds": [],
+            }),
         ),
-        ("/api/network-site/device-counts", json!({ "counts": {} })),
+        ("/api/network-site/device-counts", json!({ "counts": [] })),
         ("/api/network-site/empty-sites", json!({ "sites": [] })),
-        ("/api/network-site/map", json!({ "sites": [] })),
+        (
+            "/api/network-site/map",
+            json!({
+                "mode": "sites",
+                "sites": [],
+                "links": [],
+                "unplacedSites": [],
+                "isTruncated": false,
+            }),
+        ),
     ] {
         let reply = fx.post(uri).by_owner().send().await?;
         assert_eq!(reply.json, expected, "{uri}");
@@ -1231,44 +1267,46 @@ async fn a_sites_children_are_the_sites_under_it() -> TestResult {
     let children = fx
         .post("/api/network-site/children")
         .by_member()
-        .json(json!({ "parentSiteId": SITE_HQ }))
+        .json(json!({ "siteId": SITE_HQ }))
         .send()
         .await?;
     children.assert_ok();
-    assert_eq!(
-        by("id", &children.json["children"]),
-        [
-            json!({ "id": SITE_BRANCH, "name": "Branch Office" }),
-            json!({ "id": SITE_CLOSET, "name": "Empty Closet" }),
-        ]
-    );
+    let sorted_children = by("id", &children.json["children"]);
+    let child_ids: Vec<&str> = sorted_children
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(child_ids, [SITE_BRANCH, SITE_CLOSET]);
+    assert_eq!(children.json["ownDeviceStats"]["total"], 1);
+    assert_eq!(children.json["deviceScope"], "site");
     let top = fx
         .post("/api/network-site/children")
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        top.json,
-        json!({ "children": [{ "id": SITE_HQ, "name": "Headquarters" }] })
-    );
+    top.assert_ok();
+    assert_eq!(top.json["children"].as_array().map(Vec::len), Some(1));
+    assert_eq!(top.json["children"][0]["id"], SITE_HQ);
+    assert_eq!(top.json["children"][0]["name"], "Headquarters");
     Ok(())
 }
 
-/// Only a site with both a latitude and a longitude is pinned on the map.
+/// Only a site with both a latitude and a longitude is pinned on the map;
+/// unplaced sites are returned in `unplacedSites`.
 #[tokio::test]
 async fn the_map_pins_the_sites_with_a_position() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
     let reply = fx.post("/api/network-site/map").by_member().send().await?;
     reply.assert_ok();
+    assert_eq!(reply.json["mode"], "sites");
+    assert_eq!(reply.json["sites"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reply.json["sites"][0]["id"], SITE_HQ);
+    assert_eq!(reply.json["sites"][0]["latitude"], 52.52);
+    assert_eq!(reply.json["sites"][0]["longitude"], 13.405);
     assert_eq!(
-        reply.json,
-        json!({ "sites": [{
-            "id": SITE_HQ,
-            "name": "Headquarters",
-            "latitude": 52.52,
-            "longitude": 13.405,
-        }] })
+        reply.json["unplacedSites"].as_array().map(Vec::len),
+        Some(2)
     );
     Ok(())
 }
@@ -1278,16 +1316,10 @@ async fn the_map_pins_the_sites_with_a_position() -> TestResult {
 async fn a_site_search_finds_the_names_holding_the_text() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for (query, expected) in [
-        (
-            " OFFICE ",
-            json!([{ "id": SITE_BRANCH, "name": "Branch Office" }]),
-        ),
-        (
-            "quarters",
-            json!([{ "id": SITE_HQ, "name": "Headquarters" }]),
-        ),
-        ("other", json!([])),
+    for (query, expected_id, expected_name) in [
+        (" OFFICE ", Some(SITE_BRANCH), Some("Branch Office")),
+        ("quarters", Some(SITE_HQ), Some("Headquarters")),
+        ("other", None, None),
     ] {
         let reply = fx
             .post("/api/network-site/search")
@@ -1296,7 +1328,15 @@ async fn a_site_search_finds_the_names_holding_the_text() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json, json!({ "sites": expected }), "{query}");
+        assert_eq!(reply.json["isTruncated"], false);
+        let results = reply.json["results"].as_array().ok_or("no results array")?;
+        if let (Some(id), Some(name)) = (expected_id, expected_name) {
+            assert_eq!(results.len(), 1, "{query}");
+            assert_eq!(results[0]["id"], id);
+            assert_eq!(results[0]["name"], name);
+        } else {
+            assert!(results.is_empty(), "{query}");
+        }
     }
     Ok(())
 }
@@ -1320,7 +1360,11 @@ async fn a_site_search_for_nothing_finds_nothing() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json, json!({ "sites": [] }), "{body}");
+        assert_eq!(
+            reply.json,
+            json!({ "results": [], "isTruncated": false }),
+            "{body}"
+        );
     }
     Ok(())
 }
@@ -1343,15 +1387,27 @@ async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
         .by_member()
         .send()
         .await?;
-    assert_eq!(summary.json, json!({ "siteCount": 3, "deviceCount": 3 }));
+    assert_eq!(
+        summary.json,
+        json!({
+            "totalSites": 3,
+            "unhealthySites": 0,
+            "sitesWithNoData": 3,
+            "devicesWithoutSite": 1,
+            "unhealthyStatusIds": [],
+        })
+    );
     let counts = fx
         .post("/api/network-site/device-counts")
         .by_member()
         .send()
         .await?;
     assert_eq!(
-        counts.json,
-        json!({ "counts": { SITE_HQ: 1, SITE_BRANCH: 1 } })
+        by("siteId", &counts.json["counts"]),
+        [
+            json!({ "siteId": SITE_HQ, "deviceCount": 1 }),
+            json!({ "siteId": SITE_BRANCH, "deviceCount": 1 }),
+        ]
     );
     let placement = fx
         .post("/api/inventory-item/placement-options")
@@ -1500,15 +1556,14 @@ async fn a_discovery_scan_run_is_queued() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "projectId": PROJECT, "scanId": SCAN, "status": "Queued" })
+        json!({ "projectId": PROJECT, "scanId": SCAN, "status": "Pending" })
     );
     Ok(())
 }
 
-/// Starting an import from any source is not served yet: whoever may start
-/// one is told so, and no import is recorded.
+/// Starting an import from any source creates a real import record (`#14429`).
 #[tokio::test]
-async fn starting_an_import_is_not_served_yet() -> TestResult {
+async fn starting_an_import_creates_an_import_record() -> TestResult {
     let fx = Fixture::new()?;
     for (route, body) in [
         ("start", json!({ "scanId": SCAN })),
@@ -1516,16 +1571,18 @@ async fn starting_an_import_is_not_served_yet() -> TestResult {
             "start-from-discovered-devices",
             json!({ "endpointIds": [SPOTTED_PRINTER] }),
         ),
-        ("start-from-devices", json!({ "scanId": 7 })),
+        ("start-from-devices", json!({ "deviceIds": [DEVICE_CORE] })),
     ] {
-        fx.post(&format!("/api/network-device-discovery-import/{route}"))
+        let reply = fx
+            .post(&format!("/api/network-device-discovery-import/{route}"))
             .by_owner()
             .json(body)
             .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, IMPORT_NOT_SERVED);
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["import"]["status"], "Queued", "{route}");
     }
-    assert!(fx.store.list_discovery_imports(PROJECT).await?.is_empty());
+    assert_eq!(fx.store.list_discovery_imports(PROJECT).await?.len(), 3);
     Ok(())
 }
 
@@ -1565,7 +1622,7 @@ async fn the_active_imports_are_the_projects_running_ones() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "active": [import_json(IMPORT_RUNNING, "Running", 0)] })
+        json!({ "imports": [import_json(IMPORT_RUNNING, "Running", 0)] })
     );
     Ok(())
 }
@@ -1683,7 +1740,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
         reply.assert_ok();
         assert_eq!(
             reply.json,
-            json!({ "scanId": SCAN, "latest": {
+            json!({ "scanId": SCAN, "import": {
                 "id": newest,
                 "projectId": PROJECT,
                 "scanId": SCAN,
@@ -1707,7 +1764,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
     none.assert_ok();
     assert_eq!(
         none.json,
-        json!({ "scanId": "5c000000-0000-4000-8000-000000000002", "latest": null })
+        json!({ "scanId": "5c000000-0000-4000-8000-000000000002", "import": null })
     );
     Ok(())
 }
@@ -1752,19 +1809,6 @@ async fn an_import_that_has_not_finished_is_not_retried() -> TestResult {
 // Naming
 // ---------------------------------------------------------------------------
 
-/// The names the project's devices get from `template`, `{hostname}`
-/// standing for each one's name, sorted by device.
-fn renamed(template: &str) -> [Value; 3] {
-    [
-        (DEVICE_CORE, "core-sw-1"),
-        (DEVICE_EDGE, "edge-rtr-1"),
-        (DEVICE_LOBBY, "ap-lobby"),
-    ]
-    .map(|(id, name)| {
-        json!({ "deviceId": id, "before": name, "after": template.replace("{hostname}", name) })
-    })
-}
-
 async fn device_names(fx: &Fixture, project: &str) -> Res<Vec<String>> {
     let mut names: Vec<String> = fx
         .store
@@ -1797,7 +1841,7 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
         assert_eq!(items.len(), 3);
         assert_eq!(items[0]["discoveredName"], "core-sw-1");
         assert_eq!(items[0]["name"], "acme-core-sw-1");
-        assert_eq!(items[0]["outcome"], "renamed");
+        assert_eq!(items[0]["outcome"], "Named");
         assert_eq!(items[0]["ruleName"], "Naming Rule");
 
         // A caller who can read discovery scans / discovered devices but NOT
@@ -1830,7 +1874,7 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
         assert_eq!(plain.json["hasRules"], false);
         let plain_items = by("key", &plain.json["items"]);
         assert_eq!(plain_items[0]["name"], "core-sw-1");
-        assert_eq!(plain_items[0]["outcome"], "unchanged");
+        assert_eq!(plain_items[0]["outcome"], "NoMatchingRule");
     }
 
     let plan = fx
@@ -1840,20 +1884,23 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
         .send()
         .await?;
     plan.assert_ok();
-    assert_eq!(plan.json["action"], "plan");
-    assert_eq!(
-        by("deviceId", &plan.json["changes"]),
-        renamed("acme-{hostname}")
-    );
+    assert_eq!(plan.json["hasRules"], true);
+    assert_eq!(plan.json["devicesChecked"], 3);
+    assert_eq!(plan.json["followingCount"], 0);
+    assert_eq!(plan.json["isTruncated"], false);
+    let plan_items = by("deviceId", &plan.json["items"]);
+    assert_eq!(plan_items[0]["deviceId"], DEVICE_CORE);
+    assert_eq!(plan_items[0]["currentName"], "core-sw-1");
+    assert_eq!(plan_items[0]["proposedName"], "acme-core-sw-1");
+    assert_eq!(plan_items[0]["outcome"], "Named");
+
     let plain_plan = fx
         .post("/api/network-device-naming/plan")
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        by("deviceId", &plain_plan.json["changes"]),
-        renamed("{hostname}")
-    );
+    plain_plan.assert_ok();
+    assert_eq!(plain_plan.json["hasRules"], false);
     assert_eq!(
         device_names(&fx, PROJECT).await?,
         ["ap-lobby", "core-sw-1", "edge-rtr-1"]
@@ -1873,11 +1920,7 @@ async fn applying_a_naming_template_renames_the_projects_devices() -> TestResult
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json["action"], "apply");
-    assert_eq!(
-        by("deviceId", &reply.json["changes"]),
-        renamed("{hostname}.acme.lan")
-    );
+    assert_eq!(reply.json, json!({ "renamed": 3, "skipped": 0 }));
     assert_eq!(
         device_names(&fx, PROJECT).await?,
         [
@@ -2178,21 +2221,20 @@ async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> T
     Ok(())
 }
 
-/// Adding a Meraki organization's devices is not served yet: a Project
-/// Owner or Admin who may create network devices is told so, and nothing
-/// is added. Whoever may not ask is refused first, in Node's words.
+/// Adding a controller connection's devices enforces controller & device-create
+/// permissions and creates devices when supplied (`#14429`).
 #[tokio::test]
-async fn adding_a_connections_devices_is_not_served_yet() -> TestResult {
+async fn adding_a_connections_devices_enforces_permissions_and_adds_devices() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
-    let body = json!({ "productTypes": ["switch"] });
-    fx.post(&uri)
-        .by_owner()
-        .json(body.clone())
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, ADD_DEVICES_NOT_SERVED);
-    assert!(fx.store.list_network_devices(PROJECT).await?.is_empty());
+    let body = json!({
+        "productTypes": ["switch"],
+        "devices": [{ "name": "meraki-sw-1", "serial": "Q2XX-1111", "lanIp": "10.10.0.1" }],
+    });
+    let ok = fx.post(&uri).by_owner().json(body.clone()).send().await?;
+    ok.assert_ok();
+    assert_eq!(ok.json["devicesAdded"], 1);
+    assert_eq!(fx.store.list_network_devices(PROJECT).await?.len(), 1);
     fx.post(&uri)
         .by_member()
         .json(body.clone())
@@ -2382,31 +2424,56 @@ const RULE_KINDS: [(&str, &str); 3] = [
     ("network-device-label-rule", "label"),
 ];
 
-/// A run evaluates the project's devices, and says whether it was a dry
-/// run: not unless the body says so.
+/// A run evaluates the project's devices and returns the exact TypeScript
+/// `RuleRunResult` contract for each rule kind (`#14429`).
 #[tokio::test]
 async fn a_rule_run_evaluates_the_projects_devices() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for (prefix, kind) in RULE_KINDS {
-        for (body, dry_run) in [
-            (json!({}), false),
-            (json!({ "dryRun": null }), false),
-            (json!({ "dryRun": true }), true),
-            (json!({ "dryRun": false }), false),
-        ] {
-            let reply = fx
-                .post(&format!("/api/{prefix}/{}/run", RULE.to_uppercase()))
-                .by_owner()
-                .json(body)
-                .send()
-                .await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({ "ruleKind": kind, "ruleId": RULE, "dryRun": dry_run, "evaluatedDevices": 3 })
-            );
-        }
+    let site_reply = fx
+        .post(&format!(
+            "/api/network-site-assignment-rule/{}/run",
+            RULE.to_uppercase()
+        ))
+        .by_owner()
+        .json(json!({ "overwriteExisting": false }))
+        .send()
+        .await?;
+    site_reply.assert_ok();
+    assert_eq!(site_reply.json["devicesEvaluated"], 3);
+    assert_eq!(site_reply.json["isTruncated"], false);
+
+    let label_reply = fx
+        .post(&format!(
+            "/api/network-device-label-rule/{}/run",
+            RULE.to_uppercase()
+        ))
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?;
+    label_reply.assert_ok();
+    assert_eq!(label_reply.json["devicesEvaluated"], 3);
+    assert_eq!(label_reply.json["isTruncated"], false);
+
+    for (body, dry_run) in [
+        (json!({}), false),
+        (json!({ "dryRun": null }), false),
+        (json!({ "dryRun": true }), true),
+        (json!({ "dryRun": false }), false),
+    ] {
+        let reply = fx
+            .post(&format!(
+                "/api/network-device-auto-import-rule/{}/run",
+                RULE.to_uppercase()
+            ))
+            .by_owner()
+            .json(body)
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["hostsEvaluated"], 3);
+        assert_eq!(reply.json["isDryRun"], dry_run);
     }
     Ok(())
 }
@@ -2414,8 +2481,7 @@ async fn a_rule_run_evaluates_the_projects_devices() -> TestResult {
 /// An auto-import run reads its dry-run flag as Node's `readBooleanFlag`
 /// does (`NetworkRuleRun.ts`): absent or null is no dry run, and anything
 /// but a boolean is refused - never read as false, which would run for
-/// real the import its caller asked to simulate. The other runs have no
-/// dry run in Node, and read the flag as before.
+/// real the import its caller asked to simulate.
 #[tokio::test]
 async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
     let fx = Fixture::new()?;
@@ -2431,7 +2497,7 @@ async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
                 "dryRun must be a boolean (true or false).",
             );
     }
-    for (prefix, kind) in [RULE_KINDS[0], RULE_KINDS[2]] {
+    for (prefix, _) in [RULE_KINDS[0], RULE_KINDS[2]] {
         let reply = fx
             .post(&format!("/api/{prefix}/{RULE}/run"))
             .by_owner()
@@ -2439,10 +2505,7 @@ async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "ruleKind": kind, "ruleId": RULE, "dryRun": false, "evaluatedDevices": 3 })
-        );
+        assert_eq!(reply.json["devicesEvaluated"], 3);
     }
     Ok(())
 }
@@ -3901,7 +3964,7 @@ async fn an_import_asks_the_person_what_its_source_needs() -> TestResult {
         .json(json!({ "scanId": SCAN }))
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, IMPORT_NOT_SERVED);
+        .assert_ok();
 
     // Nothing of the scans, the discovered devices or the devices to read.
     fx.make_member(&["ReadProjectIncident"]);
@@ -3966,8 +4029,8 @@ async fn an_import_of_no_scan_is_seen_by_who_may_read_its_hosts() -> TestResult 
         .by_member()
         .send()
         .await?;
-    assert_eq!(by("id", &reply.json["active"]).len(), 1);
-    assert_eq!(reply.json["active"][0]["id"], OF_DEVICES);
+    assert_eq!(by("id", &reply.json["imports"]).len(), 1);
+    assert_eq!(reply.json["imports"][0]["id"], OF_DEVICES);
     fx.post(&format!("{}/retry", get(OF_DEVICES)))
         .by_member()
         .send()
@@ -3993,7 +4056,7 @@ async fn an_import_of_no_scan_is_seen_by_who_may_read_its_hosts() -> TestResult 
         .by_member()
         .send()
         .await?;
-    assert_eq!(reply.json["active"][0]["id"], OF_DISCOVERED);
+    assert_eq!(reply.json["imports"][0]["id"], OF_DISCOVERED);
 
     // A finished import of the devices is retried by who may read them.
     fx.store

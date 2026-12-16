@@ -4,6 +4,7 @@
 //! `MetricService.ts`, `SpanService.ts`, and `LogService.ts`.
 
 use crate::client::ClickHouseError;
+use crate::mutable_metric::is_mutable_metric_name;
 use crate::query::{
     build_bucket_timestamp_select_statement, wire_value_to_string, AggregateRequest,
     AggregationInterval, AggregationType, CompiledQuery, CountRequest, SortOrder,
@@ -357,7 +358,7 @@ pub fn classic_histogram_fanout_expression() -> &'static str {
 /// Selected execution target chosen by `MetricRollupRouter`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetricRouteTarget {
-    /// `MutableMetricItem` (`argMax(value, time)` deduplicated source).
+    /// `MutableMetricItem` (`argMax(..., version)` + `isDeleted = false` deduplicated source).
     MutableMetric,
     /// One of the 4 per-entity 1-minute materialized views.
     EntityMv {
@@ -469,6 +470,30 @@ impl<'p> MvWindow<'p> {
     }
 }
 
+/// Returns `true` when every column referenced in `req` exists in `MutableMetricItem`
+/// (`MetricService.canRouteAggregateToMutableMetricTable`).
+fn can_route_aggregate_to_mutable_metric_table(req: &AggregateRequest) -> bool {
+    const ALLOWED: &[&str] = &[
+        "projectId",
+        "name",
+        "primaryEntityId",
+        "primaryEntityType",
+        "metricPointType",
+        "time",
+        "timeUnixNano",
+        "attributes",
+        "attributeKeys",
+        "value",
+        "retentionDate",
+    ];
+    req.group_by_attribute_keys.is_empty()
+        && ALLOWED.contains(&req.aggregate_column_name.as_str())
+        && ALLOWED.contains(&req.aggregation_timestamp_column_name.as_str())
+        && req.query.keys().all(|k| ALLOWED.contains(&k.as_str()))
+        && req.group_by.iter().all(|g| ALLOWED.contains(&g.as_str()))
+        && req.sort.iter().all(|(c, _)| ALLOWED.contains(&c.as_str()))
+}
+
 /// Routes `MetricItemV3` aggregate queries across `MutableMetricItem`, the 4
 /// entity 1m MVs, `MetricItemAggMV1m`, and lossless-pruned / distribution-aware raw SQL.
 #[derive(Debug, Clone)]
@@ -541,8 +566,16 @@ impl MetricRollupRouter {
         let metric_table = schema_table("MetricItemV3")?;
         let gen = StatementGenerator::new(metric_table, &self.database);
 
-        // 1. MutableMetricItem path (`argMax(value, time)` dedup subquery)
-        if hints.is_mutable_metric && req.group_by_attribute_keys.is_empty() {
+        // 1. MutableMetricItem path (`argMax(..., version)` + `isDeleted = false` dedup subquery)
+        let name_is_mutable = req
+            .query
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(is_mutable_metric_name);
+        if (hints.is_mutable_metric || name_is_mutable)
+            && req.group_by_attribute_keys.is_empty()
+            && can_route_aggregate_to_mutable_metric_table(req)
+        {
             return self.build_mutable_metric_plan(req, &gen);
         }
 
@@ -653,7 +686,22 @@ impl MetricRollupRouter {
             ts_col,
             req.timezone.as_deref(),
         )?;
-        let inner_where = gen.to_where_statement(&req.query, None)?;
+
+        // Split predicates into inner (ORDER BY key columns for partition/PK pruning)
+        // vs outer (mutable columns evaluated after `argMax(..., version)` deduplication).
+        const INNER_KEY_COLS: &[&str] =
+            &["projectId", "name", "primaryEntityId", "primaryEntityType"];
+        let mut inner_query = Map::new();
+        let mut outer_query = Map::new();
+        for (k, v) in &req.query {
+            if INNER_KEY_COLS.contains(&k.as_str()) {
+                inner_query.insert(k.clone(), v.clone());
+            } else {
+                outer_query.insert(k.clone(), v.clone());
+            }
+        }
+        let inner_where = gen.to_where_statement(&inner_query, None)?;
+        let outer_where = gen.to_where_statement(&outer_query, None)?;
         let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
@@ -663,11 +711,26 @@ impl MetricRollupRouter {
             stmt.push_sql(", ");
             stmt.push_identifier(g);
         }
-        stmt.push_sql(" FROM (SELECT projectId, name, primaryEntityId, argMax(value, time) AS value, max(time) AS time FROM ");
+        stmt.push_sql(
+            " FROM (SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+             argMax(metricPointType, version) AS metricPointType, \
+             argMax(time, version) AS time, \
+             argMax(timeUnixNano, version) AS timeUnixNano, \
+             argMax(attributes, version) AS attributes, \
+             argMax(attributeKeys, version) AS attributeKeys, \
+             argMax(value, version) AS value, \
+             argMax(retentionDate, version) AS retentionDate, \
+             argMax(isDeleted, version) AS isDeleted FROM ",
+        );
         stmt.push_identifier(&self.database);
         stmt.push_sql(".MutableMetricItem WHERE TRUE");
         stmt.append(&inner_where);
-        stmt.push_sql(" AND retentionDate >= now() GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId)");
+        stmt.push_sql(
+            " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+             ) AS mutable_metric_latest WHERE isDeleted = false",
+        );
+        stmt.append(&outer_where);
+        stmt.push_sql(" AND retentionDate >= now()");
 
         if bucket_by_time || !req.group_by.is_empty() {
             stmt.push_sql(" GROUP BY ");
@@ -686,7 +749,22 @@ impl MetricRollupRouter {
         } else {
             stmt.push_sql(" HAVING count() > 0");
         }
-        stmt.push_sql(&format!(" ORDER BY {ts_col} ASC LIMIT "));
+        if !req.sort.is_empty() {
+            stmt.push_sql(" ORDER BY ");
+            for (idx, (col, dir)) in req.sort.iter().enumerate() {
+                if idx > 0 {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(col);
+                stmt.push_sql(match dir {
+                    SortOrder::Asc => " ASC",
+                    SortOrder::Desc => " DESC",
+                });
+            }
+        } else {
+            stmt.push_sql(&format!(" ORDER BY {ts_col} ASC"));
+        }
+        stmt.push_sql(" LIMIT ");
         stmt.push_param(ChParamType::Int32, limit.to_string());
         stmt.push_sql(" OFFSET ");
         stmt.push_param(ChParamType::Int64, req.skip.to_string());

@@ -34,6 +34,11 @@ use ou_db_pg::{
 };
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier, SsrfPolicy};
+use ou_notifications::email_log::EmailAbout;
+use ou_notifications::email_senders::{
+    send_confirm_status_page_subscription, send_manage_status_page_subscription,
+    send_subscribed_to_status_page, StatusPageSubscriptionEmail,
+};
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
 };
@@ -121,6 +126,16 @@ pub struct LiveSubscriberNotifier {
 }
 
 impl LiveSubscriberNotifier {
+    /// Builds a notifier backed by an existing [`MailService`] (used by tests and callers
+    /// that construct their own mail transport).
+    pub fn with_mail_service(mail_service: Arc<MailService>) -> Self {
+        Self {
+            mail_service: Some(mail_service),
+            twilio_client: None,
+            sms_gateway_client: None,
+        }
+    }
+
     /// Returns the shared production `MailService` if configured.
     pub fn mail_service(&self) -> Option<Arc<MailService>> {
         self.mail_service.clone()
@@ -401,71 +416,6 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
         let Some(ref mail) = self.mail_service else {
             return;
         };
-        let mut vars = Map::new();
-        vars.insert("statusPageName".to_string(), json!(message.page_title));
-        vars.insert("statusPageUrl".to_string(), json!(message.status_page_url));
-        vars.insert(
-            "isPublicStatusPage".to_string(),
-            json!(message.is_public_status_page),
-        );
-        if let Some(ref logo_url) = message.logo_url {
-            vars.insert("logoUrl".to_string(), json!(logo_url));
-        }
-        if let Some(ref footer_text) = message.footer_text {
-            vars.insert(
-                "subscriberEmailNotificationFooterText".to_string(),
-                json!(footer_text),
-            );
-        }
-        let (template_type, subject) = match message.kind {
-            SubscriberNotificationKind::Confirmation => {
-                vars.insert("confirmationUrl".to_string(), json!(message.action_url));
-                vars.insert("unsubscribeUrl".to_string(), json!(message.unsubscribe_url));
-                (
-                    "ConfirmStatusPageSubscription.hbs",
-                    format!("{} - Please confirm your subscription", message.page_title),
-                )
-            }
-            SubscriberNotificationKind::Subscribed => {
-                vars.insert(
-                    "manageSubscriptionUrl".to_string(),
-                    json!(message.action_url),
-                );
-                vars.insert("unsubscribeUrl".to_string(), json!(message.unsubscribe_url));
-                (
-                    "SubscribedToStatusPage.hbs",
-                    format!(
-                        "You have been subscribed to status page - {}",
-                        message.page_title
-                    ),
-                )
-            }
-            SubscriberNotificationKind::ManageSubscriptionLink => {
-                vars.insert(
-                    "manageSubscriptionUrl".to_string(),
-                    json!(message.action_url),
-                );
-                (
-                    "ManageExistingStatusPageSubscriberSubscription.hbs",
-                    format!("{} - Manage Subscription", message.page_title),
-                )
-            }
-        };
-        let email = OutgoingEmail {
-            to_email: message.destination.clone(),
-            envelope: EmailEnvelope {
-                subject,
-                is_subject_literal: true,
-                template_type: Some(template_type.to_string()),
-                vars,
-                body: None,
-                language: message.language.clone(),
-            },
-            project_log_subject: None,
-            cc_emails: Vec::new(),
-            reply_to_email: None,
-            attachments: Vec::new(),
-        };
         let email_server = match message.smtp_config_id.as_deref() {
             Some(smtp_id) if !smtp_id.trim().is_empty() => mail
                 .project_smtp_config_server(smtp_id)
@@ -477,9 +427,34 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
         let options = EmailSendOptions {
             project_id: Some(message.project_id.clone()),
             email_server,
+            about: EmailAbout {
+                status_page_id: Some(message.status_page_id.clone()),
+                ..EmailAbout::default()
+            },
             ..EmailSendOptions::default()
         };
-        if let Err(err) = mail.send(&email, &options).await {
+        let params = StatusPageSubscriptionEmail {
+            to_email: &message.destination,
+            status_page_name: &message.page_title,
+            status_page_url: &message.status_page_url,
+            action_url: &message.action_url,
+            logo_url: message.logo_url.as_deref(),
+            footer_text: message.footer_text.as_deref(),
+            unsubscribe_url: (!message.unsubscribe_url.trim().is_empty())
+                .then_some(message.unsubscribe_url.as_str()),
+        };
+        let send_result = match message.kind {
+            SubscriberNotificationKind::Confirmation => {
+                send_confirm_status_page_subscription(mail, &params, &options).await
+            }
+            SubscriberNotificationKind::Subscribed => {
+                send_subscribed_to_status_page(mail, &params, &options).await
+            }
+            SubscriberNotificationKind::ManageSubscriptionLink => {
+                send_manage_status_page_subscription(mail, &params, &options).await
+            }
+        };
+        if let Err(err) = send_result {
             tracing::warn!(
                 error = %err,
                 subscriber_id = %message.subscriber_id,
@@ -2154,4 +2129,241 @@ pub(crate) async fn update_subscription(
         "subscribedResourceIds": sub.record.subscribed_resource_ids,
         "isUnsubscribed": sub.record.is_unsubscribed,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LiveSubscriberNotifier;
+    use crate::state::{
+        SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
+    };
+    use async_trait::async_trait;
+    use ou_db_pg::{DbError, PgRow};
+    use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+    use ou_notifications::email_log::EmailLogRow;
+    use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+    use ou_notifications::email_settings::{
+        EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+    };
+    use ou_notifications::email_store::EmailStore;
+    use ou_notifications::email_templates::EmailRenderSettings;
+    use ou_notifications::notification_records::NotificationRecords;
+    use parking_lot::Mutex;
+    use serde_json::{json, Map};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[derive(Debug, Clone)]
+    struct CapturedEmail {
+        server_id: Option<String>,
+        from_email: Option<String>,
+        to: String,
+        subject: String,
+        body: String,
+    }
+
+    #[derive(Debug, Default)]
+    struct CapturingStore {
+        smtp_row: Option<PgRow>,
+        email_logs: Mutex<Vec<EmailLogRow>>,
+    }
+
+    #[async_trait]
+    impl NotificationRecords for CapturingStore {
+        async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+
+        async fn record_send_result(
+            &self,
+            _timeline_id: &str,
+            _succeeded: bool,
+            _status_message: &str,
+        ) -> Result<bool, DbError> {
+            Ok(true)
+        }
+    }
+
+    #[async_trait]
+    impl EmailStore for CapturingStore {
+        async fn saved_server_email_settings(
+            &self,
+        ) -> Result<Option<ServerEmailSettings>, DbError> {
+            Ok(None)
+        }
+
+        async fn create_email_log(&self, row: &EmailLogRow) -> Result<(), DbError> {
+            self.email_logs.lock().push(row.clone());
+            Ok(())
+        }
+
+        async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn project_smtp_config(&self, id: &str) -> Result<Option<PgRow>, DbError> {
+            Ok(self.smtp_row.clone().filter(|row| {
+                row.get("_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s == id)
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct CapturingTransport {
+        server_id: Option<String>,
+        from_email: Option<String>,
+        sent: Arc<Mutex<Vec<CapturedEmail>>>,
+    }
+
+    #[async_trait]
+    impl MailTransport for CapturingTransport {
+        fn provider_name(&self) -> &'static str {
+            "CapturingSMTP"
+        }
+
+        async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+            self.sent.lock().push(CapturedEmail {
+                server_id: self.server_id.clone(),
+                from_email: self.from_email.clone(),
+                to: message.to.clone(),
+                subject: message.subject.clone(),
+                body: message.html.clone(),
+            });
+            Ok(Some("captured-msg-id".to_string()))
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct CapturingTransports {
+        sent: Arc<Mutex<Vec<CapturedEmail>>>,
+    }
+
+    #[async_trait]
+    impl MailTransports for CapturingTransports {
+        async fn transport(
+            &self,
+            server: &EmailServer,
+            _timeout: Option<Duration>,
+        ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+            Ok(Box::new(CapturingTransport {
+                server_id: server.id.clone(),
+                from_email: Some(server.from_email.clone()),
+                sent: Arc::clone(&self.sent),
+            }))
+        }
+
+        fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport> {
+            Box::new(CapturingTransport {
+                server_id: None,
+                from_email: Some(config.from_email.clone()),
+                sent: Arc::clone(&self.sent),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn live_subscriber_notifier_renders_all_three_templates_with_branding_and_custom_smtp() {
+        let smtp_id = "smtp-custom-1";
+        let mut smtp_row = Map::new();
+        smtp_row.insert("_id".to_string(), json!(smtp_id));
+        smtp_row.insert("hostname".to_string(), json!("smtp.acme.test"));
+        smtp_row.insert("port".to_string(), json!(587));
+        smtp_row.insert("fromEmail".to_string(), json!("status@acme.test"));
+        smtp_row.insert("fromName".to_string(), json!("Acme Status"));
+        smtp_row.insert("secure".to_string(), json!(false));
+
+        let store = Arc::new(CapturingStore {
+            smtp_row: Some(smtp_row),
+            email_logs: Mutex::new(Vec::new()),
+        });
+        let transports = Arc::new(CapturingTransports::default());
+        let mail = Arc::new(MailService::new(
+            store.clone(),
+            transports.clone(),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://oneuptime.test/admin".to_string(),
+        ));
+        let notifier = LiveSubscriberNotifier::with_mail_service(mail);
+
+        for (kind, action_url, expected_template) in [
+            (
+                SubscriberNotificationKind::Confirmation,
+                "https://status.acme.test/confirm/1",
+                "ConfirmStatusPageSubscription.hbs",
+            ),
+            (
+                SubscriberNotificationKind::Subscribed,
+                "https://status.acme.test/manage/1",
+                "SubscribedToStatusPage.hbs",
+            ),
+            (
+                SubscriberNotificationKind::ManageSubscriptionLink,
+                "https://status.acme.test/manage/2",
+                "ManageExistingStatusPageSubscriberSubscription.hbs",
+            ),
+        ] {
+            notifier
+                .send_subscriber_message(SubscriberNotificationMessage {
+                    kind,
+                    project_id: "proj-1".to_string(),
+                    status_page_id: "sp-1".to_string(),
+                    subscriber_id: "sub-1".to_string(),
+                    page_title: "Acme Cloud Status".to_string(),
+                    channel: "email".to_string(),
+                    destination: "alice@example.com".to_string(),
+                    action_url: action_url.to_string(),
+                    unsubscribe_url: "https://status.acme.test/unsubscribe/1".to_string(),
+                    language: None,
+                    status_page_url: "https://status.acme.test".to_string(),
+                    logo_url: Some("https://cdn.acme.test/logo.png".to_string()),
+                    is_public_status_page: true,
+                    smtp_config_id: Some(smtp_id.to_string()),
+                    footer_text: Some("Acme Status Footer".to_string()),
+                })
+                .await;
+
+            let logs = store.email_logs.lock();
+            let last_log = logs.last();
+            assert_eq!(
+                last_log.and_then(|r| r.template_type.as_deref()),
+                Some(expected_template)
+            );
+            assert_eq!(
+                last_log.and_then(|r| r.about.status_page_id.as_deref()),
+                Some("sp-1")
+            );
+            assert_eq!(
+                last_log.and_then(|r| r.about.project_smtp_config_id.as_deref()),
+                Some(smtp_id)
+            );
+        }
+
+        let sent = transports.sent.lock();
+        assert_eq!(sent.len(), 3);
+        for msg in sent.iter() {
+            assert_eq!(msg.server_id.as_deref(), Some(smtp_id));
+            assert_eq!(msg.from_email.as_deref(), Some("status@acme.test"));
+            assert_eq!(msg.to, "alice@example.com");
+            assert!(
+                msg.subject.contains("Acme Cloud Status"),
+                "subject={}",
+                msg.subject
+            );
+            assert!(msg.body.contains("Acme Cloud Status"), "body={}", msg.body);
+            assert!(
+                msg.body.contains("https://cdn.acme.test/logo.png"),
+                "expected logo URL in rendered template"
+            );
+            assert!(
+                msg.body.contains("<html") || msg.body.contains("<table"),
+                "expected rendered HTML template, not plain 1-line text"
+            );
+        }
+        assert!(sent[0].body.contains("https://status.acme.test/confirm/1"));
+        assert!(sent[1].body.contains("https://status.acme.test/manage/1"));
+        assert!(sent[2].body.contains("https://status.acme.test/manage/2"));
+    }
 }

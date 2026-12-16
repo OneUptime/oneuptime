@@ -728,6 +728,9 @@ pub struct PgHookRegistry {
     own: HashMap<&'static str, Arc<dyn ModelHooks>>,
     /// The hooks of the base classes the tables' services extend.
     bases: HashMap<&'static str, Arc<dyn ModelHooks>>,
+    /// Additional hooks composed after the table's own hooks, regardless of whether
+    /// `register` is called before or after `register_additional`.
+    additional: HashMap<&'static str, Arc<dyn ModelHooks>>,
 }
 
 impl PgHookRegistry {
@@ -753,8 +756,8 @@ impl PgHookRegistry {
         Ok(())
     }
 
-    /// Composes `hooks` after any existing own hooks already registered for `table_name`
-    /// (or registers `hooks` as the table's own hooks if none are registered yet).
+    /// Composes `hooks` after any existing own hooks registered for `table_name`,
+    /// regardless of whether `register` is called before or after `register_additional`.
     pub fn register_additional(
         &mut self,
         table_name: &str,
@@ -762,14 +765,14 @@ impl PgHookRegistry {
     ) -> Result<(), HookRegistryError> {
         let table = find_table(table_name)
             .ok_or_else(|| HookRegistryError::UnknownTable(table_name.to_string()))?;
-        let next = match self.own.remove(table.table_name) {
+        let next = match self.additional.remove(table.table_name) {
             Some(existing) => Arc::new(Layered {
                 base: existing,
                 own: hooks,
             }) as Arc<dyn ModelHooks>,
             None => hooks,
         };
-        self.own.insert(table.table_name, next);
+        self.additional.insert(table.table_name, next);
         self.compose(table.table_name);
         Ok(())
     }
@@ -793,15 +796,23 @@ impl PgHookRegistry {
         Ok(())
     }
 
-    /// The hooks that run for `table_name`: its base class's, then its own.
+    /// The hooks that run for `table_name`: its base class's, then its own, then any additional hooks.
     fn compose(&mut self, table_name: &'static str) {
-        let base = self.bases.get(table_name).cloned();
-        let own = self.own.get(table_name).cloned();
-        let hooks = match (base, own) {
-            (Some(base), Some(own)) => Some(Arc::new(Layered { base, own }) as Arc<dyn ModelHooks>),
-            (base, own) => base.or(own),
-        };
-        self.hooks.extend(hooks.map(|hooks| (table_name, hooks)));
+        let mut combined: Option<Arc<dyn ModelHooks>> = None;
+        for layer in [
+            self.bases.get(table_name).cloned(),
+            self.own.get(table_name).cloned(),
+            self.additional.get(table_name).cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            combined = Some(match combined {
+                Some(base) => Arc::new(Layered { base, own: layer }) as Arc<dyn ModelHooks>,
+                None => layer,
+            });
+        }
+        self.hooks.extend(combined.map(|hooks| (table_name, hooks)));
     }
 
     /// The hooks of the table `table_name`, if it has any.
@@ -1405,5 +1416,36 @@ impl ModelHooks for PgHooksAsModelHooks {
     ) {
         let props = Self::props_of(on_delete.map(|o| &o.delete_by.props));
         self.0.on_delete_error(ctx.table, error, &props).await;
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    struct NoopHook;
+    impl ModelHooks for NoopHook {}
+
+    #[test]
+    fn register_additional_does_not_collide_with_subsequent_register() {
+        let mut reg = PgHookRegistry::new();
+        assert!(reg
+            .register_additional("UserIncomingCallNumber", Arc::new(NoopHook))
+            .is_ok());
+        assert!(reg
+            .register("UserIncomingCallNumber", Arc::new(NoopHook))
+            .is_ok());
+        // Duplicate primary `register` is still refused.
+        assert_eq!(
+            reg.register("UserIncomingCallNumber", Arc::new(NoopHook)),
+            Err(HookRegistryError::AlreadyRegistered(
+                "UserIncomingCallNumber"
+            ))
+        );
+        // Additional layers continue to compose cleanly.
+        assert!(reg
+            .register_additional("UserIncomingCallNumber", Arc::new(NoopHook))
+            .is_ok());
+        assert!(reg.get("UserIncomingCallNumber").is_some());
     }
 }

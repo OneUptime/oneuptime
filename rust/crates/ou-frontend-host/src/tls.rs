@@ -1789,6 +1789,7 @@ pub fn parse_certificate_ndjson(body: &str) -> Vec<NdjsonCertRecord> {
         };
         rec.domain = rec.domain.trim().to_ascii_lowercase();
         if rec.is_account_key
+            || ou_admin::certificates::is_internal_record_domain(&rec.domain)
             || rec.domain == "acme-account"
             || rec.domain == "__acme_account__"
             || !is_valid_cert_domain(&rec.domain)
@@ -2050,7 +2051,8 @@ impl SniCertResolver {
         key_pem: &str,
     ) -> Result<bool, TlsError> {
         let normalized = domain.trim().to_ascii_lowercase();
-        if normalized == "acme-account"
+        if ou_admin::certificates::is_internal_record_domain(&normalized)
+            || normalized == "acme-account"
             || normalized == "__acme_account__"
             || !is_valid_cert_domain(&normalized)
         {
@@ -2423,15 +2425,72 @@ impl Route53Dns01Provider {
         )
     }
 
-    fn sign_header(&self, payload: &str) -> Result<String, TlsError> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret_access_key.as_bytes())
-            .map_err(failed("HMAC init failed", TlsError::Acme))?;
-        mac.update(payload.as_bytes());
-        let sig = hex::encode(mac.finalize().into_bytes());
-        Ok(format!(
-            "AWS4-HMAC-SHA256 Credential={}/us-east-1/route53/aws4_request, Signature={sig}",
+    fn sign_sigv4(
+        &self,
+        method: &str,
+        url_str: &str,
+        payload: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(String, String), TlsError> {
+        let parsed =
+            Url::parse(url_str).map_err(failed("invalid Route53 request URL", TlsError::Acme))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| TlsError::Acme("Route53 URL missing host".to_string()))?;
+        let host_header = match parsed.port() {
+            Some(p) => format!("{host}:{p}"),
+            None => host.to_string(),
+        };
+        let canonical_uri = parsed.path();
+        let mut query_pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        query_pairs.sort();
+        let canonical_query = query_pairs
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    percent_encoding::utf8_percent_encode(k, percent_encoding::NON_ALPHANUMERIC),
+                    percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let payload_hash = hex::encode(Sha256::digest(payload.as_bytes()));
+        let canonical_headers = format!("host:{host_header}\nx-amz-date:{amz_date}\n");
+        let signed_headers = "host;x-amz-date";
+        let canonical_request = format!(
+            "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        );
+        let credential_scope = format!("{date_stamp}/us-east-1/route53/aws4_request");
+        let string_to_sign = format!(
+            "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
+            hex::encode(Sha256::digest(canonical_request.as_bytes()))
+        );
+
+        let hmac_sha256 = |key: &[u8], data: &[u8]| -> Result<Vec<u8>, TlsError> {
+            let mut mac = Hmac::<Sha256>::new_from_slice(key)
+                .map_err(failed("Route53 SigV4 HMAC init failed", TlsError::Acme))?;
+            mac.update(data);
+            Ok(mac.finalize().into_bytes().to_vec())
+        };
+        let k_secret = format!("AWS4{}", self.secret_access_key);
+        let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes())?;
+        let k_region = hmac_sha256(&k_date, b"us-east-1")?;
+        let k_service = hmac_sha256(&k_region, b"route53")?;
+        let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
+        let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes())?);
+
+        let auth_header = format!(
+            "AWS4-HMAC-SHA256 Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
             self.access_key_id
-        ))
+        );
+        Ok((amz_date, auth_header))
     }
 }
 
@@ -2440,15 +2499,16 @@ impl Dns01Provider for Route53Dns01Provider {
     async fn create_txt_record(&self, domain: &str, txt_value: &str) -> Result<String, TlsError> {
         let name = acme_dns01_record_name(domain);
         let xml = self.build_change_batch_xml("UPSERT", &name, txt_value);
-        let auth = self.sign_header(&xml)?;
         let url = format!(
             "{}/2013-04-01/hostedzone/{}/rrset/",
             self.endpoint_base, self.hosted_zone_id
         );
+        let (amz_date, auth) = self.sign_sigv4("POST", &url, &xml, Utc::now())?;
         let resp = self
             .client
             .post(&url)
             .header(http::header::CONTENT_TYPE, "application/xml")
+            .header("x-amz-date", amz_date)
             .header(http::header::AUTHORIZATION, auth)
             .body(xml)
             .send()
@@ -2469,10 +2529,11 @@ impl Dns01Provider for Route53Dns01Provider {
             "{}/2013-04-01/hostedzone/{}/rrset?name={name}.&type=TXT",
             self.endpoint_base, self.hosted_zone_id
         );
-        let auth = self.sign_header(&url)?;
+        let (amz_date, auth) = self.sign_sigv4("GET", &url, "", Utc::now())?;
         let resp = self
             .client
             .get(&url)
+            .header("x-amz-date", amz_date)
             .header(http::header::AUTHORIZATION, auth)
             .send()
             .await
@@ -2490,15 +2551,16 @@ impl Dns01Provider for Route53Dns01Provider {
     async fn delete_txt_record(&self, domain: &str, record_id: &str) -> Result<(), TlsError> {
         let name = acme_dns01_record_name(domain);
         let xml = self.build_change_batch_xml("DELETE", &name, record_id);
-        let auth = self.sign_header(&xml)?;
         let url = format!(
             "{}/2013-04-01/hostedzone/{}/rrset/",
             self.endpoint_base, self.hosted_zone_id
         );
+        let (amz_date, auth) = self.sign_sigv4("POST", &url, &xml, Utc::now())?;
         let resp = self
             .client
             .post(&url)
             .header(http::header::CONTENT_TYPE, "application/xml")
+            .header("x-amz-date", amz_date)
             .header(http::header::AUTHORIZATION, auth)
             .body(xml)
             .send()
@@ -2684,6 +2746,65 @@ impl AcmeClient {
         let is_ok = verified?;
         cleanup?;
         Ok(is_ok)
+    }
+
+    /// Creates a real RFC 8555 [`crate::acme::AcmeOrderExecutor`] sharing this client's validated
+    /// configuration, HTTP-01 challenge store, and optional DNS-01 provider.
+    pub fn order_executor(&self) -> Result<crate::acme::AcmeOrderExecutor, TlsError> {
+        crate::acme::AcmeOrderExecutor::new(
+            self.config.clone(),
+            self.challenges.clone(),
+            self.dns_provider.clone(),
+        )
+    }
+
+    /// Acquires the per-domain lock, checks cooldown & Let's Encrypt budget, and executes a real
+    /// RFC 8555 certificate order or renewal via [`crate::acme::AcmeOrderExecutor`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn order_or_renew_certificate(
+        &self,
+        domain: &str,
+        storage: &dyn crate::acme::AcmeStorage,
+        renewal_lead: ChronoDuration,
+        force_reissue: bool,
+        now_utc: DateTime<Utc>,
+        now_instant: Instant,
+        options: &crate::acme::AcmeOrderOptions,
+    ) -> Result<Option<crate::acme::EnsureCertificateOutcome>, crate::acme::AcmeOrderError> {
+        let norm = normalize_hostname(domain);
+        if let Some(existing) = storage.get_certificate(&norm).await? {
+            if !force_reissue
+                && !crate::acme::certificate_needs_renewal(
+                    Some(existing.issued_at),
+                    existing.expires_at,
+                    renewal_lead,
+                    now_utc,
+                )
+            {
+                return Ok(Some(crate::acme::EnsureCertificateOutcome::StillValid(
+                    existing,
+                )));
+            }
+        }
+        let (decision, lease) = self.try_begin_order(&norm, now_instant).await?;
+        if decision != AcmeOrderDecision::Proceed {
+            return Ok(None);
+        }
+        let executor = self.order_executor()?;
+        let outcome = executor
+            .ensure_certificate_for_domain(
+                &norm,
+                storage,
+                renewal_lead,
+                force_reissue,
+                now_utc,
+                options,
+            )
+            .await;
+        if let Some(ref l) = lease {
+            let _ = self.lock.release(l).await;
+        }
+        outcome.map(Some)
     }
 }
 

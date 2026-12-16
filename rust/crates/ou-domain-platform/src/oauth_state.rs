@@ -52,6 +52,16 @@ pub const CONNECT_START_PAGE_QUERY_PARAM: &str = "from";
 /// Redirect-based connect flows matching Node's `WorkspaceOAuthFlow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkspaceOAuthFlow {
+    /// Connecting a project's Slack workspace (`GET /slack/install-url`).
+    SlackInstall,
+    /// Connecting a user's Slack account (`GET /slack/sign-in-url`).
+    SlackUserSignIn,
+    /// Connecting a project's Microsoft Teams tenant (`GET /microsoft-teams/admin-consent`).
+    MicrosoftTeamsAdminConsent,
+    /// Connecting a user's Microsoft Teams account (`GET /microsoft-teams/sign-in-url`).
+    MicrosoftTeamsUserSignIn,
+    /// Connecting a user's Matrix account (`GET /matrix/auth/user`).
+    MatrixUserSignIn,
     /// Connecting a user's Mattermost account (`GET /mattermost/auth/user`).
     MattermostUserSignIn,
     /// One-click Connect of Zoom (`VideoCallOAuthAPI`).
@@ -65,6 +75,12 @@ pub enum WorkspaceOAuthFlow {
 /// Provider names matching Node's `ConnectProvider`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectProvider {
+    /// `"slack"`
+    Slack,
+    /// `"microsoft-teams"`
+    MicrosoftTeams,
+    /// `"matrix"`
+    Matrix,
     /// `"mattermost"`
     Mattermost,
     /// `"zoom"`
@@ -79,6 +95,9 @@ impl ConnectProvider {
     /// Exact query-string value matching Node's `ConnectProvider`.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Slack => "slack",
+            Self::MicrosoftTeams => "microsoft-teams",
+            Self::Matrix => "matrix",
             Self::Mattermost => "mattermost",
             Self::Zoom => "zoom",
             Self::GoogleMeet => "google-meet",
@@ -389,6 +408,24 @@ pub fn dashboard_client_url(config: &PlatformConfig) -> String {
 /// (`ConnectCallbackUtil.getPagePath`).
 pub fn page_path(provider: ConnectProvider, start_page: ConnectStartPage) -> &'static str {
     match provider {
+        ConnectProvider::Slack => match start_page {
+            ConnectStartPage::UserSettings => "/user-settings/slack-integration",
+            ConnectStartPage::ProjectSettings | ConnectStartPage::MemberOnboarding => {
+                "/settings/slack-integration"
+            }
+        },
+        ConnectProvider::MicrosoftTeams => match start_page {
+            ConnectStartPage::UserSettings => "/user-settings/microsoft-teams-integration",
+            ConnectStartPage::ProjectSettings | ConnectStartPage::MemberOnboarding => {
+                "/settings/microsoft-teams-integration"
+            }
+        },
+        ConnectProvider::Matrix => match start_page {
+            ConnectStartPage::UserSettings => "/user-settings/matrix-integration",
+            ConnectStartPage::ProjectSettings | ConnectStartPage::MemberOnboarding => {
+                "/settings/matrix-integration"
+            }
+        },
         ConnectProvider::Mattermost => match start_page {
             ConnectStartPage::UserSettings => "/user-settings/mattermost-integration",
             ConnectStartPage::ProjectSettings | ConnectStartPage::MemberOnboarding => {

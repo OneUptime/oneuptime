@@ -340,8 +340,10 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     .await?;
     assert_eq!(st_cr, StatusCode::OK, "create failed: {body_cr}");
     let created: Value = serde_json::from_str(&body_cr)?;
-    assert!(created["_id"].as_str().is_some());
-    assert!(created["retentionDate"].as_str().is_some());
+    assert_eq!(created["_id"]["_type"], "ObjectID");
+    assert!(created["_id"]["value"].as_str().is_some());
+    assert_eq!(created["retentionDate"]["_type"], "DateTime");
+    assert!(created["retentionDate"]["value"].as_str().is_some());
 
     // 6. Update item: column update ACL refuses non-admin on Log (`update: []`),
     // master admin succeeds with 200 {}, empty fields -> 400, missing -> 404.
@@ -722,11 +724,18 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
         json!({"_id": "row-kept", "createdAt": "2020-01-01 00:00:00", "body": "b"}),
     )
     .await?;
-    assert_eq!(row["_id"], "row-kept");
-    assert_eq!(row["projectId"], TEST_TENANT_ID);
-    let created_at = row["createdAt"].as_str().ok_or("createdAt")?;
-    let created_at = chrono::NaiveDateTime::parse_from_str(created_at, "%Y-%m-%d %H:%M:%S")?;
-    assert!(created_at >= before.naive_utc(), "{created_at}");
+    assert_eq!(
+        row["_id"],
+        json!({"_type": "ObjectID", "value": "row-kept"})
+    );
+    assert_eq!(
+        row["projectId"],
+        json!({"_type": "ObjectID", "value": TEST_TENANT_ID})
+    );
+    assert_eq!(row["createdAt"]["_type"], "DateTime");
+    let created_at = row["createdAt"]["value"].as_str().ok_or("createdAt")?;
+    let created_at = chrono::DateTime::parse_from_rfc3339(created_at)?.with_timezone(&chrono::Utc);
+    assert!(created_at >= before, "{created_at}");
     // The answer is the row as inserted.
     let inserted = mock.last_request().ok_or("no insert")?;
     assert!(
@@ -761,13 +770,16 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
         json!({"retentionDate": "2030-01-01 00:00:00"}),
     )
     .await?;
-    assert_eq!(row["retentionDate"], "2030-01-01 00:00:00");
+    assert_eq!(
+        row["retentionDate"],
+        json!({"_type": "DateTime", "value": "2030-01-01T00:00:00.000Z"})
+    );
     // Nobody but the server writes cloud costs (CloudCost's create list is
     // empty), so a master admin writes this one.
     let cost = create("/cloud-cost", server, json!({"service": "EC2"})).await?;
     assert!(cost.get("retentionDate").is_none());
     assert_eq!(
-        cost["_id"]
+        cost["_id"]["value"]
             .as_str()
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .map(|id| id.get_version_num()),
@@ -780,7 +792,10 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
         ("x-ou-is-master-admin", "true"),
     ];
     let row = create("/logs", master_admin, json!({"projectId": "p-named"})).await?;
-    assert_eq!(row["projectId"], "p-named");
+    assert_eq!(
+        row["projectId"],
+        json!({"_type": "ObjectID", "value": "p-named"})
+    );
     Ok(())
 }
 

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[path = "catalog_data.rs"]
 mod catalog_data;
@@ -308,9 +308,39 @@ impl JobSpec {
     }
 }
 
+/// 30-minute timeout (`1,800,000 ms`) for the 9 incident and incident-episode
+/// subscriber notification jobs so their outer worker timeout exceeds
+/// `SUBSCRIBER_SEND_WINDOW` (20 minutes, `#14446`).
+pub const INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
+
+/// Exact 9 incident and incident-episode subscriber notification jobs requiring a 30-minute timeout.
+pub const INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS: [&str; 9] = [
+    "Incident:SendNotificationToSubscribers",
+    "Incident:SendPostmortemNotificationToSubscribers",
+    "IncidentPublicNote:SendNotificationToSubscribers",
+    "IncidentPublicNote:SendUpdateNotificationToSubscribers",
+    "IncidentStateTimeline:SendNotificationToSubscribers",
+    "IncidentEpisode:SendNotificationToSubscribers",
+    "IncidentEpisodePublicNote:SendNotificationToSubscribers",
+    "IncidentEpisodePublicNote:SendUpdateNotificationToSubscribers",
+    "IncidentEpisodeStateTimeline:SendNotificationToSubscribers",
+];
+
 /// Returns all **351** core OneUptime worker job descriptors.
 pub fn core_job_catalog() -> &'static [JobSpec] {
-    &catalog_data::CORE_JOBS
+    static CATALOG: OnceLock<Vec<JobSpec>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        catalog_data::CORE_JOBS
+            .iter()
+            .copied()
+            .map(|mut spec| {
+                if INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS.contains(&spec.name) {
+                    spec.timeout_ms = INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS;
+                }
+                spec
+            })
+            .collect()
+    })
 }
 
 /// Returns all core jobs in the Community catalog (`351` jobs). Enterprise jobs
@@ -823,4 +853,43 @@ pub fn register_catalog(
     }
 
     summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        find_job_spec, register_catalog, DomainExecutorRegistry, InMemoryDomainExecutor,
+        INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS, INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
+    };
+    use crate::cron::JobDictionary;
+    use crate::queues::read_worker_queues;
+    use std::sync::Arc;
+
+    #[test]
+    fn incident_and_episode_subscriber_notification_jobs_use_30_minute_timeout() {
+        assert_eq!(INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS, 1_800_000);
+        for name in INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS {
+            let spec = find_job_spec(name, false);
+            assert!(spec.is_some(), "missing catalog spec for {name}");
+            assert_eq!(
+                spec.map(|s| s.timeout_ms),
+                Some(INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS),
+                "expected 30m timeout for {name}"
+            );
+        }
+
+        let dict = JobDictionary::new();
+        let registry = Arc::new(DomainExecutorRegistry::new(Arc::new(
+            InMemoryDomainExecutor::new(),
+        )));
+        let queues = read_worker_queues(None, None);
+        let _ = register_catalog(&dict, registry, false, false, false, &queues, false);
+        for name in INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS {
+            assert_eq!(
+                dict.timeout_ms(name),
+                INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS,
+                "expected JobDictionary timeout of 30m for {name}"
+            );
+        }
+    }
 }

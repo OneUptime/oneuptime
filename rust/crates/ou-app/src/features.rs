@@ -36,6 +36,7 @@ use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
@@ -77,7 +78,7 @@ use ou_runbook::{
     PgRunbookServerState, RunbookStep, RunbookStepExecutionState, RunnerJobResult,
     ServerSecurityConfig, WorkerStepExecutor,
 };
-use ou_runtime::StartupGate;
+use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit,
@@ -228,6 +229,8 @@ pub struct Started {
     mqtt_broker: OnceCell<Option<Arc<ingest::MqttBroker>>>,
     /// Retained background worker driver and OTLP flusher handles drained on shutdown (`#14396`).
     background: Arc<Mutex<BackgroundHandles>>,
+    /// One-time boot synchronization of custom role permission copies (`#14487`).
+    custom_roles_synced: OnceCell<()>,
 }
 
 impl Composition {
@@ -239,6 +242,21 @@ impl Composition {
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
+        self.started
+            .custom_roles_synced
+            .get_or_init(|| async {
+                if let Err(err) = ou_model_hooks::custom_role_sync::sync_all_custom_roles(
+                    &self.datastores.postgres,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        "startup custom role permission sync failed; continuing boot"
+                    );
+                }
+            })
+            .await;
         // Node's EnterpriseLoader.load: the Enterprise module readies itself
         // once, before the session checks, the live updates, the background
         // jobs and the routes start.
@@ -619,17 +637,16 @@ async fn drain_handles(
             std::mem::take(&mut bg.otlp_tasks),
         )
     };
-    let deadline = tokio::time::Instant::now() + budget;
+    let shutdown_budget = GracefulShutdownBudget::start(budget);
 
     if let Some(mut driver) = worker_driver {
         report.workers_awaited = true;
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let has_otlp = otlp_shutdown.is_some() || !otlp_tasks.is_empty();
         let worker_budget = if has_otlp {
-            let reserve = OTLP_FLUSH_RESERVE.min(remaining / 2);
-            remaining.saturating_sub(reserve)
+            let reserve = OTLP_FLUSH_RESERVE.min(shutdown_budget.remaining() / 2);
+            shutdown_budget.tier_budget(reserve, None)
         } else {
-            remaining
+            shutdown_budget.remaining()
         };
         match tokio::time::timeout(worker_budget, &mut driver).await {
             Ok(Ok(Ok(run_report))) => {
@@ -667,7 +684,8 @@ async fn drain_handles(
         }
         let mut all_finished = true;
         for mut task in otlp_tasks {
-            match tokio::time::timeout_at(deadline, &mut task).await {
+            let remaining = shutdown_budget.remaining();
+            match tokio::time::timeout(remaining, &mut task).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
                     all_finished = false;
@@ -1272,7 +1290,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let openapi = OpenApiHttpState::new(
         app_version(context.env),
         format!("{}/api", context.config.base_url()),
-        OpenApiVersion::V3_1,
+        OpenApiVersion::V3_0,
     );
     builder.mount(
         feature_set,
@@ -1534,12 +1552,18 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
     let feature_set = Some(FeatureSet::BaseApi);
     let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
-    let state = AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
-        .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()));
+    let state = Arc::new(
+        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
+            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
+            .with_pg_pool(context.datastores.postgres.clone())
+            .with_encryption_secret(keys::encryption_secret(context.env)),
+    );
+    let router = analytics_router(Arc::clone(&state))
+        .merge(build_telemetry_exception_dashboard_summary_router(state));
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,
-        not_served_yet(Router::new().nest("/api", analytics_router(Arc::new(state)))),
+        not_served_yet(Router::new().nest("/api", router)),
     );
 }
 

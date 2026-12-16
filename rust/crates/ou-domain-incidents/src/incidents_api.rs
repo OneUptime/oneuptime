@@ -2049,6 +2049,64 @@ async fn add_records_to_episode(
     }
 
     if !added.is_empty() {
+        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
+            state.incidents_store.pg_pool(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&episode_id),
+        ) {
+            let is_incident = kind == EpisodeKind::Incident;
+            for rec_id in &added {
+                if let Ok(rec_uuid) = Uuid::parse_str(rec_id) {
+                    if let Err(err) = crate::hooks::sync_episode_after_member_change(
+                        pool,
+                        is_incident,
+                        proj_uuid,
+                        ep_uuid,
+                        Some(rec_uuid),
+                        true,
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            episode_id = %ep_uuid,
+                            record_id = %rec_uuid,
+                            error = %err,
+                            "Failed syncing episode severity/templates after add-members API call"
+                        );
+                    }
+                    if let Some(actor_uuid) = props
+                        .user_id
+                        .as_deref()
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                    {
+                        let (member_table, ep_col, rec_col) = if is_incident {
+                            ("IncidentEpisodeMember", "incidentEpisodeId", "incidentId")
+                        } else {
+                            ("AlertEpisodeMember", "alertEpisodeId", "alertId")
+                        };
+                        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                            r#"UPDATE "{member_table}"
+                               SET "addedByUserId" = COALESCE("addedByUserId", $3),
+                                   "createdByUserId" = COALESCE("createdByUserId", $3)
+                               WHERE "{ep_col}" = $1 AND "{rec_col}" = $2 AND "deletedAt" IS NULL"#
+                        )))
+                        .bind(ep_uuid)
+                        .bind(rec_uuid)
+                        .bind(actor_uuid)
+                        .execute(pool)
+                        .await
+                        {
+                            tracing::warn!(
+                                episode_id = %ep_uuid,
+                                record_id = %rec_uuid,
+                                error = %err,
+                                "Failed stamping addedByUserId on episode member"
+                            );
+                        }
+                    }
+                }
+            }
+        }
         let member_type = match kind {
             EpisodeKind::Incident => "Incident",
             EpisodeKind::Alert => "Alert",

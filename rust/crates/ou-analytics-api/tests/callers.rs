@@ -725,7 +725,10 @@ async fn live_multi_project_mixed_scope_and_column_denials_match_node() -> TestR
     assert_eq!(status, StatusCode::OK, "{body}");
     let parsed: Value = serde_json::from_str(&body)?;
     let data = parsed["data"].as_array().ok_or("expected data array")?;
-    let mut ids: Vec<&str> = data.iter().filter_map(|r| r["_id"].as_str()).collect();
+    let mut ids: Vec<&str> = data
+        .iter()
+        .filter_map(|r| r["_id"]["value"].as_str().or_else(|| r["_id"].as_str()))
+        .collect();
     ids.sort_unstable();
     assert_eq!(ids, vec!["log-p1-s1", "log-p2-s1", "log-p2-s2"]);
     for row in data {

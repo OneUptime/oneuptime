@@ -1848,10 +1848,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             get(exception_fix_readiness),
         )
         .route("/telemetry-exception/ai-digest", post(exception_summary))
-        .route(
-            "/telemetry-exception/dashboard-summary",
-            post(exception_summary),
-        )
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2117,10 +2113,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             get(exception_fix_readiness),
         )
         .route("/telemetry-exception/ai-digest", post(exception_summary))
-        .route(
-            "/telemetry-exception/dashboard-summary",
-            post(exception_summary),
-        )
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))

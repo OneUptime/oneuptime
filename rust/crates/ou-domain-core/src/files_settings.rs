@@ -230,7 +230,22 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/github/installation-choices",
             get(github_installation_choices),
         )
-        .route("/github/webhook", post(github_webhook));
+        .route("/github/webhook", post(github_webhook))
+        .route("/gitlab/webhook", post(gitlab_webhook))
+        .route(
+            "/gitlab/webhook/{codeRepositoryId}",
+            post(gitlab_webhook_by_id),
+        )
+        .route("/forgejo/webhook", post(forgejo_webhook))
+        .route(
+            "/forgejo/webhook/{codeRepositoryId}",
+            post(forgejo_webhook_by_id),
+        )
+        .route("/gitea/webhook", post(gitea_webhook))
+        .route(
+            "/gitea/webhook/{codeRepositoryId}",
+            post(gitea_webhook_by_id),
+        );
 
     // Mount all 11 CustomFieldDefinitionAPI option-usage routes (GET & POST).
     for &table_path in CUSTOM_FIELD_DEFINITION_TABLES {
@@ -3075,4 +3090,97 @@ async fn github_webhook(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     github::handle_github_webhook(&state, &headers, body).await
+}
+
+async fn gitlab_webhook(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    github::handle_code_host_webhook(
+        &state,
+        github::CodeHostWebhookProvider::GitLab,
+        None,
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn gitlab_webhook_by_id(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(code_repository_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    github::handle_code_host_webhook(
+        &state,
+        github::CodeHostWebhookProvider::GitLab,
+        Some(&code_repository_id),
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn forgejo_webhook(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    github::handle_code_host_webhook(
+        &state,
+        github::CodeHostWebhookProvider::Forgejo,
+        None,
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn forgejo_webhook_by_id(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(code_repository_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    github::handle_code_host_webhook(
+        &state,
+        github::CodeHostWebhookProvider::Forgejo,
+        Some(&code_repository_id),
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn gitea_webhook(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    github::handle_code_host_webhook(
+        &state,
+        github::CodeHostWebhookProvider::Gitea,
+        None,
+        &headers,
+        body,
+    )
+    .await
+}
+
+async fn gitea_webhook_by_id(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(code_repository_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    github::handle_code_host_webhook(
+        &state,
+        github::CodeHostWebhookProvider::Gitea,
+        Some(&code_repository_id),
+        &headers,
+        body,
+    )
+    .await
 }

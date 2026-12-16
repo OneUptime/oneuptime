@@ -4,12 +4,16 @@
 //! [`register_model_hooks`] registers every one of them; the server calls it, as it calls
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::{
-    find_table, CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError,
+    find_table, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError,
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgService,
     UpdateBy,
 };
@@ -18,7 +22,9 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::aws_sts::is_valid_aws_iam_role_arn;
 use crate::telephony_config::load_server_telephony_config_via_service;
+use crate::video_calls::{VideoCallCreateHooks, ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE};
 use crate::voice_sms::TwilioClient;
 
 /// The table of the links between a OneUptime user and their Slack or Microsoft Teams
@@ -39,6 +45,14 @@ pub const WORKSPACE_NOTIFICATION_SUMMARY_TABLE: &str = "WorkspaceNotificationSum
 
 /// User incoming call caller-ID phone numbers (`UserIncomingCallNumber`).
 pub const USER_INCOMING_CALL_NUMBER_TABLE: &str = "UserIncomingCallNumber";
+
+/// Project video call provider connections (`VideoCallConnection`).
+pub const VIDEO_CALL_CONNECTION_TABLE: &str = "VideoCallConnection";
+
+const DEFAULT_ZOOM_TOKEN_URL: &str = "https://zoom.us/oauth/token";
+const DEFAULT_ZOOM_REVOKE_URL: &str = "https://zoom.us/oauth/revoke";
+const DEFAULT_GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
+const VIDEO_CALL_REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What a write of a link by anybody but the sign-ins is refused with
 /// (`WorkspaceUserAuthTokenService.WRITTEN_BY_SIGN_IN_ONLY_MESSAGE`).
@@ -639,6 +653,301 @@ impl ModelHooks for UserIncomingCallNumberHooks {
     }
 }
 
+/// Withdraws each deleted OAuth `VideoCallConnection`'s sign-in at Zoom or Google
+/// once no other active connection still shares `(provider, connectedAccountId)`
+/// (`#14454` Finding 6, matching Node's `VideoCallConnectionService.onBeforeDelete` /
+/// `onDeleteSuccess`). Best-effort: never blocks deletion if the provider cannot be reached.
+#[derive(Debug, Clone)]
+pub struct VideoCallConnectionOAuthRevocationHooks {
+    zoom_client_id: Option<String>,
+    zoom_client_secret: Option<String>,
+    zoom_token_url: String,
+    zoom_revoke_url: String,
+    google_revoke_url: String,
+}
+
+impl Default for VideoCallConnectionOAuthRevocationHooks {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl VideoCallConnectionOAuthRevocationHooks {
+    /// Builds the hook reading Zoom app credentials from the process environment.
+    pub fn from_env() -> Self {
+        let non_empty = |key: &str| {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            zoom_client_id: non_empty("ZOOM_APP_CLIENT_ID"),
+            zoom_client_secret: std::env::var("ZOOM_APP_CLIENT_SECRET")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            zoom_token_url: DEFAULT_ZOOM_TOKEN_URL.to_owned(),
+            zoom_revoke_url: DEFAULT_ZOOM_REVOKE_URL.to_owned(),
+            google_revoke_url: DEFAULT_GOOGLE_REVOKE_URL.to_owned(),
+        }
+    }
+
+    /// Builds the hook with explicit provider credentials and endpoints (for tests).
+    pub fn with_endpoints(
+        zoom_client_id: Option<String>,
+        zoom_client_secret: Option<String>,
+        zoom_token_url: impl Into<String>,
+        zoom_revoke_url: impl Into<String>,
+        google_revoke_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            zoom_client_id,
+            zoom_client_secret,
+            zoom_token_url: zoom_token_url.into(),
+            zoom_revoke_url: zoom_revoke_url.into(),
+            google_revoke_url: google_revoke_url.into(),
+        }
+    }
+
+    async fn revoke_at_provider(&self, provider: &str, secrets: &Value) -> Result<(), String> {
+        let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(VIDEO_CALL_REVOKE_TIMEOUT)
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        match provider {
+            "MicrosoftTeams" | "Microsoft Teams" => Ok(()),
+            "GoogleMeet" | "Google Meet" => {
+                let token = secrets
+                    .get("refreshToken")
+                    .or_else(|| secrets.get("accessToken"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Missing Google token for revocation.".to_owned())?;
+                let resp = client
+                    .post(&self.google_revoke_url)
+                    .header("Accept", "application/json")
+                    .form(&[("token", token)])
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("Google revoke returned HTTP {}", resp.status()));
+                }
+                Ok(())
+            }
+            "Zoom" => {
+                let (Some(client_id), Some(client_secret)) = (
+                    self.zoom_client_id.as_deref(),
+                    self.zoom_client_secret.as_deref(),
+                ) else {
+                    return Err("Zoom OAuth app credentials are not configured.".to_owned());
+                };
+                let basic = BASE64_STANDARD.encode(format!("{client_id}:{client_secret}"));
+                let fresh_access = secrets
+                    .get("accessToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .filter(|_| {
+                        secrets
+                            .get("accessTokenExpiresAt")
+                            .and_then(Value::as_str)
+                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                            .is_some_and(|exp| {
+                                exp.with_timezone(&Utc) > Utc::now() + ChronoDuration::seconds(60)
+                            })
+                    })
+                    .map(str::to_owned);
+
+                let access_token = match fresh_access {
+                    Some(tok) => tok,
+                    None => {
+                        let refresh_token = secrets
+                            .get("refreshToken")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                "Missing Zoom refreshToken for revocation.".to_owned()
+                            })?;
+                        let refresh_resp = client
+                            .post(&self.zoom_token_url)
+                            .header("Authorization", format!("Basic {basic}"))
+                            .header("Accept", "application/json")
+                            .form(&[
+                                ("grant_type", "refresh_token"),
+                                ("refresh_token", refresh_token),
+                            ])
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if !refresh_resp.status().is_success() {
+                            return Err(format!(
+                                "Zoom token refresh before revoke returned HTTP {}",
+                                refresh_resp.status()
+                            ));
+                        }
+                        let body: Value = refresh_resp.json().await.map_err(|e| e.to_string())?;
+                        body.get("access_token")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                "Zoom token refresh response missing access_token.".to_owned()
+                            })?
+                            .to_owned()
+                    }
+                };
+
+                let resp = client
+                    .post(&self.zoom_revoke_url)
+                    .header("Authorization", format!("Basic {basic}"))
+                    .header("Accept", "application/json")
+                    .form(&[("token", access_token.as_str())])
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("Zoom revoke returned HTTP {}", resp.status()));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn parse_video_call_secrets_value(raw: Option<&Value>) -> Option<Value> {
+    match raw? {
+        Value::Object(map) if !map.is_empty() => Some(Value::Object(map.clone())),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .filter(|v| v.is_object())
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DeletedVideoCallSignIn {
+    provider: String,
+    account_id: String,
+    secrets: Value,
+}
+
+#[derive(Debug, Clone)]
+struct DeletedVideoCallSignIns(Vec<DeletedVideoCallSignIn>);
+
+#[async_trait]
+impl ModelHooks for VideoCallConnectionOAuthRevocationHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = json!({
+            "_id": true,
+            "authMethod": true,
+            "provider": true,
+            "secrets": true,
+            "connectedAccountId": true,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let connections = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        let mut sign_ins: Vec<DeletedVideoCallSignIn> = Vec::new();
+        for conn in connections {
+            let auth_method = non_empty_field_str(&conn, "authMethod").unwrap_or("");
+            if !auth_method.eq_ignore_ascii_case("OAuth") {
+                continue;
+            }
+            let Some(provider) = non_empty_field_str(&conn, "provider") else {
+                continue;
+            };
+            let Some(account_id) = non_empty_field_str(&conn, "connectedAccountId") else {
+                continue;
+            };
+            let Some(secrets) = parse_video_call_secrets_value(conn.get("secrets")) else {
+                continue;
+            };
+            sign_ins.push(DeletedVideoCallSignIn {
+                provider: provider.to_owned(),
+                account_id: account_id.to_owned(),
+                secrets,
+            });
+        }
+
+        let mut on_delete = OnDelete::new(delete_by);
+        if !sign_ins.is_empty() {
+            on_delete.carry_forward = CarryForward::new(DeletedVideoCallSignIns(sign_ins));
+        }
+        Ok(on_delete)
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(DeletedVideoCallSignIns(items)) =
+            on_delete.carry_forward.take::<DeletedVideoCallSignIns>()
+        else {
+            return Ok(());
+        };
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+
+        let mut withdrawn: HashSet<(String, String)> = HashSet::new();
+        for item in items {
+            let key = (item.provider.clone(), item.account_id.clone());
+            if !withdrawn.insert(key) {
+                continue;
+            }
+
+            let still_used: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*)
+                   FROM "VideoCallConnection"
+                   WHERE "provider" = $1
+                     AND "authMethod" = 'OAuth'
+                     AND "connectedAccountId" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(&item.provider)
+            .bind(&item.account_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            if still_used > 0 {
+                continue;
+            }
+
+            if let Err(err) = self.revoke_at_provider(&item.provider, &item.secrets).await {
+                tracing::warn!(
+                    provider = %item.provider,
+                    error = %err,
+                    "Could not withdraw the sign-in of a deleted video call connection"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The tables whose hooks this crate holds, each with them.
 fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
     [
@@ -669,10 +978,90 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
     ]
 }
 
+/// Table name for `ProjectSMTPConfig` (`#14452` Finding 3).
+pub const PROJECT_SMTP_CONFIG_TABLE: &str = "ProjectSMTPConfig";
+
+/// Validates `ProjectSMTPConfig.amazonSesRoleArn` on create/update and resets
+/// `sendingHealth` when credentials change (`#14452` Finding 3).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProjectSmtpConfigSesRoleHooks;
+
+fn validate_project_smtp_ses_role(data: &Map<String, Value>) -> Result<(), DbError> {
+    if let Some(arn) = non_empty_field_str(data, "amazonSesRoleArn") {
+        if !is_valid_aws_iam_role_arn(arn) {
+            return Err(DbError::BadData(format!(
+                "Invalid Amazon SES IAM Role ARN \"{arn}\". Expected an ARN like arn:aws:iam::123456789012:role/oneuptime-ses."
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl ModelHooks for ProjectSmtpConfigSesRoleHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        validate_project_smtp_ses_role(&create_by.data)?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        validate_project_smtp_ses_role(&update_by.data)?;
+        let credential_changed = [
+            "hostname",
+            "port",
+            "username",
+            "password",
+            "clientId",
+            "clientSecret",
+            "tokenUrl",
+            "amazonSesAccessKeyId",
+            "amazonSesSecretAccessKey",
+            "amazonSesRoleArn",
+            "amazonSesRegion",
+            "sendgridApiKey",
+            "mailgunApiKey",
+            "postmarkServerToken",
+            "resendApiKey",
+        ]
+        .iter()
+        .any(|col| update_by.data.contains_key(*col));
+        if credential_changed && !update_by.data.contains_key("sendingHealth") {
+            update_by
+                .data
+                .insert("sendingHealth".to_owned(), Value::Null);
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
 /// Registers the hooks of every model this crate owns into `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }
+    registry.register_additional(
+        PROJECT_SMTP_CONFIG_TABLE,
+        Arc::new(ProjectSmtpConfigSesRoleHooks),
+    )?;
+    registry.register_additional(
+        VIDEO_CALL_CONNECTION_TABLE,
+        Arc::new(VideoCallConnectionOAuthRevocationHooks::from_env()),
+    )?;
+    registry.register_additional(
+        INCIDENT_VIDEO_CALL_TABLE,
+        Arc::new(VideoCallCreateHooks::for_incidents()),
+    )?;
+    registry.register_additional(
+        ALERT_VIDEO_CALL_TABLE,
+        Arc::new(VideoCallCreateHooks::for_alerts()),
+    )?;
     Ok(())
 }

@@ -208,7 +208,7 @@ async fn close_open_schedule_time_logs(
     ) else {
         return;
     };
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         r#"UPDATE "OnCallDutyPolicyTimeLog"
            SET "endsAt" = $4,
                "updatedAt" = NOW()
@@ -223,7 +223,15 @@ async fn close_open_schedule_time_logs(
     .bind(user_uuid)
     .bind(now)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(
+            schedule_id = %sched_uuid,
+            user_id = %user_uuid,
+            error = %err,
+            "Failed closing OnCallDutyPolicyTimeLog on roster handoff"
+        );
+    }
 }
 
 async fn open_schedule_time_log(
@@ -289,7 +297,7 @@ async fn open_schedule_time_log(
         })
         .await;
     // Also record schedule attribution on the new row in PostgreSQL when schedule_id is valid.
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         r#"UPDATE "OnCallDutyPolicyTimeLog"
            SET "onCallDutyPolicyScheduleId" = $4
            WHERE "projectId" = $1
@@ -303,7 +311,15 @@ async fn open_schedule_time_log(
     .bind(now)
     .bind(sched_uuid)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(
+            schedule_id = %sched_uuid,
+            user_id = %user_uuid,
+            error = %err,
+            "Failed attributing OnCallDutyPolicyTimeLog to schedule"
+        );
+    }
 }
 
 /// Runs `OnCallDutySchedule:RefreshHandoffTime` across every schedule due for recomputation
@@ -446,7 +462,7 @@ pub async fn run_send_shift_reminders(
             Some((_, None, claimed_at)) if claimed_at > stale_claim_before => continue, // In flight
             Some((id, None, _)) => {
                 // Reclaim stale un-sent attempt.
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "UserOnCallShiftReminderLog"
                        SET "claimedAt" = $2, "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "sentAt" IS NULL AND "deletedAt" IS NULL"#,
@@ -454,7 +470,14 @@ pub async fn run_send_shift_reminders(
                 .bind(id)
                 .bind(now)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        reminder_log_id = %id,
+                        error = %err,
+                        "Failed reclaiming stale UserOnCallShiftReminderLog"
+                    );
+                }
                 id
             }
             None => {
@@ -512,14 +535,21 @@ pub async fn run_send_shift_reminders(
         .await;
 
         if delivered {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "UserOnCallShiftReminderLog"
                    SET "sentAt" = NOW(), "updatedAt" = NOW()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
             .bind(log_id)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    reminder_log_id = %log_id,
+                    error = %err,
+                    "Failed stamping sentAt on UserOnCallShiftReminderLog"
+                );
+            }
             sent_count = sent_count.saturating_add(1);
         }
     }

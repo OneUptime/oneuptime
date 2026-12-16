@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
@@ -41,16 +41,19 @@ pub enum GateState {
 pub struct StartupGate {
     product_name: Arc<String>,
     state: Arc<RwLock<GateState>>,
+    shutdown_tx: Arc<watch::Sender<bool>>,
 }
 
 impl StartupGate {
     /// Creates a new `StartupGate` initially closed while awaiting `waiting_for`.
     pub fn new(product_name: impl Into<String>, waiting_for: impl Into<String>) -> Self {
+        let (shutdown_tx, _rx) = watch::channel(false);
         Self {
             product_name: Arc::new(product_name.into()),
             state: Arc::new(RwLock::new(GateState::Starting {
                 waiting_for: waiting_for.into(),
             })),
+            shutdown_tx: Arc::new(shutdown_tx),
         }
     }
 
@@ -69,9 +72,11 @@ impl StartupGate {
         *self.state.write() = GateState::Open;
     }
 
-    /// Transitions the gate into graceful shutdown (readiness immediately returns 503).
+    /// Transitions the gate into graceful shutdown (readiness immediately returns 503)
+    /// and wakes all tasks awaiting [`Self::wait_for_shutdown`].
     pub fn begin_shutdown(&self) {
         *self.state.write() = GateState::ShuttingDown;
+        let _ = self.shutdown_tx.send(true);
     }
 
     /// Returns a snapshot of the current gate state.
@@ -82,6 +87,25 @@ impl StartupGate {
     /// Returns `true` iff the gate is open.
     pub fn is_open(&self) -> bool {
         matches!(*self.state.read(), GateState::Open)
+    }
+
+    /// Returns `true` iff [`Self::begin_shutdown`] has been called.
+    pub fn is_shutting_down(&self) -> bool {
+        matches!(*self.state.read(), GateState::ShuttingDown)
+    }
+
+    /// Resolves immediately if shutdown has already begun, or awaits
+    /// [`Self::begin_shutdown`] without polling.
+    pub async fn wait_for_shutdown(&self) {
+        let mut rx = self.shutdown_tx.subscribe();
+        if *rx.borrow_and_update() || self.is_shutting_down() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() || self.is_shutting_down() {
+                return;
+            }
+        }
     }
 
     /// Product display name used in user-facing 503 messages.
@@ -161,10 +185,20 @@ impl RuntimeState {
 
     /// Renders Prometheus text exposition metrics for `/metrics`.
     pub fn render_prometheus_metrics(&self) -> String {
+        self.format_prometheus_metrics(read_process_rss_bytes())
+    }
+
+    /// Renders Prometheus text exposition metrics for `/metrics` without
+    /// blocking the Tokio runtime thread on `/proc/self/status` I/O (`#14409`).
+    pub async fn render_prometheus_metrics_async(&self) -> String {
+        let rss_bytes = read_process_rss_bytes_async().await;
+        self.format_prometheus_metrics(rss_bytes)
+    }
+
+    fn format_prometheus_metrics(&self, rss_bytes: u64) -> String {
         let ready_val = u8::from(self.gate.is_open() && (self.ready_check)().is_ok());
         let requests = self.http_requests_total.load(Ordering::Relaxed);
         let uptime_secs = self.started_at.elapsed().as_secs_f64();
-        let rss_bytes = read_process_rss_bytes();
         format!(
             "# HELP oneuptime_up Process liveness gauge (1 = up).\n\
              # TYPE oneuptime_up gauge\n\
@@ -189,6 +223,15 @@ impl RuntimeState {
 /// Reads current process resident set size (VmRSS) in bytes on Linux, or 0 if unavailable.
 pub fn read_process_rss_bytes() -> u64 {
     parse_vm_rss_bytes(&std::fs::read_to_string("/proc/self/status").unwrap_or_default())
+}
+
+/// Asynchronously reads current process resident set size (VmRSS) in bytes on Linux,
+/// avoiding blocking filesystem I/O on async executor threads (`#14409`).
+pub async fn read_process_rss_bytes_async() -> u64 {
+    let text = tokio::fs::read_to_string("/proc/self/status")
+        .await
+        .unwrap_or_default();
+    parse_vm_rss_bytes(&text)
 }
 
 /// Parses `VmRSS:` in KiB from Linux `/proc/self/status` text into bytes.
@@ -308,7 +351,7 @@ async fn version_handler(State(state): State<RuntimeState>) -> Response {
 }
 
 async fn metrics_handler(State(state): State<RuntimeState>) -> Response {
-    let body = state.render_prometheus_metrics();
+    let body = state.render_prometheus_metrics_async().await;
     let mut resp = (StatusCode::OK, body).into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -415,6 +458,11 @@ impl ShutdownController {
             rx: self.rx.clone(),
         }
     }
+
+    /// Returns `true` iff [`Self::trigger`] has been called.
+    pub fn is_triggered(&self) -> bool {
+        *self.tx.borrow()
+    }
 }
 
 impl Default for ShutdownController {
@@ -430,12 +478,63 @@ pub struct ShutdownSignal {
 }
 
 impl ShutdownSignal {
+    /// Returns `true` iff shutdown has already been triggered.
+    pub fn is_triggered(&self) -> bool {
+        *self.rx.borrow()
+    }
+
     /// Waits until shutdown is triggered.
     pub async fn wait(mut self) {
         if *self.rx.borrow() {
             return;
         }
         let _ = self.rx.changed().await;
+    }
+}
+
+/// Default process-wide graceful shutdown budget matching Node's `GracefulShutdown.ts` (45s).
+pub const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Tracks the remaining wall-clock budget across sequential shutdown tiers
+/// (HTTP drain -> worker job drain -> buffer flushes -> datastore close) (`#14396`).
+#[derive(Debug, Clone, Copy)]
+pub struct GracefulShutdownBudget {
+    started_at: Instant,
+    total: Duration,
+}
+
+impl GracefulShutdownBudget {
+    /// Begins a shutdown budget of `total` starting now.
+    pub fn start(total: Duration) -> Self {
+        Self {
+            started_at: Instant::now(),
+            total,
+        }
+    }
+
+    /// Returns the total budget configured for shutdown.
+    pub fn total(&self) -> Duration {
+        self.total
+    }
+
+    /// Returns the time remaining before the total shutdown budget is exhausted.
+    pub fn remaining(&self) -> Duration {
+        self.total.saturating_sub(self.started_at.elapsed())
+    }
+
+    /// Returns the time available to the current shutdown tier while keeping
+    /// `reserve` for subsequent tiers (capped by `tier_cap` when provided).
+    pub fn tier_budget(&self, reserve: Duration, tier_cap: Option<Duration>) -> Duration {
+        let available = self.remaining().saturating_sub(reserve);
+        match tier_cap {
+            Some(cap) => available.min(cap),
+            None => available,
+        }
+    }
+
+    /// Returns `true` when the total budget has been spent.
+    pub fn is_exhausted(&self) -> bool {
+        self.remaining().is_zero()
     }
 }
 
@@ -839,5 +938,62 @@ mod tests {
         assert_eq!(home.status(), StatusCode::OK);
         assert_eq!(read_body(home).await, "home");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_gate_wait_for_shutdown_wakes_immediately_on_begin_shutdown(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let gate = StartupGate::new("OneUptime", "startup");
+        gate.open();
+        assert!(!gate.is_shutting_down());
+
+        let waiter = {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                gate.wait_for_shutdown().await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(!waiter.is_finished());
+
+        gate.begin_shutdown();
+        assert!(gate.is_shutting_down());
+        tokio::time::timeout(Duration::from_secs(1), waiter).await??;
+
+        // Subsequent callers return immediately once shutting down.
+        tokio::time::timeout(Duration::from_millis(100), gate.wait_for_shutdown()).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn graceful_shutdown_budget_reserves_time_for_later_tiers() {
+        let budget = GracefulShutdownBudget::start(Duration::from_secs(45));
+        assert_eq!(budget.total(), DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT);
+        assert!(!budget.is_exhausted());
+
+        let http_budget = budget.tier_budget(Duration::from_secs(35), Some(Duration::from_secs(5)));
+        assert_eq!(http_budget, Duration::from_secs(5));
+
+        let worker_budget = budget.tier_budget(Duration::from_secs(8), None);
+        assert!(worker_budget <= Duration::from_secs(37));
+        assert!(worker_budget >= Duration::from_secs(36));
+
+        let zero = GracefulShutdownBudget::start(Duration::ZERO);
+        assert!(zero.is_exhausted());
+        assert_eq!(
+            zero.tier_budget(Duration::from_secs(5), None),
+            Duration::ZERO
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn async_metrics_render_reads_rss_without_blocking() {
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "sha");
+        state.gate().open();
+        assert!(read_process_rss_bytes_async().await > 0);
+        let body = state.render_prometheus_metrics_async().await;
+        assert!(body.contains("oneuptime_ready{app=\"api\"} 1"));
+        assert!(body.contains("oneuptime_process_rss_bytes{app=\"api\"} "));
     }
 }

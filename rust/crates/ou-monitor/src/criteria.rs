@@ -909,12 +909,31 @@ fn section(heading: &str, details: &[MarkdownText]) -> Option<MarkdownText> {
 }
 
 /// What the root cause says of the request and the response
-/// (`buildRootCauseContext` for request monitors).
+/// (`buildRootCauseContext`). Preserves byte-for-byte parity for HTTP/Ping/IP/Port/SSL
+/// request monitors and adds rich per-type evidence (metric name, unit, series,
+/// probe, device, database, DNS, NTP, status page, server, probe status) for all
+/// other monitor types (`#14433` Finding 3).
 pub fn request_context(
     monitor: JudgedMonitor<'_>,
     step: &Map<String, Value>,
     response: &Value,
 ) -> Option<MarkdownText> {
+    if !matches!(
+        monitor.monitor_type,
+        "API"
+            | "Website"
+            | "Ping"
+            | "IP"
+            | "Port"
+            | "SSL Certificate"
+            | "Synthetic Monitor"
+            | "Custom JavaScript Code"
+    ) {
+        if let Some(rich) = rich_non_request_context(monitor, step, response) {
+            return Some(rich);
+        }
+    }
+
     let mut request = Vec::new();
     let destination = typed_text(step.get("monitorDestination"))
         .or_else(|| typed_text(response.get("monitorDestination")));
@@ -977,6 +996,299 @@ pub fn request_context(
     }
     let args: Vec<MarkdownArg<'_>> = sections.iter().map(MarkdownArg::Markdown).collect();
     Some(FeedMarkdown::join(&args, "\n"))
+}
+
+/// Rich per-type root-cause context for Metrics/Infra, Network Device, Server,
+/// Database, SQL Query, DNS/DNSSEC/Domain/NTP, External Status Page, Probe Status,
+/// Incoming Request/Email, and Logs/Traces/Exceptions (`#14433` Finding 3).
+fn rich_non_request_context(
+    monitor: JudgedMonitor<'_>,
+    step: &Map<String, Value>,
+    response: &Value,
+) -> Option<MarkdownText> {
+    let mut details: Vec<MarkdownText> = Vec::new();
+    let mtype = monitor.monitor_type;
+
+    if let Some(probe_name) = response
+        .get("probeName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        details.push(detail("- Probe: ", probe_name));
+    }
+
+    if is_metric_backed_monitor_type(mtype) {
+        let metric_name = response
+            .pointer("/metricViewConfig/queryConfigs/0/metricQueryData/filterData/metricName")
+            .or_else(|| {
+                step.get("metricMonitor").and_then(|v| {
+                    v.pointer(
+                        "/metricViewConfig/queryConfigs/0/metricQueryData/filterData/metricName",
+                    )
+                })
+            })
+            .or_else(|| response.get("metricName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(name) = metric_name {
+            details.push(detail("- Metric: ", name));
+        }
+        let unit = response
+            .pointer("/metricViewConfig/queryConfigs/0/metricQueryData/filterData/unit")
+            .or_else(|| response.get("unit"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(u) = unit {
+            details.push(detail("- Unit: ", u));
+        }
+        if let Some(series_labels) = response
+            .get("seriesLabels")
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty())
+        {
+            details.push(detail(
+                "- Series: ",
+                &format_series_label_summary(series_labels),
+            ));
+        }
+        if let Some(results) = response.get("metricResult").and_then(Value::as_array) {
+            let mut sample_count = 0usize;
+            let mut latest_val: Option<f64> = None;
+            for r in results {
+                if let Some(arr) = r.get("data").and_then(Value::as_array) {
+                    sample_count += arr.len();
+                    if let Some(v) = arr
+                        .last()
+                        .and_then(|pt| pt.get("value").or_else(|| pt.get("aggValue")))
+                        .and_then(Value::as_f64)
+                    {
+                        latest_val = Some(v);
+                    }
+                }
+            }
+            if sample_count > 0 {
+                details.push(detail("- Samples Evaluated: ", &sample_count.to_string()));
+            }
+            if let Some(val) = latest_val {
+                let formatted = match unit {
+                    Some(u) => format!("{val} {u}"),
+                    None => val.to_string(),
+                };
+                details.push(detail("- Latest Measured Value: ", &formatted));
+            }
+        }
+        return section("**Metric Evaluation Context**\n", &details);
+    }
+
+    match mtype {
+        monitor_type::NETWORK_DEVICE => {
+            if let Some(sys_name) = response
+                .pointer("/snmpResponse/systemInfo/sysName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Device: ", sys_name));
+            }
+            if let Some(host) = typed_text(step.get("monitorDestination"))
+                .or_else(|| typed_text(response.get("hostname")))
+                .or_else(|| typed_text(response.get("ipAddress")))
+            {
+                details.push(detail("- Address: ", &host));
+            }
+            if let Some(online) = response.get("isOnline").and_then(Value::as_bool) {
+                details.push(detail("- Reachable: ", if online { "Yes" } else { "No" }));
+            }
+            if let Some(ifaces) = response
+                .pointer("/snmpResponse/interfaces")
+                .and_then(Value::as_array)
+            {
+                let down = ifaces
+                    .iter()
+                    .filter(|i| {
+                        i.get("isAdministrativelyUp").and_then(Value::as_bool) == Some(true)
+                            && i.get("isOperationallyUp").and_then(Value::as_bool) == Some(false)
+                    })
+                    .count();
+                details.push(detail(
+                    "- Interfaces: ",
+                    &format!("{} total, {down} down", ifaces.len()),
+                ));
+            }
+            if let Some(trap_oid) = response
+                .pointer("/snmpTrapResponse/trapOid")
+                .or_else(|| response.pointer("/snmpTrapResponse/oid"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- SNMP Trap OID: ", trap_oid));
+            }
+            if let Some(trap_iface) = response
+                .pointer("/snmpTrapResponse/interfaceName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Trap Interface: ", trap_iface));
+            }
+            section("**Network Device Context**\n", &details)
+        }
+        monitor_type::SERVER => {
+            if let Some(host) = response
+                .get("hostname")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Hostname: ", host));
+            }
+            if let Some(cpu) = response
+                .pointer("/basicInfrastructureMetrics/cpuMetrics/percentUsed")
+                .and_then(Value::as_f64)
+            {
+                details.push(detail("- CPU Usage: ", &format!("{cpu:.1}%")));
+            }
+            if let Some(mem) = response
+                .pointer("/basicInfrastructureMetrics/memoryMetrics/percentUsed")
+                .and_then(Value::as_f64)
+            {
+                details.push(detail("- Memory Usage: ", &format!("{mem:.1}%")));
+            }
+            section("**Server Context**\n", &details)
+        }
+        monitor_type::DATABASE | monitor_type::SQL_QUERY => {
+            let resp_obj = response
+                .get("databaseMonitorResponse")
+                .or_else(|| response.get("sqlQueryResponse"))
+                .or_else(|| response.get("sqlResponse"));
+            if let Some(ver) = resp_obj
+                .and_then(|o| o.get("engineVersion"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Engine Version: ", ver));
+            }
+            if let Some(rows) = resp_obj
+                .and_then(|o| o.get("rowCount"))
+                .and_then(Value::as_u64)
+            {
+                details.push(detail("- Row Count: ", &rows.to_string()));
+            }
+            if let Some(rt) = resp_obj
+                .and_then(|o| o.get("responseTimeInMs"))
+                .or_else(|| response.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+            {
+                details.push(detail("- Response Time: ", &format_milliseconds(rt)));
+            }
+            if let Some(err) = resp_obj
+                .and_then(|o| o.get("connectionError"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Connection Error: ", err));
+            }
+            section("**Database Context**\n", &details)
+        }
+        monitor_type::DNS | monitor_type::DNSSEC | monitor_type::DOMAIN | monitor_type::NTP => {
+            let sub = response
+                .get("dnsResponse")
+                .or_else(|| response.get("dnssecResponse"))
+                .or_else(|| response.get("domainResponse"))
+                .or_else(|| response.get("ntpResponse"));
+            if let Some(dom) = sub
+                .and_then(|o| o.get("domainName").or_else(|| o.get("serverAddress")))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Target: ", dom));
+            }
+            if let Some(offset) = sub
+                .and_then(|o| o.get("clockOffsetInMs"))
+                .and_then(Value::as_f64)
+            {
+                details.push(detail("- Clock Offset: ", &format!("{offset:.2} ms")));
+            }
+            if let Some(stratum) = sub.and_then(|o| o.get("stratum")).and_then(Value::as_u64) {
+                details.push(detail("- Stratum: ", &stratum.to_string()));
+            }
+            if let Some(days) = sub
+                .and_then(|o| o.get("daysUntilSignatureExpiry"))
+                .and_then(Value::as_f64)
+            {
+                details.push(detail(
+                    "- Days Until Signature Expiry: ",
+                    &format!("{days:.1}"),
+                ));
+            }
+            if let Some(rt) = sub
+                .and_then(|o| o.get("responseTimeInMs"))
+                .or_else(|| response.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+            {
+                details.push(detail("- Response Time: ", &format_milliseconds(rt)));
+            }
+            section("**Check Context**\n", &details)
+        }
+        monitor_type::EXTERNAL_STATUS_PAGE => {
+            if let Some(esp) = response.get("externalStatusPageResponse") {
+                if let Some(st) = esp.get("overallStatus").and_then(Value::as_str) {
+                    details.push(detail("- Overall Status: ", st));
+                }
+                if let Some(cnt) = esp.get("activeIncidentCount").and_then(Value::as_u64) {
+                    details.push(detail("- Active Incidents: ", &cnt.to_string()));
+                }
+                if let Some(prov) = esp.get("provider").and_then(Value::as_str) {
+                    details.push(detail("- Provider: ", prov));
+                }
+            }
+            section("**External Status Page Context**\n", &details)
+        }
+        monitor_type::PROBE_STATUS => {
+            if let Some(conn) = response
+                .get("connectedProbeCount")
+                .or_else(|| response.get("connectedProbesCount"))
+                .and_then(Value::as_u64)
+            {
+                details.push(detail("- Connected Probes: ", &conn.to_string()));
+            }
+            if let Some(disc) = response
+                .get("disconnectedProbeCount")
+                .or_else(|| response.get("disconnectedProbesCount"))
+                .and_then(Value::as_u64)
+            {
+                details.push(detail("- Disconnected Probes: ", &disc.to_string()));
+            }
+            if let Some(behind) = response
+                .get("behindProbeCount")
+                .or_else(|| response.get("probesBehindCount"))
+                .and_then(Value::as_u64)
+            {
+                details.push(detail("- Behind Probes: ", &behind.to_string()));
+            }
+            section("**Probe Status Context**\n", &details)
+        }
+        monitor_type::INCOMING_EMAIL => {
+            if let Some(from) = response
+                .get("emailFrom")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- From: ", from));
+            }
+            if let Some(subject) = response
+                .get("emailSubject")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Subject: ", subject));
+            }
+            section("**Incoming Email Context**\n", &details)
+        }
+        INCOMING_REQUEST => None,
+        _ => section("**Check Context**\n", &details),
+    }
 }
 
 /// The root cause Node writes when a criteria is met (`processMonitorStep`).
@@ -1781,6 +2093,342 @@ fn extract_unique_server_disks(response: &Value) -> Vec<String> {
     disks
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NetworkDeviceWildcardKind {
+    Interface,
+    TableRow(String),
+    Transceiver,
+}
+
+#[derive(Debug, Clone)]
+struct NetworkDeviceFanOutEntity {
+    kind: NetworkDeviceWildcardKind,
+    entity_name: String,
+    value_kind: &'static str,
+    heading: &'static str,
+    display_label: String,
+    labels: Map<String, Value>,
+    context: Option<Map<String, Value>>,
+}
+
+impl NetworkDeviceFanOutEntity {
+    fn matches_wildcard_kind(&self, wanted: &NetworkDeviceWildcardKind) -> bool {
+        &self.kind == wanted
+    }
+}
+
+fn criteria_network_device_wildcard_kind(
+    criteria: &Map<String, Value>,
+) -> Option<NetworkDeviceWildcardKind> {
+    for arr_key in ["filters", "recoveryFilters"] {
+        let Some(filters) = criteria.get(arr_key).and_then(Value::as_array) else {
+            continue;
+        };
+        for f in filters.iter().filter_map(Value::as_object) {
+            let co = text_of(f, "checkOn");
+            let opts = f.get("snmpMonitorOptions");
+            match co {
+                extra_check_on::SNMP_INTERFACE_IS_DOWN
+                | extra_check_on::SNMP_INTERFACE_UTILIZATION
+                | extra_check_on::SNMP_INTERFACE_ERRORS
+                | extra_check_on::SNMP_FIBRE_CHANNEL_COUNTER => {
+                    if opts
+                        .and_then(|o| o.get("interfaceName"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        == Some("*")
+                    {
+                        return Some(NetworkDeviceWildcardKind::Interface);
+                    }
+                }
+                extra_check_on::SNMP_TABLE_VALUE | extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => {
+                    if opts
+                        .and_then(|o| o.get("tableRow"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        == Some("*")
+                    {
+                        if let Some(tkey) = opts
+                            .and_then(|o| o.get("tableKey"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(NetworkDeviceWildcardKind::TableRow(tkey.to_string()));
+                        }
+                    }
+                }
+                extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED
+                | extra_check_on::SNMP_TRANSCEIVER_ALARM
+                | extra_check_on::SNMP_TRANSCEIVER_WARNING
+                | extra_check_on::SNMP_TRANSCEIVER_READING
+                | extra_check_on::SNMP_TRANSCEIVER_RX_DROP
+                    if opts
+                        .and_then(|o| o.get("interfaceName"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        == Some("*") =>
+                {
+                    return Some(NetworkDeviceWildcardKind::Transceiver);
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn collect_network_device_fanout_entities(
+    instances: &[&Map<String, Value>],
+    response: &Value,
+) -> Vec<NetworkDeviceFanOutEntity> {
+    let mut want_interfaces = false;
+    let mut want_transceivers = false;
+    let mut want_tables: Vec<String> = Vec::new();
+    for c in instances {
+        if c.get("isEnabled") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        match criteria_network_device_wildcard_kind(c) {
+            Some(NetworkDeviceWildcardKind::Interface) => want_interfaces = true,
+            Some(NetworkDeviceWildcardKind::Transceiver) => want_transceivers = true,
+            Some(NetworkDeviceWildcardKind::TableRow(tkey)) if !want_tables.contains(&tkey) => {
+                want_tables.push(tkey);
+            }
+            Some(NetworkDeviceWildcardKind::TableRow(_)) | None => {}
+        }
+    }
+
+    let mut entities: Vec<NetworkDeviceFanOutEntity> = Vec::new();
+    let snmp = response.get("snmpResponse");
+
+    if want_interfaces {
+        let mut seen = HashSet::new();
+        if let Some(ifaces) = snmp
+            .and_then(|s| s.get("interfaces"))
+            .and_then(Value::as_array)
+        {
+            for iface in ifaces {
+                if entities.len() >= MAX_PER_SERIES_EVALUATED {
+                    break;
+                }
+                let Some(name) = iface
+                    .get("name")
+                    .or_else(|| iface.get("interfaceName"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if !seen.insert(name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let mut labels = Map::new();
+                labels.insert("interfaceName".to_string(), Value::String(name.to_string()));
+                let alias = iface
+                    .get("alias")
+                    .or_else(|| iface.get("interfaceAlias"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let context = alias.map(|a| {
+                    let mut m = Map::new();
+                    m.insert("interfaceAlias".to_string(), Value::String(a.to_string()));
+                    m
+                });
+                let display_label = match alias {
+                    Some(a) => format!("{name} ({a})"),
+                    None => name.to_string(),
+                };
+                entities.push(NetworkDeviceFanOutEntity {
+                    kind: NetworkDeviceWildcardKind::Interface,
+                    entity_name: name.to_string(),
+                    value_kind: "interface",
+                    heading: "Interface",
+                    display_label,
+                    labels,
+                    context,
+                });
+            }
+        }
+    }
+
+    if want_transceivers {
+        let mut seen = HashSet::new();
+        if let Some(transceivers) = snmp
+            .and_then(|s| s.get("transceivers"))
+            .and_then(Value::as_array)
+        {
+            for tr in transceivers {
+                if entities.len() >= MAX_PER_SERIES_EVALUATED {
+                    break;
+                }
+                let Some(name) = tr
+                    .get("interfaceName")
+                    .or_else(|| tr.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if !seen.insert(name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let mut labels = Map::new();
+                labels.insert("interfaceName".to_string(), Value::String(name.to_string()));
+                entities.push(NetworkDeviceFanOutEntity {
+                    kind: NetworkDeviceWildcardKind::Transceiver,
+                    entity_name: name.to_string(),
+                    value_kind: "transceiver",
+                    heading: "Transceiver",
+                    display_label: name.to_string(),
+                    labels,
+                    context: None,
+                });
+            }
+        }
+    }
+
+    for table_key in want_tables {
+        let mut seen = HashSet::new();
+        let rows: Vec<&Value> = match snmp.and_then(|s| s.get("tables")) {
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .find(|t| {
+                    t.get("key")
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| k.eq_ignore_ascii_case(&table_key))
+                })
+                .and_then(|t| t.get("rows").and_then(Value::as_array))
+                .map(|r| r.iter().collect())
+                .unwrap_or_default(),
+            Some(Value::Object(map)) => map
+                .get(&table_key)
+                .and_then(|t| t.get("rows").and_then(Value::as_array))
+                .map(|r| r.iter().collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for row in rows {
+            if entities.len() >= MAX_PER_SERIES_EVALUATED {
+                break;
+            }
+            let Some(row_name) = row
+                .get("name")
+                .or_else(|| row.get("key"))
+                .or_else(|| row.get("index"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen.insert(row_name.to_ascii_lowercase()) {
+                continue;
+            }
+            let mut labels = Map::new();
+            labels.insert("snmpTable".to_string(), Value::String(table_key.clone()));
+            labels.insert(
+                "snmpTableRow".to_string(),
+                Value::String(row_name.to_string()),
+            );
+            entities.push(NetworkDeviceFanOutEntity {
+                kind: NetworkDeviceWildcardKind::TableRow(table_key.clone()),
+                entity_name: row_name.to_string(),
+                value_kind: "snmp_table_row",
+                heading: "Table Row",
+                display_label: format!("{table_key}: {row_name}"),
+                labels,
+                context: None,
+            });
+        }
+    }
+
+    entities
+}
+
+fn narrow_network_device_wildcard_criteria(
+    criteria: &Map<String, Value>,
+    entity: &NetworkDeviceFanOutEntity,
+) -> Map<String, Value> {
+    let mut copy = criteria.clone();
+    for arr_key in ["filters", "recoveryFilters"] {
+        if let Some(Value::Array(arr)) = copy.get_mut(arr_key) {
+            for item in arr.iter_mut() {
+                let Some(fobj) = item.as_object_mut() else {
+                    continue;
+                };
+                let co = text_of(fobj, "checkOn").to_string();
+                let Some(Value::Object(opts)) = fobj.get_mut("snmpMonitorOptions") else {
+                    continue;
+                };
+                match &entity.kind {
+                    NetworkDeviceWildcardKind::Interface => {
+                        if matches!(
+                            co.as_str(),
+                            extra_check_on::SNMP_INTERFACE_IS_DOWN
+                                | extra_check_on::SNMP_INTERFACE_UTILIZATION
+                                | extra_check_on::SNMP_INTERFACE_ERRORS
+                                | extra_check_on::SNMP_FIBRE_CHANNEL_COUNTER
+                        ) && opts
+                            .get("interfaceName")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            == Some("*")
+                        {
+                            opts.insert(
+                                "interfaceName".to_string(),
+                                Value::String(entity.entity_name.clone()),
+                            );
+                        }
+                    }
+                    NetworkDeviceWildcardKind::Transceiver => {
+                        if matches!(
+                            co.as_str(),
+                            extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED
+                                | extra_check_on::SNMP_TRANSCEIVER_ALARM
+                                | extra_check_on::SNMP_TRANSCEIVER_WARNING
+                                | extra_check_on::SNMP_TRANSCEIVER_READING
+                                | extra_check_on::SNMP_TRANSCEIVER_RX_DROP
+                        ) && opts
+                            .get("interfaceName")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            == Some("*")
+                        {
+                            opts.insert(
+                                "interfaceName".to_string(),
+                                Value::String(entity.entity_name.clone()),
+                            );
+                        }
+                    }
+                    NetworkDeviceWildcardKind::TableRow(tkey) => {
+                        if matches!(
+                            co.as_str(),
+                            extra_check_on::SNMP_TABLE_VALUE
+                                | extra_check_on::SNMP_TABLE_ROW_UNHEALTHY
+                        ) && opts.get("tableRow").and_then(Value::as_str).map(str::trim)
+                            == Some("*")
+                            && opts
+                                .get("tableKey")
+                                .and_then(Value::as_str)
+                                .is_some_and(|k| k.trim().eq_ignore_ascii_case(tkey))
+                        {
+                            opts.insert(
+                                "tableRow".to_string(),
+                                Value::String(entity.entity_name.clone()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    copy
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn judge_criteria_with_recovery(
     ctx: &AsyncJudgeContext<'_>,
@@ -1989,6 +2637,163 @@ async fn judge_step_per_series(
                     }
                     if let Some(mut cr) = first_crit_result {
                         cr.met = any_disk_met;
+                        summary.criteria_results.push(cr);
+                    }
+                } else {
+                    let (filters_met, crit_result) = judge_criteria_with_recovery(
+                        ctx,
+                        step_id,
+                        step_scope,
+                        response,
+                        criteria,
+                        criteria,
+                        Some(WHOLE_MONITOR_FINGERPRINT),
+                        match_history_checks,
+                        seen_history_keys,
+                    )
+                    .await?;
+                    summary.criteria_results.push(crit_result);
+                    if let Some(fm) = filters_met {
+                        let context = request_context(ctx.monitor, step, response);
+                        let failure_cause = response.get("failureCause").and_then(Value::as_str);
+                        let rc = render_root_cause(criteria, &fm, context.as_ref(), failure_cause);
+                        record_per_series_hit(
+                            verdict,
+                            criteria,
+                            &cid,
+                            WHOLE_MONITOR_FINGERPRINT.to_string(),
+                            Map::new(),
+                            None,
+                            rc,
+                        );
+                    }
+                }
+            }
+            summary.series_judged = Some(series_rows.len());
+            summary.series = Some(MonitorEvaluationSeries {
+                count: series_rows.len(),
+                rows: series_rows,
+            });
+            return Ok(true);
+        }
+    }
+
+    // Mode A2: Network Device `*` wildcard per-entity fan-out for interfaces, SNMP table rows,
+    // and optical transceivers (`PerEntityCriteriaFanOut`, `#14433` Finding 4).
+    if mtype == monitor_type::NETWORK_DEVICE
+        && response.get("snmpTrapResponse").is_none_or(Value::is_null)
+        && response.get("isStalePoll") != Some(&Value::Bool(true))
+        && instances.iter().any(|c| {
+            c.get("isEnabled") != Some(&Value::Bool(false))
+                && is_criteria_active(c, ctx.monitor.now)
+                && criteria_network_device_wildcard_kind(c).is_some()
+        })
+    {
+        let entities = collect_network_device_fanout_entities(instances, response);
+        if !entities.is_empty() {
+            verdict.per_series_mode = true;
+            let mut series_rows: Vec<MonitorEvaluationSeriesRow> = entities
+                .iter()
+                .map(|ent| MonitorEvaluationSeriesRow {
+                    fingerprint: compute_series_fingerprint(&ent.labels),
+                    labels: labels_to_btree(&ent.labels),
+                    value_kind: ent.value_kind.to_string(),
+                    value: None,
+                    unit: None,
+                    metric_name: Some(ent.display_label.clone()),
+                    met_criteria_ids: Vec::new(),
+                    is_keeping_status: None,
+                })
+                .collect();
+
+            for criteria in instances {
+                if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+                    continue;
+                }
+                if !is_criteria_active(criteria, ctx.monitor.now) {
+                    summary
+                        .criteria_results
+                        .push(MonitorEvaluationCriteriaResult {
+                            criteria_id: stored_id(criteria.get("id")),
+                            criteria_name: criteria
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            filter_condition: match text_of(criteria, "filterCondition") {
+                                "Any" => "Any".to_string(),
+                                _ => "All".to_string(),
+                            },
+                            met: false,
+                            message: "Skipped: outside configured active hours.".to_string(),
+                            filters: Vec::new(),
+                        });
+                    continue;
+                }
+                let cid = stored_id(criteria.get("id")).unwrap_or_default();
+                if !cid.is_empty() {
+                    verdict.evaluated_criteria_ids.push(cid.clone());
+                }
+
+                if let Some(kind) = criteria_network_device_wildcard_kind(criteria) {
+                    let mut any_ent_met = false;
+                    let mut first_crit_result: Option<MonitorEvaluationCriteriaResult> = None;
+                    for (idx, ent) in entities.iter().enumerate() {
+                        if !ent.matches_wildcard_kind(&kind) {
+                            continue;
+                        }
+                        let narrowed = narrow_network_device_wildcard_criteria(criteria, ent);
+                        let fp = compute_series_fingerprint(&ent.labels);
+                        let (filters_met, crit_result) = judge_criteria_with_recovery(
+                            ctx,
+                            step_id,
+                            step_scope,
+                            response,
+                            &narrowed,
+                            criteria,
+                            Some(&fp),
+                            match_history_checks,
+                            seen_history_keys,
+                        )
+                        .await?;
+                        if first_crit_result.is_none() || filters_met.is_some() {
+                            first_crit_result = Some(crit_result);
+                        }
+                        if let Some(fm) = filters_met {
+                            any_ent_met = true;
+                            if let Some(row) = series_rows.get_mut(idx) {
+                                row.met_criteria_ids.push(cid.clone());
+                            }
+                            let label_note = FeedMarkdown::template(
+                                &["**", "**: `", "`\n"],
+                                &[
+                                    MarkdownArg::Text(ent.heading),
+                                    MarkdownArg::Text(&ent.display_label),
+                                ],
+                            )
+                            .into_string();
+                            let combined_fm = format!("{label_note}{fm}");
+                            let context = request_context(ctx.monitor, step, response);
+                            let failure_cause =
+                                response.get("failureCause").and_then(Value::as_str);
+                            let rc = render_root_cause(
+                                criteria,
+                                &combined_fm,
+                                context.as_ref(),
+                                failure_cause,
+                            );
+                            record_per_series_hit(
+                                verdict,
+                                criteria,
+                                &cid,
+                                fp,
+                                ent.labels.clone(),
+                                ent.context.clone(),
+                                rc,
+                            );
+                        }
+                    }
+                    if let Some(mut cr) = first_crit_result {
+                        cr.met = any_ent_met;
                         summary.criteria_results.push(cr);
                     }
                 } else {
@@ -2391,4 +3196,131 @@ async fn judge_step_per_series(
     }
 
     Ok(false)
+}
+
+#[cfg(test)]
+mod wave4_criteria_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn network_device_wildcard_interface_fans_out_per_entity(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let step_val = json!({
+            "id": "step-nd-1",
+            "monitorDestination": "10.0.0.1",
+            "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                            "id": "crit-if-down",
+                            "name": "Any Interface Down",
+                            "filterCondition": "All",
+                            "changeMonitorStatus": true,
+                            "monitorStatusId": "00000000-0000-0000-0000-000000000002",
+                            "filters": [{
+                                "checkOn": extra_check_on::SNMP_INTERFACE_IS_DOWN,
+                                "filterType": "True",
+                                "snmpMonitorOptions": {
+                                    "interfaceName": "*"
+                                }
+                            }]
+                        }
+                    }]
+                }
+            }
+        });
+        let step = step_val.as_object().ok_or("step object")?;
+        let response = json!({
+            "hostname": "10.0.0.1",
+            "snmpResponse": {
+                "isOnline": true,
+                "systemInfo": { "sysName": "core-sw-01" },
+                "interfaces": [
+                    { "name": "eth0", "operStatus": "up", "adminStatus": "up" },
+                    { "name": "eth1", "operStatus": "down", "adminStatus": "up" }
+                ]
+            }
+        });
+        let steps_root = json!({
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": step_val }] }
+        });
+        let ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: monitor_type::NETWORK_DEVICE,
+                now,
+            },
+            project_id: Uuid::new_v4(),
+            monitor_id: Uuid::new_v4(),
+            probe_id: None,
+            monitoring_interval: Some("*/5 * * * *"),
+            monitor_steps: &steps_root,
+            keep_response_content: true,
+            series_reader: None,
+            criteria_in_effect: None,
+            receiving_coverage: None,
+        };
+        let (verdict, summary) = judge_step_async(&ctx, step, &response).await?;
+        assert!(
+            verdict.per_series_mode,
+            "wildcard '*' must engage per-series fan-out"
+        );
+        assert_eq!(summary.series_judged, Some(2));
+        let hits: Vec<&PerSeriesMatch> = verdict
+            .series_matches
+            .iter()
+            .filter(|m| m.criteria_id == "crit-if-down")
+            .collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].labels.get("interfaceName").and_then(Value::as_str),
+            Some("eth1")
+        );
+        assert!(
+            hits[0].root_cause.contains("core-sw-01"),
+            "rootCause should include rich network device context: {}",
+            hits[0].root_cause
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rich_non_request_context_formats_metric_and_device_details(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let step_val = json!({
+            "metricMonitor": {
+                "metricViewConfig": {
+                    "queryConfigs": [{
+                        "metricQueryData": {
+                            "filterData": { "metricName": "system.cpu.utilization", "unit": "%" }
+                        }
+                    }]
+                }
+            }
+        });
+        let step = step_val.as_object().ok_or("step object")?;
+        let resp = json!({
+            "metricResult": [{ "alias": "a", "data": [{ "value": 92.5 }] }],
+            "seriesLabels": { "resource.host.name": "web-01" }
+        });
+        let ctx = request_context(
+            JudgedMonitor {
+                monitor_type: monitor_type::METRICS,
+                now,
+            },
+            step,
+            &resp,
+        )
+        .ok_or("expected metric context")?
+        .into_string();
+        assert!(ctx.contains("system.cpu.utilization"), "ctx={ctx}");
+        assert!(ctx.contains("92.5"), "ctx={ctx}");
+        assert!(ctx.contains("web-01"), "ctx={ctx}");
+        Ok(())
+    }
 }

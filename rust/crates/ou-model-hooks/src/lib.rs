@@ -19,6 +19,7 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
 pub mod deps;
@@ -53,6 +54,7 @@ pub mod telemetry_source_map;
 pub mod user_totp_auth;
 pub mod user_web_authn;
 pub mod views;
+pub mod wave4_defaults_and_checks;
 pub mod workflow;
 pub mod workspace_project_auth_token;
 
@@ -276,6 +278,9 @@ pub fn register_model_hooks(
     notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
+    custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
+    wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
+    resource_defaults::register_subscriber_notification_hooks(registry)?;
     Ok(())
 }
 
@@ -338,6 +343,9 @@ mod tests {
             "DashboardDomain",
             "FormDomain",
             "CustomRole",
+            "CustomRolePermission",
+            "TeamCustomRole",
+            "ApiKeyCustomRole",
             // Remaining state list & archivable value hooks
             "MonitorStatus",
             "ScheduledMaintenanceState",
@@ -354,6 +362,8 @@ mod tests {
                 .iter()
                 .map(|takeover| takeover.table),
         );
+        tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
+        tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

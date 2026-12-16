@@ -854,40 +854,62 @@ impl ProbeDaemon {
                     let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
                 }
                 ProbePendingWorkFeature::PacketCaptures => {
-                    let _ = self.agentless.poll_packet_captures_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_packet_captures_once(now_ms).await {
+                        tracing::debug!(error = %err, "packet capture poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::DiscoveryScans => {
-                    let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_discovery_scans_once(now_ms).await {
+                        tracing::debug!(error = %err, "discovery scan poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::HostCollection => {
-                    let _ = self.agentless.poll_host_work_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_host_work_once(now_ms).await {
+                        tracing::debug!(error = %err, "host collection poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::VMware => {
-                    let _ = self.agentless.poll_vmware_work_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_vmware_work_once(now_ms).await {
+                        tracing::debug!(error = %err, "VMware work poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::XcpNg => {
-                    let _ = self.agentless.poll_xcp_ng_work_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_xcp_ng_work_once(now_ms).await {
+                        tracing::debug!(error = %err, "XCP-ng work poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::StorageArray => {
-                    let _ = self.agentless.poll_storage_array_work_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_storage_array_work_once(now_ms).await {
+                        tracing::debug!(error = %err, "storage array work poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::OpenStackWork => {
-                    let _ = self.agentless.poll_openstack_work_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_openstack_work_once(now_ms).await {
+                        tracing::debug!(error = %err, "OpenStack work poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::OpenStackChecks => {
-                    let _ = self.agentless.poll_openstack_checks_once(now_ms).await;
+                    if let Err(err) = self.agentless.poll_openstack_checks_once(now_ms).await {
+                        tracing::debug!(error = %err, "OpenStack checks poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::DataSecurity => {
-                    let _ = self
+                    if let Err(err) = self
                         .agentless
                         .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
-                        .await;
+                        .await
+                    {
+                        tracing::debug!(error = %err, "data security work poll failed");
+                    }
                 }
                 ProbePendingWorkFeature::DataObservability => {
-                    let _ = self
+                    if let Err(err) = self
                         .agentless
                         .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
-                        .await;
+                        .await
+                    {
+                        tracing::debug!(error = %err, "data observability work poll failed");
+                    }
                 }
             }
         }
@@ -976,15 +998,23 @@ impl ProbeDaemon {
     async fn run_slow_auxiliary_tick(&self) {
         let now_ms = now_epoch_ms();
         let _ = self.executor.sync_browser_runner_concurrency().await;
-        let _ = self.agentless.report_packet_capture_capability_once().await;
-        let _ = self
+        if let Err(err) = self.agentless.report_packet_capture_capability_once().await {
+            tracing::debug!(error = %err, "packet capture capability report failed");
+        }
+        if let Err(err) = self
             .agentless
             .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
-            .await;
-        let _ = self
+            .await
+        {
+            tracing::debug!(error = %err, "data security work poll failed");
+        }
+        if let Err(err) = self
             .agentless
             .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
-            .await;
+            .await
+        {
+            tracing::debug!(error = %err, "data observability work poll failed");
+        }
     }
 
     /// Runs the full probe daemon lifecycle until `shutdown` fires, then drains cleanly.

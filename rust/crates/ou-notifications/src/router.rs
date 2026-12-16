@@ -60,6 +60,7 @@ pub mod incoming_call;
 mod push_relay;
 pub mod stores;
 pub mod user_routes;
+mod workspace_handlers;
 
 pub use admin_email::{
     AuthResolverSessions, PgUserEmails, RequestSession, RequestSessions, UserEmails,
@@ -261,7 +262,12 @@ impl Default for NotificationRouterState {
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
-            alternative_dispatcher: Arc::new(AlternativeTelephonyDispatcher::new()),
+            alternative_dispatcher:
+                Arc::new(
+                    AlternativeTelephonyDispatcher::new().with_ssrf_policy(
+                        crate::custom_channel::webhook_ssrf_policy_from_process_env(),
+                    ),
+                ),
             alt_callback_secrets: alt_callbacks::AltProviderCallbackSecrets::default(),
             telegram_client: None,
             telegram_bot_token: None,
@@ -296,7 +302,7 @@ impl Default for NotificationRouterState {
             teams_bot_token: None,
             bot_verifier: None,
             email_event_secrets: EmailEventSecrets::default(),
-            webhook_ssrf_policy: SsrfPolicy::default(),
+            webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
         }
     }
@@ -738,18 +744,33 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
         Arc::clone(&state.slack_replay_store),
     ));
     let slack_webhooks = Router::new()
-        .route("/api/slack/events", post(handle_slack_events))
-        .route("/api/slack/actions", post(handle_slack_actions))
-        .route("/api/slack/interactive", post(handle_slack_actions))
-        .route("/api/slack/command", post(handle_slack_command))
-        .route("/api/slack/options-load", post(handle_slack_options_load))
+        .route(
+            "/api/slack/events",
+            post(workspace_handlers::handle_slack_events),
+        )
+        .route(
+            "/api/slack/actions",
+            post(workspace_handlers::handle_slack_actions),
+        )
+        .route(
+            "/api/slack/interactive",
+            post(workspace_handlers::handle_slack_actions),
+        )
+        .route(
+            "/api/slack/command",
+            post(workspace_handlers::handle_slack_command),
+        )
+        .route(
+            "/api/slack/options-load",
+            post(workspace_handlers::handle_slack_options_load),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             slack_auth,
             require_slack_authorization,
         ));
     let open = Router::new().route(
         "/api/microsoft-bot/messages",
-        post(handle_microsoft_bot_messages),
+        post(workspace_handlers::handle_microsoft_bot_messages),
     );
     let internal = Router::new()
         .route("/api/slack/send", post(handle_slack_send))
@@ -872,6 +893,39 @@ fn saved_secret(secret: &Option<String>) -> Option<&str> {
 fn sns_cert_cache() -> &'static RwLock<HashMap<String, String>> {
     static CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// 2-day deduplication window for verified email delivery/bounce/complaint events (`#14452` F4).
+const EMAIL_EVENT_DEDUPE_TTL_SECS: i64 = 2 * 24 * 60 * 60;
+
+fn email_event_dedupe_cache() -> &'static RwLock<HashMap<String, i64>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, i64>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn claim_email_event_dedupe(provider: &str, ev: &ParsedEmailEvent) -> bool {
+    if ev.message_ids.is_empty() {
+        return true;
+    }
+    let key = format!(
+        "{provider}:{:?}:{}:{}",
+        ev.kind,
+        ev.message_ids.join(","),
+        ev.recipient.as_deref().unwrap_or("")
+    );
+    let now = Utc::now().timestamp();
+    if let Ok(mut guard) = email_event_dedupe_cache().write() {
+        if guard.len() > 10_000 {
+            guard.retain(|_, seen_at| now - *seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS);
+        }
+        if let Some(&seen_at) = guard.get(&key) {
+            if now - seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS {
+                return false;
+            }
+        }
+        guard.insert(key, now);
+    }
+    true
 }
 
 /// Validates that an AWS SNS `SigningCertURL` points to an official AWS SNS `.pem` URL
@@ -1339,6 +1393,9 @@ async fn handle_email_events(
 
     if let Some(store) = &state.data_store {
         for ev in parse_verified_email_events(&provider, &body) {
+            if !claim_email_event_dedupe(&provider, &ev) {
+                continue;
+            }
             let _ = store
                 .record_email_delivery_event(
                     &provider,
@@ -3879,52 +3936,6 @@ async fn handle_outgoing_webhook_send(
 // Workspace Handlers: Slack & Microsoft Teams / Bot Framework
 // ============================================================================
 
-async fn handle_slack_events(body: Bytes) -> Response {
-    let parsed: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
-    };
-    if parsed.get("type").and_then(Value::as_str) == Some("url_verification") {
-        let challenge = parsed
-            .get("challenge")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        return (StatusCode::OK, Json(json!({ "challenge": challenge }))).into_response();
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
-}
-
-async fn handle_slack_actions(body: Bytes) -> Response {
-    let form = parse_form_params(&body);
-    let _payload_value = form
-        .get("payload")
-        .and_then(|v| v.first())
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .or_else(|| serde_json::from_slice::<Value>(&body).ok());
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
-}
-
-async fn handle_slack_command(body: Bytes) -> Response {
-    let form = parse_form_params(&body);
-    let command = form
-        .get("command")
-        .and_then(|v| v.first())
-        .map(String::as_str)
-        .unwrap_or("/oneuptime");
-    (
-        StatusCode::OK,
-        Json(json!({
-            "response_type": "ephemeral",
-            "text": format!("Received command `{command}`."),
-        })),
-    )
-        .into_response()
-}
-
-async fn handle_slack_options_load(_body: Bytes) -> Response {
-    (StatusCode::OK, Json(json!({ "options": [] }))).into_response()
-}
-
 #[derive(Debug, Deserialize)]
 struct SlackSendRequest {
     #[serde(alias = "channelId")]
@@ -4023,40 +4034,6 @@ async fn handle_slack_send(
             (StatusCode::OK, Json(res)).into_response()
         }
         Err(e) => provider_failure(&headers, &e),
-    }
-}
-
-async fn handle_microsoft_bot_messages(
-    State(state): State<Arc<NotificationRouterState>>,
-    headers: HeaderMap,
-    raw: Bytes,
-) -> Response {
-    let request_id = answers::request_id(&headers);
-    let activity = match answers::express_body(&headers, &raw, &request_id) {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let Some(verifier) = &state.bot_verifier else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "bot framework verifier not configured",
-        );
-    };
-    let auth = header_str(&headers, "authorization").unwrap_or("");
-    let channel_id = activity
-        .get("channelId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    match verifier
-        .verify_request(auth, channel_id, Utc::now().timestamp())
-        .await
-    {
-        Ok(claims) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "service_url": claims.service_url })),
-        )
-            .into_response(),
-        Err(e) => json_error(StatusCode::UNAUTHORIZED, e.to_string()),
     }
 }
 

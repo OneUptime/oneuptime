@@ -104,7 +104,7 @@ use crate::server_sending::{
     SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE,
 };
 use crate::session_length::{
-    access_token_lifetime_in_seconds, decide_renewal, sso_sign_in_lifetime_in_seconds,
+    access_token_lifetime_in_seconds, decide_renewal, session_end, sso_sign_in_lifetime_in_seconds,
     NoSessionLengths, Renewal, RenewalReport, SessionEndReason, SessionFacts, SessionLengthSource,
     SessionLengths, REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
 };
@@ -883,15 +883,19 @@ async fn authenticate_session(
     headers: &HeaderMap,
 ) -> Result<(UserRecord, UserSessionRecord), AuthError> {
     let cookies = request_cookies(headers);
-    let token = headers
-        .get(http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| {
-            s.strip_prefix("Bearer ")
-                .or_else(|| s.strip_prefix("bearer "))
+    let token = cookies
+        .get(cookie_names::USER_TOKEN)
+        .map(String::as_str)
+        .or_else(|| {
+            headers
+                .get(http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| {
+                    s.strip_prefix("Bearer ")
+                        .or_else(|| s.strip_prefix("bearer "))
+                })
+                .map(str::trim)
         })
-        .map(str::trim)
-        .or_else(|| cookies.get(cookie_names::USER_TOKEN).map(String::as_str))
         .ok_or_else(|| AuthError::NotAuthenticated("Authentication required.".to_string()))?;
 
     let claims: UserSessionClaims = JsonWebToken::decode_typed(
@@ -908,6 +912,12 @@ async fn authenticate_session(
         .await?
         .filter(|s| !s.is_revoked && s.user_id == claims.user_id)
         .ok_or_else(|| AuthError::NotAuthenticated("Session has ended.".to_string()))?;
+
+    let lengths = state.session_lengths().await?;
+    let (ends_at, reason) = session_end(&SessionFacts::of(&session), lengths.as_ref());
+    if Utc::now() >= ends_at {
+        return Err(AuthError::NotAuthenticated(reason.message().to_string()));
+    }
 
     let user = state
         .store
@@ -1040,6 +1050,16 @@ async fn link_account_that_may_sign_in(
         ));
     }
     let user = find_sign_in_link_account(state, token).await?;
+    if user.password_hash.is_empty() {
+        PasswordHash::spend_verification_time(
+            "",
+            &state.config.encryption_secret,
+            state.config.previous_encryption_secret.as_deref(),
+        )?;
+        return Err(AuthError::BadData(
+            "Email or password does not match.".to_string(),
+        ));
+    }
     if user.is_blocked {
         return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
     }
@@ -1107,7 +1127,16 @@ async fn spend_link_in(
     user.magic_link_expires_at = None;
     if !user.is_email_verified {
         user.is_email_verified = true;
-        *user = store.upsert_user(user.clone()).await?;
+        match store.upsert_user(user.clone()).await {
+            Ok(updated) => *user = updated,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    user_id = %user.id,
+                    "Failed to mark email verified after spending sign-in link."
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -1583,6 +1612,19 @@ async fn handle_signup(
             .zip(expected_token)
             .is_some_and(|(given, expected)| first_admin::setup_token_matches(expected, given));
     if settings.disable_signup && !is_creating_first_admin && registration_token.is_none() {
+        let data = payload_data(&body);
+        if let Some(raw_email) = field_str(data, "email")
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && is_valid_email(e))
+            .map(str::to_ascii_lowercase)
+        {
+            let bg_state = state.clone();
+            let bg_client = client.clone();
+            let after_answer = state.after_answer.clone();
+            after_answer.run(async move {
+                refuse_while_sign_up_is_off_notify(&bg_state, &bg_client, &raw_email).await;
+            });
+        }
         return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
     }
     let data = payload_data(&body);
@@ -1599,12 +1641,14 @@ async fn handle_signup(
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
     let attribution = SignUpAttribution::from_signup_data(data);
+    let profile = extract_sign_up_profile(data);
     let account = NewAccount {
         email: email.to_ascii_lowercase(),
         name: name.to_string(),
         password: password.to_string(),
         is_first,
         attribution,
+        profile,
     };
 
     // An invitation's registration token proves ownership of the invited mailbox
@@ -1647,6 +1691,13 @@ async fn handle_signup(
             unclaimed.magic_link_token = None;
             unclaimed.magic_link_expires_at = None;
             let saved = state.store.upsert_user(unclaimed).await?;
+            if account.profile.has_values() {
+                let _ = state
+                    .store
+                    .update_user_signup_profile(&saved.id, &account.profile)
+                    .await;
+            }
+            let _ = state.store.revoke_all_sessions(&saved.id).await;
             if let Some(project_id) = invitation_project_id {
                 let _ = state
                     .store
@@ -1725,9 +1776,10 @@ async fn handle_signup(
 
     if let Some(existing) = state.store.find_user_by_email(email).await? {
         if !existing.password_hash.is_empty() {
-            return Err(AuthError::BadData(
-                "User with this email already exists.".to_string(),
-            ));
+            return Err(AuthError::BadData(format!(
+                "An account with {} already exists. Sign in instead, or reset your password if you have forgotten it.",
+                account.email
+            )));
         }
         // Unclaimed invited account without an invitation link on a server
         // that does not prove addresses by email (`signUpWithoutProvingTheAddress`).
@@ -1770,6 +1822,18 @@ async fn handle_signup(
         create_account(&state, &account, true).await
     };
     let user = given_back_unless_made(&state, permit, made.await).await?;
+    if state.store.can_send_email_publicly().await.unwrap_or(false) {
+        let server = state.config.server_address();
+        state
+            .mailer
+            .send(AccountMail {
+                kind: AccountMailKind::EmailVerified,
+                to: user.email.clone(),
+                subject: format!("Welcome to {PRODUCT_NAME}. Your account is ready."),
+                link: Some(format!("{server}/dashboard")),
+            })
+            .await;
+    }
     let device = extract_device_info(&headers, Some(&body));
     sign_up_answer(&state, &user, &headers, &meta, device).await
 }
@@ -1853,18 +1917,73 @@ fn assert_fits_an_account(data: &Value, refusal: ColumnRefusal) -> Result<(), Au
 }
 
 /// What a sign-up asks for: the account's address, name and password,
-/// optional marketing attribution, and whether it is the server's first
-/// account, which becomes its master admin.
+/// optional marketing attribution, optional company/profile fields, and
+/// whether it is the server's first account, which becomes its master admin.
 struct NewAccount {
     email: String,
     name: String,
     password: String,
     is_first: bool,
     attribution: Option<SignUpAttribution>,
+    profile: SignUpProfile,
+}
+
+fn extract_sign_up_profile(data: &Value) -> SignUpProfile {
+    let opt = |field: &str| {
+        data.get(field)
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                Value::Object(obj) => obj.get("value").and_then(Value::as_str),
+                _ => None,
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    SignUpProfile {
+        company_name: opt("companyName"),
+        company_phone_number: opt("companyPhoneNumber"),
+        job_role: opt("jobRole"),
+        company_size: opt("companySize"),
+        referral: opt("referral"),
+    }
+}
+
+/// Best-effort completion email sent when sign-up is turned off and an invited
+/// person types their address into the sign-up form (`refuseWhileSignUpIsOff`).
+async fn refuse_while_sign_up_is_off_notify(state: &IdentityAppState, client: &str, email: &str) {
+    let Ok(Some(account)) = state.store.find_user_by_email(email).await else {
+        return;
+    };
+    if !account.password_hash.is_empty() {
+        return;
+    }
+    let Ok(true) = state.store.has_pending_team_invitation(&account.id).await else {
+        return;
+    };
+    if state
+        .store
+        .is_email_known_not_set_up()
+        .await
+        .unwrap_or(false)
+    {
+        return;
+    }
+    if state
+        .message_limits
+        .assert_may_send(client, MessageKind::SignUpEmail, email)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    if let Ok(mail) = complete_registration_mail(state, &account).await {
+        state.mailer.send(mail).await;
+    }
 }
 
 /// Saves `account` as a new account, its address verified or not, along with
-/// any sanitized visitor attribution (#14045).
+/// any sanitized visitor attribution (#14045) and sign-up profile fields.
 async fn create_account(
     state: &IdentityAppState,
     account: &NewAccount,
@@ -1872,7 +1991,7 @@ async fn create_account(
 ) -> Result<UserRecord, AuthError> {
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
-    state
+    let saved = state
         .store
         .create_user_with_attribution(
             UserRecord {
@@ -1896,7 +2015,14 @@ async fn create_account(
             },
             account.attribution.as_ref(),
         )
-        .await
+        .await?;
+    if account.profile.has_values() {
+        state
+            .store
+            .update_user_signup_profile(&saved.id, &account.profile)
+            .await?;
+    }
+    Ok(saved)
 }
 
 /// What a sign-up does with its address once every address has had the same
@@ -2365,6 +2491,51 @@ async fn handle_verify_email(
         return Err(AuthError::BadData(
             VERIFICATION_LINK_EXPIRED_MESSAGE.to_string(),
         ));
+    }
+    // Check pending email-change confirmation first (`confirmEmailChange`, #14490).
+    if let Some(pending_email) = state
+        .store
+        .find_user_pending_email_change(&link.user_id)
+        .await?
+    {
+        if pending_email.eq_ignore_ascii_case(&link.email) {
+            if let Some(holder) = state.store.find_user_by_email(&link.email).await? {
+                if !holder.id.eq_ignore_ascii_case(&link.user_id) {
+                    return Err(AuthError::BadData(
+                        EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string(),
+                    ));
+                }
+            }
+            let Some((old_email, updated)) = state
+                .store
+                .confirm_user_email_change(&link.user_id, &link.email)
+                .await?
+            else {
+                return Err(invalid());
+            };
+            let _ = state
+                .store
+                .delete_email_verification_token(&link.token)
+                .await;
+            if !old_email.is_empty() && !old_email.eq_ignore_ascii_case(&updated.email) {
+                state
+                    .mailer
+                    .send(AccountMail {
+                        kind: AccountMailKind::EmailVerified,
+                        to: old_email,
+                        subject: "Your email address has been changed.".to_string(),
+                        link: None,
+                    })
+                    .await;
+            }
+            let answer = json!({
+                "_miscData": {
+                    "emailChanged": true,
+                    "email": updated.email,
+                }
+            });
+            return Ok((StatusCode::OK, Json(answer)).into_response());
+        }
     }
     let mut user = state
         .store
@@ -2926,6 +3097,8 @@ async fn handle_verify_totp_enrolment(
             TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
         ));
     }
+    // Spend any carried sign-in link BEFORE mutating TOTP enrolment or backup codes (#14490).
+    spend_link_carried(&state, &mut user, data).await?;
     pending.is_verified = true;
     state.store.save_totp_authenticator(pending).await?;
     state
@@ -2936,7 +3109,6 @@ async fn handle_verify_totp_enrolment(
     user.enable_two_factor_auth = true;
     user = state.store.upsert_user(user).await?;
 
-    spend_link_carried(&state, &mut user, data).await?;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
         SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::AuthenticatorApp);
@@ -2974,6 +3146,8 @@ async fn handle_verify_backup_code(
         ));
     }
     let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
+    // Spend any carried sign-in link BEFORE burning a one-time backup code (#14490).
+    spend_link_carried(&state, &mut user, data).await?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
     if !state
         .store
@@ -2984,7 +3158,6 @@ async fn handle_verify_backup_code(
             TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE.to_string(),
         ));
     }
-    spend_link_carried(&state, &mut user, data).await?;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
         SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::BackupCode);
@@ -3043,10 +3216,11 @@ async fn handle_verify_webauthn_auth(
         &assertion,
         false,
     )?;
+    // Spend any carried sign-in link BEFORE persisting the updated authenticator counter (#14490).
+    spend_link_carried(&state, &mut user, data).await?;
     cred.counter = new_cnt;
     state.store.save_webauthn_credential(cred).await?;
 
-    spend_link_carried(&state, &mut user, data).await?;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
         SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::SecurityKey);
@@ -3136,6 +3310,8 @@ async fn handle_verify_security_key_enrolment(
         verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
             .await?;
 
+    // Spend any carried sign-in link BEFORE persisting the credential or minting backup codes (#14490).
+    spend_link_carried(&state, &mut user, data).await?;
     state
         .store
         .save_webauthn_credential(StoredWebAuthnCredential {
@@ -3156,7 +3332,6 @@ async fn handle_verify_security_key_enrolment(
     user.enable_two_factor_auth = true;
     user = state.store.upsert_user(user).await?;
 
-    spend_link_carried(&state, &mut user, data).await?;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
         SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::SecurityKey);
@@ -3781,6 +3956,11 @@ async fn handle_revoke_session(
     Path(session_id): Path<String>,
 ) -> Result<Response, AuthError> {
     let (user, current) = authenticate_session(&state, &headers).await?;
+    if !is_hyphenated_uuid(&session_id) {
+        return Err(AuthError::BadData(
+            "The session ID is not valid.".to_string(),
+        ));
+    }
     let revoked = state
         .store
         .revoke_session(&session_id, Some(&user.id))
@@ -8333,6 +8513,16 @@ async fn assert_session_reauthenticated(
     user: &UserRecord,
     session: &UserSessionRecord,
 ) -> Result<(), AuthError> {
+    let settings = state.store.get_global_settings().await?;
+    let sso_managed = (settings.is_sso_required && !user.is_master_admin)
+        || invitation_sso_sign_in::is_managed_by_projects_for_user(state.store.as_ref(), user)
+            .await?;
+    if sso_managed {
+        return Err(AuthError::BadData(
+            "Your organization manages sign-in with single sign-on (SSO), so you cannot add a security key or passkey."
+                .to_string(),
+        ));
+    }
     let now = Utc::now();
     if let Some(reauth_at) = session.reauthenticated_at {
         if now - reauth_at <= ChronoDuration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES) {
@@ -8348,9 +8538,22 @@ async fn assert_session_reauthenticated(
     .await
     {
         Ok(true) => Ok(()),
-        Ok(false) => Err(AuthError::Forbidden(
-            "Confirm your identity before adding a security key or passkey.".to_string(),
-        )),
+        Ok(false) => {
+            let mut details = serde_json::Map::new();
+            details.insert(
+                "refusalCode".to_string(),
+                Value::String("reauthentication_required".to_string()),
+            );
+            details.insert(
+                "reauthenticationPurpose".to_string(),
+                Value::String("OwnSignIn".to_string()),
+            );
+            Err(AuthError::Refused {
+                message: "Confirm it's you before you change how you sign in, then try again."
+                    .to_string(),
+                details,
+            })
+        }
         Err(_) => Err(AuthError::ServiceUnavailable(
             "We could not confirm it's you right now. Try again in a minute.".to_string(),
         )),

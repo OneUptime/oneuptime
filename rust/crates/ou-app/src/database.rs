@@ -37,9 +37,13 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnUpdate, PermissionRefreshRelay, PgExecutor,
     PgHookRegistry, PgRow, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
     RealtimeEventEmitter, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter,
+    WorkspaceMessagingRelay,
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
+use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
+use ou_domain_core::network_parity::register_network_hooks;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
@@ -1196,7 +1200,13 @@ pub fn register_model_hooks(
     deps: &ModelHookDeps,
     workflow: &WorkflowHookDeps,
 ) -> Result<(), HookRegistryError> {
-    register_model_hooks_inner(registry, deps, workflow, ProjectBillingConfig::default())
+    register_model_hooks_inner(
+        registry,
+        deps,
+        workflow,
+        ProjectBillingConfig::default(),
+        keys::DEFAULT_ENCRYPTION_SECRET,
+    )
 }
 
 fn register_model_hooks_inner(
@@ -1204,9 +1214,11 @@ fn register_model_hooks_inner(
     deps: &ModelHookDeps,
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
+    encryption_secret: &str,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
-    let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled);
+    let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
+        .with_encryption_secret(encryption_secret);
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1219,6 +1231,10 @@ fn register_model_hooks_inner(
         deps.access_changes.clone(),
         project_billing,
     )?;
+    register_network_hooks(registry)?;
+    // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
+    // `MonitorLifecycleHooks` via `register_additional` so both run in order.
+    registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
     registry.register_additional(
         "Project",
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
@@ -1294,6 +1310,7 @@ pub struct AppDatabase {
     permissions: PermissionRefreshRelay,
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
+    workspace_messaging: WorkspaceMessagingRelay,
 }
 
 impl AppDatabase {
@@ -1344,9 +1361,17 @@ impl AppDatabase {
             billing_provider: Some(Arc::clone(&billing_provider)),
             cache: Some(datastores.cache_backend()),
         };
+        let encryption_secret = keys::encryption_secret(env);
+        let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        register_model_hooks_inner(&mut hooks, &deps, &workflow, project_billing)?;
+        register_model_hooks_inner(
+            &mut hooks,
+            &deps,
+            &workflow,
+            project_billing,
+            &encryption_secret,
+        )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
                 billing_settings,
@@ -1372,8 +1397,6 @@ impl AppDatabase {
             realtime_bus.as_ref().map(|bus| {
                 Arc::new(RealtimeModelEventEmitter::new(bus)) as Arc<dyn RealtimeEventEmitter>
             });
-        let encryption_secret = keys::encryption_secret(env);
-        let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
         let licensing = LicensingRelay::new();
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
@@ -1434,6 +1457,20 @@ impl AppDatabase {
             PgService::new(executor, config.clone())
                 .with_access_changes(deps.access_changes.clone()),
         );
+        let workspace_messaging = WorkspaceMessagingRelay::new();
+        let http_protocol = env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "http".to_string());
+        let host = env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let public_base_url = format!("{http_protocol}://{host}");
+        let live_workspace_messaging = LiveWorkspaceMessaging::new(
+            datastores.postgres.clone(),
+            Arc::clone(&service),
+            public_base_url,
+        );
+        workspace_messaging.fill(Arc::new(live_workspace_messaging));
         Ok(Self {
             config,
             service,
@@ -1442,6 +1479,7 @@ impl AppDatabase {
             permissions: deps.permissions,
             licensing,
             billing_provider: billing_relay,
+            workspace_messaging,
         })
     }
 
@@ -1487,5 +1525,11 @@ impl AppDatabase {
     /// relay used by `ProjectHooks` and pay-as-you-go CRUD gates.
     pub fn set_billing_provider(&self, provider: Arc<dyn BillingProvider>) {
         self.billing_provider.set(provider);
+    }
+
+    /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]
+    /// backed by PostgreSQL and the shared [`PgService`] (`#14450`).
+    pub fn workspace_messaging(&self) -> WorkspaceMessagingRelay {
+        self.workspace_messaging.clone()
     }
 }

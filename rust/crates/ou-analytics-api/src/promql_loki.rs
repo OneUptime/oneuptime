@@ -27,8 +27,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_str, ChParamType,
-    ClickHouseError, ParamOptions, QuerySettings, Statement,
+    format_clickhouse_datetime, format_clickhouse_datetime64, is_mutable_metric_name,
+    parse_datetime_str, ChParamType, ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1211,7 +1211,25 @@ fn append_promql_metric_name_filter(stmt: &mut Statement, metric_name: &str) {
     stmt.push_sql(")");
 }
 
-/// Builds a parameterized ClickHouse `SELECT` over `MetricItemV3` for a PromQL `VectorSelector`.
+fn selector_targets_mutable_metric(selector: &VectorSelector) -> bool {
+    let check = |raw: &str| {
+        is_mutable_metric_name(raw)
+            || raw.starts_with("oneuptime_incident_")
+            || raw.starts_with("oneuptime_alert_")
+            || raw.starts_with("oneuptime_scheduled_maintenance_")
+    };
+    if selector.metric_name.as_deref().is_some_and(check) {
+        return true;
+    }
+    selector
+        .matchers
+        .iter()
+        .any(|m| m.name == "__name__" && m.op == MatchOp::Eq && check(&m.value))
+}
+
+/// Builds a parameterized ClickHouse `SELECT` over `MetricItemV3` (or `MutableMetricItem`
+/// with `argMax(..., version)` + `isDeleted = false` when the selector targets an incident,
+/// alert, or scheduled-maintenance mutable metric) for a PromQL `VectorSelector`.
 pub fn build_promql_selector_sql(
     database: &str,
     project_id: &str,
@@ -1220,22 +1238,55 @@ pub fn build_promql_selector_sql(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Statement {
-    let mut stmt = Statement::from_sql(
-        "SELECT name, time, metricPointType, aggregationTemporality, isMonotonic, \
-         toFloat64(coalesce(value, sum, 0)) AS value, \
-         toFloat64(coalesce(sum, 0)) AS histSum, \
-         toFloat64(coalesce(count, 0)) AS histCount, \
-         bucketCounts, explicitBounds, attributes FROM ",
-    );
-    stmt.push_identifier(database);
-    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    stmt.push_sql(" AND retentionDate >= now() AND (isNotNull(value) OR isNotNull(count))");
-    service_filter.append_to_statement(&mut stmt, "primaryEntityId");
+    let use_mutable = selector_targets_mutable_metric(selector);
+    let mut stmt = if use_mutable {
+        let mut s = Statement::from_sql(
+            "SELECT name, time, metricPointType, CAST(NULL, 'Nullable(String)') AS aggregationTemporality, \
+             CAST(NULL, 'Nullable(Bool)') AS isMonotonic, \
+             toFloat64(coalesce(value, 0)) AS value, \
+             toFloat64(0) AS histSum, toFloat64(0) AS histCount, \
+             CAST([], 'Array(Int64)') AS bucketCounts, \
+             CAST([], 'Array(Float64)') AS explicitBounds, attributes \
+             FROM (SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+               argMax(metricPointType, version) AS metricPointType, \
+               argMax(time, version) AS time, \
+               argMax(attributes, version) AS attributes, \
+               argMax(value, version) AS value, \
+               argMax(retentionDate, version) AS retentionDate, \
+               argMax(isDeleted, version) AS isDeleted FROM ",
+        );
+        s.push_identifier(database);
+        s.push_sql(".MutableMetricItem WHERE projectId = ");
+        s.push_param(ChParamType::String, project_id);
+        service_filter.append_to_statement(&mut s, "primaryEntityId");
+        s.push_sql(
+            " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+             ) AS mutable_metric_latest WHERE isDeleted = false AND time >= ",
+        );
+        s.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+        s.push_sql(" AND time <= ");
+        s.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+        s.push_sql(" AND retentionDate >= now() AND isNotNull(value)");
+        s
+    } else {
+        let mut s = Statement::from_sql(
+            "SELECT name, time, metricPointType, aggregationTemporality, isMonotonic, \
+             toFloat64(coalesce(value, sum, 0)) AS value, \
+             toFloat64(coalesce(sum, 0)) AS histSum, \
+             toFloat64(coalesce(count, 0)) AS histCount, \
+             bucketCounts, explicitBounds, attributes FROM ",
+        );
+        s.push_identifier(database);
+        s.push_sql(".MetricItemV3 WHERE projectId = ");
+        s.push_param(ChParamType::String, project_id);
+        s.push_sql(" AND time >= ");
+        s.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+        s.push_sql(" AND time <= ");
+        s.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+        s.push_sql(" AND retentionDate >= now() AND (isNotNull(value) OR isNotNull(count))");
+        service_filter.append_to_statement(&mut s, "primaryEntityId");
+        s
+    };
 
     let is_bucket_selector = selector
         .metric_name

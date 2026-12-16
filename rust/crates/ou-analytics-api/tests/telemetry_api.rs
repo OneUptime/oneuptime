@@ -665,25 +665,39 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     let mock = MockClickHouse::start(|_| {
         (
             200,
-            ndjson(&[json!({"count": "7", "sessionCount": "3", "spanCount": "2"})]),
+            ndjson(&[json!({
+                "count": "7",
+                "sessions": "3",
+                "spans": "5",
+                "callsRecently": "2",
+                "answersRecently": "1",
+                "answersWithContent": "1"
+            })]),
         )
     })
     .await?;
     let router = mock.router()?;
     let sent = || mock.last_request().unwrap_or_default();
 
-    assert_eq!(
-        read(&router, "/telemetry/logs/monitor-preview", json!({})).await?,
-        (StatusCode::OK, json!({"count": 7, "matched": true}))
-    );
+    let (preview_status, preview_body) =
+        read(&router, "/telemetry/logs/monitor-preview", json!({})).await?;
+    assert_eq!(preview_status, StatusCode::OK);
+    assert!(preview_body["buckets"].is_array(), "{preview_body}");
+    assert!(preview_body["windowInSeconds"].as_u64().is_some());
+    assert!(preview_body["startTime"].as_str().is_some());
+    assert!(preview_body["endTime"].as_str().is_some());
     assert_eq!(
         read(&router, "/telemetry/traces/session-count", json!({})).await?,
-        (StatusCode::OK, json!({"sessionCount": 3}))
+        (StatusCode::OK, json!({"sessions": 3, "spans": 5}))
     );
     let (status, setup) = read(&router, "/telemetry/llm/setup-check", json!({})).await?;
     assert_eq!(
-        (status, &setup["spanCount"], &setup["hasData"]),
-        (StatusCode::OK, &json!(2), &json!(true))
+        (
+            status,
+            &setup["apps"]["callsRecently"],
+            &setup["apps"]["answersRecently"]
+        ),
+        (StatusCode::OK, &json!(2), &json!(1))
     );
 
     // Each aggregation the analytics read takes; anything else counts.
@@ -745,16 +759,16 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         json!({"query": " 10.0 "}),
     )
     .await?;
-    assert!(sent().contains("sourceIp ILIKE"), "{}", sent());
+    assert!(sent().contains("srcIp"), "{}", sent());
     for (by, sql) in [
-        ("osName", "SELECT osName AS key"),
-        ("nope", "SELECT name AS key"),
-        ("bad id", "SELECT name AS key"),
+        ("osName", "max(osName) AS dimVal"),
+        ("browserName", "max(browserName) AS dimVal"),
+        ("countryCode", "max(countryCode) AS dimVal"),
     ] {
         read(
             &router,
             "/telemetry/rum/product-analytics/breakdown",
-            json!({"by": by}),
+            json!({"dimension": by}),
         )
         .await?;
         assert!(sent().contains(sql), "{by}: {}", sent());
@@ -775,7 +789,9 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         Some("text/csv; charset=utf-8")
     );
     assert!(
-        csv.starts_with("_id,time,severityText,body,traceId,spanId,primaryEntityId\n"),
+        csv.starts_with(
+            "time,primaryEntityId,severityText,severityNumber,body,traceId,spanId,attributes\n"
+        ),
         "{csv}"
     );
 
@@ -809,7 +825,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         (
             "/telemetry/rum/product-analytics/funnel",
             json!({"steps": []}),
-            "steps is required for funnel query",
+            "steps must contain between 1 and 6 items",
         ),
     ] {
         let (status, answer) = read(&router, path, body).await?;
@@ -829,7 +845,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
             json!({"traceIds": []})
         )
         .await?,
-        (StatusCode::OK, json!({"traceIds": []}))
+        (StatusCode::OK, json!({"sampleCount": 0, "traceIds": []}))
     );
     assert_eq!(
         read(
@@ -869,32 +885,34 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     );
     assert_eq!(mock.request_count(), asked);
 
-    // An answer of no rows reads as zeros.
+    // An answer of no rows reads as zeros (matching Node's exact response shapes).
     mock.set_responder(|_| (200, String::new()));
-    for (path, zeros) in [
-        (
-            "/telemetry/logs/drop-filter-estimate",
-            json!({"matchedCount": 0, "matchedBytes": 0}),
-        ),
-        (
-            "/telemetry/traces/health",
-            json!({"totalSpans": 0, "errorSpans": 0}),
-        ),
-        (
-            "/telemetry/rum/product-analytics/summary",
-            json!({"totalEvents": 0, "uniqueSessions": 0, "uniquePeople": 0}),
-        ),
-        (
-            "/telemetry/logs/monitor-preview",
-            json!({"count": 0, "matched": false}),
-        ),
-    ] {
-        assert_eq!(
-            read(&router, path, json!({})).await?,
-            (StatusCode::OK, zeros),
-            "{path}"
-        );
-    }
+    let (st, drop_est) = read(&router, "/telemetry/logs/drop-filter-estimate", json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(drop_est["totalLogs"], json!(0));
+    assert_eq!(drop_est["matchingLogs"], json!(0));
+    assert_eq!(drop_est["estimatedReductionPercent"], json!(0.0));
+
+    let (st, trace_health) = read(&router, "/telemetry/traces/health", json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trace_health["spanCount"], json!(0));
+    assert_eq!(trace_health["traceCount"], json!(0));
+    assert_eq!(trace_health["logCount"], json!(0));
+
+    let (st, pa_summary) = read(
+        &router,
+        "/telemetry/rum/product-analytics/summary",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pa_summary["current"]["sessions"], json!(0));
+    assert_eq!(pa_summary["current"]["activeUsers"], json!(0));
+    assert_eq!(pa_summary["totalUsers"], json!(0));
+
+    let (st, mon_prev) = read(&router, "/telemetry/logs/monitor-preview", json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mon_prev["buckets"], json!([]));
     let (answer_stats_status, answer_stats_body) =
         read(&router, "/telemetry/llm/answer-stats", json!({})).await?;
     assert_eq!(answer_stats_status, StatusCode::OK);
@@ -1292,7 +1310,8 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
     assert_eq!(list_val["sessions"][0]["sessionId"], "sess-1");
     assert_eq!(list_val["sessions"][0]["identifiedUserLabel"], "Alice");
 
-    // 2. /manifest returns tabs, gap detection (chunk 0 -> chunk 2 leaves gap at [1,1]), no payload column
+    // 2. /manifest returns tabs, gap detection (chunk 0 -> chunk 2 emits fromIndex=0, toIndex=2
+    // matching Node `ChunkMath.detectGaps` / `ReplayTimelineMath.ts`), no payload column.
     let (st_man, body_man) = send_json(
         &router,
         Method::POST,
@@ -1309,7 +1328,7 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
     assert_eq!(man_val["tabs"][0]["fullSnapshotChunkIndexes"], json!([0]));
     assert_eq!(
         man_val["tabs"][0]["gaps"],
-        json!([{"fromIndex": 1, "toIndex": 1, "missingMs": 5000}])
+        json!([{"fromIndex": 0, "toIndex": 2, "missingMs": 5000}])
     );
 
     // 3. /chunks returns binary little-endian framed stream `[u32 idx][u32 len][UTF-8 bytes]`

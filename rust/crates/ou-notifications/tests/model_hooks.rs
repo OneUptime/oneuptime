@@ -2,18 +2,24 @@
 //! Node release's schema (`OU_TEST_PG_URL`; skipped without it unless
 //! `OU_TEST_REQUIRE_SERVICES=1`), as Node's services run them.
 
+use axum::extract::State as AxumState;
+use axum::routing::post;
+use axum::{Json, Router};
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_notifications::model_hooks::{
-    only_links_made_by_sign_in, register_model_hooks, WorkspaceUserAuthTokenHooks,
-    WORKSPACE_USER_AUTH_TOKEN_TABLE, WRITTEN_BY_SIGN_IN_ONLY_MESSAGE,
+    only_links_made_by_sign_in, register_model_hooks, VideoCallConnectionOAuthRevocationHooks,
+    WorkspaceUserAuthTokenHooks, VIDEO_CALL_CONNECTION_TABLE, WORKSPACE_USER_AUTH_TOKEN_TABLE,
+    WRITTEN_BY_SIGN_IN_ONLY_MESSAGE,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -90,9 +96,13 @@ fn the_hooks_register_once() -> Result<(), HookRegistryError> {
     assert_eq!(
         registry.table_names(),
         vec![
+            "AlertVideoCall",
+            "IncidentVideoCall",
             "IncomingCallPolicy",
             "IncomingCallPolicyEscalationRule",
+            "ProjectSMTPConfig",
             "UserIncomingCallNumber",
+            VIDEO_CALL_CONNECTION_TABLE,
             "WorkspaceNotificationSummary",
             WORKSPACE_USER_AUTH_TOKEN_TABLE,
             "WorkspaceUserGroup",
@@ -279,5 +289,191 @@ async fn a_link_that_goes_takes_its_chats_notification_methods_in_its_project() 
     assert_eq!(count(&pool, "UserSlack").await?, 1);
     assert_eq!(count(&pool, "UserMicrosoftTeams").await?, 1);
     assert_eq!(count(&pool, "UserMattermost").await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_video_call_connection_revokes_oauth_when_last_connection_goes() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    type RevokeCallLog = Arc<Mutex<Vec<(String, String)>>>;
+
+    let captured: RevokeCallLog = Arc::new(Mutex::new(Vec::new()));
+    let cap_zoom = Arc::clone(&captured);
+    let cap_zoom_refresh = Arc::clone(&captured);
+    let cap_google = Arc::clone(&captured);
+    let app = Router::new()
+        .route(
+            "/zoom/token",
+            post(
+                |AxumState(log): AxumState<RevokeCallLog>, body: String| async move {
+                    log.lock().push(("zoom_refresh".to_string(), body));
+                    Json(json!({
+                        "access_token": "fresh-zoom-access",
+                        "refresh_token": "fresh-zoom-refresh",
+                        "expires_in": 3600
+                    }))
+                },
+            )
+            .with_state(cap_zoom_refresh),
+        )
+        .route(
+            "/zoom/revoke",
+            post(
+                |AxumState(log): AxumState<RevokeCallLog>, body: String| async move {
+                    log.lock().push(("zoom_revoke".to_string(), body));
+                    Json(json!({ "status": "success" }))
+                },
+            )
+            .with_state(cap_zoom),
+        )
+        .route(
+            "/google/revoke",
+            post(
+                |AxumState(log): AxumState<RevokeCallLog>, body: String| async move {
+                    log.lock().push(("google_revoke".to_string(), body));
+                    Json(json!({}))
+                },
+            )
+            .with_state(cap_google),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+
+    let zoom_conn_1 = "88888888-8888-4888-8888-888888888801";
+    let zoom_conn_2 = "88888888-8888-4888-8888-888888888802";
+    let google_conn = "88888888-8888-4888-8888-888888888803";
+    let zoom_secrets = json!({
+        "accessToken": "expired-access",
+        "accessTokenExpiresAt": "2020-01-01T00:00:00Z",
+        "refreshToken": "zoom-rt-1"
+    })
+    .to_string();
+    let google_secrets = json!({
+        "accessToken": "google-at-1",
+        "refreshToken": "google-rt-1"
+    })
+    .to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1::uuid, 1, 'Acme', 'acme')"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    for (id, name, provider, acct, sec) in [
+        (
+            zoom_conn_1,
+            "Zoom 1",
+            "Zoom",
+            "zoom-acct-1",
+            zoom_secrets.as_str(),
+        ),
+        (
+            zoom_conn_2,
+            "Zoom 2",
+            "Zoom",
+            "zoom-acct-1",
+            zoom_secrets.as_str(),
+        ),
+        (
+            google_conn,
+            "Meet 1",
+            "GoogleMeet",
+            "google-acct-1",
+            google_secrets.as_str(),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "VideoCallConnection" (
+                   _id, version, "projectId", name, provider, "authMethod",
+                   "connectedAccount", "connectedAccountId", config, secrets
+               ) VALUES ($1::uuid, 1, $2::uuid, $3, $4, 'OAuth', $5, $5, '{}'::jsonb, $6)"#,
+        )
+        .bind(id)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(provider)
+        .bind(acct)
+        .bind(sec)
+        .execute(&pool)
+        .await?;
+    }
+
+    let mut hooks = PgHookRegistry::new();
+    hooks.register_additional(
+        VIDEO_CALL_CONNECTION_TABLE,
+        Arc::new(VideoCallConnectionOAuthRevocationHooks::with_endpoints(
+            Some("zoom-cid".to_string()),
+            Some("zoom-csec".to_string()),
+            format!("{base}/zoom/token"),
+            format!("{base}/zoom/revoke"),
+            format!("{base}/google/revoke"),
+        )),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let vc_table = find_pg_table(VIDEO_CALL_CONNECTION_TABLE)
+        .ok_or_else(|| "no VideoCallConnection".to_string())?;
+
+    // Deleting first Zoom connection while second shares the same account must NOT revoke yet.
+    service
+        .delete_by(
+            vc_table,
+            DeleteBy::new(
+                object(json!({ "_id": zoom_conn_1 })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert!(captured.lock().is_empty());
+
+    // Deleting the last Zoom connection refreshes the expired access token and revokes it.
+    service
+        .delete_by(
+            vc_table,
+            DeleteBy::new(
+                object(json!({ "_id": zoom_conn_2 })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    {
+        let log = captured.lock();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].0, "zoom_refresh");
+        assert!(log[0].1.contains("refresh_token=zoom-rt-1"));
+        assert_eq!(log[1].0, "zoom_revoke");
+        assert!(log[1].1.contains("token=fresh-zoom-access"));
+    }
+
+    // Deleting the Google Meet connection revokes its refresh token.
+    service
+        .delete_by(
+            vc_table,
+            DeleteBy::new(
+                object(json!({ "_id": google_conn })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    {
+        let log = captured.lock();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[2].0, "google_revoke");
+        assert!(log[2].1.contains("token=google-rt-1"));
+    }
+
+    server.abort();
     Ok(())
 }

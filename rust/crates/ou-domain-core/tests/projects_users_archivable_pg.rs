@@ -18,15 +18,29 @@ use ou_billing::{
     NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    CreateBy, DbError, InteractionProps, PermissionScope, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_core::hooks::TeamMemberHooks;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_log::EmailLogRow;
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+};
+use ou_notifications::email_store::EmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
 use ou_testkit::or_skip;
-use serde_json::{json, Value};
-use sqlx::PgPool;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row as _};
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -948,5 +962,403 @@ async fn archivable_value_usage_routes_report_references_and_enforce_permissions
         "expected Monitor reference in monitor-status usage: {ms_usage}"
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn wave4g_shared_names_unique_names_used_by_and_oss_check_in() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+
+    // 1. Seed two monitors with matching normalized names ("API Gateway" and "  api   gateway ")
+    let ms_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority)
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(ms_id)
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+    let m1 = Uuid::new_v4();
+    let m2 = Uuid::new_v4();
+    for (mid, name, slug) in [
+        (m1, "API Gateway", "api-gateway-1"),
+        (m2, "  api   gateway ", "api-gateway-2"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" (_id, version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, $3, $4, 'API', $5)"#,
+        )
+        .bind(mid)
+        .bind(Uuid::parse_str(PROJECT_A)?)
+        .bind(name)
+        .bind(slug)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    // GET /api/shared-names/Monitor returns the twin group + createdAt map
+    let (st, shared) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/shared-names/Monitor",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "shared-names failed: {shared}");
+    assert_eq!(shared["groups"].as_array().map(Vec::len), Some(1));
+    assert_eq!(shared["groups"][0].as_array().map(Vec::len), Some(2));
+    assert!(shared["createdAt"].is_object());
+
+    // GET /api/unique-names/check reports takenBy for "API Gateway"
+    let (st, check) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/unique-names/check?tableName=Monitor&name=API%20Gateway",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "unique-names/check failed: {check}");
+    assert_eq!(check["isRequired"], false);
+    assert!(check["takenBy"]["id"].is_string());
+
+    // GET /api/unique-names/duplicates reports Monitor duplicates
+    let (st, dups) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/unique-names/duplicates",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "unique-names/duplicates failed: {dups}");
+    assert!(dups["kinds"].as_array().is_some_and(|ks| ks
+        .iter()
+        .any(|k| k["tableName"] == "Monitor" && k["groupCount"] == 1)));
+
+    // 2. GET /api/project-server-impact returns the three nullable areas
+    let (st, impact) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/project-server-impact",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "project-server-impact failed: {impact}");
+    assert!(impact["telemetryDelayed"].is_null());
+    assert!(impact["notificationsDelayed"].is_null());
+    assert!(impact["monitorsCheckedLate"].is_null());
+
+    // 3. POST /api/open-source-deployment/register & /check-in
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/open-source-deployment/register",
+        None,
+        None,
+        Some(json!({
+            "instanceUrl": "https://status.acme-prod.io/",
+            "oneuptimeVersion": "18.7.0",
+            "email": "ops@acme-prod.io",
+            "name": "Acme Ops",
+            "companyName": "Acme Corp",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/open-source-deployment/check-in",
+        None,
+        None,
+        Some(json!({
+            "instanceUrl": "https://status.acme-prod.io",
+            "oneuptimeVersion": "18.8.0",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let stored_ver: String = sqlx::query_scalar(
+        r#"SELECT "oneuptimeVersion" FROM "OpenSourceDeployment" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_ver, "18.8.0");
+
+    // 4. GET /api/used-by/monitor/:id & POST /api/used-by/monitor
+    let sp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Main Status', 'main-status')"#,
+    )
+    .bind(sp_id)
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (_id, version, "projectId", "statusPageId", "monitorId", "displayName", "order")
+           VALUES ($1, 1, $2, $3, $4, 'API', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .bind(sp_id)
+    .bind(m1)
+    .execute(&pool)
+    .await?;
+
+    let (st, used) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/used-by/monitor/{m1}"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "used-by summary failed: {used}");
+    assert!(used["groups"].as_array().is_some_and(|gs| gs
+        .iter()
+        .any(|g| g["relation"] == "MonitorStatusPages" && g["count"] == 1)));
+
+    let (st, bulk) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/used-by/monitor",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "recordIds": [m1.to_string(), m2.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "used-by bulk failed: {bulk}");
+    assert_eq!(bulk["recordCount"], 2);
+
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct StubInviteEmailStore {
+    logs: Mutex<Vec<EmailLogRow>>,
+}
+
+#[async_trait]
+impl NotificationRecords for StubInviteEmailStore {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    async fn record_send_result(
+        &self,
+        _timeline_id: &str,
+        _succeeded: bool,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl EmailStore for StubInviteEmailStore {
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
+        let mut settings = ServerEmailSettings::default();
+        settings.smtp_host = Some("smtp.acme.test".to_string());
+        settings.smtp_port = Some(587);
+        settings.smtp_from_email = Some("noreply@acme.test".to_string());
+        settings.smtp_from_name = Some("OneUptime".to_string());
+        Ok(Some(settings))
+    }
+
+    async fn create_email_log(&self, row: &EmailLogRow) -> Result<(), DbError> {
+        self.logs.lock().push(row.clone());
+        Ok(())
+    }
+
+    async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct CapturingInviteTransport {
+    sent: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+#[async_trait]
+impl MailTransport for CapturingInviteTransport {
+    fn provider_name(&self) -> &'static str {
+        "CapturingInviteSMTP"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.sent.lock().push((
+            message.to.clone(),
+            message.subject.clone(),
+            message.html.clone(),
+        ));
+        Ok(Some("captured-invite-msg-id".to_string()))
+    }
+}
+
+#[derive(Debug, Default)]
+struct CapturingInviteTransports {
+    sent: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+#[async_trait]
+impl MailTransports for CapturingInviteTransports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(CapturingInviteTransport {
+            sent: Arc::clone(&self.sent),
+        }))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(CapturingInviteTransport {
+            sent: Arc::clone(&self.sent),
+        })
+    }
+}
+
+#[tokio::test]
+async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+
+    // 1. Seed a pending TeamMember row in PROJECT_A for PENDING_USER.
+    let pending_tm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember"
+           ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeEmail", "version")
+           VALUES ($1, $2, $3, $4, false, 'pending@acme.test', 1)"#,
+    )
+    .bind(pending_tm_id)
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(TEAM_ALPHA)?)
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // 2. Resending invitation on live PG without configured SMTP must truthfully return sent=false
+    //    and log the InviteMember.hbs failure in EmailLog so invitation-emails-not-sent surfaces it.
+    let (st, resend_body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/team-member/{pending_tm_id}/resend-invitation"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "resend failed: {resend_body}");
+    assert_eq!(resend_body["sent"], json!(false));
+    assert_eq!(resend_body["email"], json!("pending@acme.test"));
+
+    let email_log_row = sqlx::query(
+        r#"SELECT "templateType", "status"
+           FROM "EmailLog"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(PENDING_USER)?)
+    .fetch_one(&pool)
+    .await?;
+    let template_type: Option<String> = email_log_row.try_get("templateType")?;
+    let log_status: Option<String> = email_log_row.try_get("status")?;
+    assert_eq!(template_type.as_deref(), Some("InviteMember.hbs"));
+    assert_eq!(log_status.as_deref(), Some("Error"));
+
+    let (st, not_sent) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "userIds": [PENDING_USER] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "not-sent failed: {not_sent}");
+    assert_eq!(
+        not_sent["people"].as_array().map(Vec::len),
+        Some(1),
+        "failed InviteMember.hbs email must be surfaced by invitation-emails-not-sent: {not_sent}"
+    );
+
+    // 3. TeamMemberHooks::on_create_success with a live capturing MailService renders InviteMember.hbs
+    //    and sets invitationEmailSent = true; without configured SMTP on live PG it sets false.
+    let store = Arc::new(StubInviteEmailStore::default());
+    let transports = Arc::new(CapturingInviteTransports::default());
+    let mail = Arc::new(MailService::new(
+        store.clone(),
+        transports.clone(),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_mail_service(mail)),
+    )?;
+    let cfg = PgServiceConfig {
+        hooks,
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let tm_table = find_table("TeamMember").ok_or("TeamMember table")?;
+
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(PROJECT_A));
+    data.insert("teamId".to_string(), json!(TEAM_BETA));
+    data.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by = CreateBy::new(data, InteractionProps::root());
+    create_by
+        .misc_data_props
+        .insert("email".to_string(), json!("newinvitee@acme.test"));
+    let created = svc.create_with(tm_table, create_by).await?.record;
+    assert_eq!(created.get("invitationEmailSent"), Some(&json!(true)));
+
+    let sent_msgs = transports.sent.lock();
+    assert_eq!(sent_msgs.len(), 1);
+    assert_eq!(sent_msgs[0].0, "newinvitee@acme.test");
+    assert!(sent_msgs[0].1.contains("Alpha Project"));
+    assert!(sent_msgs[0].2.contains("/accounts/register?email="));
+
+    // And with default live PG TeamMemberHooks (no SMTP configured), invitationEmailSent is truthfully false.
+    let mut hooks_no_smtp = PgHookRegistry::new();
+    hooks_no_smtp.register("TeamMember", Arc::new(TeamMemberHooks::default()))?;
+    let cfg_no_smtp = PgServiceConfig {
+        hooks: hooks_no_smtp,
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let svc_no_smtp = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        cfg_no_smtp,
+    );
+    let mut data2 = Map::new();
+    data2.insert("projectId".to_string(), json!(PROJECT_A));
+    data2.insert("teamId".to_string(), json!(TEAM_BETA));
+    data2.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by2 = CreateBy::new(data2, InteractionProps::root());
+    create_by2
+        .misc_data_props
+        .insert("email".to_string(), json!("nosmtp@acme.test"));
+    let created2 = svc_no_smtp.create_with(tm_table, create_by2).await?.record;
+    assert_eq!(created2.get("invitationEmailSent"), Some(&json!(false)));
     Ok(())
 }

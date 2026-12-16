@@ -299,6 +299,74 @@ fn parent_labels_condition(
     Some(list_condition(&list, carrying(&list.parent_table)?, true))
 }
 
+/// Many-to-one foreign keys on `table` pointing at tables that carry labels
+/// (`access_control_column.is_some()`), matching Node's
+/// `ReadPermission.getLabelledReferences`.
+fn labelled_fk_references(
+    table: &PgTableDescriptor,
+) -> Vec<(String, String, String, String, String)> {
+    let mut out = Vec::new();
+    let mut seen_cols = HashSet::new();
+    for rel in table.relations() {
+        let Some(fk_col) = rel.join_column else {
+            continue;
+        };
+        if !seen_cols.insert(fk_col) {
+            continue;
+        }
+        let Some(target) = find_table(rel.target_table) else {
+            continue;
+        };
+        let Some((join_table, source_fk, target_fk)) = label_join_of(target) else {
+            continue;
+        };
+        out.push((
+            fk_col.to_string(),
+            target.table_name.to_string(),
+            join_table,
+            source_fk,
+            target_fk,
+        ));
+    }
+    out
+}
+
+/// Node's `ReadPermission.getGrantedLabelsCondition` for a table without its own labels:
+/// - If read through a parent carrying labels, restrict to rows whose parent has one of `label_ids`.
+/// - Else if the table has FK columns pointing at labelled tables, keep rows naming no labelled
+///   record at all OR naming at least one record carrying one of `label_ids`.
+/// - Else (`None`), the table has nothing to do with labels (e.g., `IncidentState`,
+///   `IncidentSeverity`, `AlertState`, `AlertSeverity`, `MonitorStatus`, note templates), so a
+///   label-limited permission reaches EVERY row of the table (`#14487`).
+fn granted_labels_condition_for_unlabelled(
+    table: &PgTableDescriptor,
+    label_ids: Vec<Uuid>,
+) -> Option<ScopePredicate> {
+    if let Some(parent_pred) = parent_labels_condition(table, label_ids.clone()) {
+        return Some(parent_pred);
+    }
+    let refs = labelled_fk_references(table);
+    if refs.is_empty() {
+        return None;
+    }
+    let fk_cols: Vec<String> = refs.iter().map(|(fk, ..)| fk.clone()).collect();
+    let mut branches = Vec::with_capacity(refs.len() + 1);
+    branches.push(ScopePredicate::AllColumnsNull(fk_cols));
+    for (fk_col, target_table, join_table, source_fk, target_fk) in refs {
+        branches.push(ScopePredicate::ParentReadable {
+            child_fk_column: fk_col,
+            parent_table: target_table,
+            parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids: label_ids.clone(),
+            }],
+        });
+    }
+    Some(ScopePredicate::Or(branches))
+}
+
 /// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
 /// `on_one`, on none that does.
 fn list_condition(
@@ -1438,9 +1506,11 @@ impl RbacEngine {
 
         if !has_project_wide && !matching_rows.is_empty() {
             let mut positive_branches = Vec::new();
+            let mut label_reaches_everything = false;
 
-            // 2a. Label grants: on the record's own labels, or - on a model without labels read
-            // through a parent that carries them - on its parent's.
+            // 2a. Label grants: on the record's own labels, or - on a model without labels -
+            // Node's `ReadPermission.getGrantedLabelsCondition`: narrow by parent/labelled FKs,
+            // or reach the whole table when the table has nothing to do with labels (#14487).
             let granted_labels: BTreeSet<Uuid> = matching_rows
                 .iter()
                 .filter(|row| row.is_limited_to_labels())
@@ -1449,54 +1519,56 @@ impl RbacEngine {
                 .collect();
             if !granted_labels.is_empty() {
                 let label_ids: Vec<Uuid> = granted_labels.into_iter().collect();
-                positive_branches.extend(match &label_join {
-                    Some((jt, src, dst)) => Some(ScopePredicate::HasAnyLabel {
+                match &label_join {
+                    Some((jt, src, dst)) => positive_branches.push(ScopePredicate::HasAnyLabel {
                         join_table: jt.clone(),
                         source_fk: src.clone(),
                         target_fk: dst.clone(),
                         label_ids,
                     }),
-                    None => parent_labels_condition(table, label_ids),
-                });
+                    None => match granted_labels_condition_for_unlabelled(table, label_ids) {
+                        Some(pred) => positive_branches.push(pred),
+                        None => label_reaches_everything = true,
+                    },
+                }
             }
 
-            // 2b. Owned grants — STRICTLY using team_ids from the Owned grant rows themselves!
-            let owned_rows: Vec<&&UserPermission> = matching_rows
-                .iter()
-                .filter(|r| r.is_owned_scoped())
-                .collect();
-            if !owned_rows.is_empty() {
-                let user_uuid = props
-                    .user_id
-                    .as_deref()
-                    .and_then(|s| Uuid::parse_str(s.trim()).ok());
-                let mut grant_team_ids = BTreeSet::new();
-                for row in owned_rows {
-                    if let Some(tid) = row.team_id.as_deref() {
-                        if let Ok(uuid) = Uuid::parse_str(tid.trim()) {
-                            grant_team_ids.insert(uuid);
+            if !label_reaches_everything {
+                // 2b. Owned grants — STRICTLY using team_ids from the Owned grant rows themselves!
+                let owned_rows: Vec<&&UserPermission> = matching_rows
+                    .iter()
+                    .filter(|r| r.is_owned_scoped())
+                    .collect();
+                if !owned_rows.is_empty() {
+                    let user_uuid = props
+                        .user_id
+                        .as_deref()
+                        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+                    let mut grant_team_ids = BTreeSet::new();
+                    for row in owned_rows {
+                        if let Some(tid) = row.team_id.as_deref() {
+                            if let Ok(uuid) = Uuid::parse_str(tid.trim()) {
+                                grant_team_ids.insert(uuid);
+                            }
                         }
                     }
+                    positive_branches.push(owned_records_condition(
+                        table,
+                        props,
+                        user_uuid,
+                        grant_team_ids.into_iter().collect(),
+                    ));
                 }
-                positive_branches.push(owned_records_condition(
-                    table,
-                    props,
-                    user_uuid,
-                    grant_team_ids.into_iter().collect(),
-                ));
-            }
 
-            match positive_branches.len() {
-                0 => {
-                    // Only grants limited to labels, on a model without labels read through no
-                    // parent that carries them. Node weighs the labels of the other records its
-                    // rows name (`ReadPermission.getGrantedLabelsCondition`); they are not
-                    // weighed here, so the grants reach no record.
-                    predicates.push(ScopePredicate::False);
-                }
-                1 => predicates.extend(positive_branches),
-                _ => {
-                    predicates.push(ScopePredicate::Or(positive_branches));
+                match positive_branches.len() {
+                    0 => {
+                        // Labelled table with only invalid/empty label UUIDs: reaches no record.
+                        predicates.push(ScopePredicate::False);
+                    }
+                    1 => predicates.extend(positive_branches),
+                    _ => {
+                        predicates.push(ScopePredicate::Or(positive_branches));
+                    }
                 }
             }
         }
@@ -3259,7 +3331,9 @@ mod tests {
             vec![incidents_labelled(L1)?, incidents_labelled(L2)?]
         );
 
-        // The owning teams of a data asset: the asset carries no labels.
+        // The owning teams of a data asset: the asset carries no labels and references no
+        // labelled records, so Node's `ReadPermission.getGrantedLabelsCondition` reaches all rows
+        // (#14487 Finding 2). Same for lookup/state/severity/template tables like `IncidentState`!
         let owners = find_table("DataAssetOwnerTeam").ok_or("DataAssetOwnerTeam")?;
         let assets = HeldPermissions::from_rows(
             &[
@@ -3270,8 +3344,27 @@ mod tests {
         );
         assert_eq!(
             rbac.build_record_scope_predicates(owners, &props, read, &assets)?,
-            vec![ScopePredicate::False]
+            vec![]
         );
+        for lookup_name in [
+            "IncidentState",
+            "IncidentSeverity",
+            "AlertState",
+            "AlertSeverity",
+            "MonitorStatus",
+            "IncidentNoteTemplate",
+        ] {
+            let lookup = find_table(lookup_name).ok_or(lookup_name)?;
+            let member = HeldPermissions::from_rows(
+                &[UserPermission::allow("ProjectMember").with_labels([L1])],
+                &[],
+            );
+            assert_eq!(
+                rbac.build_record_scope_predicates(lookup, &props, read, &member)?,
+                vec![],
+                "label-limited ProjectMember should see all rows of {lookup_name}"
+            );
+        }
         Ok(())
     }
 

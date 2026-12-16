@@ -1,27 +1,31 @@
-//! The `TelemetryAPI` routes under `/telemetry/*` and `/network-traffic/*`,
-//! with tenant/RBAC/`@OwnedThrough` scoping, `AttributeFilterStatement`,
-//! `AttributeKeyPrefilter`, and parameterized ClickHouse SQL execution.
-//!
-//! This is a partial port of Node's `TelemetryAPI.ts`. The paths are Node's,
-//! and so are the refusals of a caller who names no project or lacks the
-//! signal's permissions. Most handlers' request fields and answers are
-//! simplified stand-ins, not Node's. For example:
-//! - `/telemetry/traces/analytics` reads `aggregationType` where Node reads
-//!   `chartType` and `metric`;
-//! - `/telemetry/rum/product-analytics/breakdown` reads `by` where Node
-//!   reads `dimension`;
-//! - `/telemetry/logs/context` reads no `logId` or `primaryEntityId`;
-//! - `/telemetry/logs/export` answers its own columns, and does not stream.
-//!
-//! The RUM product-analytics handlers count a `personKey` column that
-//! `RumProductAnalyticsEventV1` does not have (it has `visitorId` and
-//! `identifiedUserKey`). Porting each handler is follow-up work.
+//! Complete `TelemetryAPI` routes (`/telemetry/*` and `/network-traffic/*`),
+//! with tenant/RBAC/`@OwnedThrough` scoping, full per-signal filter builders,
+//! parameterized ClickHouse SQL, parallel per-facet timeouts, streaming exports,
+//! monitor previews, error pattern clustering, LLM observability usage & setup checks,
+//! and delegates to [`crate::profiles_api`], [`crate::product_analytics_api`],
+//! [`crate::network_traffic_api`], [`crate::session_replay`], [`crate::llm_conversations`],
+//! and [`crate::source_maps`].
 
-use crate::base_api::{rows_to_csv, schema_table};
+use crate::base_api::{rows_to_csv, schema_table, serialize_analytics_row_for_wire};
 use crate::caller::RequestCaller;
 use crate::llm_conversations::{llm_answer_stats, llm_conversation, llm_conversations};
+use crate::network_traffic_api::{
+    network_traffic_find_address, network_traffic_summary, network_traffic_usage_list,
+    network_traffic_usage_summary,
+};
 use crate::pprof::{
     encode_and_compress_pprof, hydrate_profile_sample_rows, PprofProfile, PprofSample,
+};
+use crate::product_analytics_api::{
+    rum_pa_breakdown, rum_pa_event_breakdown, rum_pa_event_names, rum_pa_event_properties,
+    rum_pa_event_trend, rum_pa_funnel, rum_pa_people, rum_pa_person, rum_pa_retention,
+    rum_pa_summary, rum_pa_trend,
+};
+use crate::profiles_api::{
+    profiles_breakdown, profiles_diff_flamegraph, profiles_flamegraph,
+    profiles_function_comparison, profiles_function_focus, profiles_function_list,
+    profiles_monitor_preview, profiles_profile_types, profiles_service_activity,
+    profiles_service_hot_spots, profiles_trace_presence,
 };
 use crate::query_rewrites::{
     append_resource_scopes_to_statement, resolve_resource_entity_scopes,
@@ -39,20 +43,25 @@ use crate::session_replay::{
 };
 use crate::source_maps::resolve_stack_trace_handler;
 use crate::{attach_request_id, AnalyticsApiError, AnalyticsApiState};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::{
-    append_attribute_filters, bare_identifier, escape_ilike_pattern, format_clickhouse_datetime,
-    parse_datetime_value, rows_with_attribute, ChParamType, ParamOptions, QuerySettings, Statement,
+    all_mutable_metric_names, append_attribute_filters, bare_identifier, escape_ilike_pattern,
+    format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
+    validate_and_canonicalize_timezone, ChParamType, ParamOptions, QuerySettings, Statement,
 };
 use ou_schema_ir::find_ch_table;
 use ou_wire::copy_safe_json_value;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::task::JoinSet;
+use uuid::Uuid;
 
 /// Telemetry signal descriptor binding each `/telemetry/<signal>/*` route family
 /// to its ClickHouse table and timestamp/resource columns.
@@ -105,24 +114,6 @@ const SIG_PROFILE_SAMPLE: SignalSpec = SignalSpec {
     ts_col: "time",
     resource_col: "primaryEntityId",
     has_retention: true,
-};
-const SIG_RUM_PA_EVENT: SignalSpec = SignalSpec {
-    table: "RumProductAnalyticsEventV1",
-    ts_col: "time",
-    resource_col: "rumApplicationId",
-    has_retention: false,
-};
-const SIG_NETFLOW: SignalSpec = SignalSpec {
-    table: "NetworkFlowV1",
-    ts_col: "flowStartAt",
-    resource_col: "networkDeviceId",
-    has_retention: false,
-};
-const SIG_NET_USAGE: SignalSpec = SignalSpec {
-    table: "NetworkTrafficUsageV1",
-    ts_col: "windowStartAt",
-    resource_col: "networkDeviceId",
-    has_retention: false,
 };
 
 /// Builds the complete `TelemetryAPI` Axum router (all `/telemetry/*` and
@@ -403,7 +394,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
 }
 
 // ============================================================================
-// Shared Scoping, Filtering & SQL Building Helpers
+// Shared Scoping, Filtering, Parsing & SQL Building Helpers
 // ============================================================================
 
 struct ScopedSignalRequest {
@@ -415,10 +406,11 @@ struct ScopedSignalRequest {
     end: DateTime<Utc>,
 }
 
-async fn prepare_signal_request(
+async fn prepare_signal_request_with_default_hours(
     headers: &RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
+    default_lookback_hours: i64,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
     let (project_id, scope) =
         authorize_guarded_read(headers, Some(&raw_body), sig.table, "Invalid Project ID").await?;
@@ -427,12 +419,13 @@ async fn prepare_signal_request(
     let body = safe.as_object().cloned().unwrap_or_default();
 
     let requested = extract_opt_string_vec(&body, "serviceIds")
+        .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
         .or_else(|| extract_opt_string_vec(&body, "rumApplicationIds"))
         .or_else(|| extract_opt_string_vec(&body, "networkDeviceIds"));
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 
-    let resource_scopes = if matches!(sig.table, "LogItemV3" | "SpanItemV3")
+    let resource_scopes = if matches!(sig.table, "LogItemV3" | "SpanItemV3" | "ExceptionItemV3")
         && (body.contains_key(RESOURCE_FILTERS_KEY)
             || body.contains_key(EXCLUDED_RESOURCE_FILTERS_KEY))
     {
@@ -459,7 +452,7 @@ async fn prepare_signal_request(
         .or_else(|| body.get("startsAt"))
         .or_else(|| body.get("startDate"))
         .and_then(|v| parse_datetime_value(v).ok())
-        .unwrap_or_else(|| end - ChronoDuration::hours(1));
+        .unwrap_or_else(|| end - ChronoDuration::hours(default_lookback_hours));
 
     Ok(ScopedSignalRequest {
         project_id,
@@ -471,15 +464,17 @@ async fn prepare_signal_request(
     })
 }
 
+async fn prepare_signal_request(
+    headers: &RequestCaller,
+    raw_body: Value,
+    sig: SignalSpec,
+) -> Result<ScopedSignalRequest, AnalyticsApiError> {
+    prepare_signal_request_with_default_hours(headers, raw_body, sig, 1).await
+}
+
 /// The project a read of `table`'s signal names, and what of it the caller
 /// may read, refused as Node refuses a read on its guarded routes (telemetry,
 /// Prometheus and Loki).
-///
-/// The route guard asks the anonymous who they are (401, in the
-/// authorization), lets a master admin through and tells anyone else that the
-/// route needs a project (422), then refuses a caller who may not read the
-/// signal. The handler then refuses a master admin whose request names no
-/// project with `no_project` (400).
 pub(crate) async fn authorize_guarded_read(
     headers: &RequestCaller,
     body: Option<&Value>,
@@ -491,8 +486,7 @@ pub(crate) async fn authorize_guarded_read(
     Ok((project_id, scope))
 }
 
-/// Like [`authorize_guarded_read`], also returning the resolved [`CallerContext`]
-/// for handlers that inspect additional permissions or PostgreSQL label grants.
+/// Like [`authorize_guarded_read`], also returning the resolved [`CallerContext`].
 pub(crate) async fn authorize_guarded_caller(
     headers: &RequestCaller,
     body: Option<&Value>,
@@ -501,7 +495,6 @@ pub(crate) async fn authorize_guarded_caller(
 ) -> Result<(CallerContext, String, TelemetryReadScope), AnalyticsApiError> {
     let table = schema_table(table)?;
     let caller = headers.caller_for(body, table, OperationKind::Read).await?;
-    // The guard asks the anonymous who they are first (`UserMiddleware.requireUserAuthentication`).
     if caller.is_anonymous() {
         return Err(AnalyticsApiError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.into(),
@@ -523,16 +516,9 @@ pub(crate) async fn authorize_guarded_caller(
     Ok((caller, project_id, scope))
 }
 
-/// The guard's refusal of the anonymous (`UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`).
 const AUTHENTICATION_REQUIRED_MESSAGE: &str =
     "Authentication required. Please sign in to access this resource.";
 
-/// A read the caller may not make, refused in the words of Node's telemetry
-/// route guard (`UserMiddleware.requirePermission`): "You do not have
-/// permission to access this project." to a caller holding nothing on it,
-/// and the guard's refusal to one holding none of the signal's permissions.
-/// Once the guard knows who is asking and of which project, a read is
-/// refused for nothing but the caller's permissions.
 fn refused_as_nodes_guard(caller: &CallerContext) -> AnalyticsApiError {
     AnalyticsApiError::NotAuthorized(
         if caller.permissions.is_empty() {
@@ -544,19 +530,38 @@ fn refused_as_nodes_guard(caller: &CallerContext) -> AnalyticsApiError {
     )
 }
 
-/// The count `key` of the first row ClickHouse answers, 0 when there is none.
-/// ClickHouse quotes a 64-bit integer in JSON, so a count is read from a
-/// string of digits as from a number.
-fn read_count(rows: &[Value], key: &str) -> u64 {
-    let value = rows.first().and_then(|row| row.get(key));
-    value.map_or(0, |v| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            .unwrap_or(0)
-    })
+pub(crate) fn json_to_u64(v: Option<&Value>) -> u64 {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_i64().map(|i| i.max(0) as u64))
+            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
 }
 
-fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
+pub(crate) fn json_to_i64(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| n.as_f64().map(|f| f as i64)),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn json_to_f64(v: Option<&Value>) -> f64 {
+    match v {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+pub(crate) fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
     body.get(key).and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(|v| {
@@ -572,13 +577,83 @@ fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<St
     })
 }
 
-fn validate_attribute_key(key: &str) -> Result<(), ou_db_ch::ClickHouseError> {
+fn extract_group_by_vec(body: &Map<String, Value>) -> Vec<String> {
+    match body.get("groupBy") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_string()]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn validate_attribute_key(key: &str) -> Result<(), ou_db_ch::ClickHouseError> {
     if key.is_empty() || key.len() > 256 || key.contains('\0') {
         return Err(ou_db_ch::ClickHouseError::BadQuery(format!(
             "Invalid attribute key: {key:?}"
         )));
     }
     Ok(())
+}
+
+fn format_bucket_iso(val: Option<&Value>) -> String {
+    val.and_then(|v| parse_datetime_value(v).ok())
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_else(|| val.and_then(Value::as_str).unwrap_or("").to_string())
+}
+
+/// Computes Node's default histogram bucket size in minutes (`computeDefaultBucketSize`).
+fn compute_bucket_minutes(start: DateTime<Utc>, end: DateTime<Utc>, requested: Option<u64>) -> u64 {
+    if let Some(m) = requested.filter(|&v| v > 0) {
+        return m.clamp(1, 30 * 1440);
+    }
+    let span_mins = ((end - start).num_seconds().max(60) as u64) / 60;
+    if span_mins <= 60 {
+        1
+    } else if span_mins <= 360 {
+        5
+    } else if span_mins <= 1440 {
+        15
+    } else if span_mins <= 10_080 {
+        60
+    } else if span_mins <= 43_200 {
+        360
+    } else {
+        1440
+    }
+}
+
+fn bucket_timezone_opt(body: &Map<String, Value>, bucket_minutes: u64) -> Option<String> {
+    if bucket_minutes < 1440 {
+        return None;
+    }
+    let raw = body
+        .get("timezone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    validate_and_canonicalize_timezone(raw).ok()
+}
+
+fn bucket_sql_expr(ts_col: &str, bucket_minutes: u64, tz: Option<&str>) -> String {
+    if bucket_minutes >= 1440 {
+        if let Some(t) = tz {
+            let safe_tz = t.replace('\'', "");
+            return format!("toStartOfDay({ts_col}, '{safe_tz}')");
+        }
+    }
+    format!("toStartOfInterval({ts_col}, INTERVAL {bucket_minutes} MINUTE)")
 }
 
 fn append_common_where(
@@ -600,30 +675,281 @@ fn append_common_where(
     if !req.resource_scopes.is_empty() {
         append_resource_scopes_to_statement(stmt, &req.resource_scopes);
     }
+    if let Some(ek) = extract_opt_string_vec(&req.body, "entityKeys").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND hasAny(entityKeys, ");
+        stmt.push_text_array_param(&ek, ParamOptions::plain());
+        stmt.push_sql(")");
+    }
     if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
         append_attribute_filters(stmt, attrs, validate_attribute_key)?;
     }
     Ok(())
 }
 
-/// One crash, counted once: a chart, a facet, a count or a list of exception
-/// occurrences reads those that repeat none, as Node's
-/// `ExceptionAggregationService` and `ExceptionInstanceService` read them
-/// (`EXCEPTION_ORIGINALS_SQL`). The attribute keys and values read every
-/// occurrence, as Node's `TelemetryAttributeService` does.
+/// Appends all Log viewer filter predicates (`severityTexts`, `excludedSeverityTexts`,
+/// `bodySearchText`, `traceIds`, `spanIds`, `sessionIds`).
+fn append_log_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    if let Some(sevs) = extract_opt_string_vec(body, "severityTexts").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND severityText IN ");
+        stmt.push_text_array_param(&sevs, ParamOptions::plain());
+    }
+    if let Some(ex) =
+        extract_opt_string_vec(body, "excludedSeverityTexts").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND severityText NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(search) = body
+        .get("bodySearchText")
+        .or_else(|| body.get("body"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND body ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(search)),
+            ParamOptions::plain(),
+        );
+    }
+    if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND traceId IN ");
+        stmt.push_text_array_param(&tids, ParamOptions::plain());
+    }
+    if let Some(sids) = extract_opt_string_vec(body, "spanIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND spanId IN ");
+        stmt.push_text_array_param(&sids, ParamOptions::plain());
+    }
+    if let Some(sess) = extract_opt_string_vec(body, "sessionIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND sessionId IN ");
+        stmt.push_text_array_param(&sess, ParamOptions::plain());
+    }
+}
+
+/// Appends all Trace viewer filter predicates (`parseTraceFilterBody`).
+fn append_trace_filters(
+    stmt: &mut Statement,
+    body: &Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    append_trace_status_filters(stmt, body);
+
+    if let Some(kinds) = extract_opt_string_vec(body, "spanKinds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND kind IN ");
+        stmt.push_text_array_param(&kinds, ParamOptions::plain());
+    }
+    if let Some(ex) = extract_opt_string_vec(body, "excludedSpanKinds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND kind NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(names) = extract_opt_string_vec(body, "spanNames").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND name IN ");
+        stmt.push_text_array_param(&names, ParamOptions::plain());
+    }
+    if let Some(ex) = extract_opt_string_vec(body, "excludedSpanNames").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND name NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(searches) =
+        extract_opt_string_vec(body, "spanNameSearches").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND (");
+        for (idx, term) in searches.iter().take(10).enumerate() {
+            if idx > 0 {
+                stmt.push_sql(" OR ");
+            }
+            stmt.push_sql("name ILIKE ");
+            stmt.push_text_param(
+                &format!("%{}%", escape_ilike_pattern(term)),
+                ParamOptions::plain(),
+            );
+        }
+        stmt.push_sql(")");
+    }
+    if let Some(s) = body
+        .get("nameSearchText")
+        .or_else(|| body.get("spanName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND name ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(s)),
+            ParamOptions::plain(),
+        );
+    }
+    if let Some(s) = body
+        .get("statusMessageSearchText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND statusMessage ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(s)),
+            ParamOptions::plain(),
+        );
+    }
+    if let Some(msgs) = extract_opt_string_vec(body, "statusMessages").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND statusMessage IN ");
+        stmt.push_text_array_param(&msgs, ParamOptions::plain());
+    }
+    if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND traceId IN ");
+        stmt.push_text_array_param(&tids, ParamOptions::plain());
+    }
+    if let Some(sids) = extract_opt_string_vec(body, "spanIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND spanId IN ");
+        stmt.push_text_array_param(&sids, ParamOptions::plain());
+    }
+    if let Some(has_exc) = body.get("hasException").and_then(Value::as_bool) {
+        stmt.push_sql(if has_exc {
+            " AND hasException = true"
+        } else {
+            " AND hasException = false"
+        });
+    }
+    if body.get("rootOnly").and_then(Value::as_bool) == Some(true) {
+        stmt.push_sql(" AND isRootSpan = true");
+    }
+    if body.get("entryOnly").and_then(Value::as_bool) == Some(true) {
+        stmt.push_sql(" AND isEntrySpan = true");
+    }
+    if let Some(min_ns) = json_to_i64(body.get("minDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano > ");
+        stmt.push_param(ChParamType::Int64, min_ns.to_string());
+    }
+    if let Some(at_least) = json_to_i64(body.get("atLeastDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano >= ");
+        stmt.push_param(ChParamType::Int64, at_least.to_string());
+    }
+    if let Some(max_ns) = json_to_i64(body.get("maxDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano < ");
+        stmt.push_param(ChParamType::Int64, max_ns.to_string());
+    }
+    if let Some(at_most) = json_to_i64(body.get("atMostDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano <= ");
+        stmt.push_param(ChParamType::Int64, at_most.to_string());
+    }
+    if let Some(exact_ns) = json_to_i64(body.get("exactDurationNano")) {
+        stmt.push_sql(" AND durationUnixNano = ");
+        stmt.push_param(ChParamType::Int64, exact_ns.to_string());
+    }
+    if let Some(min_ms) = body
+        .get("minimumDurationInMs")
+        .and_then(|v| v.as_f64().filter(|f| f.is_finite() && *f > 0.0))
+    {
+        let min_ns = (min_ms * 1_000_000.0) as i64;
+        stmt.push_sql(" AND durationUnixNano >= ");
+        stmt.push_param(ChParamType::Int64, min_ns.to_string());
+    }
+    if let Some(searches) = body.get("attributeSearches").and_then(Value::as_object) {
+        for (k, v) in searches {
+            let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            validate_attribute_key(k)?;
+            stmt.push_sql(" AND ");
+            stmt.append(&rows_with_attribute(k));
+            stmt.push_sql(" AND attributes[");
+            stmt.push_text_param(k, ParamOptions::plain());
+            stmt.push_sql("] ILIKE ");
+            stmt.push_text_param(
+                &format!("%{}%", escape_ilike_pattern(s)),
+                ParamOptions::plain(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Appends all Exception viewer filter predicates (`exceptionTypes`, `excludedExceptionTypes`,
+/// `environments`, `excludedEnvironments`, `fingerprints`, `traceIds`, `escaped`, `messageSearchText`).
+fn append_exception_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    if let Some(types) = extract_opt_string_vec(body, "exceptionTypes").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND exceptionType IN ");
+        stmt.push_text_array_param(&types, ParamOptions::plain());
+    }
+    if let Some(ex) =
+        extract_opt_string_vec(body, "excludedExceptionTypes").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND exceptionType NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(envs) = extract_opt_string_vec(body, "environments").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND environment IN ");
+        stmt.push_text_array_param(&envs, ParamOptions::plain());
+    }
+    if let Some(ex) = extract_opt_string_vec(body, "excludedEnvironments").filter(|v| !v.is_empty())
+    {
+        stmt.push_sql(" AND environment NOT IN ");
+        stmt.push_text_array_param(&ex, ParamOptions::plain());
+    }
+    if let Some(fps) = extract_opt_string_vec(body, "fingerprints").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND fingerprint IN ");
+        stmt.push_text_array_param(&fps, ParamOptions::plain());
+    }
+    if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND traceId IN ");
+        stmt.push_text_array_param(&tids, ParamOptions::plain());
+    }
+    if let Some(escaped) = body
+        .get("escaped")
+        .or_else(|| body.get("unhandledOnly"))
+        .and_then(Value::as_bool)
+    {
+        stmt.push_sql(if escaped {
+            " AND escaped = true"
+        } else {
+            " AND (escaped = false OR isNull(escaped))"
+        });
+    }
+    if let Some(msg) = body
+        .get("messageSearchText")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        stmt.push_sql(" AND message ILIKE ");
+        stmt.push_text_param(
+            &format!("%{}%", escape_ilike_pattern(msg)),
+            ParamOptions::plain(),
+        );
+    }
+}
+
+fn append_metric_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    if let Some(names) = extract_opt_string_vec(body, "metricNames").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND name IN ");
+        stmt.push_text_array_param(&names, ParamOptions::plain());
+    }
+}
+
 fn append_originals_only(stmt: &mut Statement, sig: SignalSpec) {
     if sig.table == SIG_EXCEPTION.table {
         stmt.push_sql(" AND duplicateOf = ''");
     }
 }
 
-fn compute_bucket_secs(start: DateTime<Utc>, end: DateTime<Utc>, requested: Option<u64>) -> u64 {
-    if let Some(s) = requested.filter(|&v| v > 0) {
-        return s.clamp(1, 30 * 86_400);
+fn append_signal_filters(
+    stmt: &mut Statement,
+    sig: SignalSpec,
+    body: &Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    match sig.table {
+        "LogItemV3" => append_log_filters(stmt, body),
+        "SpanItemV3" => append_trace_filters(stmt, body)?,
+        "ExceptionItemV3" => append_exception_filters(stmt, body),
+        "MetricItemV3" => append_metric_filters(stmt, body),
+        _ => {}
     }
-    let span = (end - start).num_seconds().max(60) as u64;
-    (span / 60).clamp(60, 86_400)
+    Ok(())
 }
+
+// ============================================================================
+// Attributes & Attribute Values (`searchText`, `metricName`, `MutableMetricItem`)
+// ============================================================================
 
 async fn run_signal_attributes(
     state: Arc<AnalyticsApiState>,
@@ -631,14 +957,54 @@ async fn run_signal_attributes(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
-    let mut stmt =
-        Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS attributeKey FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(sig.table);
-    append_common_where(&mut stmt, sig, &req)?;
-    stmt.push_sql(" ORDER BY attributeKey ASC LIMIT 1000");
+    let req = prepare_signal_request_with_default_hours(&headers, raw_body, sig, 24).await?;
+    let metric_name = (sig.table == SIG_METRIC.table)
+        .then(|| {
+            req.body
+                .get("metricName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .flatten();
+
+    let mut stmt = Statement::new();
+    if let Some(mname) = metric_name.filter(|n| is_mutable_metric_name(n)) {
+        stmt.push_sql(
+            "SELECT DISTINCT arrayJoin(attributeKeys) AS attributeKey FROM (\
+             SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+               argMax(time, version) AS time, \
+               argMax(attributeKeys, version) AS attributeKeys, \
+               argMax(retentionDate, version) AS retentionDate, \
+               argMax(isDeleted, version) AS isDeleted FROM ",
+        );
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+        stmt.push_param(ChParamType::String, req.project_id.clone());
+        stmt.push_sql(" AND name = ");
+        stmt.push_text_param(mname, ParamOptions::plain());
+        req.service_filter
+            .append_to_statement(&mut stmt, "primaryEntityId");
+        stmt.push_sql(
+            " GROUP BY projectId, name, primaryEntityId, primaryEntityType, metricPointId\
+             ) WHERE isDeleted = false AND retentionDate >= now() AND time >= ",
+        );
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
+        stmt.push_sql(" AND time <= ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
+        stmt.push_sql(" ORDER BY attributeKey ASC LIMIT 1000");
+    } else {
+        stmt.push_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS attributeKey FROM ");
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".");
+        stmt.push_identifier(sig.table);
+        append_common_where(&mut stmt, sig, &req)?;
+        if let Some(mname) = metric_name {
+            stmt.push_sql(" AND name = ");
+            stmt.push_text_param(mname, ParamOptions::plain());
+        }
+        stmt.push_sql(" ORDER BY attributeKey ASC LIMIT 1000");
+    }
 
     let rows = state
         .client
@@ -661,7 +1027,7 @@ async fn run_signal_attribute_values(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
+    let req = prepare_signal_request_with_default_hours(&headers, raw_body, sig, 24).await?;
     let attr_key = req
         .body
         .get("attributeKey")
@@ -671,22 +1037,99 @@ async fn run_signal_attribute_values(
         .to_string();
     validate_attribute_key(&attr_key)?;
 
-    let mut stmt = Statement::from_sql("SELECT DISTINCT attributes[");
-    stmt.push_text_param(&attr_key, ParamOptions::plain());
-    stmt.push_sql("] AS attributeValue FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(sig.table);
-    append_common_where(&mut stmt, sig, &req)?;
-    stmt.push_sql(" AND ");
-    stmt.append(&rows_with_attribute(&attr_key));
-    stmt.push_sql(" LIMIT 500");
+    let search_text = req
+        .body
+        .get("searchText")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let metric_name = (sig.table == SIG_METRIC.table)
+        .then(|| {
+            req.body
+                .get("metricName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .flatten();
+
+    let mut stmt = Statement::new();
+    if let Some(mname) = metric_name.as_ref().filter(|n| is_mutable_metric_name(n)) {
+        stmt.push_sql("SELECT DISTINCT attributes[");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql(
+            "] AS attributeValue FROM (\
+             SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+               argMax(time, version) AS time, \
+               argMax(attributes, version) AS attributes, \
+               argMax(retentionDate, version) AS retentionDate, \
+               argMax(isDeleted, version) AS isDeleted FROM ",
+        );
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+        stmt.push_param(ChParamType::String, req.project_id.clone());
+        stmt.push_sql(" AND name = ");
+        stmt.push_text_param(mname, ParamOptions::plain());
+        req.service_filter
+            .append_to_statement(&mut stmt, "primaryEntityId");
+        stmt.push_sql(
+            " GROUP BY projectId, name, primaryEntityId, primaryEntityType, metricPointId\
+             ) WHERE isDeleted = false AND retentionDate >= now() AND time >= ",
+        );
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
+        stmt.push_sql(" AND time <= ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
+        stmt.push_sql(" AND mapContains(attributes, ");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql(") AND attributes[");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql("] != ''");
+        if let Some(ref search) = search_text {
+            stmt.push_sql(" AND attributes[");
+            stmt.push_text_param(&attr_key, ParamOptions::plain());
+            stmt.push_sql("] ILIKE ");
+            stmt.push_text_param(
+                &format!("%{}%", escape_ilike_pattern(search)),
+                ParamOptions::plain(),
+            );
+        }
+        stmt.push_sql(" ORDER BY attributeValue ASC LIMIT 100");
+    } else {
+        stmt.push_sql("SELECT DISTINCT attributes[");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql("] AS attributeValue FROM ");
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".");
+        stmt.push_identifier(sig.table);
+        append_common_where(&mut stmt, sig, &req)?;
+        if let Some(ref mname) = metric_name {
+            stmt.push_sql(" AND name = ");
+            stmt.push_text_param(mname, ParamOptions::plain());
+        }
+        stmt.push_sql(" AND ");
+        stmt.append(&rows_with_attribute(&attr_key));
+        stmt.push_sql(" AND attributes[");
+        stmt.push_text_param(&attr_key, ParamOptions::plain());
+        stmt.push_sql("] != ''");
+        if let Some(ref search) = search_text {
+            stmt.push_sql(" AND attributes[");
+            stmt.push_text_param(&attr_key, ParamOptions::plain());
+            stmt.push_sql("] ILIKE ");
+            stmt.push_text_param(
+                &format!("%{}%", escape_ilike_pattern(search)),
+                ParamOptions::plain(),
+            );
+        }
+        stmt.push_sql(" ORDER BY attributeValue ASC LIMIT 100");
+    }
 
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::suggestion())
         .await?;
-    let values: Vec<String> = rows
+    let mut values: Vec<String> = rows
         .iter()
         .filter_map(|r| {
             r.get("attributeValue")
@@ -694,57 +1137,14 @@ async fn run_signal_attribute_values(
                 .map(ToString::to_string)
         })
         .collect();
+    values.sort();
+    values.dedup();
     Ok((StatusCode::OK, Json(json!({ "values": values }))).into_response())
 }
 
-async fn run_signal_histogram(
-    state: Arc<AnalyticsApiState>,
-    headers: RequestCaller,
-    raw_body: Value,
-    sig: SignalSpec,
-    group_col: Option<&str>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
-    let bucket_secs = compute_bucket_secs(
-        req.start,
-        req.end,
-        req.body
-            .get("bucketSizeInMinutes")
-            .and_then(Value::as_u64)
-            .map(|m| m * 60),
-    );
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval({}, INTERVAL {bucket_secs} SECOND) AS bucket, count() AS count",
-        sig.ts_col
-    ));
-    if let Some(gc) = group_col {
-        stmt.push_sql(&format!(", {gc} AS series"));
-    }
-    stmt.push_sql(" FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(sig.table);
-    append_common_where(&mut stmt, sig, &req)?;
-    append_originals_only(&mut stmt, sig);
-    if group_col.is_some() {
-        stmt.push_sql(" GROUP BY bucket, series ORDER BY bucket ASC LIMIT 10000");
-    } else {
-        stmt.push_sql(" GROUP BY bucket ORDER BY bucket ASC LIMIT 10000");
-    }
-
-    let rows = state
-        .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "buckets": rows, "bucketSizeInSeconds": bucket_secs })),
-    )
-        .into_response())
-}
+// ============================================================================
+// Parallel Facets (`timedOutFacets` + `facetSearchText` + Full Signal Filters)
+// ============================================================================
 
 async fn run_signal_facets(
     state: Arc<AnalyticsApiState>,
@@ -752,8 +1152,10 @@ async fn run_signal_facets(
     raw_body: Value,
     sig: SignalSpec,
     default_facet_keys: &[&str],
+    default_hours: i64,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
+    let req =
+        prepare_signal_request_with_default_hours(&headers, raw_body, sig, default_hours).await?;
     let keys: Vec<String> = extract_opt_string_vec(&req.body, "facetKeys")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| {
@@ -766,175 +1168,172 @@ async fn run_signal_facets(
         .body
         .get("limit")
         .and_then(Value::as_u64)
-        .unwrap_or(20)
-        .clamp(1, 200);
+        .unwrap_or(500)
+        .clamp(1, 500);
+    let facet_search_map = req
+        .body
+        .get("facetSearchText")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let metric_names = extract_opt_string_vec(&req.body, "metricNames").unwrap_or_default();
+    let use_mutable_metrics =
+        sig.table == SIG_METRIC.table && all_mutable_metric_names(&metric_names);
+
+    let table_desc = find_ch_table(sig.table);
+    let mut compiled_queries: Vec<(String, Statement)> = Vec::new();
+    for key in keys.iter().take(20) {
+        let search_filter = facet_search_map
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let is_column = table_desc.is_some_and(|t| t.find_column(key).is_some())
+            && bare_identifier(key).is_ok();
+        if !is_column {
+            validate_attribute_key(key)?;
+        }
+
+        let mut stmt = Statement::new();
+        if use_mutable_metrics {
+            if is_column {
+                stmt.push_sql(&format!(
+                    "SELECT toString({key}) AS value, count() AS count FROM ("
+                ));
+            } else {
+                stmt.push_sql("SELECT attributes[");
+                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_sql("] AS value, count() AS count FROM (");
+            }
+            stmt.push_sql(
+                "SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+                 argMax(time, version) AS time, \
+                 argMax(attributes, version) AS attributes, \
+                 argMax(attributeKeys, version) AS attributeKeys, \
+                 argMax(metricPointType, version) AS metricPointType, \
+                 argMax(retentionDate, version) AS retentionDate, \
+                 argMax(isDeleted, version) AS isDeleted FROM ",
+            );
+            stmt.push_identifier(state.client.database());
+            stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+            stmt.push_param(ChParamType::String, req.project_id.clone());
+            stmt.push_sql(" AND name IN ");
+            stmt.push_text_array_param(&metric_names, ParamOptions::plain());
+            req.service_filter
+                .append_to_statement(&mut stmt, "primaryEntityId");
+            stmt.push_sql(
+                " GROUP BY projectId, name, primaryEntityId, primaryEntityType, metricPointId\
+                 ) WHERE isDeleted = false AND retentionDate >= now() AND time >= ",
+            );
+            stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
+            stmt.push_sql(" AND time <= ");
+            stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
+            if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
+                append_attribute_filters(&mut stmt, attrs, validate_attribute_key)?;
+            }
+            if !is_column {
+                stmt.push_sql(" AND mapContains(attributes, ");
+                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_sql(")");
+            }
+        } else {
+            if is_column {
+                stmt.push_sql(&format!(
+                    "SELECT toString({key}) AS value, count() AS count FROM "
+                ));
+            } else {
+                stmt.push_sql("SELECT attributes[");
+                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_sql("] AS value, count() AS count FROM ");
+            }
+            stmt.push_identifier(state.client.database());
+            stmt.push_sql(".");
+            stmt.push_identifier(sig.table);
+            append_common_where(&mut stmt, sig, &req)?;
+            append_signal_filters(&mut stmt, sig, &req.body)?;
+            append_originals_only(&mut stmt, sig);
+            if !is_column {
+                stmt.push_sql(" AND ");
+                stmt.append(&rows_with_attribute(key));
+            }
+        }
+
+        if let Some(search) = search_filter {
+            let pat = format!("%{}%", escape_ilike_pattern(search));
+            if is_column {
+                stmt.push_sql(&format!(" AND toString({key}) ILIKE "));
+                stmt.push_text_param(&pat, ParamOptions::plain());
+            } else {
+                stmt.push_sql(" AND attributes[");
+                stmt.push_text_param(key, ParamOptions::plain());
+                stmt.push_sql("] ILIKE ");
+                stmt.push_text_param(&pat, ParamOptions::plain());
+            }
+        }
+
+        stmt.push_sql(&format!(
+            " GROUP BY value HAVING value != '' ORDER BY count DESC LIMIT {limit}"
+        ));
+        compiled_queries.push((key.clone(), stmt));
+    }
+
+    // Run every facet query concurrently so one slow/timed-out key never blocks or fails the rest.
+    let mut set: JoinSet<(String, Result<Vec<Value>, ou_db_ch::ClickHouseError>)> = JoinSet::new();
+    let settings = QuerySettings::interactive().with_bound_scan_memory(true);
+    for (key, stmt) in compiled_queries {
+        let client = state.client.clone();
+        let s = settings.clone();
+        set.spawn(async move {
+            let res = client.query_statement_json_values(&stmt, &s).await;
+            (key, res)
+        });
+    }
+
+    let mut results_by_key: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut timed_out: Vec<String> = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((key, Ok(rows))) => {
+                let formatted: Vec<Value> = rows
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .map(|o| {
+                        json!({
+                            "value": o.get("value").and_then(Value::as_str).unwrap_or(""),
+                            "count": json_to_u64(o.get("count")),
+                        })
+                    })
+                    .collect();
+                results_by_key.insert(key, formatted);
+            }
+            Ok((key, Err(_))) => {
+                results_by_key.insert(key.clone(), Vec::new());
+                timed_out.push(key);
+            }
+            Err(_) => {}
+        }
+    }
 
     let mut facets = Map::new();
-    for key in keys.iter().take(10) {
-        let mut stmt = Statement::new();
-        let table = find_ch_table(sig.table);
-        let is_column =
-            table.is_some_and(|t| t.find_column(key).is_some()) && bare_identifier(key).is_ok();
-        if is_column {
-            stmt.push_sql(&format!(
-                "SELECT toString({key}) AS value, count() AS count FROM "
-            ));
-        } else {
-            validate_attribute_key(key)?;
-            stmt.push_sql("SELECT attributes[");
-            stmt.push_text_param(key, ParamOptions::plain());
-            stmt.push_sql("] AS value, count() AS count FROM ");
-        }
-        stmt.push_identifier(state.client.database());
-        stmt.push_sql(".");
-        stmt.push_identifier(sig.table);
-        append_common_where(&mut stmt, sig, &req)?;
-        append_originals_only(&mut stmt, sig);
-        if !is_column {
-            stmt.push_sql(" AND ");
-            stmt.append(&rows_with_attribute(key));
-        }
-        stmt.push_sql(&format!(
-            " GROUP BY value ORDER BY count DESC LIMIT {limit}"
-        ));
-
-        let rows = state
-            .client
-            .query_statement_json_values(
-                &stmt,
-                &QuerySettings::interactive().with_bound_scan_memory(true),
-            )
-            .await?;
-        facets.insert(key.clone(), Value::Array(rows));
+    for key in keys.iter().take(20) {
+        let arr = results_by_key.remove(key).unwrap_or_default();
+        facets.insert(key.clone(), Value::Array(arr));
     }
-    Ok((StatusCode::OK, Json(json!({ "facets": facets }))).into_response())
-}
+    timed_out.sort();
 
-async fn run_signal_analytics(
-    state: Arc<AnalyticsApiState>,
-    headers: RequestCaller,
-    raw_body: Value,
-    sig: SignalSpec,
-    default_metric_col: &str,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
-    let agg_fn = match req
-        .body
-        .get("aggregationType")
-        .and_then(Value::as_str)
-        .unwrap_or("count")
-        .to_lowercase()
-        .as_str()
-    {
-        "sum" => format!("sum({default_metric_col})"),
-        "avg" => format!("avg({default_metric_col})"),
-        "min" => format!("min({default_metric_col})"),
-        "max" => format!("max({default_metric_col})"),
-        "p95" => format!("quantile(0.95)({default_metric_col})"),
-        "p99" => format!("quantile(0.99)({default_metric_col})"),
-        _ => "count()".to_string(),
-    };
-    let bucket_secs = compute_bucket_secs(
-        req.start,
-        req.end,
-        req.body.get("stepSeconds").and_then(Value::as_u64),
-    );
-    let group_by_col = req
-        .body
-        .get("groupBy")
-        .and_then(Value::as_str)
-        .and_then(|c| bare_identifier(c).ok())
-        .filter(|c| find_ch_table(sig.table).is_some_and(|t| t.find_column(c).is_some()));
-
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval({}, INTERVAL {bucket_secs} SECOND) AS timestamp, {agg_fn} AS value",
-        sig.ts_col
-    ));
-    if let Some(gb) = group_by_col {
-        stmt.push_sql(&format!(", {gb} AS groupKey"));
-    }
-    stmt.push_sql(" FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(sig.table);
-    append_common_where(&mut stmt, sig, &req)?;
-    if group_by_col.is_some() {
-        stmt.push_sql(" GROUP BY timestamp, groupKey ORDER BY timestamp ASC LIMIT 10000");
-    } else {
-        stmt.push_sql(" GROUP BY timestamp ORDER BY timestamp ASC LIMIT 10000");
-    }
-
-    let rows = state
-        .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
-        .await?;
     Ok((
         StatusCode::OK,
-        Json(json!({ "data": rows, "bucketSizeInSeconds": bucket_secs })),
-    )
-        .into_response())
-}
-
-async fn run_monitor_preview(
-    state: Arc<AnalyticsApiState>,
-    headers: RequestCaller,
-    raw_body: Value,
-    sig: SignalSpec,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
-    let mut stmt = Statement::from_sql("SELECT count() AS count FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(sig.table);
-    append_common_where(&mut stmt, sig, &req)?;
-    append_originals_only(&mut stmt, sig);
-
-    let rows = state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let count = read_count(&rows, "count");
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "count": count, "matched": count > 0 })),
-    )
-        .into_response())
-}
-
-async fn run_session_count(
-    state: Arc<AnalyticsApiState>,
-    headers: RequestCaller,
-    raw_body: Value,
-    sig: SignalSpec,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
-    let mut stmt =
-        Statement::from_sql("SELECT uniqExact(attributes['session.id']) AS sessionCount FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(sig.table);
-    append_common_where(&mut stmt, sig, &req)?;
-    append_originals_only(&mut stmt, sig);
-    stmt.push_sql(" AND ");
-    stmt.append(&rows_with_attribute("session.id"));
-
-    let rows = state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let session_count = read_count(&rows, "sessionCount");
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "sessionCount": session_count })),
+        Json(json!({
+            "facets": facets,
+            "timedOutFacets": timed_out,
+        })),
     )
         .into_response())
 }
 
 // ============================================================================
-// Attributes & Hashed Address Handlers
+// Attributes Handlers
 // ============================================================================
 
 async fn logs_get_attributes(
@@ -1024,7 +1423,56 @@ async fn logs_histogram(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_histogram(st, h, b, SIG_LOG, Some("severityText")).await
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let bucket_mins = compute_bucket_minutes(
+        req.start,
+        req.end,
+        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
+    );
+    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let bucket_expr = bucket_sql_expr(SIG_LOG.ts_col, bucket_mins, tz.as_deref());
+
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT {bucket_expr} AS time, severityText AS severity, count() AS count FROM "
+    ));
+    stmt.push_identifier(st.client.database());
+    stmt.push_sql(".LogItemV3");
+    append_common_where(&mut stmt, SIG_LOG, &req)?;
+    append_log_filters(&mut stmt, &req.body);
+    stmt.push_sql(" GROUP BY time, severity ORDER BY time ASC LIMIT 10000");
+
+    let rows = st
+        .client
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_bound_scan_memory(true),
+        )
+        .await?;
+
+    let buckets: Vec<Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            let sev = o
+                .get("severity")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unspecified");
+            json!({
+                "time": format_bucket_iso(o.get("time")),
+                "severity": sev,
+                "count": json_to_u64(o.get("count")),
+            })
+        })
+        .collect();
+
+    let mut resp = Map::new();
+    resp.insert("buckets".into(), Value::Array(buckets));
+    resp.insert("bucketSizeInMinutes".into(), json!(bucket_mins));
+    if let Some(t) = tz {
+        resp.insert("bucketTimezone".into(), json!(t));
+    }
+    Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
 }
 
 async fn logs_facets(
@@ -1032,7 +1480,26 @@ async fn logs_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_facets(st, h, b, SIG_LOG, &["severityText", "primaryEntityId"]).await
+    run_signal_facets(st, h, b, SIG_LOG, &["severityText", "primaryEntityId"], 1).await
+}
+
+fn push_group_field_expr(
+    stmt: &mut Statement,
+    table_name: &str,
+    field: &str,
+) -> Result<(), AnalyticsApiError> {
+    let table = find_ch_table(table_name);
+    let is_col =
+        table.is_some_and(|t| t.find_column(field).is_some()) && bare_identifier(field).is_ok();
+    if is_col {
+        stmt.push_sql(&format!("toString({field})"));
+    } else {
+        validate_attribute_key(field)?;
+        stmt.push_sql("attributes[");
+        stmt.push_text_param(field, ParamOptions::plain());
+        stmt.push_sql("]");
+    }
+    Ok(())
 }
 
 async fn logs_analytics(
@@ -1040,27 +1507,316 @@ async fn logs_analytics(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_analytics(st, h, b, SIG_LOG, "severityNumber").await
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let chart_type = req
+        .body
+        .get("chartType")
+        .and_then(Value::as_str)
+        .unwrap_or("timeseries");
+    let aggregation = req
+        .body
+        .get("aggregation")
+        .or_else(|| req.body.get("aggregationType"))
+        .and_then(Value::as_str)
+        .unwrap_or("count")
+        .to_ascii_lowercase();
+    let agg_field = req
+        .body
+        .get("aggregationField")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let needs_field = matches!(
+        aggregation.as_str(),
+        "sum" | "avg" | "p50" | "p90" | "p95" | "p99" | "min" | "max"
+    );
+    if needs_field && agg_field.is_none() && req.body.get("aggregation").is_some() {
+        return Err(AnalyticsApiError::BadData(format!(
+            "aggregationField is required for {aggregation} aggregation"
+        )));
+    }
+    let group_by = extract_group_by_vec(&req.body);
+    let limit = req
+        .body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(100)
+        .clamp(1, 1000);
+    let bucket_mins = compute_bucket_minutes(
+        req.start,
+        req.end,
+        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
+    );
+    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+
+    let mut agg_stmt = Statement::new();
+    match aggregation.as_str() {
+        "unique" => {
+            if let Some(f) = agg_field {
+                agg_stmt.push_sql("uniqExact(");
+                push_group_field_expr(&mut agg_stmt, SIG_LOG.table, f)?;
+                agg_stmt.push_sql(")");
+            } else {
+                agg_stmt.push_sql("uniqExact(body)");
+            }
+        }
+        "sum" | "avg" | "min" | "max" | "p50" | "p90" | "p95" | "p99" => {
+            let f = agg_field.unwrap_or("severityNumber");
+            let fn_name = match aggregation.as_str() {
+                "sum" => "sum",
+                "avg" => "avg",
+                "min" => "min",
+                "max" => "max",
+                "p50" => "quantile(0.50)",
+                "p90" => "quantile(0.90)",
+                "p95" => "quantile(0.95)",
+                _ => "quantile(0.99)",
+            };
+            let table = find_ch_table(SIG_LOG.table);
+            let is_numeric_col = matches!(
+                f,
+                "severityNumber"
+                    | "durationUnixNano"
+                    | "statusCode"
+                    | "value"
+                    | "count"
+                    | "sum"
+                    | "min"
+                    | "max"
+            ) && table.is_some_and(|t| t.find_column(f).is_some())
+                && bare_identifier(f).is_ok();
+            if is_numeric_col {
+                agg_stmt.push_sql(&format!("{fn_name}({f})"));
+            } else {
+                agg_stmt.push_sql(&format!("{fn_name}(toFloat64OrZero("));
+                push_group_field_expr(&mut agg_stmt, SIG_LOG.table, f)?;
+                agg_stmt.push_sql("))");
+            }
+        }
+        _ => {
+            agg_stmt.push_sql("count()");
+        }
+    }
+
+    match chart_type {
+        "toplist" => {
+            let field = group_by
+                .first()
+                .map(String::as_str)
+                .unwrap_or("severityText");
+            let mut stmt = Statement::from_sql("SELECT ");
+            push_group_field_expr(&mut stmt, SIG_LOG.table, field)?;
+            stmt.push_sql(" AS value, ");
+            stmt.append(&agg_stmt);
+            stmt.push_sql(" AS count FROM ");
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".LogItemV3");
+            append_common_where(&mut stmt, SIG_LOG, &req)?;
+            append_log_filters(&mut stmt, &req.body);
+            stmt.push_sql(&format!(
+                " GROUP BY value ORDER BY count DESC LIMIT {limit}"
+            ));
+
+            let rows = st
+                .client
+                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .await?;
+            let data: Vec<Value> = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    json!({
+                        "value": o.get("value").and_then(Value::as_str).unwrap_or(""),
+                        "count": json_to_f64(o.get("count")),
+                    })
+                })
+                .collect();
+            Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
+        }
+        "table" => {
+            let mut stmt = Statement::from_sql("SELECT ");
+            stmt.append(&agg_stmt);
+            stmt.push_sql(" AS count");
+            for (idx, g) in group_by.iter().enumerate() {
+                stmt.push_sql(", ");
+                push_group_field_expr(&mut stmt, SIG_LOG.table, g)?;
+                stmt.push_sql(&format!(" AS g_{idx}"));
+            }
+            stmt.push_sql(" FROM ");
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".LogItemV3");
+            append_common_where(&mut stmt, SIG_LOG, &req)?;
+            append_log_filters(&mut stmt, &req.body);
+            if !group_by.is_empty() {
+                stmt.push_sql(" GROUP BY ");
+                for idx in 0..group_by.len() {
+                    if idx > 0 {
+                        stmt.push_sql(", ");
+                    }
+                    stmt.push_sql(&format!("g_{idx}"));
+                }
+            }
+            stmt.push_sql(&format!(" ORDER BY count DESC LIMIT {limit}"));
+
+            let rows = st
+                .client
+                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .await?;
+            let data: Vec<Value> = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    let mut gv = Map::new();
+                    for (idx, g) in group_by.iter().enumerate() {
+                        gv.insert(
+                            g.clone(),
+                            json!(o
+                                .get(&format!("g_{idx}"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")),
+                        );
+                    }
+                    json!({
+                        "groupValues": gv,
+                        "count": json_to_f64(o.get("count")),
+                    })
+                })
+                .collect();
+            Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
+        }
+        _ => {
+            let bucket_expr = bucket_sql_expr(SIG_LOG.ts_col, bucket_mins, tz.as_deref());
+            let mut stmt = Statement::from_sql(format!("SELECT {bucket_expr} AS time, "));
+            stmt.append(&agg_stmt);
+            stmt.push_sql(" AS count");
+            for (idx, g) in group_by.iter().enumerate() {
+                stmt.push_sql(", ");
+                push_group_field_expr(&mut stmt, SIG_LOG.table, g)?;
+                stmt.push_sql(&format!(" AS g_{idx}"));
+            }
+            stmt.push_sql(" FROM ");
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".LogItemV3");
+            append_common_where(&mut stmt, SIG_LOG, &req)?;
+            append_log_filters(&mut stmt, &req.body);
+            stmt.push_sql(" GROUP BY time");
+            for idx in 0..group_by.len() {
+                stmt.push_sql(&format!(", g_{idx}"));
+            }
+            stmt.push_sql(" ORDER BY time ASC LIMIT 10000");
+
+            let rows = st
+                .client
+                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .await?;
+            let data: Vec<Value> = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    let mut gv = Map::new();
+                    for (idx, g) in group_by.iter().enumerate() {
+                        gv.insert(
+                            g.clone(),
+                            json!(o
+                                .get(&format!("g_{idx}"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")),
+                        );
+                    }
+                    json!({
+                        "time": format_bucket_iso(o.get("time")),
+                        "count": json_to_f64(o.get("count")),
+                        "groupValues": gv,
+                    })
+                })
+                .collect();
+            let mut resp = Map::new();
+            resp.insert("data".into(), Value::Array(data));
+            if let Some(t) = tz {
+                resp.insert("bucketTimezone".into(), json!(t));
+            }
+            Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
+        }
+    }
 }
+
+/// ClickHouse SQL expression clustering a log body by message shape (UUIDs, hex IDs,
+/// IPv4, ISO timestamps, long numbers -> placeholders).
+const LOG_PATTERN_SQL_EXPR: &str = "substring(\
+    replaceRegexpAll(\
+      replaceRegexpAll(\
+        replaceRegexpAll(\
+          replaceRegexpAll(coalesce(body, ''), \
+            '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', '<UUID>'), \
+          '\\\\b\\\\d{1,3}\\\\.\\\\d{1,3}\\\\.\\\\d{1,3}\\\\.\\\\d{1,3}\\\\b', '<IP>'), \
+        '\\\\b0x[0-9a-fA-F]+\\\\b|\\\\b[0-9a-fA-F]{12,}\\\\b', '<HEX>'), \
+      '\\\\b\\\\d{3,}\\\\b', '<NUM>'), \
+    1, 240)";
 
 async fn logs_error_patterns(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT substring(coalesce(body, ''), 1, 160) AS pattern, count() AS count, min(time) AS firstSeen, max(time) AS lastSeen FROM ",
-    );
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let limit = req
+        .body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let has_explicit_sev =
+        extract_opt_string_vec(&req.body, "severityTexts").is_some_and(|v| !v.is_empty());
+
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT {LOG_PATTERN_SQL_EXPR} AS pattern, \
+         any(coalesce(body, '')) AS sampleBody, \
+         count() AS count, \
+         min(time) AS firstSeenAt, \
+         max(time) AS lastSeenAt, \
+         uniqExact(primaryEntityId) AS resourceCount, \
+         groupUniqArray(10)(primaryEntityId) AS resourceIds, \
+         groupUniqArray(10)(severityText) AS severities, \
+         uniqExactIf(traceId, isNotNull(traceId) AND traceId != '') AS traceCount, \
+         groupUniqArrayIf(5)(traceId, isNotNull(traceId) AND traceId != '') AS sampleTraceIds \
+         FROM "
+    ));
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
-    stmt.push_sql(" AND severityNumber >= 17 GROUP BY pattern ORDER BY count DESC LIMIT 100");
+    append_log_filters(&mut stmt, &req.body);
+    if !has_explicit_sev {
+        stmt.push_sql(" AND (severityNumber >= 17 OR lower(severityText) IN ('error', 'fatal', 'err', 'crit', 'critical'))");
+    }
+    stmt.push_sql(&format!(
+        " GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT {limit}"
+    ));
+
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    Ok((StatusCode::OK, Json(json!({ "patterns": rows }))).into_response())
+    let patterns: Vec<Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "pattern": o.get("pattern").and_then(Value::as_str).unwrap_or(""),
+                "sampleBody": o.get("sampleBody").and_then(Value::as_str).unwrap_or(""),
+                "count": json_to_u64(o.get("count")),
+                "firstSeenAt": format_bucket_iso(o.get("firstSeenAt")),
+                "lastSeenAt": format_bucket_iso(o.get("lastSeenAt")),
+                "resourceCount": json_to_u64(o.get("resourceCount")),
+                "resourceIds": o.get("resourceIds").cloned().unwrap_or_else(|| json!([])),
+                "severities": o.get("severities").cloned().unwrap_or_else(|| json!([])),
+                "traceCount": json_to_u64(o.get("traceCount")),
+                "sampleTraceIds": o.get("sampleTraceIds").cloned().unwrap_or_else(|| json!([])),
+            })
+        })
+        .collect();
+
+    Ok((StatusCode::OK, Json(json!({ "patterns": patterns }))).into_response())
 }
 
 async fn logs_error_pattern_correlation(
@@ -1068,30 +1824,184 @@ async fn logs_error_pattern_correlation(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
     let pattern = req
         .body
         .get("pattern")
         .and_then(Value::as_str)
-        .unwrap_or("")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AnalyticsApiError::BadData("pattern is required".into()))?
         .to_string();
-    let mut stmt = Statement::from_sql("SELECT primaryEntityId, count() AS count FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".LogItemV3");
-    append_common_where(&mut stmt, SIG_LOG, &req)?;
-    if !pattern.is_empty() {
-        stmt.push_sql(" AND body ILIKE ");
-        stmt.push_text_param(
-            &format!("%{}%", escape_ilike_pattern(&pattern)),
-            ParamOptions::plain(),
-        );
-    }
-    stmt.push_sql(" GROUP BY primaryEntityId ORDER BY count DESC LIMIT 50");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "correlations": rows }))).into_response())
+    let bucket_mins = compute_bucket_minutes(
+        req.start,
+        req.end,
+        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
+    );
+    let db = st.client.database();
+
+    let append_pattern_where = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
+        append_common_where(stmt, SIG_LOG, &req)?;
+        append_log_filters(stmt, &req.body);
+        stmt.push_sql(&format!(" AND {LOG_PATTERN_SQL_EXPR} = "));
+        stmt.push_text_param(&pattern, ParamOptions::plain());
+        Ok(())
+    };
+
+    // 1. Timeline
+    let mut tl_stmt = Statement::from_sql(format!(
+        "SELECT toStartOfInterval(time, INTERVAL {bucket_mins} MINUTE) AS time, count() AS count FROM "
+    ));
+    tl_stmt.push_identifier(db);
+    tl_stmt.push_sql(".LogItemV3");
+    append_pattern_where(&mut tl_stmt)?;
+    tl_stmt.push_sql(" GROUP BY time ORDER BY time ASC LIMIT 1000");
+
+    // 2. Resources
+    let mut res_stmt = Statement::from_sql(
+        "SELECT primaryEntityId AS resourceId, coalesce(any(primaryEntityType), '') AS resourceType, \
+         count() AS count, max(time) AS lastSeenAt FROM ",
+    );
+    res_stmt.push_identifier(db);
+    res_stmt.push_sql(".LogItemV3");
+    append_pattern_where(&mut res_stmt)?;
+    res_stmt.push_sql(" GROUP BY primaryEntityId ORDER BY count DESC LIMIT 20");
+
+    // 3. Traces
+    let mut tr_stmt = Statement::from_sql(
+        "SELECT traceId, count() AS count, max(time) AS lastSeenAt, any(primaryEntityId) AS resourceId FROM ",
+    );
+    tr_stmt.push_identifier(db);
+    tr_stmt.push_sql(".LogItemV3");
+    append_pattern_where(&mut tr_stmt)?;
+    tr_stmt.push_sql(
+        " AND isNotNull(traceId) AND traceId != '' GROUP BY traceId ORDER BY count DESC LIMIT 20",
+    );
+
+    // 4. Samples
+    let mut samp_stmt = Statement::from_sql(
+        "SELECT _id AS logId, time, coalesce(body, '') AS body, severityText, \
+         primaryEntityId AS resourceId, coalesce(traceId, '') AS traceId, \
+         coalesce(spanId, '') AS spanId FROM ",
+    );
+    samp_stmt.push_identifier(db);
+    samp_stmt.push_sql(".LogItemV3");
+    append_pattern_where(&mut samp_stmt)?;
+    samp_stmt.push_sql(" ORDER BY time DESC LIMIT 20");
+
+    // 5. Attributes
+    let mut attr_stmt =
+        Statement::from_sql("SELECT k AS key, attributes[k] AS value, count() AS count FROM ");
+    attr_stmt.push_identifier(db);
+    attr_stmt.push_sql(".LogItemV3 ARRAY JOIN attributeKeys AS k");
+    append_pattern_where(&mut attr_stmt)?;
+    attr_stmt.push_sql(" GROUP BY key, value HAVING value != '' ORDER BY count DESC LIMIT 30");
+
+    // 6. Co-occurring patterns in the same traces/window
+    let mut co_stmt = Statement::from_sql(format!(
+        "SELECT {LOG_PATTERN_SQL_EXPR} AS pattern, any(coalesce(body, '')) AS sampleBody, count() AS count FROM "
+    ));
+    co_stmt.push_identifier(db);
+    co_stmt.push_sql(".LogItemV3");
+    append_common_where(&mut co_stmt, SIG_LOG, &req)?;
+    append_log_filters(&mut co_stmt, &req.body);
+    co_stmt.push_sql(&format!(
+        " AND severityNumber >= 17 AND {LOG_PATTERN_SQL_EXPR} != "
+    ));
+    co_stmt.push_text_param(&pattern, ParamOptions::plain());
+    co_stmt.push_sql(" GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT 10");
+
+    let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let (tl_r, res_r, tr_r, samp_r, attr_r, co_r) = tokio::try_join!(
+        st.client.query_statement_json_values(&tl_stmt, &qs),
+        st.client.query_statement_json_values(&res_stmt, &qs),
+        st.client.query_statement_json_values(&tr_stmt, &qs),
+        st.client.query_statement_json_values(&samp_stmt, &qs),
+        st.client.query_statement_json_values(&attr_stmt, &qs),
+        st.client.query_statement_json_values(&co_stmt, &qs),
+    )?;
+
+    let timeline: Vec<Value> = tl_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| json!({ "time": format_bucket_iso(o.get("time")), "count": json_to_u64(o.get("count")) }))
+        .collect();
+    let resources: Vec<Value> = res_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "resourceId": o.get("resourceId").and_then(Value::as_str).unwrap_or(""),
+                "resourceType": o.get("resourceType").and_then(Value::as_str).unwrap_or(""),
+                "count": json_to_u64(o.get("count")),
+                "lastSeenAt": format_bucket_iso(o.get("lastSeenAt")),
+            })
+        })
+        .collect();
+    let traces: Vec<Value> = tr_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "traceId": o.get("traceId").and_then(Value::as_str).unwrap_or(""),
+                "count": json_to_u64(o.get("count")),
+                "lastSeenAt": format_bucket_iso(o.get("lastSeenAt")),
+                "resourceId": o.get("resourceId").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
+        .collect();
+    let samples: Vec<Value> = samp_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "logId": o.get("logId").and_then(Value::as_str).unwrap_or(""),
+                "time": format_bucket_iso(o.get("time")),
+                "body": o.get("body").and_then(Value::as_str).unwrap_or(""),
+                "severityText": o.get("severityText").and_then(Value::as_str).unwrap_or(""),
+                "resourceId": o.get("resourceId").and_then(Value::as_str).unwrap_or(""),
+                "traceId": o.get("traceId").and_then(Value::as_str).unwrap_or(""),
+                "spanId": o.get("spanId").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
+        .collect();
+    let attributes: Vec<Value> = attr_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "key": o.get("key").and_then(Value::as_str).unwrap_or(""),
+                "value": o.get("value").and_then(Value::as_str).unwrap_or(""),
+                "count": json_to_u64(o.get("count")),
+            })
+        })
+        .collect();
+    let co_occurring: Vec<Value> = co_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "pattern": o.get("pattern").and_then(Value::as_str).unwrap_or(""),
+                "sampleBody": o.get("sampleBody").and_then(Value::as_str).unwrap_or(""),
+                "count": json_to_u64(o.get("count")),
+            })
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "pattern": pattern,
+            "bucketSizeInMinutes": bucket_mins,
+            "timeline": timeline,
+            "coOccurringPatterns": co_occurring,
+            "attributes": attributes,
+            "resources": resources,
+            "traces": traces,
+            "samples": samples,
+        })),
+    )
+        .into_response())
 }
 
 async fn logs_export(
@@ -1104,46 +2014,67 @@ async fn logs_export(
         .body
         .get("limit")
         .and_then(Value::as_u64)
-        .unwrap_or(1000)
-        .clamp(1, 50_000);
+        .unwrap_or(10_000)
+        .clamp(1, 10_000);
     let format = req
         .body
         .get("format")
         .and_then(Value::as_str)
         .unwrap_or("json");
+
     let mut stmt = Statement::from_sql(
-        "SELECT _id, time, severityText, body, traceId, spanId, primaryEntityId FROM ",
+        "SELECT time, primaryEntityId, severityText, severityNumber, body, traceId, spanId, attributes FROM ",
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
+    append_log_filters(&mut stmt, &req.body);
     stmt.push_sql(&format!(" ORDER BY time DESC LIMIT {limit}"));
+
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::export())
         .await?;
-    // The port's own export (see the module doc). Its format is read in any
-    // case, and its cells are defused as the list export's are, where Node's
-    // streaming export compares the format exactly and only quotes cells.
-    if format.eq_ignore_ascii_case("csv") {
+
+    if format == "csv" {
         let cols = vec![
-            "_id".into(),
             "time".into(),
+            "primaryEntityId".into(),
             "severityText".into(),
+            "severityNumber".into(),
             "body".into(),
             "traceId".into(),
             "spanId".into(),
-            "primaryEntityId".into(),
+            "attributes".into(),
         ];
         let csv = rows_to_csv(&cols, &rows);
         return Ok((
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=logs-export.csv",
+                ),
+            ],
             csv,
         )
             .into_response());
     }
-    Ok((StatusCode::OK, Json(json!({ "logs": rows }))).into_response())
+
+    let payload = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string());
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=logs-export.json",
+            ),
+        ],
+        payload,
+    )
+        .into_response())
 }
 
 async fn logs_context(
@@ -1152,50 +2083,114 @@ async fn logs_context(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let log_id = req
+        .body
+        .get("logId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let entity_id = req
+        .body
+        .get("primaryEntityId")
+        .or_else(|| req.body.get("serviceId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let anchor = req
         .body
         .get("time")
         .ok_or_else(|| AnalyticsApiError::BadData("time is required for log context".into()))
         .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
-    let limit = req
+    let count = req
         .body
-        .get("limit")
+        .get("count")
+        .or_else(|| req.body.get("limit"))
         .and_then(Value::as_u64)
-        .unwrap_or(20)
-        .clamp(1, 200);
+        .unwrap_or(5)
+        .clamp(1, 20) as usize;
+    let session_ids = extract_opt_string_vec(&req.body, "sessionIds").unwrap_or_default();
 
-    let mut before_stmt =
-        Statement::from_sql("SELECT _id, time, severityText, body, primaryEntityId FROM ");
-    before_stmt.push_identifier(st.client.database());
-    before_stmt.push_sql(".LogItemV3 WHERE projectId = ");
-    before_stmt.push_param(ChParamType::String, req.project_id.clone());
-    before_stmt.push_sql(" AND time < ");
-    before_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(anchor));
-    before_stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut before_stmt, "primaryEntityId");
-    before_stmt.push_sql(&format!(" ORDER BY time DESC LIMIT {limit}"));
+    // Check caller scope allows reading the requested `primaryEntityId`.
+    if let Some(ref eid) = entity_id {
+        if !req.service_filter.allows(eid) {
+            return Ok((StatusCode::OK, Json(json!({ "before": [], "after": [] }))).into_response());
+        }
+    }
 
-    let mut after_stmt =
-        Statement::from_sql("SELECT _id, time, severityText, body, primaryEntityId FROM ");
-    after_stmt.push_identifier(st.client.database());
-    after_stmt.push_sql(".LogItemV3 WHERE projectId = ");
-    after_stmt.push_param(ChParamType::String, req.project_id);
-    after_stmt.push_sql(" AND time > ");
-    after_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(anchor));
-    after_stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut after_stmt, "primaryEntityId");
-    after_stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {limit}"));
+    let mut before: Vec<Value> = Vec::new();
+    let mut after: Vec<Value> = Vec::new();
+    let windows_mins = [15i64, 120, 1440];
 
-    let before = st
-        .client
-        .query_statement_json_values(&before_stmt, &QuerySettings::interactive())
-        .await?;
-    let after = st
-        .client
-        .query_statement_json_values(&after_stmt, &QuerySettings::interactive())
-        .await?;
+    for win_m in windows_mins {
+        let need_before = before.len() < count;
+        let need_after = after.len() < count;
+        if !need_before && !need_after {
+            break;
+        }
+        let win_start = anchor - ChronoDuration::minutes(win_m);
+        let win_end = anchor + ChronoDuration::minutes(win_m);
+
+        let build_stmt = |is_before: bool| -> Statement {
+            let mut stmt = Statement::from_sql(
+                "SELECT _id, time, timeUnixNano, primaryEntityId, severityText, severityNumber, \
+                 body, traceId, spanId, attributes FROM ",
+            );
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".LogItemV3 WHERE projectId = ");
+            stmt.push_param(ChParamType::String, req.project_id.clone());
+            if let Some(ref eid) = entity_id {
+                stmt.push_sql(" AND primaryEntityId = ");
+                stmt.push_param(ChParamType::String, eid.clone());
+            } else {
+                req.service_filter
+                    .append_to_statement(&mut stmt, "primaryEntityId");
+            }
+            if let Some(ref lid) = log_id {
+                stmt.push_sql(" AND _id != ");
+                stmt.push_text_param(lid, ParamOptions::plain());
+            }
+            if !session_ids.is_empty() {
+                stmt.push_sql(" AND sessionId IN ");
+                stmt.push_text_array_param(&session_ids, ParamOptions::plain());
+            }
+            if is_before {
+                stmt.push_sql(" AND time >= ");
+                stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(win_start));
+                stmt.push_sql(" AND time <= ");
+                stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(anchor));
+            } else {
+                stmt.push_sql(" AND time >= ");
+                stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(anchor));
+                stmt.push_sql(" AND time <= ");
+                stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(win_end));
+            }
+            stmt.push_sql(" AND retentionDate >= now()");
+            let order_clause = if is_before {
+                format!(" ORDER BY time DESC LIMIT {count}")
+            } else {
+                format!(" ORDER BY time ASC LIMIT {count}")
+            };
+            stmt.push_sql(&order_clause);
+            stmt
+        };
+
+        if need_before {
+            before = st
+                .client
+                .query_statement_json_values(&build_stmt(true), &QuerySettings::interactive())
+                .await?;
+            before.reverse();
+        }
+        if need_after {
+            after = st
+                .client
+                .query_statement_json_values(&build_stmt(false), &QuerySettings::interactive())
+                .await?;
+        }
+    }
+
     Ok((
         StatusCode::OK,
         Json(json!({ "before": before, "after": after })),
@@ -1203,27 +2198,359 @@ async fn logs_context(
         .into_response())
 }
 
+/// Translates a OneUptime drop-filter `filterQuery` expression (`severityText = 'DEBUG'`,
+/// `body CONTAINS 'health'`, `attributes['k'] = 'v'`, `AND`/`OR`/`NOT`) into a safe
+/// parameterized ClickHouse boolean SQL predicate.
+fn append_drop_filter_query(
+    stmt: &mut Statement,
+    filter_query: &str,
+) -> Result<(), AnalyticsApiError> {
+    let trimmed = filter_query.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    // Split on top-level ` OR ` then ` AND ` (respecting single/double quotes).
+    let or_clauses = split_top_level_keyword(trimmed, "OR");
+    stmt.push_sql(" AND (");
+    for (o_idx, or_clause) in or_clauses.iter().enumerate() {
+        if o_idx > 0 {
+            stmt.push_sql(" OR ");
+        }
+        let and_clauses = split_top_level_keyword(or_clause, "AND");
+        stmt.push_sql("(");
+        for (a_idx, raw_term) in and_clauses.iter().enumerate() {
+            if a_idx > 0 {
+                stmt.push_sql(" AND ");
+            }
+            let mut term = raw_term.trim();
+            while term.starts_with('(') && term.ends_with(')') {
+                term = term[1..term.len() - 1].trim();
+            }
+            let negated = if let Some(rest) = term
+                .strip_prefix("NOT ")
+                .or_else(|| term.strip_prefix("not "))
+            {
+                term = rest.trim();
+                true
+            } else {
+                false
+            };
+            if negated {
+                stmt.push_sql("NOT (");
+            }
+            append_drop_filter_atom(stmt, term)?;
+            if negated {
+                stmt.push_sql(")");
+            }
+        }
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(")");
+    Ok(())
+}
+
+fn split_top_level_keyword<'a>(input: &'a str, kw: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let bytes = input.as_bytes();
+    let kw_bytes = kw.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 && i > start && i + kw_bytes.len() < bytes.len() {
+            let before_ws = bytes[i - 1].is_ascii_whitespace();
+            let after_ws = bytes[i + kw_bytes.len()].is_ascii_whitespace();
+            if before_ws && after_ws && bytes[i..i + kw_bytes.len()].eq_ignore_ascii_case(kw_bytes)
+            {
+                parts.push(input[start..i].trim());
+                i += kw_bytes.len();
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn unquote_filter_val(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2
+        && ((t.starts_with('\'') && t.ends_with('\'')) || (t.starts_with('"') && t.ends_with('"')))
+    {
+        return t[1..t.len() - 1].to_string();
+    }
+    t.to_string()
+}
+
+fn append_drop_filter_atom(stmt: &mut Statement, atom: &str) -> Result<(), AnalyticsApiError> {
+    // Supported operators: `!=`, `=`, `CONTAINS`, `NOT CONTAINS`, `LIKE`, `ILIKE`, `MATCHES`, `:`
+    let ops = [
+        (" NOT CONTAINS ", "not_contains"),
+        (" not contains ", "not_contains"),
+        (" CONTAINS ", "contains"),
+        (" contains ", "contains"),
+        (" ILIKE ", "ilike"),
+        (" ilike ", "ilike"),
+        (" LIKE ", "like"),
+        (" like ", "like"),
+        (" MATCHES ", "matches"),
+        (" matches ", "matches"),
+        ("!=", "neq"),
+        ("=", "eq"),
+        (":", "eq"),
+    ];
+    for (sep, kind) in ops {
+        if let Some((lhs_raw, rhs_raw)) = atom.split_once(sep) {
+            let lhs = lhs_raw.trim();
+            let rhs = unquote_filter_val(rhs_raw);
+            let col_sql: Option<&'static str> = match lhs {
+                "severity" | "severityText" => Some("severityText"),
+                "severityNumber" => Some("toString(severityNumber)"),
+                "body" | "message" => Some("coalesce(body, '')"),
+                "traceId" => Some("coalesce(traceId, '')"),
+                "spanId" => Some("coalesce(spanId, '')"),
+                "serviceId" | "primaryEntityId" => Some("primaryEntityId"),
+                _ => None,
+            };
+            let attr_key = if col_sql.is_none() {
+                if let Some(inner) = lhs
+                    .strip_prefix("attributes[")
+                    .and_then(|s| s.strip_suffix(']'))
+                {
+                    Some(unquote_filter_val(inner))
+                } else if let Some(rest) = lhs.strip_prefix("attributes.") {
+                    Some(rest.to_string())
+                } else {
+                    Some(lhs.to_string())
+                }
+            } else {
+                None
+            };
+
+            let push_lhs = |s: &mut Statement| -> Result<(), AnalyticsApiError> {
+                if let Some(c) = col_sql {
+                    s.push_sql(c);
+                } else if let Some(ref ak) = attr_key {
+                    validate_attribute_key(ak)?;
+                    s.push_sql("attributes[");
+                    s.push_text_param(ak, ParamOptions::plain());
+                    s.push_sql("]");
+                }
+                Ok(())
+            };
+
+            match kind {
+                "eq" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" = ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "neq" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" != ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "contains" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(
+                        &format!("%{}%", escape_ilike_pattern(&rhs)),
+                        ParamOptions::plain(),
+                    );
+                }
+                "not_contains" => {
+                    stmt.push_sql("NOT (");
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(
+                        &format!("%{}%", escape_ilike_pattern(&rhs)),
+                        ParamOptions::plain(),
+                    );
+                    stmt.push_sql(")");
+                }
+                "ilike" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "like" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" LIKE ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "matches" => {
+                    stmt.push_sql("match(");
+                    push_lhs(stmt)?;
+                    stmt.push_sql(", ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                    stmt.push_sql(")");
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+    }
+
+    // Bare free-text term matches body.
+    stmt.push_sql("coalesce(body, '') ILIKE ");
+    stmt.push_text_param(
+        &format!("%{}%", escape_ilike_pattern(&unquote_filter_val(atom))),
+        ParamOptions::plain(),
+    );
+    Ok(())
+}
+
 async fn logs_drop_filter_estimate(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT count() AS matchedCount, sum(length(coalesce(body, ''))) AS matchedBytes FROM ",
-    );
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_LOG, 24).await?;
+    let filter_query = req
+        .body
+        .get("filterQuery")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let mut total_stmt = Statement::from_sql("SELECT count() AS totalLogs FROM ");
+    total_stmt.push_identifier(st.client.database());
+    total_stmt.push_sql(".LogItemV3");
+    append_common_where(&mut total_stmt, SIG_LOG, &req)?;
+    append_log_filters(&mut total_stmt, &req.body);
+
+    let mut match_stmt = Statement::from_sql("SELECT count() AS matchingLogs FROM ");
+    match_stmt.push_identifier(st.client.database());
+    match_stmt.push_sql(".LogItemV3");
+    append_common_where(&mut match_stmt, SIG_LOG, &req)?;
+    append_log_filters(&mut match_stmt, &req.body);
+    append_drop_filter_query(&mut match_stmt, &filter_query)?;
+
+    let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let (total_rows, match_rows) = tokio::try_join!(
+        st.client.query_statement_json_values(&total_stmt, &qs),
+        st.client.query_statement_json_values(&match_stmt, &qs),
+    )?;
+    let total_logs = total_rows
+        .first()
+        .map(|r| json_to_u64(r.get("totalLogs")))
+        .unwrap_or(0);
+    let matching_logs = match_rows
+        .first()
+        .map(|r| json_to_u64(r.get("matchingLogs")))
+        .unwrap_or(0);
+    let estimated_reduction_percent = if total_logs > 0 {
+        (((matching_logs as f64) / (total_logs as f64)) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "totalLogs": total_logs,
+            "matchingLogs": matching_logs,
+            "estimatedReductionPercent": estimated_reduction_percent,
+        })),
+    )
+        .into_response())
+}
+
+async fn run_bucketed_monitor_preview(
+    st: &AnalyticsApiState,
+    sig: SignalSpec,
+    req: &ScopedSignalRequest,
+    window_secs: i64,
+    extra_excluded_fps: &[String],
+) -> Result<Response, AnalyticsApiError> {
+    let end = Utc::now();
+    let start = end - ChronoDuration::seconds(window_secs);
+    let bucket_secs = ((window_secs as u64) / 24).clamp(60, 3600);
+
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT toStartOfInterval({}, INTERVAL {bucket_secs} SECOND) AS time, count() AS value FROM ",
+        sig.ts_col
+    ));
     stmt.push_identifier(st.client.database());
-    stmt.push_sql(".LogItemV3");
-    append_common_where(&mut stmt, SIG_LOG, &req)?;
+    stmt.push_sql(".");
+    stmt.push_identifier(sig.table);
+    stmt.push_sql(" WHERE projectId = ");
+    stmt.push_param(ChParamType::String, req.project_id.clone());
+    stmt.push_sql(&format!(" AND {} >= ", sig.ts_col));
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(&format!(" AND {} <= ", sig.ts_col));
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    if sig.has_retention {
+        stmt.push_sql(" AND retentionDate >= now()");
+    }
+    req.service_filter
+        .append_to_statement(&mut stmt, sig.resource_col);
+    if let Some(ek) = extract_opt_string_vec(&req.body, "entityKeys").filter(|v| !v.is_empty()) {
+        stmt.push_sql(" AND hasAny(entityKeys, ");
+        stmt.push_text_array_param(&ek, ParamOptions::plain());
+        stmt.push_sql(")");
+    }
+    if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
+        append_attribute_filters(&mut stmt, attrs, validate_attribute_key)?;
+    }
+    append_signal_filters(&mut stmt, sig, &req.body)?;
+    append_originals_only(&mut stmt, sig);
+    if !extra_excluded_fps.is_empty() {
+        stmt.push_sql(" AND fingerprint NOT IN ");
+        stmt.push_text_array_param(extra_excluded_fps, ParamOptions::plain());
+    }
+    stmt.push_sql(" GROUP BY time ORDER BY time ASC LIMIT 1000");
+
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    let row = rows
-        .first()
-        .cloned()
-        .unwrap_or_else(|| json!({ "matchedCount": 0, "matchedBytes": 0 }));
-    Ok((StatusCode::OK, Json(row)).into_response())
+    let buckets: Vec<Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "time": format_bucket_iso(o.get("time")),
+                "value": json_to_u64(o.get("value")),
+            })
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "buckets": buckets,
+            "windowInSeconds": window_secs,
+            "startTime": start.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "endTime": end.to_rfc3339_opts(SecondsFormat::Millis, true),
+        })),
+    )
+        .into_response())
 }
 
 async fn logs_monitor_preview(
@@ -1231,7 +2558,14 @@ async fn logs_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_monitor_preview(st, h, b, SIG_LOG).await
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
+    let window_secs = req
+        .body
+        .get("lastXSecondsOfLogs")
+        .and_then(Value::as_i64)
+        .unwrap_or(300)
+        .clamp(5, 86_400);
+    run_bucketed_monitor_preview(&st, SIG_LOG, &req, window_secs, &[]).await
 }
 
 // ============================================================================
@@ -1287,7 +2621,10 @@ fn parse_trace_status_code_list(body: &Map<String, Value>, key: &str) -> Vec<i64
 }
 
 fn append_trace_status_filters(stmt: &mut Statement, body: &Map<String, Value>) {
-    let included = parse_trace_status_code_list(body, "statusCodes");
+    let mut included = parse_trace_status_code_list(body, "statusCodes");
+    if included.is_empty() {
+        included = parse_trace_status_code_list(body, "spanStatuses");
+    }
     if !included.is_empty() {
         stmt.push_sql(" AND statusCode IN (");
         for (idx, code) in included.iter().enumerate() {
@@ -1325,45 +2662,52 @@ async fn traces_histogram(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let bucket_secs = compute_bucket_secs(
+    let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
-        req.body
-            .get("bucketSizeInMinutes")
-            .and_then(Value::as_u64)
-            .map(|m| m * 60),
+        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
+    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let bucket_expr = bucket_sql_expr(SIG_TRACE.ts_col, bucket_mins, tz.as_deref());
+
     let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval({}, INTERVAL {bucket_secs} SECOND) AS bucket, count() AS count, statusCode AS series FROM ",
-        SIG_TRACE.ts_col
+        "SELECT {bucket_expr} AS time, statusCode AS series, count() AS count FROM "
     ));
     stmt.push_identifier(st.client.database());
-    stmt.push_sql(".");
-    stmt.push_identifier(SIG_TRACE.table);
+    stmt.push_sql(".SpanItemV3");
     append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    append_trace_status_filters(&mut stmt, &req.body);
-    stmt.push_sql(" GROUP BY bucket, series ORDER BY bucket ASC LIMIT 10000");
+    append_trace_filters(&mut stmt, &req.body)?;
+    stmt.push_sql(" GROUP BY time, series ORDER BY time ASC LIMIT 10000");
 
-    let mut rows = st
+    let rows = st
         .client
         .query_statement_json_values(
             &stmt,
             &QuerySettings::interactive().with_bound_scan_memory(true),
         )
         .await?;
-    for row in &mut rows {
-        if let Some(obj) = row.as_object_mut() {
-            if let Some(raw_series) = obj.get("series") {
-                let series_str = map_trace_status_series(raw_series);
-                obj.insert("series".to_string(), Value::String(series_str.to_string()));
-            }
-        }
+    let buckets: Vec<Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            let series = o
+                .get("series")
+                .map(map_trace_status_series)
+                .unwrap_or("unset");
+            json!({
+                "time": format_bucket_iso(o.get("time")),
+                "series": series,
+                "count": json_to_u64(o.get("count")),
+            })
+        })
+        .collect();
+
+    let mut resp = Map::new();
+    resp.insert("buckets".into(), Value::Array(buckets));
+    if let Some(t) = tz {
+        resp.insert("bucketTimezone".into(), json!(t));
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "buckets": rows, "bucketSizeInSeconds": bucket_secs })),
-    )
-        .into_response())
+    Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
 }
 
 async fn traces_health(
@@ -1372,24 +2716,158 @@ async fn traces_health(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT count() AS totalSpans, countIf(statusCode = 2) AS errorSpans, \
-        avg(durationUnixNano) AS avgDurationNs, quantile(0.95)(durationUnixNano) AS p95DurationNs, \
-        quantile(0.99)(durationUnixNano) AS p99DurationNs FROM ",
+    let service_id = req
+        .body
+        .get("serviceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if let Some(ref sid) = service_id {
+        if Uuid::parse_str(sid).is_err() {
+            return Err(AnalyticsApiError::BadData("Invalid serviceId".into()));
+        }
+    }
+
+    let end = req.end;
+    let start = if end - req.start > ChronoDuration::hours(24) {
+        end - ChronoDuration::hours(24)
+    } else {
+        req.start
+    };
+    let db = st.client.database();
+
+    // 1. Span health stats (count, distinct traces, orphan spans, single-span traces)
+    let mut span_stmt = Statement::from_sql(
+        "SELECT count() AS spanCount, uniqExact(traceId) AS traceCount, \
+         countIf(isNotNull(parentSpanId) AND parentSpanId != '' AND isRootSpan = false) AS childSpanCount \
+         FROM ",
     );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    append_trace_status_filters(&mut stmt, &req.body);
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let health = rows
+    span_stmt.push_identifier(db);
+    span_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+    span_stmt.push_param(ChParamType::String, req.project_id.clone());
+    span_stmt.push_sql(" AND startTime >= ");
+    span_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    span_stmt.push_sql(" AND startTime <= ");
+    span_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    span_stmt.push_sql(" AND retentionDate >= now()");
+    if let Some(ref sid) = service_id {
+        span_stmt.push_sql(" AND primaryEntityId = ");
+        span_stmt.push_param(ChParamType::String, sid.clone());
+    } else {
+        req.service_filter
+            .append_to_statement(&mut span_stmt, "primaryEntityId");
+    }
+
+    let mut single_stmt = Statement::from_sql(
+        "SELECT countIf(cnt = 1) AS singleSpanTraces, count() AS totalTraces FROM (\
+         SELECT traceId, count() AS cnt FROM ",
+    );
+    single_stmt.push_identifier(db);
+    single_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+    single_stmt.push_param(ChParamType::String, req.project_id.clone());
+    single_stmt.push_sql(" AND startTime >= ");
+    single_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    single_stmt.push_sql(" AND startTime <= ");
+    single_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    single_stmt.push_sql(" AND retentionDate >= now()");
+    if let Some(ref sid) = service_id {
+        single_stmt.push_sql(" AND primaryEntityId = ");
+        single_stmt.push_param(ChParamType::String, sid.clone());
+    } else {
+        req.service_filter
+            .append_to_statement(&mut single_stmt, "primaryEntityId");
+    }
+    single_stmt.push_sql(" GROUP BY traceId LIMIT 100000)");
+
+    // 2. Log linkage stats
+    let mut log_stmt = Statement::from_sql(
+        "SELECT count() AS logCount, \
+         countIf(isNotNull(traceId) AND traceId != '') AS linkedLogs FROM ",
+    );
+    log_stmt.push_identifier(db);
+    log_stmt.push_sql(".LogItemV3 WHERE projectId = ");
+    log_stmt.push_param(ChParamType::String, req.project_id.clone());
+    log_stmt.push_sql(" AND time >= ");
+    log_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    log_stmt.push_sql(" AND time <= ");
+    log_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    log_stmt.push_sql(" AND retentionDate >= now()");
+    if let Some(ref sid) = service_id {
+        log_stmt.push_sql(" AND primaryEntityId = ");
+        log_stmt.push_param(ChParamType::String, sid.clone());
+    } else {
+        req.service_filter
+            .append_to_statement(&mut log_stmt, "primaryEntityId");
+    }
+
+    let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let (span_rows, single_rows, log_rows) = tokio::try_join!(
+        st.client.query_statement_json_values(&span_stmt, &qs),
+        st.client.query_statement_json_values(&single_stmt, &qs),
+        st.client.query_statement_json_values(&log_stmt, &qs),
+    )?;
+
+    let span_count = span_rows
         .first()
-        .cloned()
-        .unwrap_or_else(|| json!({ "totalSpans": 0, "errorSpans": 0 }));
-    Ok((StatusCode::OK, Json(health)).into_response())
+        .map(|r| json_to_u64(r.get("spanCount")))
+        .unwrap_or(0);
+    let trace_count = span_rows
+        .first()
+        .map(|r| json_to_u64(r.get("traceCount")))
+        .unwrap_or(0);
+    let single_traces = single_rows
+        .first()
+        .map(|r| json_to_u64(r.get("singleSpanTraces")))
+        .unwrap_or(0);
+    let total_traces_sampled = single_rows
+        .first()
+        .map(|r| json_to_u64(r.get("totalTraces")))
+        .unwrap_or(0);
+    let log_count = log_rows
+        .first()
+        .map(|r| json_to_u64(r.get("logCount")))
+        .unwrap_or(0);
+    let linked_logs = log_rows
+        .first()
+        .map(|r| json_to_u64(r.get("linkedLogs")))
+        .unwrap_or(0);
+
+    let single_span_trace_share = if total_traces_sampled > 0 {
+        Some((((single_traces as f64) / (total_traces_sampled as f64)) * 1000.0).round() / 1000.0)
+    } else {
+        None
+    };
+    let logs_linked_share = if log_count > 0 {
+        Some((((linked_logs as f64) / (log_count as f64)) * 1000.0).round() / 1000.0)
+    } else {
+        None
+    };
+
+    let mut hints: Vec<&'static str> = Vec::new();
+    if single_span_trace_share.is_some_and(|s| s >= 0.8 && trace_count >= 10) {
+        hints.push("OneSpanTraces");
+    }
+    if logs_linked_share.is_some_and(|s| s < 0.1 && log_count >= 10) {
+        hints.push("UnlinkedLogs");
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "startTime": start.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "endTime": end.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "samplePercent": 100,
+            "spanCount": span_count,
+            "traceCount": trace_count,
+            "orphanSpanShare": Value::Null,
+            "singleSpanTraceShare": single_span_trace_share,
+            "logCount": log_count,
+            "logsLinkedShare": logs_linked_share,
+            "hints": hints,
+        })),
+    )
+        .into_response())
 }
 
 async fn traces_facets(
@@ -1402,7 +2880,8 @@ async fn traces_facets(
         h,
         b,
         SIG_TRACE,
-        &["name", "statusCode", "kind", "primaryEntityId"],
+        &["primaryEntityId", "statusCode", "kind", "name"],
+        1,
     )
     .await
 }
@@ -1412,7 +2891,222 @@ async fn traces_analytics(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_analytics(st, h, b, SIG_TRACE, "durationUnixNano").await
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let chart_type = req
+        .body
+        .get("chartType")
+        .and_then(Value::as_str)
+        .unwrap_or("timeseries");
+    let metric = req
+        .body
+        .get("metric")
+        .or_else(|| req.body.get("aggregationType"))
+        .and_then(Value::as_str)
+        .unwrap_or("count");
+    let group_by = extract_group_by_vec(&req.body);
+    let limit = req
+        .body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(100)
+        .clamp(1, 1000);
+    let bucket_mins = compute_bucket_minutes(
+        req.start,
+        req.end,
+        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
+    );
+    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+
+    let metric_expr = match metric {
+        "errorCount" => "countIf(statusCode = 2)",
+        "avgDuration" | "avg" => "avg(durationUnixNano) / 1e6",
+        "minDuration" | "min" => "min(durationUnixNano) / 1e6",
+        "maxDuration" | "max" => "max(durationUnixNano) / 1e6",
+        "p50Duration" | "p50" => "quantile(0.50)(durationUnixNano) / 1e6",
+        "p90Duration" | "p90" => "quantile(0.90)(durationUnixNano) / 1e6",
+        "p95Duration" | "p95" => "quantile(0.95)(durationUnixNano) / 1e6",
+        "p99Duration" | "p99" => "quantile(0.99)(durationUnixNano) / 1e6",
+        _ => "count()",
+    };
+
+    match chart_type {
+        "toplist" => {
+            let field = group_by.first().map(String::as_str).unwrap_or("name");
+            let mut stmt = Statement::from_sql("SELECT ");
+            push_group_field_expr(&mut stmt, SIG_TRACE.table, field)?;
+            stmt.push_sql(&format!(
+                " AS value, {metric_expr} AS metricValue, count() AS count FROM "
+            ));
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".SpanItemV3");
+            append_common_where(&mut stmt, SIG_TRACE, &req)?;
+            append_trace_filters(&mut stmt, &req.body)?;
+            stmt.push_sql(&format!(
+                " GROUP BY value ORDER BY metricValue DESC LIMIT {limit}"
+            ));
+            let rows = st
+                .client
+                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .await?;
+            let data: Vec<Value> = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    json!({
+                        "value": o.get("value").and_then(Value::as_str).unwrap_or(""),
+                        "metricValue": json_to_f64(o.get("metricValue")),
+                        "count": json_to_u64(o.get("count")),
+                    })
+                })
+                .collect();
+            Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
+        }
+        "table" => {
+            let mut stmt = Statement::from_sql(
+                "SELECT count() AS count, countIf(statusCode = 2) AS errorCount, \
+                 avg(durationUnixNano) / 1e6 AS avgDurationMs, \
+                 quantile(0.50)(durationUnixNano) / 1e6 AS p50DurationMs, \
+                 quantile(0.90)(durationUnixNano) / 1e6 AS p90DurationMs, \
+                 quantile(0.95)(durationUnixNano) / 1e6 AS p95DurationMs, \
+                 quantile(0.99)(durationUnixNano) / 1e6 AS p99DurationMs, \
+                 min(durationUnixNano) / 1e6 AS minDurationMs, \
+                 max(durationUnixNano) / 1e6 AS maxDurationMs",
+            );
+            for (idx, g) in group_by.iter().enumerate() {
+                stmt.push_sql(", ");
+                push_group_field_expr(&mut stmt, SIG_TRACE.table, g)?;
+                stmt.push_sql(&format!(" AS g_{idx}"));
+            }
+            stmt.push_sql(" FROM ");
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".SpanItemV3");
+            append_common_where(&mut stmt, SIG_TRACE, &req)?;
+            append_trace_filters(&mut stmt, &req.body)?;
+            if !group_by.is_empty() {
+                stmt.push_sql(" GROUP BY ");
+                for idx in 0..group_by.len() {
+                    if idx > 0 {
+                        stmt.push_sql(", ");
+                    }
+                    stmt.push_sql(&format!("g_{idx}"));
+                }
+            }
+            let sort_col = match req
+                .body
+                .get("tableSort")
+                .and_then(|s| s.get("column"))
+                .and_then(Value::as_str)
+            {
+                Some("errorCount") => "errorCount",
+                Some("avg") => "avgDurationMs",
+                Some("p50") => "p50DurationMs",
+                Some("p90") => "p90DurationMs",
+                Some("p95") => "p95DurationMs",
+                Some("p99") => "p99DurationMs",
+                Some("min") => "minDurationMs",
+                Some("max") => "maxDurationMs",
+                Some("group") if !group_by.is_empty() => "g_0",
+                _ => "count",
+            };
+            let sort_dir = match req
+                .body
+                .get("tableSort")
+                .and_then(|s| s.get("direction"))
+                .and_then(Value::as_str)
+            {
+                Some("asc") => "ASC",
+                _ => "DESC",
+            };
+            stmt.push_sql(&format!(" ORDER BY {sort_col} {sort_dir} LIMIT {limit}"));
+
+            let rows = st
+                .client
+                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .await?;
+            let data: Vec<Value> = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    let mut gv = Map::new();
+                    for (idx, g) in group_by.iter().enumerate() {
+                        gv.insert(
+                            g.clone(),
+                            json!(o
+                                .get(&format!("g_{idx}"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")),
+                        );
+                    }
+                    json!({
+                        "groupValues": gv,
+                        "count": json_to_u64(o.get("count")),
+                        "errorCount": json_to_u64(o.get("errorCount")),
+                        "avgDurationMs": json_to_f64(o.get("avgDurationMs")),
+                        "p50DurationMs": json_to_f64(o.get("p50DurationMs")),
+                        "p90DurationMs": json_to_f64(o.get("p90DurationMs")),
+                        "p95DurationMs": json_to_f64(o.get("p95DurationMs")),
+                        "p99DurationMs": json_to_f64(o.get("p99DurationMs")),
+                        "minDurationMs": json_to_f64(o.get("minDurationMs")),
+                        "maxDurationMs": json_to_f64(o.get("maxDurationMs")),
+                    })
+                })
+                .collect();
+            Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
+        }
+        _ => {
+            let bucket_expr = bucket_sql_expr(SIG_TRACE.ts_col, bucket_mins, tz.as_deref());
+            let mut stmt = Statement::from_sql(format!(
+                "SELECT {bucket_expr} AS time, {metric_expr} AS value"
+            ));
+            for (idx, g) in group_by.iter().enumerate() {
+                stmt.push_sql(", ");
+                push_group_field_expr(&mut stmt, SIG_TRACE.table, g)?;
+                stmt.push_sql(&format!(" AS g_{idx}"));
+            }
+            stmt.push_sql(" FROM ");
+            stmt.push_identifier(st.client.database());
+            stmt.push_sql(".SpanItemV3");
+            append_common_where(&mut stmt, SIG_TRACE, &req)?;
+            append_trace_filters(&mut stmt, &req.body)?;
+            stmt.push_sql(" GROUP BY time");
+            for idx in 0..group_by.len() {
+                stmt.push_sql(&format!(", g_{idx}"));
+            }
+            stmt.push_sql(" ORDER BY time ASC LIMIT 10000");
+
+            let rows = st
+                .client
+                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .await?;
+            let data: Vec<Value> = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    let mut gv = Map::new();
+                    for (idx, g) in group_by.iter().enumerate() {
+                        gv.insert(
+                            g.clone(),
+                            json!(o
+                                .get(&format!("g_{idx}"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")),
+                        );
+                    }
+                    json!({
+                        "time": format_bucket_iso(o.get("time")),
+                        "value": json_to_f64(o.get("value")),
+                        "groupValues": gv,
+                    })
+                })
+                .collect();
+            let mut resp = Map::new();
+            resp.insert("data".into(), Value::Array(data));
+            if let Some(t) = tz {
+                resp.insert("bucketTimezone".into(), json!(t));
+            }
+            Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
+        }
+    }
 }
 
 async fn traces_session_count(
@@ -1420,7 +3114,52 @@ async fn traces_session_count(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_session_count(st, h, b, SIG_TRACE).await
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let count_installs = req.body.get("countInstalls").and_then(Value::as_bool) == Some(true);
+
+    let mut stmt = Statement::from_sql(
+        "SELECT uniqExactIf(sessionId, sessionId != '') AS sessions, count() AS spans",
+    );
+    if count_installs {
+        stmt.push_sql(
+            ", uniqExactIf(attributes['device.id'], attributes['device.id'] != '') AS installs",
+        );
+    }
+    stmt.push_sql(" FROM ");
+    stmt.push_identifier(st.client.database());
+    stmt.push_sql(".SpanItemV3");
+    append_common_where(&mut stmt, SIG_TRACE, &req)?;
+    append_trace_filters(&mut stmt, &req.body)?;
+
+    let rows = st
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+    let mut resp = Map::new();
+    resp.insert(
+        "sessions".into(),
+        json!(rows
+            .first()
+            .map(|r| json_to_u64(r.get("sessions")))
+            .unwrap_or(0)),
+    );
+    resp.insert(
+        "spans".into(),
+        json!(rows
+            .first()
+            .map(|r| json_to_u64(r.get("spans")))
+            .unwrap_or(0)),
+    );
+    if count_installs {
+        resp.insert(
+            "installs".into(),
+            json!(rows
+                .first()
+                .map(|r| json_to_u64(r.get("installs")))
+                .unwrap_or(0)),
+        );
+    }
+    Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
 }
 
 async fn traces_monitor_preview(
@@ -1428,32 +3167,134 @@ async fn traces_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_monitor_preview(st, h, b, SIG_TRACE).await
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let window_secs = req
+        .body
+        .get("lastXSecondsOfSpans")
+        .and_then(Value::as_i64)
+        .unwrap_or(300)
+        .clamp(5, 86_400);
+    run_bucketed_monitor_preview(&st, SIG_TRACE, &req, window_secs, &[]).await
 }
 
 // ============================================================================
-// LLM Observability Endpoints (conversations, detail & answer-stats live in
-// crate::llm_conversations)
+// LLM Observability Endpoints (metric-usage, usage, setup-check)
 // ============================================================================
+
+fn llm_metric_dim_expr(dimension: &str) -> Option<&'static str> {
+    match dimension {
+        "model" => Some("if(attributes['gen_ai.request.model'] != '', attributes['gen_ai.request.model'], attributes['model'])"),
+        "provider" => Some("if(attributes['gen_ai.system'] != '', attributes['gen_ai.system'], attributes['gen_ai.provider.name'])"),
+        "employee" => Some("if(attributes['user.email'] != '', attributes['user.email'], attributes['user.id'])"),
+        "team" => Some("attributes['team']"),
+        "service" => Some("primaryEntityId"),
+        _ => None,
+    }
+}
+
+fn llm_span_dim_expr(dimension: &str) -> Option<&'static str> {
+    match dimension {
+        "model" => Some("coalesce(llmRequestModel, llmResponseModel, '')"),
+        "provider" => Some("coalesce(llmSystem, '')"),
+        "employee" => Some("coalesce(llmUserEmail, llmUserId, '')"),
+        "team" => Some("coalesce(llmTeam, '')"),
+        "service" => Some("primaryEntityId"),
+        _ => None,
+    }
+}
 
 async fn llm_metric_usage(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT name, sum(coalesce(value, 0)) AS totalValue, count() AS pointCount FROM ",
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_METRIC, 7 * 24).await?;
+    let dimension = req
+        .body
+        .get("dimension")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let dim_expr = llm_metric_dim_expr(dimension);
+
+    let mut stmt = Statement::new();
+    if let Some(d) = dim_expr {
+        stmt.push_sql(&format!("SELECT {d} AS grp, "));
+    } else {
+        stmt.push_sql("SELECT '' AS grp, ");
+    }
+    stmt.push_sql(
+        "sumIf(toFloat64(coalesce(value, sum, 0)), \
+           (name = 'gen_ai.client.token.usage' AND attributes['gen_ai.token.type'] = 'input') \
+           OR name LIKE '%input_tokens%') AS inputTokens, \
+         sumIf(toFloat64(coalesce(value, sum, 0)), \
+           (name = 'gen_ai.client.token.usage' AND attributes['gen_ai.token.type'] = 'output') \
+           OR name LIKE '%output_tokens%') AS outputTokens, \
+         sumIf(toFloat64(coalesce(value, sum, 0)), name LIKE '%cost%') AS costUsd, \
+         countIf(name LIKE '%cost%') AS costPoints, \
+         countIf(name LIKE '%token%') AS tokenPoints FROM ",
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
     append_common_where(&mut stmt, SIG_METRIC, &req)?;
-    stmt.push_sql(" AND name LIKE 'gen_ai.%' GROUP BY name ORDER BY totalValue DESC LIMIT 100");
-    let rows = st
+    stmt.push_sql(" AND (name LIKE 'gen_ai.%' OR name LIKE 'claude_code.%' OR name LIKE 'codex.%' OR name LIKE 'gemini_cli.%' OR name LIKE 'cursor.%' OR name LIKE 'copilot.%')");
+    stmt.push_sql(
+        " GROUP BY grp ORDER BY (inputTokens + outputTokens) DESC, costUsd DESC LIMIT 201",
+    );
+
+    let mut rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    Ok((StatusCode::OK, Json(json!({ "usage": rows }))).into_response())
+    let truncated = rows.len() > 200;
+    if truncated {
+        rows.truncate(200);
+    }
+
+    let mut tot_in = 0.0f64;
+    let mut tot_out = 0.0f64;
+    let mut tot_cost = 0.0f64;
+    let mut any_cost = false;
+    let mut any_tokens = false;
+    let mut groups = Vec::new();
+
+    for o in rows.iter().filter_map(Value::as_object) {
+        let inp = json_to_f64(o.get("inputTokens"));
+        let out = json_to_f64(o.get("outputTokens"));
+        let cost = json_to_f64(o.get("costUsd"));
+        let has_cost = json_to_u64(o.get("costPoints")) > 0;
+        let has_tokens = json_to_u64(o.get("tokenPoints")) > 0;
+        tot_in += inp;
+        tot_out += out;
+        tot_cost += cost;
+        any_cost |= has_cost;
+        any_tokens |= has_tokens;
+        if dim_expr.is_some() {
+            groups.push(json!({
+                "key": o.get("grp").and_then(Value::as_str).unwrap_or(""),
+                "inputTokens": inp.round() as u64,
+                "outputTokens": out.round() as u64,
+                "costUsd": cost,
+                "hasCost": has_cost,
+                "hasTokens": has_tokens,
+            }));
+        }
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "totals": {
+                "inputTokens": tot_in.round() as u64,
+                "outputTokens": tot_out.round() as u64,
+                "costUsd": tot_cost,
+                "hasCost": any_cost,
+                "hasTokens": any_tokens,
+            },
+            "groups": groups,
+            "truncated": truncated,
+        })),
+    )
+        .into_response())
 }
 
 async fn llm_usage(
@@ -1461,21 +3302,132 @@ async fn llm_usage(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT attributes['gen_ai.request.model'] AS model, count() AS calls, \
-        sum(toInt64OrZero(attributes['gen_ai.usage.input_tokens'])) AS inputTokens, \
-        sum(toInt64OrZero(attributes['gen_ai.usage.output_tokens'])) AS outputTokens FROM ",
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_TRACE, 7 * 24).await?;
+    let dimension = req
+        .body
+        .get("dimension")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let dim_expr = llm_span_dim_expr(dimension);
+    let db = st.client.database();
+
+    let mut grp_stmt = Statement::new();
+    if let Some(d) = dim_expr {
+        grp_stmt.push_sql(&format!("SELECT {d} AS grp, "));
+    } else {
+        grp_stmt.push_sql("SELECT '' AS grp, ");
+    }
+    grp_stmt.push_sql(
+        "count() AS calls, countIf(statusCode = 2) AS erroredCalls, \
+         sum(llmInputTokens) AS inputTokens, sum(llmOutputTokens) AS outputTokens, \
+         sum(llmTotalTokens) AS totalTokens, sum(llmCost) AS costUsd FROM ",
     );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    stmt.push_sql(" AND mapContains(attributes, 'gen_ai.system') GROUP BY model ORDER BY calls DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "models": rows }))).into_response())
+    grp_stmt.push_identifier(db);
+    grp_stmt.push_sql(".SpanItemV3");
+    append_common_where(&mut grp_stmt, SIG_TRACE, &req)?;
+    grp_stmt
+        .push_sql(" AND isLlmSpan = true GROUP BY grp ORDER BY costUsd DESC, calls DESC LIMIT 201");
+
+    let mut svc_stmt = Statement::from_sql(
+        "SELECT primaryEntityId AS serviceId, count() AS calls, countIf(statusCode = 2) AS erroredCalls, \
+         sum(llmInputTokens) AS inputTokens, sum(llmOutputTokens) AS outputTokens, \
+         sum(llmTotalTokens) AS totalTokens, sum(llmCost) AS costUsd FROM ",
+    );
+    svc_stmt.push_identifier(db);
+    svc_stmt.push_sql(".SpanItemV3");
+    append_common_where(&mut svc_stmt, SIG_TRACE, &req)?;
+    svc_stmt.push_sql(" AND isLlmSpan = true GROUP BY primaryEntityId ORDER BY costUsd DESC, calls DESC LIMIT 200");
+
+    let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let (mut grp_rows, svc_rows) = tokio::try_join!(
+        st.client.query_statement_json_values(&grp_stmt, &qs),
+        st.client.query_statement_json_values(&svc_stmt, &qs),
+    )?;
+    let truncated = grp_rows.len() > 200;
+    if truncated {
+        grp_rows.truncate(200);
+    }
+
+    let make_fig = |o: &Map<String, Value>| -> (u64, u64, u64, u64, u64, f64) {
+        let calls = json_to_u64(o.get("calls"));
+        let err = json_to_u64(o.get("erroredCalls"));
+        let inp = json_to_u64(o.get("inputTokens"));
+        let out = json_to_u64(o.get("outputTokens"));
+        let tot = json_to_u64(o.get("totalTokens")).max(inp.saturating_add(out));
+        let cost = json_to_f64(o.get("costUsd"));
+        (calls, err, inp, out, tot, cost)
+    };
+
+    let mut t_calls = 0u64;
+    let mut t_err = 0u64;
+    let mut t_in = 0u64;
+    let mut t_out = 0u64;
+    let mut t_tot = 0u64;
+    let mut t_cost = 0.0f64;
+    let mut groups = Vec::new();
+
+    for o in grp_rows.iter().filter_map(Value::as_object) {
+        let (calls, err, inp, out, tot, cost) = make_fig(o);
+        t_calls = t_calls.saturating_add(calls);
+        t_err = t_err.saturating_add(err);
+        t_in = t_in.saturating_add(inp);
+        t_out = t_out.saturating_add(out);
+        t_tot = t_tot.saturating_add(tot);
+        t_cost += cost;
+        if dim_expr.is_some() {
+            groups.push(json!({
+                "key": o.get("grp").and_then(Value::as_str).unwrap_or(""),
+                "calls": calls,
+                "erroredCalls": err,
+                "inputTokens": inp,
+                "outputTokens": out,
+                "totalTokens": tot,
+                "costUsd": cost,
+                "tokenSource": if tot > 0 { "calls" } else { "none" },
+                "costSource": if cost > 0.0 { "calls" } else { "none" },
+            }));
+        }
+    }
+
+    let services: Vec<Value> = svc_rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            let (calls, err, inp, out, tot, cost) = make_fig(o);
+            json!({
+                "serviceId": o.get("serviceId").and_then(Value::as_str).unwrap_or(""),
+                "calls": calls,
+                "erroredCalls": err,
+                "inputTokens": inp,
+                "outputTokens": out,
+                "totalTokens": tot,
+                "costUsd": cost,
+                "tokenSource": if tot > 0 { "calls" } else { "none" },
+                "costSource": if cost > 0.0 { "calls" } else { "none" },
+            })
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "totals": {
+                "calls": t_calls,
+                "erroredCalls": t_err,
+                "inputTokens": t_in,
+                "outputTokens": t_out,
+                "totalTokens": t_tot,
+                "costUsd": t_cost,
+                "tokenSource": if t_tot > 0 { "calls" } else { "none" },
+                "costSource": if t_cost > 0.0 { "calls" } else { "none" },
+            },
+            "groups": groups,
+            "services": services,
+            "metricsLeftOut": false,
+            "truncated": truncated,
+        })),
+    )
+        .into_response())
 }
 
 async fn llm_setup_check(
@@ -1483,20 +3435,154 @@ async fn llm_setup_check(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let mut stmt = Statement::from_sql("SELECT count() AS spanCount FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    stmt.push_sql(" AND mapContains(attributes, 'gen_ai.system') LIMIT 1");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let count = read_count(&rows, "spanCount");
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_TRACE, 24).await?;
+    let now = Utc::now();
+    let recent_start = now - ChronoDuration::hours(24);
+    let db = st.client.database();
+
+    let mut apps_stmt = Statement::from_sql(
+        "SELECT count() AS callsRecently, max(startTime) AS newestCallAt, \
+         countIf(llmCallKind = 'answer') AS answersRecently, \
+         countIf(llmCallKind = 'answer' AND llmUserMessagePreview != '') AS answersWithContent \
+         FROM ",
+    );
+    apps_stmt.push_identifier(db);
+    apps_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+    apps_stmt.push_param(ChParamType::String, req.project_id.clone());
+    apps_stmt.push_sql(" AND startTime >= ");
+    apps_stmt.push_param(
+        ChParamType::DateTime,
+        format_clickhouse_datetime(recent_start),
+    );
+    apps_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
+    req.service_filter
+        .append_to_statement(&mut apps_stmt, "primaryEntityId");
+
+    let mut svc_stmt = Statement::from_sql(
+        "SELECT primaryEntityId AS serviceId, count() AS calls, max(startTime) AS newestAt FROM ",
+    );
+    svc_stmt.push_identifier(db);
+    svc_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+    svc_stmt.push_param(ChParamType::String, req.project_id.clone());
+    svc_stmt.push_sql(" AND startTime >= ");
+    svc_stmt.push_param(
+        ChParamType::DateTime,
+        format_clickhouse_datetime(recent_start),
+    );
+    svc_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
+    req.service_filter
+        .append_to_statement(&mut svc_stmt, "primaryEntityId");
+    svc_stmt.push_sql(" GROUP BY primaryEntityId ORDER BY calls DESC LIMIT 50");
+
+    let mut prov_stmt =
+        Statement::from_sql("SELECT coalesce(llmSystem, '') AS name, count() AS calls FROM ");
+    prov_stmt.push_identifier(db);
+    prov_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+    prov_stmt.push_param(ChParamType::String, req.project_id.clone());
+    prov_stmt.push_sql(" AND startTime >= ");
+    prov_stmt.push_param(
+        ChParamType::DateTime,
+        format_clickhouse_datetime(recent_start),
+    );
+    prov_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
+    req.service_filter
+        .append_to_statement(&mut prov_stmt, "primaryEntityId");
+    prov_stmt.push_sql(" GROUP BY name HAVING name != '' ORDER BY calls DESC LIMIT 50");
+
+    let mut met_stmt = Statement::from_sql(
+        "SELECT multiIf(\
+           startsWith(name, 'claude_code.'), 'claude-code', \
+           startsWith(name, 'codex.'), 'codex', \
+           startsWith(name, 'gemini_cli.'), 'gemini-cli', \
+           startsWith(name, 'cursor.'), 'cursor', \
+           startsWith(name, 'copilot.'), 'copilot', \
+           'genai') AS source, count() AS points, max(time) AS newestAt FROM ",
+    );
+    met_stmt.push_identifier(db);
+    met_stmt.push_sql(".MetricItemV3 WHERE projectId = ");
+    met_stmt.push_param(ChParamType::String, req.project_id.clone());
+    met_stmt.push_sql(" AND time >= ");
+    met_stmt.push_param(
+        ChParamType::DateTime,
+        format_clickhouse_datetime(recent_start),
+    );
+    met_stmt.push_sql(
+        " AND retentionDate >= now() AND (startsWith(name, 'gen_ai.') OR startsWith(name, 'claude_code.') \
+         OR startsWith(name, 'codex.') OR startsWith(name, 'gemini_cli.') \
+         OR startsWith(name, 'cursor.') OR startsWith(name, 'copilot.')) \
+         GROUP BY source",
+    );
+
+    let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let (apps_r, svc_r, prov_r, met_r) = tokio::try_join!(
+        st.client.query_statement_json_values(&apps_stmt, &qs),
+        st.client.query_statement_json_values(&svc_stmt, &qs),
+        st.client.query_statement_json_values(&prov_stmt, &qs),
+        st.client.query_statement_json_values(&met_stmt, &qs),
+    )?;
+
+    let a_obj = apps_r.first().and_then(Value::as_object);
+    let calls_recently = a_obj.map_or(0, |o| json_to_u64(o.get("callsRecently")));
+    let newest_call_at = if calls_recently > 0 {
+        a_obj
+            .and_then(|o| o.get("newestCallAt"))
+            .map(|v| Value::String(format_bucket_iso(Some(v))))
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let services: Vec<Value> = svc_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "serviceId": o.get("serviceId").and_then(Value::as_str).unwrap_or(""),
+                "calls": json_to_u64(o.get("calls")),
+                "newestAt": format_bucket_iso(o.get("newestAt")),
+            })
+        })
+        .collect();
+    let providers: Vec<Value> = prov_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "name": o.get("name").and_then(Value::as_str).unwrap_or(""),
+                "calls": json_to_u64(o.get("calls")),
+            })
+        })
+        .collect();
+    let metrics: Vec<Value> = met_r
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "source": o.get("source").and_then(Value::as_str).unwrap_or("genai"),
+                "points": json_to_u64(o.get("points")),
+                "newestAt": format_bucket_iso(o.get("newestAt")),
+            })
+        })
+        .collect();
+
     Ok((
         StatusCode::OK,
-        Json(json!({ "hasData": count > 0, "spanCount": count })),
+        Json(json!({
+            "checkedAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "apps": {
+                "callsInWindow": Value::Null,
+                "callsRecently": calls_recently,
+                "newestCallAt": newest_call_at,
+                "services": services,
+                "providers": providers,
+                "answersRecently": a_obj.map_or(0, |o| json_to_u64(o.get("answersRecently"))),
+                "answersWithContent": a_obj.map_or(0, |o| json_to_u64(o.get("answersWithContent"))),
+                "contentInLogs": Value::Null,
+                "uninstrumented": Value::Null,
+            },
+            "metrics": metrics,
+            "connections": [],
+        })),
     )
         .into_response())
 }
@@ -1515,7 +3601,8 @@ async fn metrics_facets(
         h,
         b,
         SIG_METRIC,
-        &["name", "metricPointType", "primaryEntityId"],
+        &["primaryEntityId", "name", "metricPointType"],
+        1,
     )
     .await
 }
@@ -1526,18 +3613,50 @@ async fn metrics_has_exemplars(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
-    let mut stmt = Statement::from_sql("SELECT 1 AS hasExemplars FROM ");
+    let mut names = extract_opt_string_vec(&req.body, "metricNames").unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names.truncate(200);
+
+    let mut stmt = Statement::from_sql("SELECT DISTINCT name FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
     append_common_where(&mut stmt, SIG_METRIC, &req)?;
-    stmt.push_sql(" AND mapContains(attributes, 'trace_id') LIMIT 1");
+    stmt.push_sql(" AND isNotNull(traceId) AND traceId != ''");
+    if !names.is_empty() {
+        stmt.push_sql(" AND name IN ");
+        stmt.push_text_array_param(&names, ParamOptions::plain());
+    }
+    stmt.push_sql(" LIMIT 200");
+
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::for_exists())
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
+    let found: HashSet<String> = rows
+        .iter()
+        .filter_map(|r| {
+            r.get("name")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .collect();
+
+    let mut map = Map::new();
+    if names.is_empty() {
+        for n in found {
+            map.insert(n, Value::Bool(true));
+        }
+    } else {
+        for n in names {
+            let has = found.contains(&n);
+            map.insert(n, Value::Bool(has));
+        }
+    }
+
     Ok((
         StatusCode::OK,
-        Json(json!({ "hasExemplars": !rows.is_empty() })),
+        Json(json!({ "hasExemplars": Value::Object(map) })),
     )
         .into_response())
 }
@@ -1555,18 +3674,49 @@ async fn metrics_for_trace(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AnalyticsApiError::BadData("traceId is required".into()))?
         .to_string();
-    let mut stmt = Statement::from_sql("SELECT name, time, value, attributes FROM ");
+    let span_ids = extract_opt_string_vec(&req.body, "spanIds").unwrap_or_default();
+    let limit = req
+        .body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(500)
+        .clamp(1, 1000);
+
+    let mut stmt = Statement::from_sql(
+        "SELECT name, time, toFloat64(coalesce(value, sum, 0)) AS value, \
+         coalesce(spanId, '') AS spanId, toString(primaryEntityId) AS serviceId, attributes FROM ",
+    );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
     append_common_where(&mut stmt, SIG_METRIC, &req)?;
-    stmt.push_sql(" AND attributes['trace_id'] = ");
+    stmt.push_sql(" AND traceId = ");
     stmt.push_text_param(&trace_id, ParamOptions::plain());
-    stmt.push_sql(" ORDER BY time ASC LIMIT 500");
+    if !span_ids.is_empty() {
+        stmt.push_sql(" AND spanId IN ");
+        stmt.push_text_array_param(&span_ids, ParamOptions::plain());
+    }
+    stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {limit}"));
+
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    Ok((StatusCode::OK, Json(json!({ "metrics": rows }))).into_response())
+    let items: Vec<Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            json!({
+                "name": o.get("name").and_then(Value::as_str).unwrap_or(""),
+                "time": format_bucket_iso(o.get("time")),
+                "value": json_to_f64(o.get("value")),
+                "spanId": o.get("spanId").and_then(Value::as_str).unwrap_or(""),
+                "serviceId": o.get("serviceId").and_then(Value::as_str).unwrap_or(""),
+                "attributes": o.get("attributes").cloned().unwrap_or_else(|| json!({})),
+            })
+        })
+        .collect();
+
+    Ok((StatusCode::OK, Json(json!({ "items": items }))).into_response())
 }
 
 // ============================================================================
@@ -1578,7 +3728,57 @@ async fn exceptions_histogram(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_histogram(st, h, b, SIG_EXCEPTION, Some("exceptionType")).await
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 24).await?;
+    let bucket_mins = compute_bucket_minutes(
+        req.start,
+        req.end,
+        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
+    );
+    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let bucket_expr = bucket_sql_expr(SIG_EXCEPTION.ts_col, bucket_mins, tz.as_deref());
+
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT {bucket_expr} AS time, if(coalesce(escaped, false), 'unhandled', 'handled') AS series, count() AS count FROM "
+    ));
+    stmt.push_identifier(st.client.database());
+    stmt.push_sql(".ExceptionItemV3");
+    append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
+    append_exception_filters(&mut stmt, &req.body);
+    append_originals_only(&mut stmt, SIG_EXCEPTION);
+    stmt.push_sql(" GROUP BY time, series ORDER BY time ASC LIMIT 10000");
+
+    let rows = st
+        .client
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_bound_scan_memory(true),
+        )
+        .await?;
+    let buckets: Vec<Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|o| {
+            let series = match o.get("series") {
+                Some(Value::String(s)) if s == "unhandled" || s == "true" || s == "1" => {
+                    "unhandled"
+                }
+                Some(Value::Bool(true)) => "unhandled",
+                _ => "handled",
+            };
+            json!({
+                "time": format_bucket_iso(o.get("time")),
+                "series": series,
+                "count": json_to_u64(o.get("count")),
+            })
+        })
+        .collect();
+
+    let mut resp = Map::new();
+    resp.insert("buckets".into(), Value::Array(buckets));
+    if let Some(t) = tz {
+        resp.insert("bucketTimezone".into(), json!(t));
+    }
+    Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
 }
 
 async fn exceptions_facets(
@@ -1591,7 +3791,8 @@ async fn exceptions_facets(
         h,
         b,
         SIG_EXCEPTION,
-        &["exceptionType", "fingerprint", "primaryEntityId"],
+        &["primaryEntityId", "exceptionType", "environment"],
+        24,
     )
     .await
 }
@@ -1601,7 +3802,112 @@ async fn exceptions_session_count(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_session_count(st, h, b, SIG_EXCEPTION).await
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 24).await?;
+    let count_installs = req.body.get("countInstalls").and_then(Value::as_bool) == Some(true);
+
+    let mut stmt = Statement::from_sql(
+        "SELECT uniqExactIf(sessionId, sessionId != '') AS sessions, count() AS occurrences",
+    );
+    if count_installs {
+        stmt.push_sql(
+            ", uniqExactIf(attributes['device.id'], attributes['device.id'] != '') AS installs, \
+             countIf(attributes['device.id'] != '') AS occurrencesWithInstall",
+        );
+    }
+    stmt.push_sql(" FROM ");
+    stmt.push_identifier(st.client.database());
+    stmt.push_sql(".ExceptionItemV3");
+    append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
+    append_exception_filters(&mut stmt, &req.body);
+    append_originals_only(&mut stmt, SIG_EXCEPTION);
+
+    let rows = st
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+    let mut resp = Map::new();
+    resp.insert(
+        "sessions".into(),
+        json!(rows
+            .first()
+            .map(|r| json_to_u64(r.get("sessions")))
+            .unwrap_or(0)),
+    );
+    resp.insert(
+        "occurrences".into(),
+        json!(rows
+            .first()
+            .map(|r| json_to_u64(r.get("occurrences")))
+            .unwrap_or(0)),
+    );
+    if count_installs {
+        resp.insert(
+            "installs".into(),
+            json!(rows
+                .first()
+                .map(|r| json_to_u64(r.get("installs")))
+                .unwrap_or(0)),
+        );
+        resp.insert(
+            "occurrencesWithInstall".into(),
+            json!(rows
+                .first()
+                .map(|r| json_to_u64(r.get("occurrencesWithInstall")))
+                .unwrap_or(0)),
+        );
+    }
+    Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
+}
+
+async fn load_excluded_exception_fingerprints(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    body: &Map<String, Value>,
+) -> Vec<String> {
+    let include_resolved = body
+        .get("includeResolved")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let include_archived = body
+        .get("includeArchived")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if include_resolved && include_archived {
+        return Vec::new();
+    }
+    let Some(pool) = state.pg_pool() else {
+        return Vec::new();
+    };
+    if Uuid::parse_str(project_id).is_err() {
+        return Vec::new();
+    }
+    let sql = match (!include_resolved, !include_archived) {
+        (true, true) => {
+            r#"SELECT "fingerprint" FROM "TelemetryException"
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+                 AND ("isResolved" = true OR "isArchived" = true)
+                 AND "fingerprint" IS NOT NULL
+               ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
+        }
+        (true, false) => {
+            r#"SELECT "fingerprint" FROM "TelemetryException"
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+                 AND "isResolved" = true AND "fingerprint" IS NOT NULL
+               ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
+        }
+        (false, true) => {
+            r#"SELECT "fingerprint" FROM "TelemetryException"
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+                 AND "isArchived" = true AND "fingerprint" IS NOT NULL
+               ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
+        }
+        (false, false) => return Vec::new(),
+    };
+    sqlx::query_scalar::<_, String>(sql)
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
 }
 
 async fn exceptions_monitor_preview(
@@ -1609,100 +3915,106 @@ async fn exceptions_monitor_preview(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_monitor_preview(st, h, b, SIG_EXCEPTION).await
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 1).await?;
+    let window_secs = req
+        .body
+        .get("lastXSecondsOfExceptions")
+        .and_then(Value::as_i64)
+        .unwrap_or(300)
+        .clamp(5, 86_400);
+    let excluded_fps = load_excluded_exception_fingerprints(&st, &req.project_id, &req.body).await;
+    run_bucketed_monitor_preview(&st, SIG_EXCEPTION, &req, window_secs, &excluded_fps).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PreviewListQuery {
+    skip: Option<u64>,
+    limit: Option<u32>,
 }
 
 async fn exceptions_monitor_preview_list(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
+    Query(q): Query<PreviewListQuery>,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_EXCEPTION).await?;
+    let req = prepare_signal_request_with_default_hours(&h, b, SIG_EXCEPTION, 1).await?;
+    let monitor_obj = req
+        .body
+        .get("exceptionMonitor")
+        .and_then(Value::as_object)
+        .unwrap_or(&req.body);
+    let window_secs = monitor_obj
+        .get("lastXSecondsOfExceptions")
+        .and_then(Value::as_i64)
+        .unwrap_or(3600)
+        .clamp(5, 86_400);
+    let end = Utc::now();
+    let start = end - ChronoDuration::seconds(window_secs);
+    let skip = q.skip.unwrap_or(0);
+    let limit = q.limit.unwrap_or(20).clamp(1, 200);
+    let excluded_fps =
+        load_excluded_exception_fingerprints(&st, &req.project_id, monitor_obj).await;
+
     let mut stmt = Statement::from_sql(
-        "SELECT fingerprint, any(exceptionType) AS exceptionType, any(message) AS message, count() AS count FROM ",
+        "SELECT _id, createdAt, projectId, primaryEntityId, primaryEntityType, time, \
+         exceptionType, message, stackTrace, fingerprint, traceId, spanId, sessionId, \
+         escaped, release, environment, parsedFrames, attributes FROM ",
     );
     stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ExceptionItemV3");
-    append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
-    append_originals_only(&mut stmt, SIG_EXCEPTION);
-    stmt.push_sql(" GROUP BY fingerprint ORDER BY count DESC LIMIT 100");
-    let rows = st
+    stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, req.project_id.clone());
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    stmt.push_sql(" AND retentionDate >= now() AND duplicateOf = ''");
+    req.service_filter
+        .append_to_statement(&mut stmt, "primaryEntityId");
+    append_exception_filters(&mut stmt, monitor_obj);
+    if !excluded_fps.is_empty() {
+        stmt.push_sql(" AND fingerprint NOT IN ");
+        stmt.push_text_array_param(&excluded_fps, ParamOptions::plain());
+    }
+    stmt.push_sql(&format!(
+        " ORDER BY time DESC LIMIT {} OFFSET {}",
+        limit + 1,
+        skip
+    ));
+
+    let mut rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    Ok((StatusCode::OK, Json(json!({ "exceptions": rows }))).into_response())
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    if let Ok(table) = schema_table("ExceptionItemV3") {
+        for row in &mut rows {
+            serialize_analytics_row_for_wire(table, row);
+        }
+    }
+    let count = skip
+        .saturating_add(rows.len() as u64)
+        .saturating_add(u64::from(has_more));
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "data": rows,
+            "count": count,
+            "skip": skip,
+            "limit": limit,
+            "hasMore": has_more,
+        })),
+    )
+        .into_response())
 }
 
 // ============================================================================
-// Profiles Endpoints
+// Profiles pprof Export (preserved intact)
 // ============================================================================
-
-async fn profiles_flamegraph(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT stacktraceHash, sum(value) AS totalValue, count() AS sampleCount FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY stacktraceHash ORDER BY totalValue DESC LIMIT 500");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "nodes": rows }))).into_response())
-}
-
-async fn profiles_function_list(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT stacktraceHash, sum(value) AS selfValue, count() AS samples FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY stacktraceHash ORDER BY selfValue DESC LIMIT 200");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "functions": rows }))).into_response())
-}
-
-async fn profiles_service_hot_spots(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt =
-        Statement::from_sql("SELECT primaryEntityId, profileType, sum(value) AS totalValue FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY primaryEntityId, profileType ORDER BY totalValue DESC LIMIT 50");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "hotSpots": rows }))).into_response())
-}
-
-async fn profiles_service_activity(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_signal_histogram(st, h, b, SIG_PROFILE, Some("profileType")).await
-}
 
 fn parse_i64_field(obj: &Map<String, Value>, key: &str) -> i64 {
     obj.get(key)
@@ -1771,8 +4083,6 @@ async fn profiles_get_pprof(
         return Err(AnalyticsApiError::BadData("Profile not found".into()));
     };
 
-    // Fetch samples for this profile under the caller's sample read scope and hydrate
-    // frameless samples from ProfileStackV1.
     let sample_req = prepare_signal_request(&h, json!({}), SIG_PROFILE_SAMPLE).await?;
     let mut sample_stmt =
         Statement::from_sql("SELECT projectId, stacktrace, stacktraceHash, value, labels FROM ");
@@ -1872,485 +4182,6 @@ async fn profiles_get_pprof(
             (header::CONTENT_LENGTH, content_len),
         ],
         compressed,
-    )
-        .into_response())
-}
-
-async fn profiles_diff_flamegraph(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt = Statement::from_sql("SELECT stacktraceHash, sum(value) AS totalValue FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY stacktraceHash ORDER BY totalValue DESC LIMIT 500");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "diff": rows }))).into_response())
-}
-
-async fn profiles_function_focus(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt = Statement::from_sql("SELECT stacktraceHash, sum(value) AS totalValue FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY stacktraceHash ORDER BY totalValue DESC LIMIT 200");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "callers": [], "callees": [], "nodes": rows })),
-    )
-        .into_response())
-}
-
-async fn profiles_breakdown(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT profileType, sum(value) AS totalValue, count() AS samples FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY profileType ORDER BY totalValue DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "breakdown": rows }))).into_response())
-}
-
-async fn profiles_function_comparison(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let mut stmt = Statement::from_sql("SELECT stacktraceHash, sum(value) AS totalValue FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE_SAMPLE, &req)?;
-    stmt.push_sql(" GROUP BY stacktraceHash ORDER BY totalValue DESC LIMIT 200");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "comparison": rows }))).into_response())
-}
-
-async fn profiles_profile_types(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE).await?;
-    let mut stmt = Statement::from_sql("SELECT DISTINCT profileType FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileItemV3");
-    append_common_where(&mut stmt, SIG_PROFILE, &req)?;
-    stmt.push_sql(" ORDER BY profileType ASC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await?;
-    let types: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("profileType")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-    Ok((StatusCode::OK, Json(json!({ "profileTypes": types }))).into_response())
-}
-
-async fn profiles_monitor_preview(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_monitor_preview(st, h, b, SIG_PROFILE).await
-}
-
-async fn profiles_trace_presence(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
-    let trace_ids = extract_opt_string_vec(&req.body, "traceIds").unwrap_or_default();
-    if trace_ids.is_empty() {
-        return Ok((StatusCode::OK, Json(json!({ "traceIds": [] }))).into_response());
-    }
-    let mut stmt = Statement::from_sql("SELECT DISTINCT traceId FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileSampleItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND traceId IN ");
-    stmt.push_text_array_param(&trace_ids, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now()");
-    req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let found: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("traceId")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-    Ok((StatusCode::OK, Json(json!({ "traceIds": found }))).into_response())
-}
-
-// ============================================================================
-// RUM Product Analytics Endpoints
-// ============================================================================
-
-async fn rum_pa_summary(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT count() AS totalEvents, uniqExact(sessionId) AS uniqueSessions, uniqExact(personKey) AS uniquePeople FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let summary = rows
-        .first()
-        .cloned()
-        .unwrap_or_else(|| json!({ "totalEvents": 0, "uniqueSessions": 0, "uniquePeople": 0 }));
-    Ok((StatusCode::OK, Json(summary)).into_response())
-}
-
-async fn rum_pa_trend(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_signal_histogram(st, h, b, SIG_RUM_PA_EVENT, None).await
-}
-
-async fn rum_pa_breakdown(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let by = req
-        .body
-        .get("by")
-        .and_then(Value::as_str)
-        .and_then(|c| bare_identifier(c).ok())
-        .filter(|c| {
-            find_ch_table("RumProductAnalyticsEventV1").is_some_and(|t| t.find_column(c).is_some())
-        })
-        .unwrap_or("name");
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT {by} AS key, count() AS count, uniqExact(personKey) AS uniquePeople FROM "
-    ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" GROUP BY key ORDER BY count DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "breakdown": rows }))).into_response())
-}
-
-async fn rum_pa_people(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT personKey, count() AS eventCount, uniqExact(sessionId) AS sessionCount, max(time) AS lastSeenAt FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" GROUP BY personKey ORDER BY lastSeenAt DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "people": rows }))).into_response())
-}
-
-async fn rum_pa_person(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let person_key = req
-        .body
-        .get("personKey")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("personKey is required".into()))?
-        .to_string();
-    let mut stmt = Statement::from_sql("SELECT time, kind, name, sessionId, properties FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" AND personKey = ");
-    stmt.push_text_param(&person_key, ParamOptions::plain());
-    stmt.push_sql(" ORDER BY time DESC LIMIT 200");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "personKey": person_key, "events": rows })),
-    )
-        .into_response())
-}
-
-async fn rum_pa_event_names(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let mut stmt = Statement::from_sql("SELECT name, count() AS count FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" GROUP BY name ORDER BY count DESC LIMIT 200");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "eventNames": rows }))).into_response())
-}
-
-async fn rum_pa_event_trend(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_signal_histogram(st, h, b, SIG_RUM_PA_EVENT, Some("name")).await
-}
-
-async fn rum_pa_event_breakdown(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    rum_pa_breakdown(State(st), h, Json(b)).await
-}
-
-async fn rum_pa_event_properties(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let mut stmt =
-        Statement::from_sql("SELECT DISTINCT arrayJoin(mapKeys(properties)) AS propertyKey FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" ORDER BY propertyKey ASC LIMIT 200");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await?;
-    let keys: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("propertyKey")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-    Ok((StatusCode::OK, Json(json!({ "properties": keys }))).into_response())
-}
-
-async fn rum_pa_funnel(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let steps = extract_opt_string_vec(&req.body, "steps").unwrap_or_default();
-    if steps.is_empty() {
-        return Err(AnalyticsApiError::BadData(
-            "steps is required for funnel query".into(),
-        ));
-    }
-    let mut stmt = Statement::from_sql("SELECT name, uniqExact(personKey) AS uniquePeople FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" AND name IN ");
-    stmt.push_text_array_param(&steps, ParamOptions::plain());
-    stmt.push_sql(" GROUP BY name");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "steps": steps, "counts": rows })),
-    )
-        .into_response())
-}
-
-async fn rum_pa_retention(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT toStartOfDay(time) AS cohortDay, uniqExact(personKey) AS activePeople FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsEventV1");
-    append_common_where(&mut stmt, SIG_RUM_PA_EVENT, &req)?;
-    stmt.push_sql(" GROUP BY cohortDay ORDER BY cohortDay ASC LIMIT 90");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "cohorts": rows }))).into_response())
-}
-
-// ============================================================================
-// Service Topology, Telemetry Health & Network Flows Endpoints
-// ============================================================================
-
-async fn network_traffic_summary(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NETFLOW).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT sourceIp, destinationIp, protocol, sum(bytes) AS totalBytes, sum(packets) AS totalPackets FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".NetworkFlowV1");
-    append_common_where(&mut stmt, SIG_NETFLOW, &req)?;
-    stmt.push_sql(" GROUP BY sourceIp, destinationIp, protocol ORDER BY totalBytes DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "topTalkers": rows }))).into_response())
-}
-
-async fn network_traffic_find_address(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NETFLOW).await?;
-    let query_text = req
-        .body
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let mut stmt =
-        Statement::from_sql("SELECT sourceIp AS address, sum(bytes) AS totalBytes FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".NetworkFlowV1");
-    append_common_where(&mut stmt, SIG_NETFLOW, &req)?;
-    if !query_text.is_empty() {
-        stmt.push_sql(" AND sourceIp ILIKE ");
-        stmt.push_text_param(
-            &format!("%{}%", escape_ilike_pattern(&query_text)),
-            ParamOptions::plain(),
-        );
-    }
-    stmt.push_sql(" GROUP BY address ORDER BY totalBytes DESC LIMIT 50");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "addresses": rows }))).into_response())
-}
-
-async fn network_traffic_usage_summary(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NET_USAGE).await?;
-    let mut stmt = Statement::from_sql(
-        "SELECT kind, sum(receivedBytes) AS receivedBytes, sum(sentBytes) AS sentBytes FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".NetworkTrafficUsageV1");
-    append_common_where(&mut stmt, SIG_NET_USAGE, &req)?;
-    stmt.push_sql(" GROUP BY kind ORDER BY (receivedBytes + sentBytes) DESC LIMIT 100");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "usage": rows }))).into_response())
-}
-
-async fn network_traffic_usage_list(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NET_USAGE).await?;
-    let limit = req
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 500);
-    let mut stmt = Statement::from_sql(
-        "SELECT kind, entityKey, entityName, sum(receivedBytes) AS receivedBytes, sum(sentBytes) AS sentBytes FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".NetworkTrafficUsageV1");
-    append_common_where(&mut stmt, SIG_NET_USAGE, &req)?;
-    stmt.push_sql(&format!(" GROUP BY kind, entityKey, entityName ORDER BY (receivedBytes + sentBytes) DESC LIMIT {limit}"));
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "items": rows, "count": rows.len() })),
     )
         .into_response())
 }

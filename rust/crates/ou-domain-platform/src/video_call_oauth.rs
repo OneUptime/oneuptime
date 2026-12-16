@@ -39,7 +39,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
@@ -90,10 +92,14 @@ pub const MICROSOFT_TEAMS_RECORDING_PERMISSIONS: &[&str] =
 
 const DEFAULT_ZOOM_AUTHORIZE_URL: &str = "https://zoom.us/oauth/authorize";
 const DEFAULT_ZOOM_TOKEN_URL: &str = "https://zoom.us/oauth/token";
+const DEFAULT_ZOOM_REVOKE_URL: &str = "https://zoom.us/oauth/revoke";
 const DEFAULT_ZOOM_API_BASE_URL: &str = "https://api.zoom.us/v2";
 const DEFAULT_GOOGLE_AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const DEFAULT_GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const ACCESS_TOKEN_REFRESH_MARGIN_SECS: i64 = 120;
+const REVOKE_ACCESS_TOKEN_MARGIN_SECS: i64 = 60;
 
 /// Supported one-click OAuth video call providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +119,16 @@ impl VideoCallOAuthProviderKind {
             "zoom" => Some(Self::Zoom),
             "google-meet" => Some(Self::GoogleMeet),
             "microsoft-teams" => Some(Self::MicrosoftTeams),
+            _ => None,
+        }
+    }
+
+    /// Parses a database `VideoCallConnection.provider` value (`Zoom`, `GoogleMeet`, `MicrosoftTeams`).
+    pub fn from_db_value(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "Zoom" | "zoom" => Some(Self::Zoom),
+            "GoogleMeet" | "Google Meet" | "google-meet" => Some(Self::GoogleMeet),
+            "MicrosoftTeams" | "Microsoft Teams" | "microsoft-teams" => Some(Self::MicrosoftTeams),
             _ => None,
         }
     }
@@ -200,12 +216,16 @@ pub struct VideoCallOAuthConfig {
     pub zoom_authorize_url: String,
     /// Zoom token endpoint.
     pub zoom_token_url: String,
+    /// Zoom OAuth revoke endpoint (`https://zoom.us/oauth/revoke`).
+    pub zoom_revoke_url: String,
     /// Zoom REST API base URL (default `https://api.zoom.us/v2`).
     pub zoom_api_base_url: String,
     /// Google OAuth authorize endpoint.
     pub google_authorize_url: String,
     /// Google OAuth token endpoint.
     pub google_token_url: String,
+    /// Google OAuth revoke endpoint (`https://oauth2.googleapis.com/revoke`).
+    pub google_revoke_url: String,
     /// Microsoft Entra sign-in origin (Commercial / GCC High / DoD).
     pub microsoft_sign_in_origin: String,
     /// Microsoft Graph origin (Commercial / GCC High / DoD).
@@ -226,9 +246,11 @@ impl Default for VideoCallOAuthConfig {
             microsoft_teams: None,
             zoom_authorize_url: DEFAULT_ZOOM_AUTHORIZE_URL.to_string(),
             zoom_token_url: DEFAULT_ZOOM_TOKEN_URL.to_string(),
+            zoom_revoke_url: DEFAULT_ZOOM_REVOKE_URL.to_string(),
             zoom_api_base_url: DEFAULT_ZOOM_API_BASE_URL.to_string(),
             google_authorize_url: DEFAULT_GOOGLE_AUTHORIZE_URL.to_string(),
             google_token_url: DEFAULT_GOOGLE_TOKEN_URL.to_string(),
+            google_revoke_url: DEFAULT_GOOGLE_REVOKE_URL.to_string(),
             microsoft_sign_in_origin: "https://login.microsoftonline.com".to_string(),
             microsoft_graph_origin: "https://graph.microsoft.com".to_string(),
             microsoft_cloud_error: None,
@@ -853,6 +875,353 @@ impl LiveVideoCallOAuthProvider {
         serde_json::from_slice::<Value>(&resp.body)
             .map_err(|err| ExchangeFailure::CouldNotFinish(format!("Invalid JSON response: {err}")))
     }
+
+    async fn post_allow_empty(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+        body: String,
+    ) -> Result<(), String> {
+        let (_parsed, ips) = resolve_and_validate_url(url, &self.config.ssrf_policy).await?;
+        let retry = RetryConfig {
+            max_attempts: 1,
+            ..RetryConfig::default()
+        };
+        let resp = tokio::time::timeout(
+            HTTP_TIMEOUT,
+            send_pinned_request_direct(
+                &self.config.ssrf_policy,
+                &retry,
+                Method::POST,
+                url,
+                ips,
+                headers,
+                Some(Bytes::from(body)),
+            ),
+        )
+        .await
+        .map_err(|_| "OAuth revoke request timed out.".to_string())?
+        .map_err(|err| err.to_string())?;
+        if !resp.status.is_success() {
+            return Err(format!(
+                "OAuth revoke returned HTTP {}",
+                resp.status.as_u16()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refreshes an OAuth access token using `refresh_token` (`#14449` F5, `#14454` F6).
+    pub async fn refresh_tokens(
+        &self,
+        provider: VideoCallOAuthProviderKind,
+        refresh_token: &str,
+        scope: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<VideoCallOAuthTokens, String> {
+        let creds = self
+            .config
+            .credentials(provider)
+            .ok_or_else(|| provider.not_configured_message())?;
+        match provider {
+            VideoCallOAuthProviderKind::Zoom => {
+                let basic =
+                    BASE64_STANDARD.encode(format!("{}:{}", creds.client_id, creds.client_secret));
+                let body = form_urlencoded_body(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh_token),
+                ]);
+                let mut hdrs = HeaderMap::new();
+                insert_header(&mut hdrs, header::AUTHORIZATION, &format!("Basic {basic}"));
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let token_json = self
+                    .post_json(&self.config.zoom_token_url, hdrs, body)
+                    .await
+                    .map_err(|err| format!("{err:?}"))?;
+                let mut tokens =
+                    parse_token_response_with_fallback(&token_json, Some(refresh_token), now)
+                        .map_err(|err| format!("{err:?}"))?;
+                let api_base = resolve_zoom_api_base(
+                    token_json.get("api_url").and_then(Value::as_str),
+                    &self.config.zoom_api_base_url,
+                );
+                tokens.api_base_url = Some(api_base);
+                Ok(tokens)
+            }
+            VideoCallOAuthProviderKind::GoogleMeet => {
+                let body = form_urlencoded_body(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh_token),
+                    ("client_id", &creds.client_id),
+                    ("client_secret", &creds.client_secret),
+                ]);
+                let mut hdrs = HeaderMap::new();
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let token_json = self
+                    .post_json(&self.config.google_token_url, hdrs, body)
+                    .await
+                    .map_err(|err| format!("{err:?}"))?;
+                parse_token_response_with_fallback(&token_json, Some(refresh_token), now)
+                    .map_err(|err| format!("{err:?}"))
+            }
+            VideoCallOAuthProviderKind::MicrosoftTeams => {
+                if let Some(ref cloud_err) = self.config.microsoft_cloud_error {
+                    return Err(cloud_err.clone());
+                }
+                let authority = self.microsoft_sign_in_authority(creds);
+                let token_url = format!("{authority}/oauth2/v2.0/token");
+                let default_scopes = self.microsoft_sign_in_scopes(false).join(" ");
+                let scope_val = scope
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&default_scopes);
+                let body = form_urlencoded_body(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh_token),
+                    ("client_id", &creds.client_id),
+                    ("client_secret", &creds.client_secret),
+                    ("scope", scope_val),
+                ]);
+                let mut hdrs = HeaderMap::new();
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let token_json = self
+                    .post_json(&token_url, hdrs, body)
+                    .await
+                    .map_err(|err| format!("{err:?}"))?;
+                parse_token_response_with_fallback(&token_json, Some(refresh_token), now)
+                    .map_err(|err| format!("{err:?}"))
+            }
+        }
+    }
+
+    /// Withdraws an OAuth sign-in at the provider when a `VideoCallConnection` is deleted
+    /// (`#14454` Finding 6, matching Node's `ZoomOAuthApp.revoke` / `GoogleMeetOAuthApp.revoke` /
+    /// `MicrosoftTeamsMeetingsOAuthApp.revoke`).
+    pub async fn revoke_tokens(
+        &self,
+        provider: VideoCallOAuthProviderKind,
+        secrets: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        match provider {
+            VideoCallOAuthProviderKind::MicrosoftTeams => Ok(()),
+            VideoCallOAuthProviderKind::GoogleMeet => {
+                let token = secrets
+                    .get("refreshToken")
+                    .or_else(|| secrets.get("accessToken"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Missing Google token to revoke.".to_string())?;
+                let mut hdrs = HeaderMap::new();
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let body = form_urlencoded_body(&[("token", token)]);
+                self.post_allow_empty(&self.config.google_revoke_url, hdrs, body)
+                    .await
+            }
+            VideoCallOAuthProviderKind::Zoom => {
+                let creds = self
+                    .config
+                    .credentials(VideoCallOAuthProviderKind::Zoom)
+                    .ok_or_else(|| VideoCallOAuthProviderKind::Zoom.not_configured_message())?;
+                let fresh_access =
+                    has_fresh_access_token(secrets, now, REVOKE_ACCESS_TOKEN_MARGIN_SECS)
+                        .then(|| {
+                            secrets
+                                .get("accessToken")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                        })
+                        .flatten();
+                let access_token = match fresh_access {
+                    Some(tok) => tok,
+                    None => {
+                        let refresh_token = secrets
+                            .get("refreshToken")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| "Missing Zoom refreshToken to revoke.".to_string())?;
+                        let refreshed = self
+                            .refresh_tokens(
+                                VideoCallOAuthProviderKind::Zoom,
+                                refresh_token,
+                                None,
+                                now,
+                            )
+                            .await?;
+                        refreshed.access_token
+                    }
+                };
+                let basic =
+                    BASE64_STANDARD.encode(format!("{}:{}", creds.client_id, creds.client_secret));
+                let mut hdrs = HeaderMap::new();
+                insert_header(&mut hdrs, header::AUTHORIZATION, &format!("Basic {basic}"));
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let body = form_urlencoded_body(&[("token", &access_token)]);
+                self.post_allow_empty(&self.config.zoom_revoke_url, hdrs, body)
+                    .await
+            }
+        }
+    }
+
+    /// Acquires an access token for a project's own app credentials (`authMethod = 'AppCredentials'`,
+    /// `#14449` Finding 5): Zoom Server-to-Server OAuth or Microsoft Entra `client_credentials`.
+    pub async fn fetch_app_credentials_token(
+        &self,
+        provider: VideoCallOAuthProviderKind,
+        config: &Value,
+        secrets: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<VideoCallOAuthTokens, String> {
+        let read_str = |v: &Value, key: &str| {
+            v.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        };
+        match provider {
+            VideoCallOAuthProviderKind::Zoom => {
+                let account_id = read_str(config, "accountId")
+                    .or_else(|| read_str(secrets, "accountId"))
+                    .ok_or_else(|| "Zoom Server-to-Server app is missing accountId.".to_string())?;
+                let client_id = read_str(config, "clientId")
+                    .or_else(|| read_str(secrets, "clientId"))
+                    .ok_or_else(|| "Zoom Server-to-Server app is missing clientId.".to_string())?;
+                let client_secret = read_str(secrets, "clientSecret").ok_or_else(|| {
+                    "Zoom Server-to-Server app is missing clientSecret.".to_string()
+                })?;
+                let basic = BASE64_STANDARD.encode(format!("{client_id}:{client_secret}"));
+                let mut hdrs = HeaderMap::new();
+                insert_header(&mut hdrs, header::AUTHORIZATION, &format!("Basic {basic}"));
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let body = form_urlencoded_body(&[
+                    ("grant_type", "account_credentials"),
+                    ("account_id", &account_id),
+                ]);
+                let token_json = self
+                    .post_json(&self.config.zoom_token_url, hdrs, body)
+                    .await
+                    .map_err(|err| format!("{err:?}"))?;
+                let mut tokens = parse_token_response_with_fallback(&token_json, Some(""), now)
+                    .map_err(|err| format!("{err:?}"))?;
+                tokens.api_base_url = Some(resolve_zoom_api_base(
+                    token_json.get("api_url").and_then(Value::as_str),
+                    &self.config.zoom_api_base_url,
+                ));
+                Ok(tokens)
+            }
+            VideoCallOAuthProviderKind::MicrosoftTeams => {
+                let tenant_id = read_str(config, "tenantId")
+                    .or_else(|| read_str(secrets, "tenantId"))
+                    .ok_or_else(|| "Microsoft Teams app is missing tenantId.".to_string())?;
+                let client_id = read_str(config, "clientId")
+                    .or_else(|| read_str(secrets, "clientId"))
+                    .ok_or_else(|| "Microsoft Teams app is missing clientId.".to_string())?;
+                let client_secret = read_str(secrets, "clientSecret")
+                    .ok_or_else(|| "Microsoft Teams app is missing clientSecret.".to_string())?;
+                let origin = self.config.microsoft_sign_in_origin.trim_end_matches('/');
+                let graph = self.config.microsoft_graph_origin.trim_end_matches('/');
+                let token_url = format!("{origin}/{tenant_id}/oauth2/v2.0/token");
+                let scope = format!("{graph}/.default");
+                let mut hdrs = HeaderMap::new();
+                insert_header(
+                    &mut hdrs,
+                    header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                );
+                insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                let body = form_urlencoded_body(&[
+                    ("grant_type", "client_credentials"),
+                    ("client_id", &client_id),
+                    ("client_secret", &client_secret),
+                    ("scope", &scope),
+                ]);
+                let token_json = self
+                    .post_json(&token_url, hdrs, body)
+                    .await
+                    .map_err(|err| format!("{err:?}"))?;
+                parse_token_response_with_fallback(&token_json, Some(""), now)
+                    .map_err(|err| format!("{err:?}"))
+            }
+            VideoCallOAuthProviderKind::GoogleMeet => {
+                if let Some(refresh_token) = read_str(secrets, "refreshToken") {
+                    let client_id = read_str(config, "clientId")
+                        .or_else(|| read_str(secrets, "clientId"))
+                        .ok_or_else(|| "Google Meet app is missing clientId.".to_string())?;
+                    let client_secret = read_str(secrets, "clientSecret")
+                        .ok_or_else(|| "Google Meet app is missing clientSecret.".to_string())?;
+                    let mut hdrs = HeaderMap::new();
+                    insert_header(
+                        &mut hdrs,
+                        header::CONTENT_TYPE,
+                        "application/x-www-form-urlencoded",
+                    );
+                    insert_header(&mut hdrs, header::ACCEPT, "application/json");
+                    let body = form_urlencoded_body(&[
+                        ("grant_type", "refresh_token"),
+                        ("refresh_token", &refresh_token),
+                        ("client_id", &client_id),
+                        ("client_secret", &client_secret),
+                    ]);
+                    let token_json = self
+                        .post_json(&self.config.google_token_url, hdrs, body)
+                        .await
+                        .map_err(|err| format!("{err:?}"))?;
+                    return parse_token_response_with_fallback(
+                        &token_json,
+                        Some(&refresh_token),
+                        now,
+                    )
+                    .map_err(|err| format!("{err:?}"));
+                }
+                if let Some(access_token) = read_str(secrets, "accessToken") {
+                    return Ok(VideoCallOAuthTokens {
+                        access_token,
+                        access_token_expires_at: now + ChronoDuration::hours(1),
+                        refresh_token: String::new(),
+                        scope: None,
+                        api_base_url: None,
+                    });
+                }
+                Err(
+                    "Google Meet connection has no OAuth refresh token or access token configured."
+                        .to_string(),
+                )
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -906,13 +1275,19 @@ impl OAuthProvider for LiveVideoCallOAuthProvider {
 // OAuth Token & Account Models
 // ============================================================================
 
+/// OAuth access + refresh token bundle returned by Zoom, Google Meet, or Microsoft Teams.
 #[derive(Debug, Clone)]
-struct VideoCallOAuthTokens {
-    access_token: String,
-    access_token_expires_at: DateTime<Utc>,
-    refresh_token: String,
-    scope: Option<String>,
-    api_base_url: Option<String>,
+pub struct VideoCallOAuthTokens {
+    /// Bearer access token.
+    pub access_token: String,
+    /// Access token expiry timestamp (UTC).
+    pub access_token_expires_at: DateTime<Utc>,
+    /// Refresh token (may be empty for client-credentials grants).
+    pub refresh_token: String,
+    /// Space-delimited granted scope string.
+    pub scope: Option<String>,
+    /// Provider-reported API base URL (e.g. Zoom regional host).
+    pub api_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1592,7 +1967,7 @@ async fn connect_with_sign_in(
         .map_err(|err| err.to_string())?
     };
 
-    if let Some(conn_id) = existing_id {
+    let saved_id = if let Some(conn_id) = existing_id {
         sqlx::query(
             r#"UPDATE "VideoCallConnection"
                SET "secrets" = $1,
@@ -1611,7 +1986,7 @@ async fn connect_with_sign_in(
         .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
-        Ok(conn_id.to_string())
+        conn_id.to_string()
     } else {
         let conn_id = Uuid::new_v4();
         let name = find_unused_connection_name(pool, project_uuid, provider.display_name()).await?;
@@ -1641,8 +2016,30 @@ async fn connect_with_sign_in(
         .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
-        Ok(conn_id.to_string())
-    }
+        conn_id.to_string()
+    };
+
+    // Synchronize the refreshed tokens across every other OAuth connection belonging to
+    // the same provider account (Zoom refresh tokens are single-use and account-shared).
+    let _ = sqlx::query(
+        r#"UPDATE "VideoCallConnection"
+           SET "secrets" = $1,
+               "connectedAccount" = $2,
+               "updatedAt" = NOW(),
+               "version" = "version" + 1
+           WHERE "provider" = $3
+             AND "authMethod" = 'OAuth'
+             AND "connectedAccountId" = $4
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(&encrypted_secrets)
+    .bind(&account_label)
+    .bind(provider.db_value())
+    .bind(&account_id)
+    .execute(pool)
+    .await;
+
+    Ok(saved_id)
 }
 
 async fn find_unused_connection_name(
@@ -1676,7 +2073,10 @@ async fn find_unused_connection_name(
 }
 
 /// Removes sign-in tokens from every `VideoCallConnection` matching
-/// `(provider, authMethod='OAuth', connectedAccountId=account_id)` (`removeSignIn`).
+/// `(provider, authMethod='OAuth', connectedAccountId=account_id)` (`removeSignIn`)
+/// AND marks every `IncidentVideoCall` whose transcript was read through that sign-in
+/// (`transcriptSignInRemovedAt = COALESCE("transcriptSignInRemovedAt", NOW())`) in the
+/// same database transaction (`#14449` Finding 4).
 pub async fn remove_sign_in(
     state: &PlatformDomainState,
     provider: VideoCallOAuthProviderKind,
@@ -1690,6 +2090,33 @@ pub async fn remove_sign_in(
         return Ok(0);
     };
     let empty_encrypted = ou_crypto::encrypt("{}", &state.config.encryption_secret);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+
+    let marked_calls = sqlx::query(
+        r#"UPDATE "IncidentVideoCall"
+           SET "transcriptSignInRemovedAt" = COALESCE("transcriptSignInRemovedAt", NOW()),
+               "updatedAt" = NOW()
+           WHERE "provider" = $1
+             AND "transcriptSignInAccountId" = $2
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(provider.db_value())
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| PlatformError::Internal(err.to_string()))?;
+
+    if marked_calls.rows_affected() > 0 {
+        tracing::info!(
+            provider = provider.db_value(),
+            marked_calls = marked_calls.rows_affected(),
+            "Marked incident call transcripts read through removed video-call sign-in for deletion"
+        );
+    }
+
     let res = sqlx::query(
         r#"UPDATE "VideoCallConnection"
            SET "secrets" = $1,
@@ -1708,11 +2135,477 @@ pub async fn remove_sign_in(
     .bind(reason)
     .bind(provider.db_value())
     .bind(account_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|err| PlatformError::Internal(err.to_string()))?;
 
+    tx.commit()
+        .await
+        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+
     Ok(res.rows_affected())
+}
+
+/// Withdraws a deleted connection's OAuth sign-in at the provider if no other active
+/// `VideoCallConnection` row still uses `(provider, connectedAccountId)` (`#14454` F6).
+pub async fn revoke_sign_in_if_unused(
+    pool: &sqlx::PgPool,
+    oauth: &LiveVideoCallOAuthProvider,
+    provider: VideoCallOAuthProviderKind,
+    account_id: &str,
+    decrypted_secrets: &Value,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    if account_id.trim().is_empty() {
+        return Ok(false);
+    }
+    let still_used: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM "VideoCallConnection"
+           WHERE "provider" = $1
+             AND "authMethod" = 'OAuth'
+             AND "connectedAccountId" = $2
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(provider.db_value())
+    .bind(account_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    if still_used > 0 {
+        return Ok(false);
+    }
+    oauth
+        .revoke_tokens(provider, decrypted_secrets, now)
+        .await?;
+    Ok(true)
+}
+
+/// Process-local lock pool + PostgreSQL token store for `VideoCallConnection` (`#14449` F5),
+/// porting Node's `VideoCallOAuthTokenStore.ts`:
+/// - Acquires a per-`(provider, connectedAccountId)` lock before refreshing (Zoom refresh tokens
+///   are single-use and shared across every connection of the same account).
+/// - Re-reads the connection under the lock so concurrent callers reuse a token just refreshed.
+/// - Writes the refreshed tokens back to EVERY active OAuth connection sharing the account.
+/// - Supports `authMethod = 'AppCredentials'` connections by fetching provider app tokens.
+#[derive(Debug, Clone)]
+pub struct VideoCallOAuthTokenStore {
+    oauth: LiveVideoCallOAuthProvider,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+    locks: Arc<parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+/// Ready-to-use access token resolved for a `VideoCallConnection`.
+#[derive(Debug, Clone)]
+pub struct ResolvedVideoCallToken {
+    /// Bearer access token.
+    pub access_token: String,
+    /// Optional Zoom regional API base URL (`https://api.zoom.us/v2`).
+    pub api_base_url: Option<String>,
+    /// Provider kind.
+    pub provider: VideoCallOAuthProviderKind,
+    /// Connected OAuth account ID (for recording `transcriptSignInAccountId`).
+    pub connected_account_id: Option<String>,
+}
+
+impl VideoCallOAuthTokenStore {
+    /// Creates a new token store backed by `oauth` and the server's encryption secrets.
+    pub fn new(
+        oauth: LiveVideoCallOAuthProvider,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        Self {
+            oauth,
+            encryption_secret: encryption_secret.into(),
+            previous_encryption_secret,
+            locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn account_lock(
+        &self,
+        provider: VideoCallOAuthProviderKind,
+        account_id: &str,
+    ) -> Arc<Mutex<()>> {
+        let key = format!("{}:{account_id}", provider.db_value());
+        let mut guard = self.locks.lock();
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    fn decrypt_json(&self, raw: Option<&str>) -> Value {
+        let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return json!({});
+        };
+        let plain = ou_crypto::decrypt_with_rotation(
+            raw,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .unwrap_or_else(|_| raw.to_string());
+        serde_json::from_str::<Value>(&plain).unwrap_or_else(|_| json!({}))
+    }
+
+    /// Returns a fresh access token for `connection_id`, refreshing under lock when `< 2 min`
+    /// remain and saving the rotated refresh token to every connection of the same account.
+    pub async fn get_access_token(
+        &self,
+        pool: &sqlx::PgPool,
+        connection_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<ResolvedVideoCallToken, String> {
+        let row = sqlx::query(
+            r#"SELECT "provider", "authMethod", "config", "secrets", "connectedAccountId"
+               FROM "VideoCallConnection"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(connection_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Video call connection not found.".to_string())?;
+
+        let provider_str: String = row.try_get("provider").unwrap_or_default();
+        let provider = VideoCallOAuthProviderKind::from_db_value(&provider_str)
+            .ok_or_else(|| format!("Unsupported video call provider: {provider_str}"))?;
+        let auth_method: String = row
+            .try_get::<Option<String>, _>("authMethod")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let config: Value = row
+            .try_get::<Option<Value>, _>("config")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({}));
+        let secrets_raw: Option<String> = row.try_get("secrets").ok().flatten();
+        let connected_account_id: Option<String> = row.try_get("connectedAccountId").ok().flatten();
+
+        if !auth_method.eq_ignore_ascii_case("OAuth") {
+            let secrets = self.decrypt_json(secrets_raw.as_deref());
+            let tokens = self
+                .oauth
+                .fetch_app_credentials_token(provider, &config, &secrets, now)
+                .await?;
+            return Ok(ResolvedVideoCallToken {
+                access_token: tokens.access_token,
+                api_base_url: tokens.api_base_url,
+                provider,
+                connected_account_id,
+            });
+        }
+
+        let secrets = self.decrypt_json(secrets_raw.as_deref());
+        if has_fresh_access_token(&secrets, now, ACCESS_TOKEN_REFRESH_MARGIN_SECS) {
+            if let Some(tok) = secrets
+                .get("accessToken")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(ResolvedVideoCallToken {
+                    access_token: tok.to_string(),
+                    api_base_url: secrets
+                        .get("apiBaseUrl")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    provider,
+                    connected_account_id,
+                });
+            }
+        }
+
+        let lock_id = connected_account_id
+            .clone()
+            .unwrap_or_else(|| connection_id.to_string());
+        let mutex = self.account_lock(provider, &lock_id);
+        let _guard = mutex.lock().await;
+
+        // Re-read under lock in case a concurrent caller already rotated the token.
+        let latest_raw: Option<String> = sqlx::query_scalar(
+            r#"SELECT "secrets" FROM "VideoCallConnection"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(connection_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+        let mut latest_secrets = self.decrypt_json(latest_raw.as_deref());
+        if has_fresh_access_token(&latest_secrets, now, ACCESS_TOKEN_REFRESH_MARGIN_SECS) {
+            if let Some(tok) = latest_secrets
+                .get("accessToken")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(ResolvedVideoCallToken {
+                    access_token: tok.to_string(),
+                    api_base_url: latest_secrets
+                        .get("apiBaseUrl")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    provider,
+                    connected_account_id,
+                });
+            }
+        }
+
+        let refresh_token = latest_secrets
+            .get("refreshToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{} connection has no refresh token. Reconnect {} in Project Settings > Workspace > Video Calls.",
+                    provider.display_name(),
+                    provider.display_name()
+                )
+            })?
+            .to_string();
+        let scope = latest_secrets
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+
+        let refreshed = self
+            .oauth
+            .refresh_tokens(provider, &refresh_token, scope.as_deref(), now)
+            .await?;
+
+        let map = latest_secrets.as_object_mut();
+        let mut updated = map.cloned().unwrap_or_default();
+        updated.insert(
+            "accessToken".to_string(),
+            Value::String(refreshed.access_token.clone()),
+        );
+        updated.insert(
+            "refreshToken".to_string(),
+            Value::String(refreshed.refresh_token.clone()),
+        );
+        updated.insert(
+            "accessTokenExpiresAt".to_string(),
+            Value::String(refreshed.access_token_expires_at.to_rfc3339()),
+        );
+        updated.insert(
+            "tokensRefreshedAt".to_string(),
+            Value::String(now.to_rfc3339()),
+        );
+        if let Some(ref sc) = refreshed.scope {
+            updated.insert("scope".to_string(), Value::String(sc.clone()));
+        }
+        if let Some(ref api_base) = refreshed.api_base_url {
+            updated.insert("apiBaseUrl".to_string(), Value::String(api_base.clone()));
+        }
+        let serialized = serde_json::to_string(&Value::Object(updated))
+            .map_err(|e| format!("Failed serializing refreshed tokens: {e}"))?;
+        let encrypted = ou_crypto::encrypt(&serialized, &self.encryption_secret);
+
+        if let Some(ref acct_id) = connected_account_id {
+            sqlx::query(
+                r#"UPDATE "VideoCallConnection"
+                   SET "secrets" = $1,
+                       "lastError" = NULL,
+                       "lastErrorAt" = NULL,
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "provider" = $2
+                     AND "authMethod" = 'OAuth'
+                     AND "connectedAccountId" = $3
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(&encrypted)
+            .bind(provider.db_value())
+            .bind(acct_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        } else {
+            sqlx::query(
+                r#"UPDATE "VideoCallConnection"
+                   SET "secrets" = $1,
+                       "lastError" = NULL,
+                       "lastErrorAt" = NULL,
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(&encrypted)
+            .bind(connection_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+
+        Ok(ResolvedVideoCallToken {
+            access_token: refreshed.access_token,
+            api_base_url: refreshed.api_base_url,
+            provider,
+            connected_account_id,
+        })
+    }
+
+    /// Refreshes every idle OAuth `VideoCallConnection` whose tokens haven't been refreshed
+    /// in `idle_days` (default 7 days, matching Node's `KeepVideoCallSignInsAlive` job, `#14449` F4).
+    pub async fn keep_sign_ins_alive(
+        &self,
+        pool: &sqlx::PgPool,
+        idle_days: i64,
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "provider", "connectedAccountId", "secrets"
+               FROM "VideoCallConnection"
+               WHERE "authMethod" = 'OAuth'
+                 AND "connectedAccountId" IS NOT NULL
+                 AND "deletedAt" IS NULL
+               ORDER BY "updatedAt" ASC"#,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let cutoff = now - ChronoDuration::days(idle_days.max(1));
+        let mut seen_accounts = HashSet::new();
+        let mut refreshed_count = 0u64;
+        for row in rows {
+            let conn_id: Uuid = match row.try_get("_id") {
+                Ok(id) => id,
+                Err(_) => continue,
+            };
+            let provider_str: String = row.try_get("provider").unwrap_or_default();
+            let Some(provider) = VideoCallOAuthProviderKind::from_db_value(&provider_str) else {
+                continue;
+            };
+            let acct_id: String = row
+                .try_get::<Option<String>, _>("connectedAccountId")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if acct_id.is_empty() || !seen_accounts.insert((provider.db_value(), acct_id.clone())) {
+                continue;
+            }
+            let secrets_raw: Option<String> = row.try_get("secrets").ok().flatten();
+            let secrets = self.decrypt_json(secrets_raw.as_deref());
+            let refreshed_at = secrets
+                .get("tokensRefreshedAt")
+                .or_else(|| secrets.get("signedInAt"))
+                .and_then(Value::as_str)
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            if refreshed_at.is_some_and(|dt| dt > cutoff) {
+                continue;
+            }
+            let Some(refresh_token) = secrets
+                .get("refreshToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let scope = secrets.get("scope").and_then(Value::as_str);
+            let mutex = self.account_lock(provider, &acct_id);
+            let _guard = mutex.lock().await;
+            match self
+                .oauth
+                .refresh_tokens(provider, refresh_token, scope, now)
+                .await
+            {
+                Ok(tokens) => {
+                    let mut updated = secrets.as_object().cloned().unwrap_or_default();
+                    updated.insert(
+                        "accessToken".to_string(),
+                        Value::String(tokens.access_token),
+                    );
+                    updated.insert(
+                        "refreshToken".to_string(),
+                        Value::String(tokens.refresh_token),
+                    );
+                    updated.insert(
+                        "accessTokenExpiresAt".to_string(),
+                        Value::String(tokens.access_token_expires_at.to_rfc3339()),
+                    );
+                    updated.insert(
+                        "tokensRefreshedAt".to_string(),
+                        Value::String(now.to_rfc3339()),
+                    );
+                    if let Some(sc) = tokens.scope {
+                        updated.insert("scope".to_string(), Value::String(sc));
+                    }
+                    if let Some(api_base) = tokens.api_base_url {
+                        updated.insert("apiBaseUrl".to_string(), Value::String(api_base));
+                    }
+                    if let Ok(serialized) = serde_json::to_string(&Value::Object(updated)) {
+                        let encrypted = ou_crypto::encrypt(&serialized, &self.encryption_secret);
+                        let _ = sqlx::query(
+                            r#"UPDATE "VideoCallConnection"
+                               SET "secrets" = $1,
+                                   "lastError" = NULL,
+                                   "lastErrorAt" = NULL,
+                                   "updatedAt" = NOW(),
+                                   "version" = "version" + 1
+                               WHERE "provider" = $2
+                                 AND "authMethod" = 'OAuth'
+                                 AND "connectedAccountId" = $3
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(&encrypted)
+                        .bind(provider.db_value())
+                        .bind(&acct_id)
+                        .execute(pool)
+                        .await;
+                        refreshed_count += 1;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        connection_id = %conn_id,
+                        provider = provider.db_value(),
+                        error = %err,
+                        "Failed refreshing idle video call sign-in"
+                    );
+                    let _ = sqlx::query(
+                        r#"UPDATE "VideoCallConnection"
+                           SET "lastError" = $1,
+                               "lastErrorAt" = NOW(),
+                               "updatedAt" = NOW()
+                           WHERE "provider" = $2
+                             AND "authMethod" = 'OAuth'
+                             AND "connectedAccountId" = $3
+                             AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(&err)
+                    .bind(provider.db_value())
+                    .bind(&acct_id)
+                    .execute(pool)
+                    .await;
+                }
+            }
+        }
+        Ok(refreshed_count)
+    }
+}
+
+fn has_fresh_access_token(secrets: &Value, now: DateTime<Utc>, margin_secs: i64) -> bool {
+    let has_token = secrets
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_token {
+        return false;
+    }
+    let Some(exp_str) = secrets.get("accessTokenExpiresAt").and_then(Value::as_str) else {
+        return false;
+    };
+    let Ok(exp) = DateTime::parse_from_rfc3339(exp_str) else {
+        return false;
+    };
+    exp.with_timezone(&Utc) > now + ChronoDuration::seconds(margin_secs)
 }
 
 // ============================================================================
@@ -1845,6 +2738,14 @@ fn parse_token_response(
     json: &Value,
     now: DateTime<Utc>,
 ) -> Result<VideoCallOAuthTokens, ExchangeFailure> {
+    parse_token_response_with_fallback(json, None, now)
+}
+
+fn parse_token_response_with_fallback(
+    json: &Value,
+    previous_refresh_token: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<VideoCallOAuthTokens, ExchangeFailure> {
     let access_token = json
         .get("access_token")
         .and_then(Value::as_str)
@@ -1857,6 +2758,7 @@ fn parse_token_response(
         .get("refresh_token")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+        .or(previous_refresh_token)
         .ok_or_else(|| {
             ExchangeFailure::CouldNotFinish("OAuth response missing refresh_token.".to_string())
         })?

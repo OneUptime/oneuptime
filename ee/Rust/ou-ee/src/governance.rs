@@ -383,12 +383,18 @@ pub fn validate_branding_image_data_url(
 pub struct BrandingSettings {
     /// Custom installation product name.
     pub product_name: Option<String>,
+    /// Optional custom website URL (`GlobalConfig.brandingWebsiteUrl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
     /// Stored validated light logo (`data:` URL).
     pub logo_data_url: Option<String>,
     /// Stored validated dark logo (`data:` URL).
     pub dark_logo_data_url: Option<String>,
     /// Stored validated favicon (`data:` URL).
     pub favicon_data_url: Option<String>,
+    /// Timestamp when branding settings last changed (`GlobalConfig.brandingUpdatedAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 // ============================================================================
@@ -924,9 +930,11 @@ async fn branding_put_settings(
     };
     let mut validated = BrandingSettings {
         product_name: body.product_name,
+        website_url: body.website_url,
         logo_data_url: None,
         dark_logo_data_url: None,
         favicon_data_url: None,
+        updated_at: body.updated_at,
     };
     if let Some(ref raw) = body.logo_data_url {
         match validate_branding_image_data_url(raw, false) {

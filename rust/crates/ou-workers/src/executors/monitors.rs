@@ -2190,7 +2190,13 @@ async fn resolve_removed_criteria_in_worker(
     (resolved_inc, resolved_alrt)
 }
 
-/// Follows up on a monitor status timeline change (one-off job).
+/// Follows up on a monitor status timeline change (one-off job, `#14433`):
+/// 1. Syncs `Monitor.currentMonitorStatusId` with the latest `MonitorStatusTimeline` row.
+/// 2. Ensures a `MonitorFeed` row (`MonitorStatusUpdated`) exists for the transition.
+/// 3. Stamps `NetworkDevice.currentMonitorStatusId` for bound devices and marks affected
+///    `NetworkSite.nextRollupDueAt = NOW()` for prompt site status rollups.
+/// 4. Dispatches matching `WorkspaceNotificationRule` notifications (Slack / Teams).
+/// 5. Notifies monitor owners when `MonitorStatusTimeline.isOwnerNotified` is still `FALSE`.
 async fn follow_up_status_changes(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
@@ -2203,6 +2209,11 @@ async fn follow_up_status_changes(
     let Some(id) = monitor_id else {
         return Ok(0);
     };
+    let timeline_id_hint = data
+        .get("monitorStatusTimelineId")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+
     let res = sqlx::query(
         r#"UPDATE "Monitor" AS m
            SET "currentMonitorStatusId" = tl."monitorStatusId",
@@ -2222,7 +2233,382 @@ async fn follow_up_status_changes(
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+    let mut actions = res.rows_affected();
+
+    // Load monitor + latest (or referenced) timeline row + status metadata.
+    let info_row = sqlx::query(
+        r#"SELECT m."projectId",
+                  COALESCE(m."name", 'Monitor') AS "monitorName",
+                  COALESCE(m."description", '') AS "monitorDescription",
+                  tl."_id" AS "timelineId",
+                  tl."monitorStatusId",
+                  COALESCE(tl."rootCause", '') AS "rootCause",
+                  COALESCE(tl."isOwnerNotified", FALSE) AS "isOwnerNotified",
+                  COALESCE(ms."name", 'Unknown') AS "statusName",
+                  COALESCE(ms."color", '#6b7280') AS "statusColor"
+           FROM "Monitor" m
+           JOIN "MonitorStatusTimeline" tl
+             ON tl."monitorId" = m."_id" AND tl."deletedAt" IS NULL
+           LEFT JOIN "MonitorStatus" ms
+             ON ms."_id" = tl."monitorStatusId" AND ms."deletedAt" IS NULL
+           WHERE m."_id" = $1
+             AND m."deletedAt" IS NULL
+             AND ($2::uuid IS NULL OR tl."_id" = $2)
+           ORDER BY tl."startsAt" DESC NULLS LAST, tl."createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(id)
+    .bind(timeline_id_hint)
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let Some(info) = info_row else {
+        return Ok(actions);
+    };
+
+    let project_id: Uuid = info.try_get("projectId").map_err(failed)?;
+    let monitor_name: String = info.try_get("monitorName").map_err(failed)?;
+    let monitor_description: String = info.try_get("monitorDescription").map_err(failed)?;
+    let timeline_id: Uuid = info.try_get("timelineId").map_err(failed)?;
+    let status_id: Uuid = info.try_get("monitorStatusId").map_err(failed)?;
+    let root_cause: String = info.try_get("rootCause").map_err(failed)?;
+    let is_owner_notified: bool = info.try_get("isOwnerNotified").map_err(failed)?;
+    let status_name: String = info.try_get("statusName").map_err(failed)?;
+    let status_color: String = info.try_get("statusColor").map_err(failed)?;
+
+    // 1. Ensure a MonitorFeed row exists for this status update (idempotent over a short window).
+    let feed_info = format!("**{monitor_name}** status changed to **{status_name}**.");
+    let recent_feed_exists: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM "MonitorFeed"
+           WHERE "monitorId" = $1
+             AND "monitorFeedEventType" = 'MonitorStatusUpdated'
+             AND "feedInfoInMarkdown" = $2
+             AND "createdAt" >= NOW() - INTERVAL '30 seconds'
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(id)
+    .bind(&feed_info)
+    .fetch_optional(&deps.pool)
+    .await
+    .unwrap_or(None);
+
+    if recent_feed_exists.is_none() {
+        let display_color: String = status_color.chars().take(10).collect();
+        let more_info = (!root_cause.trim().is_empty()).then(|| root_cause.clone());
+        let _ = sqlx::query(
+            r#"INSERT INTO "MonitorFeed" (
+                   "_id", "projectId", "monitorId", "feedInfoInMarkdown",
+                   "moreInformationInMarkdown", "monitorFeedEventType", "displayColor",
+                   "postedAt", "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, $2, $3, $4,
+                   $5, 'MonitorStatusUpdated', $6,
+                   NOW(), 1, 'System', NOW(), NOW()
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(id)
+        .bind(&feed_info)
+        .bind(&more_info)
+        .bind(&display_color)
+        .execute(&deps.pool)
+        .await;
+        actions = actions.saturating_add(1);
+    }
+
+    // 2. Sync bound NetworkDevice.currentMonitorStatusId and schedule NetworkSite rollup.
+    let updated_site_ids: Vec<Option<Uuid>> = sqlx::query_scalar(
+        r#"UPDATE "NetworkDevice" nd
+           SET "currentMonitorStatusId" = $2,
+               "updatedAt" = NOW()
+           WHERE nd."projectId" = $1
+             AND nd."deletedAt" IS NULL
+             AND nd."currentMonitorStatusId" IS DISTINCT FROM $2
+             AND (
+                 nd."_id" IN (
+                     SELECT "networkDeviceId" FROM "Monitor"
+                     WHERE "_id" = $3 AND "networkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
+                     UNION
+                     SELECT "autoProvisionedNetworkDeviceId" FROM "Monitor"
+                     WHERE "_id" = $3 AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
+                     UNION
+                     SELECT "networkDeviceId" FROM "MonitorNetworkDevice"
+                     WHERE "monitorId" = $3 AND "deletedAt" IS NULL
+                 )
+             )
+           RETURNING nd."siteId""#,
+    )
+    .bind(project_id)
+    .bind(status_id)
+    .bind(id)
+    .fetch_all(&deps.pool)
+    .await
+    .unwrap_or_default();
+
+    let affected_sites: Vec<Uuid> = updated_site_ids.into_iter().flatten().collect();
+    if !affected_sites.is_empty() {
+        let _ = sqlx::query(
+            r#"UPDATE "NetworkSite"
+               SET "nextRollupDueAt" = NOW(),
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "_id" = ANY($2)
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&affected_sites)
+        .execute(&deps.pool)
+        .await;
+    }
+
+    // 3. Dispatch WorkspaceNotificationRule notifications for Monitor status updates.
+    let monitor_label_ids: HashSet<String> = sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT "labelId" FROM "MonitorLabel" WHERE "monitorId" = $1"#,
+    )
+    .bind(id)
+    .fetch_all(&deps.pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|u| u.to_string().to_ascii_lowercase())
+    .collect();
+
+    let rules = sqlx::query(
+        r#"SELECT "workspaceType", "notificationRule"
+           FROM "WorkspaceNotificationRule"
+           WHERE "projectId" = $1
+             AND "eventType" IN ('Monitor', 'MonitorStatusUpdated')
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(&deps.pool)
+    .await
+    .unwrap_or_default();
+
+    let view_monitor_link = format!(
+        "{}/dashboard/{}/monitors/{}",
+        deps.public_base_url(),
+        project_id,
+        id
+    );
+    let notif_service = UserNotificationService::from_executor_deps(deps);
+
+    if !rules.is_empty() {
+        let md_msg = if root_cause.trim().is_empty() {
+            format!(
+                "**Monitor Status Changed**: [{monitor_name}]({view_monitor_link}) is now **{status_name}**."
+            )
+        } else {
+            format!(
+                "**Monitor Status Changed**: [{monitor_name}]({view_monitor_link}) is now **{status_name}**.\n\n**Root Cause**: {root_cause}"
+            )
+        };
+        let about = NotificationAbout {
+            project_id: Some(project_id),
+            ..NotificationAbout::default()
+        };
+        for rule in rules {
+            let Ok(workspace_type) = rule.try_get::<String, _>("workspaceType") else {
+                continue;
+            };
+            let Ok(rule_json) = rule.try_get::<Value, _>("notificationRule") else {
+                continue;
+            };
+            if !monitor_workspace_rule_matches(&rule_json, id, status_id, &monitor_label_ids) {
+                continue;
+            }
+            let channels = extract_workspace_rule_channel_ids(&rule_json);
+            for channel_id in channels {
+                let _ = notif_service
+                    .dispatcher()
+                    .send_workspace_dm(
+                        &workspace_type,
+                        &channel_id,
+                        &format!("[Monitor {status_name}] {monitor_name}"),
+                        &md_msg,
+                        &about,
+                    )
+                    .await;
+                actions = actions.saturating_add(1);
+            }
+        }
+    }
+
+    // 4. Notify monitor owners if this status transition hasn't notified owners yet.
+    if !is_owner_notified {
+        let claimed: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "MonitorStatusTimeline"
+               SET "isOwnerNotified" = TRUE,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND COALESCE("isOwnerNotified", FALSE) = FALSE
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+        )
+        .bind(timeline_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .ok()
+        .flatten();
+
+        if claimed.is_some() {
+            let owner_ids: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT DISTINCT "userId" FROM (
+                       SELECT "userId" FROM "MonitorOwnerUser"
+                       WHERE "monitorId" = $1 AND "deletedAt" IS NULL
+                       UNION
+                       SELECT tm."userId"
+                       FROM "MonitorOwnerTeam" mot
+                       JOIN "TeamMember" tm ON tm."teamId" = mot."teamId"
+                       WHERE mot."monitorId" = $1
+                         AND mot."deletedAt" IS NULL
+                         AND tm."deletedAt" IS NULL
+                         AND COALESCE(tm."hasAcceptedInvitation", FALSE) = TRUE
+                   ) owners"#,
+            )
+            .bind(id)
+            .fetch_all(&deps.pool)
+            .await
+            .unwrap_or_default();
+
+            let subject = format!("[Monitor {status_name}] {monitor_name}");
+            let sms_message = format!("Monitor {monitor_name} is now {status_name}.");
+            let call_message = format!(
+                "This is a message from OneUptime. Monitor {monitor_name} is now {status_name}."
+            );
+            for user_id in owner_ids {
+                let mut vars = Map::new();
+                vars.insert("monitorName".to_string(), json!(monitor_name));
+                vars.insert("monitorDescription".to_string(), json!(monitor_description));
+                vars.insert("currentStatus".to_string(), json!(status_name));
+                vars.insert("rootCause".to_string(), json!(root_cause));
+                vars.insert("monitorViewLink".to_string(), json!(view_monitor_link));
+                let req = SendUserNotificationRequest {
+                    project_id,
+                    user_id,
+                    event_type: "Send monitor status changed notification when I am the owner of the monitor".to_string(),
+                    channels: NotificationChannelsScope::All,
+                    email_envelope: EmailEnvelope {
+                        subject: subject.clone(),
+                        is_subject_literal: true,
+                        template_type: Some("MonitorStatusChanged.hbs".to_string()),
+                        vars,
+                        body: None,
+                        language: None,
+                    },
+                    sms_message: sms_message.clone(),
+                    call_message: call_message.clone(),
+                    push_title: subject.clone(),
+                    push_body: sms_message.clone(),
+                    push_url: Some(view_monitor_link.clone()),
+                    whatsapp: None,
+                    telegram_html: None,
+                    workspace_markdown: None,
+                    about: NotificationAbout {
+                        project_id: Some(project_id),
+                        user_id: Some(user_id),
+                        ..NotificationAbout::default()
+                    },
+                };
+                if let Err(err) = notif_service.send_user_notification(&req).await {
+                    tracing::warn!(
+                        monitor_id = %id,
+                        user_id = %user_id,
+                        error = %err,
+                        "MonitorStatusTimeline:FollowUpStatusChanges owner notification failed"
+                    );
+                } else {
+                    actions = actions.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    Ok(actions)
+}
+
+fn monitor_workspace_rule_matches(
+    rule: &Value,
+    monitor_id: Uuid,
+    status_id: Uuid,
+    monitor_label_ids: &HashSet<String>,
+) -> bool {
+    let should_post = rule
+        .get("shouldPostToExistingChannel")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !should_post {
+        return false;
+    }
+    let filters = rule
+        .get("filters")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if filters.is_empty() {
+        return true;
+    }
+    let condition = rule
+        .get("filterCondition")
+        .and_then(Value::as_str)
+        .unwrap_or("All");
+    let mon_str = monitor_id.to_string().to_ascii_lowercase();
+    let status_str = status_id.to_string().to_ascii_lowercase();
+    let eval_filter = |f: &Value| -> bool {
+        let check_on = f.get("checkOn").and_then(Value::as_str).unwrap_or_default();
+        let vals: Vec<String> = match f.get("value") {
+            Some(Value::String(s)) => vec![s.trim().to_ascii_lowercase()],
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("value").and_then(Value::as_str))
+                        .map(|s| s.trim().to_ascii_lowercase())
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if vals.is_empty() {
+            return true;
+        }
+        match check_on {
+            "Monitors" | "Monitor" => vals.contains(&mon_str),
+            "Monitor Status" | "MonitorStatus" => vals.contains(&status_str),
+            "Monitor Labels" | "Labels" => vals.iter().any(|v| monitor_label_ids.contains(v)),
+            _ => true,
+        }
+    };
+    if condition.eq_ignore_ascii_case("Any") {
+        filters.iter().any(eval_filter)
+    } else {
+        filters.iter().all(eval_filter)
+    }
+}
+
+fn extract_workspace_rule_channel_ids(rule: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let Some(channels) = rule.get("existingChannels").and_then(Value::as_array) else {
+        return out;
+    };
+    for ch in channels {
+        let candidate = ch
+            .as_str()
+            .or_else(|| ch.get("id").and_then(Value::as_str))
+            .or_else(|| ch.get("channelId").and_then(Value::as_str))
+            .or_else(|| ch.get("name").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(id) = candidate {
+            if seen.insert(id.to_string()) {
+                out.push(id.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Checks active incoming-request monitors and updates their heartbeat check timestamps.

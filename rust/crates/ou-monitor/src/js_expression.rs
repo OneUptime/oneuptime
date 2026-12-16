@@ -10,9 +10,12 @@ use crate::evidence_redaction::{is_sensitive_name, redact_json, EVIDENCE_REDACTE
 use crate::record_text::{deep_find, render_text, storage_map, Json, MonitorIdentity};
 use ou_sandbox::{
     BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
-    DEFAULT_SCRIPT_TIMEOUT_MS, MIN_MEMORY_LIMIT_BYTES,
+    DEFAULT_SCRIPT_TIMEOUT_MS,
 };
 use serde_json::{Map, Value};
+
+/// Heap memory budget for JavaScript expression criteria filters (`128 MiB`, `#14459` F9).
+pub const EXPRESSION_FILTER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 
 /// Maximum references rendered into a finding sentence (`SENTENCE_REFERENCES`).
 const SENTENCE_REFERENCES: usize = 5;
@@ -229,7 +232,7 @@ pub async fn evaluate_javascript_expression(
         script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
         remaining_workflow_ms: None,
         fuel_limit: DEFAULT_FUEL_LIMIT,
-        memory_limit_bytes: MIN_MEMORY_LIMIT_BYTES,
+        memory_limit_bytes: EXPRESSION_FILTER_MEMORY_LIMIT_BYTES,
         ..SandboxOptions::default()
     };
 
@@ -243,7 +246,7 @@ pub async fn evaluate_javascript_expression(
     };
 
     if let Some(script_err) = &result.script_error {
-        tracing::debug!(error = %script_err, "JavaScript expression filter threw or timed out");
+        tracing::error!(error = %script_err, "JavaScript expression filter threw or timed out");
         return None;
     }
 
@@ -451,6 +454,9 @@ fn read_reference(path: &str, storage: &Json, max_chars: usize) -> ExpressionFie
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber as _;
 
     #[tokio::test]
     async fn evaluates_js_expressions_via_ou_sandbox_and_redacts_values() {
@@ -542,5 +548,58 @@ mod tests {
         )
         .await;
         assert!(db_met.is_some());
+    }
+
+    #[tokio::test]
+    async fn filter_memory_limit_is_128_mib_and_throws_log_at_error_level() {
+        assert_eq!(EXPRESSION_FILTER_MEMORY_LIMIT_BYTES, 128 * 1024 * 1024);
+
+        struct ErrorCapture {
+            saw_error: Arc<AtomicBool>,
+        }
+
+        impl tracing::Subscriber for ErrorCapture {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() <= tracing::Level::ERROR
+            }
+
+            fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+
+            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {
+            }
+
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() == tracing::Level::ERROR {
+                    self.saw_error.store(true, Ordering::SeqCst);
+                }
+            }
+
+            fn enter(&self, _span: &tracing::span::Id) {}
+
+            fn exit(&self, _span: &tracing::span::Id) {}
+        }
+
+        let saw_error = Arc::new(AtomicBool::new(false));
+        let subscriber = ErrorCapture {
+            saw_error: Arc::clone(&saw_error),
+        };
+        let check = json!({ "responseCode": 500 });
+        let result = evaluate_javascript_expression(
+            "API",
+            &check,
+            "(() => { throw new Error('boom filter'); })()",
+            true,
+        )
+        .with_subscriber(subscriber)
+        .await;
+        assert!(result.is_none());
+        assert!(
+            saw_error.load(Ordering::SeqCst),
+            "expected JS filter throw to be logged at ERROR level"
+        );
     }
 }

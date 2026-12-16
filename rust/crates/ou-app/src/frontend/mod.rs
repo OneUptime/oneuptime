@@ -122,6 +122,12 @@ impl Frontend {
     fn static_files_on_every_host(self) -> bool {
         self == Self::Accounts
     }
+
+    /// Whether this frontend's `env.js` and inline environment carry
+    /// Enterprise Help & Support settings (`shouldCarryHelpAndSupport`).
+    fn carries_help_and_support(self) -> bool {
+        matches!(self, Self::Dashboard | Self::Accounts)
+    }
 }
 
 /// A frontend's files and pages.
@@ -442,7 +448,7 @@ impl FrontendHost {
                 return Some(response);
             }
             if rest == "/env.js" {
-                return Some(self.env_js().await);
+                return Some(self.env_js(frontend.carries_help_and_support()).await);
             }
             if is_frontend_static_file_path(frontend.route_prefix(), uri.path()) {
                 return Some(static_file_not_found());
@@ -455,8 +461,10 @@ impl FrontendHost {
     }
 
     /// `env.js` (Node's `sendFrontendEnvironmentResponse`).
-    async fn env_js(&self) -> Response {
-        let mut response = Response::new(Body::from(self.environment.script().await));
+    async fn env_js(&self, include_help_and_support: bool) -> Response {
+        let mut response = Response::new(Body::from(
+            self.environment.script_for(include_help_and_support).await,
+        ));
         response
             .headers_mut()
             .insert(CONTENT_TYPE, HeaderValue::from_static("text/javascript"));
@@ -482,14 +490,29 @@ impl FrontendHost {
             _ => {}
         }
         let page = site.page(PageVariant::new(self.settings.tag_manager, false, false))?;
-        Some(self.render(page, |_, _| {}).await)
+        Some(
+            self.render_with_env(site.frontend.carries_help_and_support(), page, |_, _| {})
+                .await,
+        )
     }
 
     /// `page` with the request's environment, and what `write` writes for
     /// each of its other slots (Node's `res.render`): HTML, sent under
     /// env.js's cache policy where it carries the environment.
-    async fn render(&self, page: &Page, mut write: impl FnMut(Slot, &mut String)) -> Response {
-        let environment = self.environment.inline_script().await;
+    async fn render(&self, page: &Page, write: impl FnMut(Slot, &mut String)) -> Response {
+        self.render_with_env(false, page, write).await
+    }
+
+    async fn render_with_env(
+        &self,
+        include_help_and_support: bool,
+        page: &Page,
+        mut write: impl FnMut(Slot, &mut String),
+    ) -> Response {
+        let environment = self
+            .environment
+            .inline_script_for(include_help_and_support)
+            .await;
         let html = page.render(|slot, html| match slot {
             Slot::Environment => html.push_str(&environment),
             slot => write(slot, html),

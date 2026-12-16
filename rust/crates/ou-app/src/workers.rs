@@ -29,11 +29,22 @@ use ou_ai::{
 };
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::PgService;
+use ou_domain_core::network_parity::{
+    process_auto_import_rules, process_queued_discovery_imports,
+    recompute_due_network_site_rollups, reconcile_network_alert_policies,
+    requeue_recurring_discovery_scans,
+};
 use ou_domain_incidents::escalation::TriggeredRecordKind;
+use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
+use ou_domain_incidents::state::{
+    CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
+};
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
     MetricDefinition, MetricRowsWriter, MetricWriteError,
@@ -41,6 +52,10 @@ use ou_domain_platform::data_observability::metric_rows::{
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
+use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
+use ou_frontend_host::acme::{
+    AcmeOrderOptions, EnsureCertificateOutcome, PgAcmeStorage, DEFAULT_RENEWAL_LEAD_DAYS,
+};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -60,8 +75,17 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
+use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::video_calls::{
+    fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
+};
+use ou_notifications::workspace_messaging::{
+    send_workspace_notification_summary, sync_microsoft_teams_reaction_notes,
+    sync_workspace_user_group,
+};
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
-use ou_runtime::{GateState, StartupGate};
+use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::consumers::ai_investigation::{
@@ -93,9 +117,6 @@ use uuid::Uuid;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::{auth, core_domain, health};
-
-/// How often the workers look whether the server has begun to shut down.
-const SHUTDOWN_LOOK_EVERY: Duration = Duration::from_millis(250);
 
 /// Lease key for `ServerAlerts:Standby` (`InstanceHealthLock`).
 const SERVER_ALERTS_LEASE_KEY: &str = "mutex:instance-health-server-alerts";
@@ -235,6 +256,7 @@ pub async fn start_with_auth(
         Arc::clone(&auth_resolver),
         Arc::clone(&app_cache),
     );
+    let db_config = composition.database.config();
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
@@ -243,6 +265,9 @@ pub async fn start_with_auth(
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_cache(Arc::clone(&cache));
+    if let Some(emitter) = db_config.realtime_emitter.clone() {
+        evaluator = evaluator.with_realtime_emitter(emitter);
+    }
     if let Some(valkey) = &composition.datastores.cache {
         evaluator = evaluator.with_valkey(valkey.client().clone());
     }
@@ -269,7 +294,6 @@ pub async fn start_with_auth(
         receiving_coverage: ReceivingCoverage::new(pool.clone()),
         cache: Some(Arc::clone(&cache)),
     });
-    let db_config = composition.database.config();
     let key_secrets = KeySecrets::new(
         db_config.encryption_secret,
         db_config.previous_encryption_secret,
@@ -305,7 +329,8 @@ pub async fn start_with_auth(
     )
     .with_known_keys(known_keys, key_secrets.clone());
 
-    let workflow_engine = crate::workflow::engine(&composition.datastores, &composition.database);
+    let workflow_engine =
+        crate::workflow::engine_with_env(&composition.datastores, &composition.database, env);
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
@@ -340,6 +365,12 @@ pub async fn start_with_auth(
     ou_domain_core::register_executors(&mut executors, &deps);
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
+    register_wave4_executors(
+        &mut executors,
+        pool.clone(),
+        composition.database.service(),
+        env.clone(),
+    );
     executors.register_job(
         ADAPTIVE_AUTONOMY_JOB_NAME,
         Arc::new(AdaptiveAutonomyExecutor {
@@ -448,9 +479,15 @@ pub async fn start_with_auth(
     if let Err(err) = requeue_waiting_workflows_on_boot(&pool, queue.as_ref()).await {
         tracing::warn!(error = %err, "failed to recover Waiting workflows on worker boot");
     }
+    let max_queue_job_connections = env
+        .get_non_empty("DATABASE_MAX_QUEUE_JOB_CONNECTIONS")
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(crate::datastores::POSTGRES_POOL_SIZE as usize);
     let settings = DriverSettings::for_shutdown_within(Duration::from_millis(
         composition.config.graceful_shutdown_timeout_ms,
-    ));
+    ))
+    .with_max_concurrent_jobs(max_queue_job_connections.saturating_sub(2).max(1));
     let driver = drive(
         Arc::clone(&runtime),
         settings,
@@ -606,9 +643,7 @@ fn log_how_they_stopped(outcome: &Result<WorkerRunReport, WorkerError>) {
 /// Resolves once the server has begun to shut down: the binary turns the
 /// runtime's gate to `ShuttingDown` as it starts to drain.
 pub async fn shutting_down(gate: StartupGate) {
-    while gate.state() != GateState::ShuttingDown {
-        tokio::time::sleep(SHUTDOWN_LOOK_EVERY).await;
-    }
+    gate.wait_for_shutdown().await;
 }
 
 #[derive(Debug, Clone)]
@@ -1429,8 +1464,10 @@ fn register_monitor_raw_ingest_consumers(
     dict.register_handler("incoming-email", timeout_ms, raw_email_handler);
     runtime.also_work_raw_queue("incoming-email", QueueName::MonitorIngest, "incoming-email");
 
-    let monitor_test_handler: Arc<dyn WorkerJobHandler> =
-        Arc::new(ProbeMonitorTestConsumer { pool: pool.clone() });
+    let monitor_test_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeMonitorTestConsumer {
+        pool: pool.clone(),
+        evaluator: evaluator.clone(),
+    });
     dict.register_handler("probe-monitor-test", timeout_ms, monitor_test_handler);
     runtime.also_work_raw_queue(
         "probe-monitor-test",
@@ -1606,7 +1643,7 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or(now, |dt| dt.with_timezone(&Utc));
 
-        let payload = json!({
+        let mut payload = json!({
             "monitorId": monitor_id.to_string(),
             "projectId": project_id.to_string(),
             "emailFrom": data.get("emailFrom").and_then(Value::as_str).unwrap_or_default(),
@@ -1617,6 +1654,13 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
             "checkedAt": now.to_rfc3339(),
             "onlyCheckForIncomingEmailReceivedAt": false,
         });
+        if let Some(obj) = payload.as_object_mut() {
+            for field in ["emailHeaders", "attachments", "emailBodyHtml"] {
+                if let Some(value) = data.get(field).filter(|v| !v.is_null()) {
+                    obj.insert(field.to_string(), value.clone());
+                }
+            }
+        }
         let presented = presented_secret.as_deref().map(|key| PresentedKey {
             column: MonitorKeyColumn::IncomingEmail,
             key,
@@ -1633,9 +1677,16 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
     }
 }
 
-#[derive(Debug)]
 struct ProbeMonitorTestConsumer {
     pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+}
+
+impl std::fmt::Debug for ProbeMonitorTestConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeMonitorTestConsumer")
+            .finish_non_exhaustive()
+    }
 }
 
 #[async_trait]
@@ -1656,6 +1707,7 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
         else {
             return Ok(());
         };
+        let now = Utc::now();
         let payload = body.get("payload").unwrap_or(body);
         let mut response = payload
             .get("probeMonitorResponse")
@@ -1664,13 +1716,78 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
         if let Some(obj) = response.as_object_mut() {
             obj.remove("probeKey");
             obj.entry("monitoredAt".to_string())
-                .or_insert_with(|| json!(Utc::now().to_rfc3339()));
+                .or_insert_with(|| json!(now.to_rfc3339()));
         }
         let step_id = response
             .get("monitorStepId")
             .and_then(Value::as_str)
             .unwrap_or("default")
             .to_string();
+
+        if let Some(test_row) = sqlx::query(
+            r#"SELECT "projectId", "monitorId", "monitorType", "monitorSteps"
+               FROM "MonitorTest"
+               WHERE "_id" = $1
+                 AND "probeId" = $2
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(test_id)
+        .bind(probe_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?
+        {
+            let project_id: Option<Uuid> = test_row.try_get("projectId").ok();
+            let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
+            let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
+            let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
+            if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
+                project_id,
+                monitor_type.filter(|t| !t.trim().is_empty()),
+                monitor_steps.filter(|s| !s.is_null()),
+            ) {
+                match self
+                    .evaluator
+                    .evaluate_monitor_test_response(
+                        project_id,
+                        monitor_id.unwrap_or(test_id),
+                        &monitor_type,
+                        &monitor_steps,
+                        Some(&step_id),
+                        &response,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(eval) => {
+                        if let (Some(resp_obj), Some(eval_obj)) =
+                            (response.as_object_mut(), eval.as_object())
+                        {
+                            for key in [
+                                "criteriaMetId",
+                                "rootCause",
+                                "monitorStatusId",
+                                "perSeriesMode",
+                                "evaluationSummary",
+                            ] {
+                                if let Some(val) = eval_obj.get(key) {
+                                    resp_obj.insert(key.to_string(), val.clone());
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            %test_id,
+                            error = %err,
+                            "MonitorTest criteria evaluation failed; persisting raw probe response"
+                        );
+                    }
+                }
+            }
+        }
+
         let step_patch = json!({ step_id: response });
 
         sqlx::query(
@@ -1901,4 +2018,729 @@ pub async fn requeue_waiting_workflows_on_boot(
         );
     }
     Ok(enqueued)
+}
+
+/// Registers Wave 4 live domain job executors overriding base placeholders on
+/// `executors` (network parity sweeps, workspace messaging summaries/groups/reactions,
+/// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
+fn register_wave4_executors(
+    executors: &mut DomainExecutorRegistry,
+    pool: PgPool,
+    service: Arc<PgService>,
+    env: EnvSource,
+) {
+    // 1. Network parity jobs (#14429)
+    let network_executor: Arc<dyn DomainJobExecutor> =
+        Arc::new(NetworkParityJobExecutor { pool: pool.clone() });
+    for job_name in [
+        "NetworkAlertPolicy:ReconcilePolicies",
+        "NetworkSite:RecomputeDueRollups",
+        "NetworkDeviceDiscovery:RequeueRecurringScans",
+        "NetworkDeviceDiscovery:RunDiscoveryImports",
+        "NetworkDeviceDiscovery:ProcessAutoImportRules",
+    ] {
+        executors.register_job(job_name, Arc::clone(&network_executor));
+    }
+
+    // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
+    let teams_cloud =
+        MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
+            .unwrap_or(MicrosoftTeamsCloud::Commercial);
+    let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
+        pool: pool.clone(),
+        service,
+        slack: SlackClient::default(),
+        teams: MicrosoftTeamsClient::new(teams_cloud, true),
+    });
+    for job_name in [
+        "WorkspaceNotificationSummary:SendSummary",
+        "WorkspaceUserGroup:SyncUserGroups",
+        "MicrosoftTeams:SyncReactionNotes",
+    ] {
+        executors.register_job(job_name, Arc::clone(&workspace_executor));
+    }
+
+    // 3. Video call OAuth keepalive & incident transcript polling (#14449)
+    let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
+        pool: pool.clone(),
+        env: env.clone(),
+    });
+    for job_name in [
+        "VideoCall:KeepVideoCallSignInsAlive",
+        "VideoCall:GetIncidentCallTranscripts",
+    ] {
+        executors.register_job(job_name, Arc::clone(&video_call_executor));
+    }
+
+    // 4. ACME SSL primary host & custom domain ordering/renewal (#14444)
+    let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
+    for job_name in [
+        "CoreSSL:EnsurePrimaryHostCertificate",
+        "StatusPageCerts:OrderSSL",
+        "StatusPageCerts:RenewCerts",
+        "DashboardCerts:OrderSSL",
+        "DashboardCerts:RenewCerts",
+        "FormCerts:OrderSSL",
+        "FormCerts:RenewCerts",
+    ] {
+        executors.register_job(job_name, Arc::clone(&acme_executor));
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NetworkParityJobExecutor {
+    pool: PgPool,
+}
+
+#[async_trait]
+impl DomainJobExecutor for NetworkParityJobExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{} skipped: deadline exceeded", spec.name),
+            });
+        }
+        let records_processed = match spec.name {
+            "NetworkAlertPolicy:ReconcilePolicies" => reconcile_network_alert_policies(&self.pool)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?,
+            "NetworkSite:RecomputeDueRollups" => recompute_due_network_site_rollups(&self.pool)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?,
+            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
+                requeue_recurring_discovery_scans(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?
+            }
+            "NetworkDeviceDiscovery:RunDiscoveryImports" => {
+                process_queued_discovery_imports(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?
+            }
+            "NetworkDeviceDiscovery:ProcessAutoImportRules" => {
+                process_auto_import_rules(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?
+            }
+            other => {
+                return Err(HandlerError::Failed(format!(
+                    "Unexpected network parity job '{other}'"
+                )));
+            }
+        };
+        Ok(JobExecutionResult {
+            records_processed,
+            summary: format!("{} processed {records_processed} items", spec.name),
+        })
+    }
+}
+
+struct WorkspaceMessagingJobExecutor {
+    pool: PgPool,
+    service: Arc<PgService>,
+    slack: SlackClient,
+    teams: MicrosoftTeamsClient,
+}
+
+impl std::fmt::Debug for WorkspaceMessagingJobExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceMessagingJobExecutor")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{} skipped: deadline exceeded", spec.name),
+            });
+        }
+        let now = Utc::now();
+        let records_processed = match spec.name {
+            "WorkspaceNotificationSummary:SendSummary" => {
+                let ids: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "_id"
+                       FROM "WorkspaceNotificationSummary"
+                       WHERE "deletedAt" IS NULL
+                         AND "isEnabled" = TRUE
+                         AND "nextSendAt" IS NOT NULL
+                         AND "nextSendAt" <= $1
+                       ORDER BY "nextSendAt" ASC
+                       LIMIT 100"#,
+                )
+                .bind(now)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                let mut sent = 0u64;
+                for summary_id in ids {
+                    if ctx.deadline.has_passed() {
+                        break;
+                    }
+                    match send_workspace_notification_summary(
+                        &self.pool,
+                        &self.service,
+                        &self.slack,
+                        &self.teams,
+                        &summary_id.to_string(),
+                    )
+                    .await
+                    {
+                        Ok(count) => sent += count as u64,
+                        Err(err) => {
+                            tracing::warn!(
+                                %summary_id,
+                                error = %err,
+                                "WorkspaceNotificationSummary:SendSummary failed for summary"
+                            );
+                        }
+                    }
+                }
+                sent
+            }
+            "WorkspaceUserGroup:SyncUserGroups" => {
+                let group_ids: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "_id"
+                       FROM "WorkspaceUserGroup"
+                       WHERE "deletedAt" IS NULL
+                         AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
+                       ORDER BY "nextSyncAt" ASC NULLS FIRST
+                       LIMIT 100"#,
+                )
+                .bind(now)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                let mut synced = 0u64;
+                for group_id in group_ids {
+                    if ctx.deadline.has_passed() {
+                        break;
+                    }
+                    let on_call_users: Vec<Uuid> = sqlx::query_scalar(
+                        r#"SELECT DISTINCT s."currentUserIdOnRoster"
+                           FROM "WorkspaceUserGroupOnCallDutyPolicySchedule" AS j
+                           JOIN "OnCallDutyPolicySchedule" AS s
+                             ON s."_id" = j."onCallDutyPolicyScheduleId"
+                           WHERE j."workspaceUserGroupId" = $1
+                             AND s."deletedAt" IS NULL
+                             AND s."currentUserIdOnRoster" IS NOT NULL"#,
+                    )
+                    .bind(group_id)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                    let user_ids: Vec<String> =
+                        on_call_users.into_iter().map(|id| id.to_string()).collect();
+                    match sync_workspace_user_group(
+                        &self.pool,
+                        &self.service,
+                        &self.slack,
+                        &group_id.to_string(),
+                        &user_ids,
+                    )
+                    .await
+                    {
+                        Ok(_) => synced += 1,
+                        Err(err) => {
+                            tracing::warn!(
+                                %group_id,
+                                error = %err,
+                                "WorkspaceUserGroup:SyncUserGroups failed for group"
+                            );
+                        }
+                    }
+                }
+                synced
+            }
+            "MicrosoftTeams:SyncReactionNotes" => {
+                sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
+                    as u64
+            }
+            other => {
+                return Err(HandlerError::Failed(format!(
+                    "Unexpected workspace messaging job '{other}'"
+                )));
+            }
+        };
+        Ok(JobExecutionResult {
+            records_processed,
+            summary: format!("{} processed {records_processed} items", spec.name),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct VideoCallJobExecutor {
+    pool: PgPool,
+    env: EnvSource,
+}
+
+impl VideoCallJobExecutor {
+    fn token_store(&self) -> VideoCallOAuthTokenStore {
+        let oauth = LiveVideoCallOAuthProvider::from_env(&self.env);
+        VideoCallOAuthTokenStore::new(
+            oauth,
+            crate::keys::encryption_secret(&self.env),
+            self.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        )
+    }
+
+    async fn poll_incident_call_transcripts(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<u64, HandlerError> {
+        let now = Utc::now();
+        let next_attempt = now + ChronoDuration::minutes(15);
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "incidentId", "provider", "title",
+                      "videoCallConnectionId", "externalMeetingId"
+               FROM "IncidentVideoCall"
+               WHERE "deletedAt" IS NULL
+                 AND "transcriptFetchStatus" = 'Waiting'
+                 AND "transcriptSignInRemovedAt" IS NULL
+                 AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
+               ORDER BY "transcriptFetchNextAttemptAt" ASC NULLS FIRST, "createdAt" ASC
+               LIMIT 25"#,
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| HandlerError::Failed(err.to_string()))?;
+
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let token_store = self.token_store();
+        let endpoints = VideoCallProviderEndpoints::from_env();
+        let transcript_provider = PgTranscriptProvider::new(
+            self.pool.clone(),
+            crate::keys::encryption_secret(&self.env),
+            self.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        );
+
+        let mut fetched = 0u64;
+        for row in rows {
+            if ctx.deadline.has_passed() {
+                break;
+            }
+            let call_id: Uuid = row
+                .try_get("_id")
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let project_id: Uuid = row
+                .try_get("projectId")
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
+            let provider: String = row.try_get("provider").unwrap_or_default();
+            let title: String = row.try_get("title").unwrap_or_default();
+            let connection_id: Option<Uuid> = row.try_get("videoCallConnectionId").ok().flatten();
+            let external_meeting_id: Option<String> = row
+                .try_get::<Option<String>, _>("externalMeetingId")
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let normalized_provider = provider
+                .trim()
+                .to_ascii_lowercase()
+                .replace([' ', '-', '_'], "");
+
+            // Refresh OAuth access token when a connection is linked so provider
+            // API calls (Google Meet, Zoom, Microsoft Teams) always use a fresh token.
+            let resolved_token = if let Some(conn_id) = connection_id {
+                match token_store.get_access_token(&self.pool, conn_id, now).await {
+                    Ok(token) => Some(token),
+                    Err(err) => {
+                        tracing::warn!(
+                            %call_id,
+                            %conn_id,
+                            error = %err,
+                            "VideoCall:GetIncidentCallTranscripts token refresh failed"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let connected_account_id = resolved_token
+                .as_ref()
+                .and_then(|token| token.connected_account_id.clone());
+
+            let fetched_outcome: Result<Option<String>, String> =
+                if matches!(normalized_provider.as_str(), "googlemeet" | "meet") {
+                    match (resolved_token.as_ref(), external_meeting_id.as_deref()) {
+                        (Some(token), Some(space_or_conference)) => {
+                            fetch_google_meet_transcript_text(
+                                &endpoints,
+                                &token.access_token,
+                                space_or_conference,
+                            )
+                            .await
+                        }
+                        _ => Ok(None),
+                    }
+                } else {
+                    let record = IncidentVideoCallRecord {
+                        id: call_id.to_string(),
+                        project_id: project_id.to_string(),
+                        incident_id: incident_id.map(|id| id.to_string()).unwrap_or_default(),
+                        provider: provider.clone(),
+                        title,
+                        transcript: None,
+                        transcript_source: None,
+                        call_summary_status: CallSummaryStatus::NotStarted,
+                        call_summary: None,
+                        call_summary_text: None,
+                        suggested_root_cause: None,
+                        root_cause_suggestion_status: None,
+                        root_cause_suggestion_reviewed_at: None,
+                        root_cause_suggestion_reviewed_by_user_id: None,
+                        posted_channel_names: Vec::new(),
+                        undeletable_channel_names: Vec::new(),
+                    };
+                    match transcript_provider
+                        .fetch_from_provider(&project_id.to_string(), &record)
+                        .await
+                    {
+                        Ok(ProviderTranscriptResult::Found { text, .. }) => Ok(Some(text)),
+                        Ok(ProviderTranscriptResult::Unavailable { reason, .. }) => Err(reason),
+                        Err(err) => Err(err.to_string()),
+                    }
+                };
+
+            match fetched_outcome {
+                Ok(Some(text)) if !text.trim().is_empty() => {
+                    sqlx::query(
+                        r#"UPDATE "IncidentVideoCall"
+                           SET "transcript" = $2,
+                               "transcriptSource" = 'Provider',
+                               "transcriptAddedAt" = $3,
+                               "transcriptFetchStatus" = NULL,
+                               "transcriptFetchReason" = NULL,
+                               "transcriptFetchCheckedAt" = $3,
+                               "transcriptFetchNextAttemptAt" = NULL,
+                               "transcriptSignInAccountId" = COALESCE("transcriptSignInAccountId", $4),
+                               "updatedAt" = $3,
+                               "version" = "version" + 1
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(call_id)
+                    .bind(&text)
+                    .bind(now)
+                    .bind(connected_account_id.as_deref())
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                    fetched += 1;
+                }
+                Ok(_) => {
+                    sqlx::query(
+                        r#"UPDATE "IncidentVideoCall"
+                           SET "transcriptFetchCheckedAt" = $2,
+                               "transcriptFetchNextAttemptAt" = $3,
+                               "transcriptFetchReason" = 'NotReady',
+                               "updatedAt" = $2
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(call_id)
+                    .bind(now)
+                    .bind(next_attempt)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                }
+                Err(reason) => {
+                    sqlx::query(
+                        r#"UPDATE "IncidentVideoCall"
+                           SET "transcriptFetchCheckedAt" = $2,
+                               "transcriptFetchNextAttemptAt" = $3,
+                               "transcriptFetchReason" = $4,
+                               "updatedAt" = $2
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(call_id)
+                    .bind(now)
+                    .bind(next_attempt)
+                    .bind(reason)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                }
+            }
+        }
+        Ok(fetched)
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for VideoCallJobExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{} skipped: deadline exceeded", spec.name),
+            });
+        }
+        let records_processed = match spec.name {
+            "VideoCall:KeepVideoCallSignInsAlive" => {
+                const KEEP_ALIVE_IDLE_DAYS: i64 = 7;
+                self.token_store()
+                    .keep_sign_ins_alive(&self.pool, KEEP_ALIVE_IDLE_DAYS, Utc::now())
+                    .await
+                    .map_err(HandlerError::Failed)?
+            }
+            "VideoCall:GetIncidentCallTranscripts" => {
+                self.poll_incident_call_transcripts(ctx).await?
+            }
+            other => {
+                return Err(HandlerError::Failed(format!(
+                    "Unexpected video call job '{other}'"
+                )));
+            }
+        };
+        Ok(JobExecutionResult {
+            records_processed,
+            summary: format!("{} processed {records_processed} items", spec.name),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AcmeSslJobExecutor {
+    pool: PgPool,
+    env: EnvSource,
+}
+
+impl AcmeSslJobExecutor {
+    async fn ensure_primary_host_certificate(&self) -> Result<u64, HandlerError> {
+        let provision_ssl = self
+            .env
+            .parse_bool("PROVISION_SSL", false, false, &mut Vec::new());
+        if !provision_ssl || self.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some() {
+            return Ok(0);
+        }
+        let Some(host) = self
+            .env
+            .get_non_empty("HOST")
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty() && h != "localhost" && h != "127.0.0.1")
+        else {
+            return Ok(0);
+        };
+        let executor =
+            core_domain::build_acme_executor(&self.env, true).map_err(HandlerError::Failed)?;
+        let storage = PgAcmeStorage::new(self.pool.clone());
+        let options = AcmeOrderOptions {
+            is_primary_host: true,
+            ..AcmeOrderOptions::default()
+        };
+        let outcome = executor
+            .ensure_certificate_for_domain(
+                &host,
+                &storage,
+                ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
+                false,
+                Utc::now(),
+                &options,
+            )
+            .await
+            .map_err(|err| HandlerError::Failed(err.real_reason()))?;
+        Ok(match outcome {
+            EnsureCertificateOutcome::StillValid(_) => 0,
+            EnsureCertificateOutcome::Issued(_) | EnsureCertificateOutcome::Renewed(_) => 1,
+        })
+    }
+
+    async fn process_custom_domain_certs(
+        &self,
+        table_name: &'static str,
+        renew_only: bool,
+        ctx: &WorkerJobContext,
+    ) -> Result<u64, HandlerError> {
+        let select_sql = if renew_only {
+            format!(
+                r#"SELECT "_id", "fullDomain", FALSE AS force_reissue
+                   FROM "{table_name}"
+                   WHERE "deletedAt" IS NULL
+                     AND "isCnameVerified" = TRUE
+                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
+                     AND "isSslProvisioned" = TRUE
+                   ORDER BY "updatedAt" ASC
+                   LIMIT 50"#
+            )
+        } else {
+            format!(
+                r#"SELECT "_id", "fullDomain", ("certificateReissueRequestedAt" IS NOT NULL) AS force_reissue
+                   FROM "{table_name}"
+                   WHERE "deletedAt" IS NULL
+                     AND "isCnameVerified" = TRUE
+                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
+                     AND (COALESCE("isSslProvisioned", FALSE) = FALSE OR "certificateReissueRequestedAt" IS NOT NULL)
+                   ORDER BY "updatedAt" ASC
+                   LIMIT 25"#
+            )
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let executor =
+            core_domain::build_acme_executor(&self.env, false).map_err(HandlerError::Failed)?;
+        let storage = PgAcmeStorage::new(self.pool.clone());
+        let update_ok_sql = format!(
+            r#"UPDATE "{table_name}"
+               SET "isSslOrdered" = TRUE,
+                   "isSslProvisioned" = TRUE,
+                   "certificateReissueRequestedAt" = NULL,
+                   "certificateNotice" = NULL,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1"#
+        );
+        let update_notice_sql = format!(
+            r#"UPDATE "{table_name}"
+               SET "certificateNotice" = $2,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#
+        );
+
+        let mut processed = 0u64;
+        for row in rows {
+            if ctx.deadline.has_passed() {
+                break;
+            }
+            let domain_id: Uuid = row
+                .try_get("_id")
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let full_domain: String = row
+                .try_get::<Option<String>, _>("fullDomain")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if full_domain.trim().is_empty() {
+                continue;
+            }
+            let force_reissue: bool = row.try_get("force_reissue").unwrap_or(false);
+            match executor
+                .ensure_certificate_for_domain(
+                    &full_domain,
+                    &storage,
+                    ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
+                    force_reissue,
+                    Utc::now(),
+                    &AcmeOrderOptions::default(),
+                )
+                .await
+            {
+                Ok(outcome) => {
+                    if !renew_only
+                        || matches!(
+                            outcome,
+                            EnsureCertificateOutcome::Issued(_)
+                                | EnsureCertificateOutcome::Renewed(_)
+                        )
+                    {
+                        sqlx::query(sqlx::AssertSqlSafe(update_ok_sql.as_str()))
+                            .bind(domain_id)
+                            .execute(&self.pool)
+                            .await
+                            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                        processed += 1;
+                    }
+                }
+                Err(err) => {
+                    let notice = err.real_reason();
+                    tracing::warn!(
+                        table = table_name,
+                        %domain_id,
+                        domain = %full_domain,
+                        error = %notice,
+                        "ACME custom domain certificate job failed"
+                    );
+                    let _ = sqlx::query(sqlx::AssertSqlSafe(update_notice_sql.as_str()))
+                        .bind(domain_id)
+                        .bind(notice)
+                        .execute(&self.pool)
+                        .await;
+                }
+            }
+        }
+        Ok(processed)
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for AcmeSslJobExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{} skipped: deadline exceeded", spec.name),
+            });
+        }
+        let records_processed = match spec.name {
+            "CoreSSL:EnsurePrimaryHostCertificate" => {
+                self.ensure_primary_host_certificate().await?
+            }
+            "StatusPageCerts:OrderSSL" => {
+                self.process_custom_domain_certs("StatusPageDomain", false, ctx)
+                    .await?
+            }
+            "StatusPageCerts:RenewCerts" => {
+                self.process_custom_domain_certs("StatusPageDomain", true, ctx)
+                    .await?
+            }
+            "DashboardCerts:OrderSSL" => {
+                self.process_custom_domain_certs("DashboardDomain", false, ctx)
+                    .await?
+            }
+            "DashboardCerts:RenewCerts" => {
+                self.process_custom_domain_certs("DashboardDomain", true, ctx)
+                    .await?
+            }
+            "FormCerts:OrderSSL" => {
+                self.process_custom_domain_certs("FormDomain", false, ctx)
+                    .await?
+            }
+            "FormCerts:RenewCerts" => {
+                self.process_custom_domain_certs("FormDomain", true, ctx)
+                    .await?
+            }
+            other => {
+                return Err(HandlerError::Failed(format!(
+                    "Unexpected ACME SSL job '{other}'"
+                )));
+            }
+        };
+        Ok(JobExecutionResult {
+            records_processed,
+            summary: format!("{} processed {records_processed} certificates", spec.name),
+        })
+    }
 }

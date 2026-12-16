@@ -216,21 +216,210 @@ fn mrkdwn_section(text: &str) -> Value {
     json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } })
 }
 
+/// Converts standard Markdown into Slack `mrkdwn` (`#14450` Finding 9):
+/// - fenced code blocks (`` ```...``` ``) and inline code spans (`` `...` ``) are preserved verbatim
+/// - headings (`# Heading`) become `*Heading*`
+/// - bold (`**text**` / `__text__`) becomes `*text*`
+/// - strikethrough (`~~text~~`) becomes `~text~`
+/// - links (`[label](https://...)`) become `<https://...|label>`
+/// - unordered list markers (`- item` / `* item`) become `• item`
+/// - raw `&`, `<`, `>` outside Slack angle tokens (`<@U...>`, `<#C...>`, `<!here>`, `<https://...>`)
+///   are escaped to `&amp;`, `&lt;`, `&gt;`
+pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len() + 32);
+    let mut in_fence = false;
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with("```") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        // Headings: `# Title` .. `###### Title` -> `*Title*`
+        if let Some(heading_body) = strip_markdown_heading(trimmed_start) {
+            let converted = convert_inline_markdown_to_mrkdwn(heading_body.trim());
+            out.push('*');
+            out.push_str(&converted);
+            out.push('*');
+            continue;
+        }
+        // Unordered list bullets: `  - item` or `  * item` -> `  • item`
+        let indent_len = line.len() - trimmed_start.len();
+        if let Some(item) = trimmed_start
+            .strip_prefix("- ")
+            .or_else(|| trimmed_start.strip_prefix("* "))
+        {
+            out.push_str(&line[..indent_len]);
+            out.push_str("• ");
+            out.push_str(&convert_inline_markdown_to_mrkdwn(item));
+            continue;
+        }
+        out.push_str(&convert_inline_markdown_to_mrkdwn(line));
+    }
+    out
+}
+
+fn strip_markdown_heading(trimmed: &str) -> Option<&str> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = &trimmed[hashes..];
+        if rest.starts_with(' ') || rest.starts_with('\t') {
+            return Some(rest.trim_start_matches([' ', '\t']));
+        }
+    }
+    None
+}
+
+fn is_slack_angle_token(inner: &str) -> bool {
+    inner.starts_with('@')
+        || inner.starts_with('#')
+        || inner.starts_with('!')
+        || inner.starts_with("http://")
+        || inner.starts_with("https://")
+        || inner.starts_with("mailto:")
+}
+
+fn escape_slack_mrkdwn_char(out: &mut String, ch: char) {
+    match ch {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        other => out.push(other),
+    }
+}
+
+fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut out = String::with_capacity(len + 16);
+
+    while i < len {
+        // Inline code span: `...` -> preserve verbatim
+        if bytes[i] == b'`' {
+            if let Some(rel_end) = line[i + 1..].find('`') {
+                let end = i + 1 + rel_end + 1;
+                out.push_str(&line[i..end]);
+                i = end;
+                continue;
+            }
+        }
+
+        // Existing Slack angle token: <@U...>, <#C...>, <!here>, <https://...|label>
+        if bytes[i] == b'<' {
+            if let Some(rel_end) = line[i + 1..].find('>') {
+                let inner = &line[i + 1..i + 1 + rel_end];
+                if !inner.contains('<') && is_slack_angle_token(inner) {
+                    out.push('<');
+                    out.push_str(inner);
+                    out.push('>');
+                    i = i + 1 + rel_end + 1;
+                    continue;
+                }
+            }
+            out.push_str("&lt;");
+            i += 1;
+            continue;
+        }
+
+        // Markdown link: [label](url) (not image ![alt](url))
+        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'!') {
+            if let Some(rel_close_bracket) = line[i + 1..].find("](") {
+                let label_start = i + 1;
+                let label_end = label_start + rel_close_bracket;
+                let url_start = label_end + 2;
+                if let Some(rel_close_paren) = line[url_start..].find(')') {
+                    let url_end = url_start + rel_close_paren;
+                    let label = &line[label_start..label_end];
+                    let url = line[url_start..url_end].trim();
+                    if !url.is_empty() && !url.contains(char::is_whitespace) {
+                        out.push('<');
+                        out.push_str(&url.replace('&', "&amp;"));
+                        if !label.is_empty() && label != url {
+                            out.push('|');
+                            out.push_str(&convert_inline_markdown_to_mrkdwn(label));
+                        }
+                        out.push('>');
+                        i = url_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Bold: **text** -> *text*
+        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*' {
+            if let Some(rel_end) = line[i + 2..].find("**") {
+                if rel_end > 0 {
+                    let inner = &line[i + 2..i + 2 + rel_end];
+                    out.push('*');
+                    out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
+                    out.push('*');
+                    i = i + 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Bold: __text__ -> *text*
+        if i + 1 < len && bytes[i] == b'_' && bytes[i + 1] == b'_' {
+            if let Some(rel_end) = line[i + 2..].find("__") {
+                if rel_end > 0 {
+                    let inner = &line[i + 2..i + 2 + rel_end];
+                    out.push('*');
+                    out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
+                    out.push('*');
+                    i = i + 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Strikethrough: ~~text~~ -> ~text~
+        if i + 1 < len && bytes[i] == b'~' && bytes[i + 1] == b'~' {
+            if let Some(rel_end) = line[i + 2..].find("~~") {
+                if rel_end > 0 {
+                    let inner = &line[i + 2..i + 2 + rel_end];
+                    out.push('~');
+                    out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
+                    out.push('~');
+                    i = i + 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+
+        if let Some(ch) = line[i..].chars().next() {
+            escape_slack_mrkdwn_char(&mut out, ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// Markdown as the section texts Node's `SlackUtil.getMarkdownBlocks` makes of it, at
 /// most `max_sections` of them: cut first to one section more than those can show
-/// (`cutMarkdown`), its tables converted, then split, the last section ending with the
-/// truncation note when the text was cut or needs more sections (`splitSectionText`).
+/// (`cutMarkdown`), its tables converted, Markdown converted to Slack `mrkdwn`, then
+/// split, the last section ending with the truncation note when the text was cut or
+/// needs more sections (`splitSectionText`).
 /// The note comes after the split, so the cap never cuts it off with the text.
 fn slack_markdown_sections(markdown: &str, max_sections: usize) -> Vec<String> {
     let max_length = (max_sections.clamp(1, SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK) + 1)
         * SLACK_SECTION_TEXT_MAX_LENGTH;
     let cut = cut_to_length(markdown, max_length);
     let is_cut_short = cut.len() < markdown.len();
-    split_slack_section_text(
-        &convert_markdown_tables_for_slack(cut),
-        max_sections,
-        is_cut_short,
-    )
+    let converted = markdown_to_slack_mrkdwn(&convert_markdown_tables_for_slack(cut));
+    split_slack_section_text(&converted, max_sections, is_cut_short)
 }
 
 /// A block of a message before the message's Markdown is split into sections.
@@ -432,6 +621,42 @@ pub struct SlackPostResult {
     pub retried_without_thread: bool,
     /// True if retried without image blocks after block rejection.
     pub retried_without_images: bool,
+}
+
+/// Minimal Slack channel record returned by `conversations.create` / `conversations.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackChannelInfo {
+    /// Slack channel ID (`C...` or `G...`).
+    pub id: String,
+    /// Normalized channel name.
+    pub name: String,
+    /// Whether the channel is private.
+    pub is_private: bool,
+}
+
+/// Sanitizes a channel name for Slack (lowercase alphanumeric, `-`, `_`, <= 80 chars).
+pub fn sanitize_slack_channel_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(80));
+    let mut last_dash = false;
+    for ch in raw.chars() {
+        if out.len() >= 80 {
+            break;
+        }
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' {
+            out.push(lower);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "oneuptime-channel".to_owned()
+    } else {
+        trimmed
+    }
 }
 
 /// Result of attempting to upload one inline image to Slack.
@@ -1082,5 +1307,401 @@ impl SlackClient {
             }
             return Ok(());
         }
+    }
+
+    /// Creates a Slack channel via `conversations.create`.
+    pub async fn conversations_create(
+        &self,
+        auth_token: &str,
+        name: &str,
+        is_private: bool,
+    ) -> Result<SlackChannelInfo, SlackError> {
+        let clean = sanitize_slack_channel_name(name);
+        let body = self
+            .post_json_api(
+                "conversations.create",
+                auth_token,
+                &json!({ "name": clean, "is_private": is_private }),
+            )
+            .await?;
+        let ch = body.get("channel").unwrap_or(&Value::Null);
+        let id = ch
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if id.is_empty() {
+            return Err(SlackError::Api {
+                code: "missing_channel_id".to_owned(),
+                message: "Slack conversations.create returned no channel id".to_owned(),
+            });
+        }
+        let returned_name = ch
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&clean)
+            .to_owned();
+        Ok(SlackChannelInfo {
+            id,
+            name: returned_name,
+            is_private,
+        })
+    }
+
+    /// Invites Slack users to a channel via `conversations.invite`, ignoring `already_in_channel`
+    /// and returning the Slack user IDs that could not be invited.
+    pub async fn conversations_invite(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        user_ids: &[String],
+    ) -> Result<Vec<String>, SlackError> {
+        let mut failed = Vec::new();
+        let clean: Vec<&str> = user_ids
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if clean.is_empty() {
+            return Ok(failed);
+        }
+        let joined = clean.join(",");
+        match self
+            .post_json_api(
+                "conversations.invite",
+                auth_token,
+                &json!({ "channel": channel, "users": joined }),
+            )
+            .await
+        {
+            Ok(_) => Ok(failed),
+            Err(SlackError::Api { ref code, .. }) if code == "already_in_channel" => Ok(failed),
+            Err(_) if clean.len() > 1 => {
+                // Retry one-by-one so one invalid/restricted user doesn't block everyone else.
+                for uid in clean {
+                    match self
+                        .post_json_api(
+                            "conversations.invite",
+                            auth_token,
+                            &json!({ "channel": channel, "users": uid }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(SlackError::Api { ref code, .. }) if code == "already_in_channel" => {}
+                        Err(_) => failed.push(uid.to_owned()),
+                    }
+                }
+                Ok(failed)
+            }
+            Err(_) => {
+                for uid in clean {
+                    failed.push(uid.to_owned());
+                }
+                Ok(failed)
+            }
+        }
+    }
+
+    /// Archives a Slack channel via `conversations.archive` (tolerates `already_archived`).
+    pub async fn conversations_archive(
+        &self,
+        auth_token: &str,
+        channel: &str,
+    ) -> Result<(), SlackError> {
+        match self
+            .post_json_api(
+                "conversations.archive",
+                auth_token,
+                &json!({ "channel": channel }),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(SlackError::Api { ref code, .. }) if code == "already_archived" => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sets a Slack channel's topic via `conversations.setTopic` (truncated to Slack's 250-char cap).
+    pub async fn conversations_set_topic(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        topic: &str,
+    ) -> Result<(), SlackError> {
+        let fitted = fit_text_to_length(topic, 250, TRUNCATED_NAME_NOTE);
+        let _ = self
+            .post_json_api(
+                "conversations.setTopic",
+                auth_token,
+                &json!({ "channel": channel, "topic": fitted }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Joins a public Slack channel via `conversations.join`.
+    pub async fn conversations_join(
+        &self,
+        auth_token: &str,
+        channel: &str,
+    ) -> Result<(), SlackError> {
+        let _ = self
+            .post_json_api(
+                "conversations.join",
+                auth_token,
+                &json!({ "channel": channel }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Lists Slack channels via `conversations.list` (single page).
+    pub async fn conversations_list(
+        &self,
+        auth_token: &str,
+        types: &str,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<SlackChannelInfo>, Option<String>), SlackError> {
+        let mut form = vec![
+            ("types", types.to_owned()),
+            ("exclude_archived", "true".to_owned()),
+            ("limit", "200".to_owned()),
+        ];
+        if let Some(c) = cursor.filter(|s| !s.is_empty()) {
+            form.push(("cursor", c.to_owned()));
+        }
+        let url = format!(
+            "{}/conversations.list",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let body = self
+            .post_form_api(&url, auth_token, &form)
+            .await
+            .map_err(|code| SlackError::Api {
+                code: code.clone(),
+                message: code,
+            })?;
+        let channels = body
+            .get("channels")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| {
+                        let id = c.get("id").and_then(Value::as_str)?.to_owned();
+                        let name = c
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let is_private = c
+                            .get("is_private")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        Some(SlackChannelInfo {
+                            id,
+                            name,
+                            is_private,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let next_cursor = body
+            .pointer("/response_metadata/next_cursor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Ok((channels, next_cursor))
+    }
+
+    /// Fetches a single Slack message by `(channel, ts)` via `conversations.history`.
+    pub async fn conversations_history_single(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        ts: &str,
+    ) -> Result<Option<Value>, SlackError> {
+        let url = format!(
+            "{}/conversations.history",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let form = vec![
+            ("channel", channel.to_owned()),
+            ("latest", ts.to_owned()),
+            ("inclusive", "true".to_owned()),
+            ("limit", "1".to_owned()),
+        ];
+        let body = self
+            .post_form_api(&url, auth_token, &form)
+            .await
+            .map_err(|code| SlackError::Api {
+                code: code.clone(),
+                message: code,
+            })?;
+        Ok(body
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .cloned())
+    }
+
+    /// Opens a Slack modal via `views.open`.
+    pub async fn views_open(
+        &self,
+        auth_token: &str,
+        trigger_id: &str,
+        view: &Value,
+    ) -> Result<Value, SlackError> {
+        self.post_json_api(
+            "views.open",
+            auth_token,
+            &json!({ "trigger_id": trigger_id, "view": view }),
+        )
+        .await
+    }
+
+    /// Publishes a Slack App Home tab via `views.publish`.
+    pub async fn views_publish(
+        &self,
+        auth_token: &str,
+        user_id: &str,
+        view: &Value,
+    ) -> Result<Value, SlackError> {
+        self.post_json_api(
+            "views.publish",
+            auth_token,
+            &json!({ "user_id": user_id, "view": view }),
+        )
+        .await
+    }
+
+    /// Updates the membership of a Slack user group via `usergroups.users.update`.
+    pub async fn usergroups_users_update(
+        &self,
+        auth_token: &str,
+        usergroup_id: &str,
+        user_ids: &[String],
+    ) -> Result<Value, SlackError> {
+        let joined = user_ids.join(",");
+        self.post_json_api(
+            "usergroups.users.update",
+            auth_token,
+            &json!({ "usergroup": usergroup_id, "users": joined }),
+        )
+        .await
+    }
+
+    /// Enables a Slack user group via `usergroups.enable`.
+    pub async fn usergroups_enable(
+        &self,
+        auth_token: &str,
+        usergroup_id: &str,
+    ) -> Result<Value, SlackError> {
+        self.post_json_api(
+            "usergroups.enable",
+            auth_token,
+            &json!({ "usergroup": usergroup_id }),
+        )
+        .await
+    }
+
+    /// Disables a Slack user group via `usergroups.disable`.
+    pub async fn usergroups_disable(
+        &self,
+        auth_token: &str,
+        usergroup_id: &str,
+    ) -> Result<Value, SlackError> {
+        self.post_json_api(
+            "usergroups.disable",
+            auth_token,
+            &json!({ "usergroup": usergroup_id }),
+        )
+        .await
+    }
+
+    /// Looks up a Slack user ID by email via `users.lookupByEmail`.
+    pub async fn users_lookup_by_email(
+        &self,
+        auth_token: &str,
+        email: &str,
+    ) -> Result<Option<String>, SlackError> {
+        let url = format!(
+            "{}/users.lookupByEmail",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let form = vec![("email", email.trim().to_owned())];
+        match self.post_form_api(&url, auth_token, &form).await {
+            Ok(body) => Ok(body
+                .pointer("/user/id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)),
+            Err(code) if code == "users_not_found" => Ok(None),
+            Err(code) => Err(SlackError::Api {
+                code: code.clone(),
+                message: code,
+            }),
+        }
+    }
+
+    /// Posts an ephemeral message visible only to `user` in `channel`.
+    pub async fn chat_post_ephemeral(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        user: &str,
+        text: &str,
+        blocks: Option<&[Value]>,
+    ) -> Result<Value, SlackError> {
+        let mut payload = Map::new();
+        payload.insert("channel".to_owned(), json!(channel));
+        payload.insert("user".to_owned(), json!(user));
+        payload.insert("text".to_owned(), json!(escape_slack_text(text)));
+        if let Some(b) = blocks {
+            payload.insert("blocks".to_owned(), json!(b));
+        }
+        self.post_json_api("chat.postEphemeral", auth_token, &Value::Object(payload))
+            .await
+    }
+
+    /// Posts a response payload to a Slack interaction/command `response_url`.
+    pub async fn post_response_url(
+        &self,
+        response_url: &str,
+        payload: &Value,
+    ) -> Result<(), SlackError> {
+        if self.enforce_slack_hosts {
+            let Ok(parsed) = Url::parse(response_url.trim()) else {
+                return Err(SlackError::Validation("invalid response_url".to_owned()));
+            };
+            let allowed = parsed.scheme() == "https"
+                && parsed.host_str().is_some_and(|h| {
+                    let lower = h.to_ascii_lowercase();
+                    lower == "hooks.slack.com" || lower.ends_with(".slack.com")
+                });
+            if !allowed {
+                return Err(SlackError::Validation(
+                    "untrusted Slack response_url".to_owned(),
+                ));
+            }
+        }
+        let resp = self
+            .client
+            .post(response_url)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| SlackError::Transport(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(SlackError::Api {
+                code: format!("HTTP {}", resp.status().as_u16()),
+                message: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
     }
 }

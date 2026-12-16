@@ -121,6 +121,7 @@ pub fn quick() -> DriverSettings {
         claim_refresh_every: Duration::from_millis(200),
         stalled_check_every: Some(Duration::from_millis(100)),
         lock_duration: None,
+        max_concurrent_jobs: None,
     }
 }
 

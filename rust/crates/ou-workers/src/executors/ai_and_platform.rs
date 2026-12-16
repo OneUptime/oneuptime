@@ -544,7 +544,7 @@ async fn timeout_stuck_ai_runs(
     .map_err(failed)?;
 
     if !stale_chat_ids.is_empty() {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"UPDATE "AIConversationMessage"
                SET "status" = 'Error',
                    "errorMessage" = COALESCE("errorMessage", 'AI chat response stopped responding.'),
@@ -556,7 +556,8 @@ async fn timeout_stuck_ai_runs(
         .bind(now)
         .bind(&stale_chat_ids)
         .execute(&deps.pool)
-        .await;
+        .await
+        .map_err(failed)?;
     }
 
     let code_fix_res = sqlx::query(
@@ -684,7 +685,7 @@ async fn process_queued_investigations(
             "aiRunId": run_id,
         }]);
         if let Some(inc_id) = incident_id {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "AutoRemediationDecision"
                    SET "stage" = 'Evaluated',
                        "entries" = COALESCE("entries", '[]'::jsonb) || $3::jsonb,
@@ -700,9 +701,18 @@ async fn process_queued_investigations(
             .bind(&entry)
             .bind(now)
             .execute(&deps.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    %project_id,
+                    incident_id = %inc_id,
+                    %run_id,
+                    error = %err,
+                    "Failed to settle WaitingForInvestigation AutoRemediationDecision for expired incident AIRun"
+                );
+            }
         } else if let Some(al_id) = alert_id {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "AutoRemediationDecision"
                    SET "stage" = 'Evaluated',
                        "entries" = COALESCE("entries", '[]'::jsonb) || $3::jsonb,
@@ -718,7 +728,16 @@ async fn process_queued_investigations(
             .bind(&entry)
             .bind(now)
             .execute(&deps.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    %project_id,
+                    alert_id = %al_id,
+                    %run_id,
+                    error = %err,
+                    "Failed to settle WaitingForInvestigation AutoRemediationDecision for expired alert AIRun"
+                );
+            }
         }
     }
 
@@ -1794,7 +1813,7 @@ async fn post_remediation_verification_feed(
     };
     let md = format!("**Auto-remediation verification ({verdict_status})**: {note}");
     if let Some(inc_id) = incident_id {
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"INSERT INTO "IncidentFeed" (
                    "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
                    "feedInfoInMarkdown", "incidentFeedEventType", "displayColor",
@@ -1810,9 +1829,17 @@ async fn post_remediation_verification_feed(
         .bind(color)
         .bind(ai_run_id)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                %project_id,
+                incident_id = %inc_id,
+                error = %err,
+                "Failed to write AutoRemediationVerification entry to IncidentFeed"
+            );
+        }
     } else if let Some(al_id) = alert_id {
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"INSERT INTO "AlertFeed" (
                    "_id", "createdAt", "updatedAt", "version", "projectId", "alertId",
                    "feedInfoInMarkdown", "alertFeedEventType", "displayColor",
@@ -1828,7 +1855,15 @@ async fn post_remediation_verification_feed(
         .bind(color)
         .bind(ai_run_id)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                %project_id,
+                alert_id = %al_id,
+                error = %err,
+                "Failed to write AutoRemediationVerification entry to AlertFeed"
+            );
+        }
     }
 }
 
@@ -1854,7 +1889,7 @@ async fn system_resolve_remediated_subject(
         .await
         .map_err(failed)?;
         if let Some(state_id) = resolved_state_id {
-            let _ = sqlx::query(
+            sqlx::query(
                 r#"UPDATE "IncidentStateTimeline"
                    SET "endsAt" = $2, "updatedAt" = $2
                    WHERE "incidentId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
@@ -1862,8 +1897,9 @@ async fn system_resolve_remediated_subject(
             .bind(inc_id)
             .bind(now)
             .execute(pool)
-            .await;
-            let _ = sqlx::query(
+            .await
+            .map_err(failed)?;
+            sqlx::query(
                 r#"INSERT INTO "IncidentStateTimeline" (
                        "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
                        "incidentStateId", "rootCause", "startsAt",
@@ -1879,8 +1915,9 @@ async fn system_resolve_remediated_subject(
             .bind(state_id)
             .bind(note)
             .execute(pool)
-            .await;
-            let _ = sqlx::query(
+            .await
+            .map_err(failed)?;
+            sqlx::query(
                 r#"UPDATE "Incident"
                    SET "currentIncidentStateId" = $2,
                        "updatedAt" = $3,
@@ -1891,7 +1928,8 @@ async fn system_resolve_remediated_subject(
             .bind(state_id)
             .bind(now)
             .execute(pool)
-            .await;
+            .await
+            .map_err(failed)?;
         }
     } else if let Some(al_id) = alert_id {
         let resolved_state_id: Option<Uuid> = sqlx::query_scalar(
@@ -1907,7 +1945,7 @@ async fn system_resolve_remediated_subject(
         .await
         .map_err(failed)?;
         if let Some(state_id) = resolved_state_id {
-            let _ = sqlx::query(
+            sqlx::query(
                 r#"UPDATE "AlertStateTimeline"
                    SET "endsAt" = $2, "updatedAt" = $2
                    WHERE "alertId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
@@ -1915,8 +1953,9 @@ async fn system_resolve_remediated_subject(
             .bind(al_id)
             .bind(now)
             .execute(pool)
-            .await;
-            let _ = sqlx::query(
+            .await
+            .map_err(failed)?;
+            sqlx::query(
                 r#"INSERT INTO "AlertStateTimeline" (
                        "_id", "createdAt", "updatedAt", "version", "projectId", "alertId",
                        "alertStateId", "rootCause", "startsAt", "isOwnerNotified"
@@ -1930,8 +1969,9 @@ async fn system_resolve_remediated_subject(
             .bind(state_id)
             .bind(note)
             .execute(pool)
-            .await;
-            let _ = sqlx::query(
+            .await
+            .map_err(failed)?;
+            sqlx::query(
                 r#"UPDATE "Alert"
                    SET "currentAlertStateId" = $2,
                        "updatedAt" = $3,
@@ -1942,7 +1982,8 @@ async fn system_resolve_remediated_subject(
             .bind(state_id)
             .bind(now)
             .execute(pool)
-            .await;
+            .await
+            .map_err(failed)?;
         }
     }
     Ok(())
@@ -3869,7 +3910,7 @@ async fn start_scheduled_runbook_execution(
             error = %err,
             "Runbook:StartScheduledRuns failed to enqueue execution; marking Failed"
         );
-        let _ = sqlx::query(
+        if let Err(mark_err) = sqlx::query(
             r#"UPDATE "RunbookExecution"
                SET "status" = 'Failed',
                    "completedAt" = $2,
@@ -3881,7 +3922,14 @@ async fn start_scheduled_runbook_execution(
         .bind(now)
         .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::error!(
+                execution_id = %exec_id,
+                error = %mark_err,
+                "Failed to mark unqueued RunbookExecution as Failed"
+            );
+        }
         return Ok(false);
     }
 
@@ -4009,7 +4057,7 @@ async fn start_scheduled_runbooks(
 
         if has_active_runbook_execution(&deps.pool, runbook_id).await? {
             if overlap_policy.as_deref() == Some("RunAfter") {
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "Runbook"
                        SET "scheduleQueuedRunAt" = $2,
                            "updatedAt" = $3
@@ -4021,7 +4069,14 @@ async fn start_scheduled_runbooks(
                 .bind(due_at)
                 .bind(now)
                 .execute(&deps.pool)
-                .await;
+                .await
+                {
+                    tracing::warn!(
+                        %runbook_id,
+                        error = %err,
+                        "Failed to stamp scheduleQueuedRunAt for overlapping RunAfter runbook"
+                    );
+                }
             }
             continue;
         }
@@ -4050,7 +4105,7 @@ async fn start_scheduled_runbooks(
             Ok(false) => {}
             Err(err) => {
                 // Roll back CAS so the next minute pass retries.
-                let _ = sqlx::query(
+                if let Err(rb_err) = sqlx::query(
                     r#"UPDATE "Runbook"
                        SET "scheduleNextRunAt" = $2,
                            "updatedAt" = $4
@@ -4063,7 +4118,14 @@ async fn start_scheduled_runbooks(
                 .bind(next_run)
                 .bind(now)
                 .execute(&deps.pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        %runbook_id,
+                        error = %rb_err,
+                        "Failed to restore scheduleNextRunAt after start_scheduled_runbook_execution error"
+                    );
+                }
                 tracing::error!(
                     runbook_id = %runbook_id,
                     error = %err,

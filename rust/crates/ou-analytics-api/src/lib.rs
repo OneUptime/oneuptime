@@ -15,7 +15,10 @@ pub mod base_api;
 pub mod caller;
 pub mod hashed_address;
 pub mod llm_conversations;
+pub mod network_traffic_api;
 pub mod pprof;
+pub mod product_analytics_api;
+pub mod profiles_api;
 pub mod promql_loki;
 pub mod query_rewrites;
 pub mod read_scope;
@@ -23,6 +26,7 @@ pub mod scope;
 pub mod session_replay;
 pub mod source_maps;
 pub mod telemetry_api;
+pub mod telemetry_exception_api;
 
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
@@ -287,6 +291,9 @@ pub fn analytics_router(state: Arc<AnalyticsApiState>) -> Router {
     Router::new()
         .merge(base_api::build_base_analytics_router(Arc::clone(&state)))
         .merge(telemetry_api::build_telemetry_router(Arc::clone(&state)))
+        .merge(telemetry_exception_api::build_telemetry_exception_router(
+            Arc::clone(&state),
+        ))
         .merge(promql_loki::build_promql_loki_router(state))
         .layer(middleware::from_fn(attach_request_id))
 }

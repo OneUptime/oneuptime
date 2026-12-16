@@ -239,4 +239,73 @@ fn the_drain_is_what_nodes_workers_tier_gets() {
     assert_eq!(settings.claim_refresh_every, Duration::from_secs(60));
     assert_eq!(settings.stalled_check_every, None);
     assert_eq!(settings.lock_duration, None);
+    assert_eq!(settings.max_concurrent_jobs, None);
+    assert_eq!(
+        settings.with_max_concurrent_jobs(16).max_concurrent_jobs,
+        Some(16)
+    );
+}
+
+/// Regression test for `#14409` Finding 1: `DriverSettings::with_max_concurrent_jobs`
+/// caps total in-flight jobs across multiple queues simultaneously.
+#[tokio::test]
+async fn global_max_concurrent_jobs_caps_total_in_flight_across_queues() -> TestResult {
+    ou_testkit::trace_everything();
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config(
+            "worker-capped",
+            &[("WORKER_QUEUES", "Worker,WorkerCritical")],
+        ),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+
+    let p1 = Probe::held(0);
+    let p2 = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:Q1", Some(30_000), p1.handler());
+    runtime
+        .dictionary()
+        .register_handler("Test:Q2", Some(30_000), p2.handler());
+
+    queue
+        .enqueue(&EnqueueJob::new("Worker", json!({"jobName": "Test:Q1"})))
+        .await?;
+    queue
+        .enqueue(&EnqueueJob::new(
+            "WorkerCritical",
+            json!({"jobName": "Test:Q2"}),
+        ))
+        .await?;
+
+    let settings = quick().with_max_concurrent_jobs(1);
+    let driving = drive(&runtime, settings);
+
+    // Exactly ONE of the two queues may claim a job while the global cap is 1.
+    eventually("one job running", WITHIN, || async {
+        Ok(p1.runs() + p2.runs() == 1)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        p1.runs() + p2.runs(),
+        1,
+        "global concurrency cap of 1 must hold back the second queue until slot frees"
+    );
+
+    // Release whichever started -> the second job immediately claims and finishes.
+    p1.let_go();
+    p2.let_go();
+    eventually("both jobs complete", WITHIN, || async {
+        Ok(p1.runs() == 1 && p2.runs() == 1)
+    })
+    .await?;
+
+    let report = driving.stop(WITHIN).await?;
+    assert!(report.unfinished.is_empty());
+    assert_eq!(report.jobs_taken, 2);
+    Ok(())
 }

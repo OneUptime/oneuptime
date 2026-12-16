@@ -4,6 +4,7 @@
 use super::RecordingCache;
 use crate::common::{AnyError, TestResult};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::domain_jobs::OVERRIDDEN_JOBS;
 use ou_domain_incidents::policy_runs::ai_holds::REVIEW_AI_FIRST_RESPONDER_HOLDS;
 use ou_domain_incidents::policy_runs::execute_pending::EXECUTE_PENDING_EXECUTIONS;
 use ou_domain_incidents::policy_runs::jobs::REFRESH_HOLIDAY_CALENDARS;
@@ -106,6 +107,7 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
         USER_ON_CALL_SETTLE_STUCK_TIMELINES,
         WEEKLY_READINESS_DIGEST,
     ];
+    expected.extend(OVERRIDDEN_JOBS);
     expected.sort();
     assert_eq!(overrides, expected);
     for job_name in expected {

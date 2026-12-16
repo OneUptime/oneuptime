@@ -3,18 +3,23 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use ou_app::frontend::env::FrontendEnvironment;
+use ou_app::enterprise::EnterpriseError;
+use ou_app::frontend::env::{
+    FrontendEnvironment, HELP_AND_SUPPORT_ENVIRONMENT_KEY, PRODUCT_BRANDING_ENVIRONMENT_KEY,
+};
 use ou_app::frontend::page::{Page, PageVariant, Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::frontend::{
     is_sign_in_page_path, FirstAccount, Frontend, FrontendHost, FrontendSettings, PublicPages,
     NOINDEX_ROBOTS_DIRECTIVE, REGISTER_PAGE_PATH,
 };
 use ou_config::EnvSource;
-use ou_frontend_host::spa::InMemoryFrontendResolver;
+use ou_frontend_host::spa::{InMemoryFrontendResolver, ProductBranding};
 use ou_security::ClientIpResolver;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use crate::support::{
@@ -478,5 +483,99 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
             .map(|s| s.status),
         None
     );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct BrandedEnterpriseBuild;
+
+#[async_trait]
+impl ou_app::EnterpriseModule for BrandedEnterpriseBuild {
+    fn name(&self) -> &str {
+        "branded-enterprise"
+    }
+
+    fn version(&self) -> &str {
+        "1.0.0"
+    }
+
+    async fn product_branding(&self) -> Option<ProductBranding> {
+        Some(ProductBranding {
+            product_name: Some("Acme Status".to_string()),
+            favicon_url: Some("/api/branding/favicon?v=1".to_string()),
+            logo_url: Some("/api/branding/logo?v=1".to_string()),
+            dark_logo_url: None,
+        })
+    }
+
+    async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
+        Ok(Some(json!({
+            "supportEmail": { "choice": "email", "value": "help@acme.test" },
+            "chat": { "choice": "link", "value": "https://secret-slack-invite.acme.test" },
+            "helpLink": { "choice": "link", "value": "https://docs.acme.test/help" },
+            "requestDemo": { "choice": "hidden", "value": null },
+            "mobileApp": { "choice": "default", "value": null },
+            "gitHub": { "choice": "hidden", "value": null },
+            "inviteMessage": { "choice": "text", "value": "Ask IT" }
+        })))
+    }
+}
+
+#[tokio::test]
+async fn enterprise_branding_and_help_and_support_are_carried_in_frontend_env() -> TestResult {
+    let pairs = [
+        ("VAPID_PUBLIC_KEY", "configured-public"),
+        ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
+    ];
+    let env = EnvSource::from_pairs(pairs);
+    let module: Arc<dyn ou_app::EnterpriseModule> = Arc::new(BrandedEnterpriseBuild);
+    let enterprise = ou_app::edition::decide(&env, Some(module))?;
+    let frontend =
+        FrontendEnvironment::new(&env, &[], unreachable_pool()?).with_edition(&env, &enterprise);
+
+    // Non-Dashboard/Accounts frontends receive PRODUCT_BRANDING, never HELP_AND_SUPPORT.
+    let public_vars = frontend.variables().await;
+    let branding_raw = public_vars
+        .get(PRODUCT_BRANDING_ENVIRONMENT_KEY)
+        .and_then(Value::as_str)
+        .ok_or("PRODUCT_BRANDING missing")?;
+    let branding: Value = serde_json::from_str(branding_raw)?;
+    assert_eq!(
+        branding,
+        json!({
+            "productName": "Acme Status",
+            "faviconUrl": "/api/branding/favicon?v=1",
+            "logoUrl": "/api/branding/logo?v=1",
+        })
+    );
+    assert!(!public_vars.contains_key(HELP_AND_SUPPORT_ENVIRONMENT_KEY));
+
+    // Dashboard & Accounts carry HELP_AND_SUPPORT, omitting default items,
+    // inviteMessage, and non-public link values (e.g. chat invite URL).
+    let app_vars = frontend.variables_for(true).await;
+    let help_raw = app_vars
+        .get(HELP_AND_SUPPORT_ENVIRONMENT_KEY)
+        .and_then(Value::as_str)
+        .ok_or("HELP_AND_SUPPORT missing")?;
+    let help: Value = serde_json::from_str(help_raw)?;
+    assert_eq!(
+        help,
+        json!({
+            "supportEmail": { "choice": "email", "value": "help@acme.test" },
+            "chat": { "choice": "link" },
+            "helpLink": { "choice": "link", "value": "https://docs.acme.test/help" },
+            "requestDemo": { "choice": "hidden" },
+            "gitHub": { "choice": "hidden" },
+        })
+    );
+    assert!(!help_raw.contains("secret-slack-invite"));
+
+    // Community / OSS builds omit both keys.
+    let community = ou_app::edition::decide(&env, None)?;
+    let oss_env =
+        FrontendEnvironment::new(&env, &[], unreachable_pool()?).with_edition(&env, &community);
+    let oss_vars = oss_env.variables_for(true).await;
+    assert!(!oss_vars.contains_key(PRODUCT_BRANDING_ENVIRONMENT_KEY));
+    assert!(!oss_vars.contains_key(HELP_AND_SUPPORT_ENVIRONMENT_KEY));
     Ok(())
 }

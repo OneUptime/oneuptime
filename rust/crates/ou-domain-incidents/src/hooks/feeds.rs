@@ -15,7 +15,16 @@
 //! - Releasing monitors paused by a deleted `ScheduledMaintenance` event (and recording
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
-use super::{columns, find_rows, id_of, is_set, object, project_of, table, IncidentsHookDeps};
+use super::lifecycle;
+use super::records::add_owners;
+use super::{columns, find_rows, id_of, is_set, object, project_of, refuse, IncidentsHookDeps};
+use crate::grouping::EpisodeTemplateVariables;
+use crate::monitor_pause::sync_monitors_after_release;
+use crate::rules::{
+    apply_label_rules, apply_owner_rules, apply_runbook_rules, refresh_reminder_schedule,
+    ReminderRecordKind, RuleRecordKind,
+};
+use crate::state::EpisodeKind;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read as read_id;
@@ -37,13 +46,13 @@ use ou_model_hooks::incident_episode_feed::{
 use ou_model_hooks::incident_feed::{
     create_incident_feed_item, FeedApiKeyActor, IncidentFeedEventType, IncidentFeedItem,
 };
-use ou_model_hooks::state_order;
+use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tracing::{error, warn};
@@ -866,8 +875,319 @@ struct DeletedEpisodeMembers {
     rows: Vec<PgRow>,
 }
 
+/// Synchronizes episode member pointer (`incidentEpisodeId`/`alertEpisodeId`), member count,
+/// `last*AddedAt`, episode severity elevation, and count-based title/description templates after
+/// adding or removing a member (`#14419` Finding 8).
+pub(crate) async fn sync_episode_after_member_change(
+    pool: &PgPool,
+    is_incident: bool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    record_id: Option<Uuid>,
+    added: bool,
+) -> Result<(), DbError> {
+    let (
+        ep_table,
+        member_table,
+        ep_col,
+        rec_col,
+        rec_table,
+        count_col,
+        last_col,
+        sev_col,
+        sev_table,
+        kind,
+    ) = if is_incident {
+        (
+            "IncidentEpisode",
+            "IncidentEpisodeMember",
+            "incidentEpisodeId",
+            "incidentId",
+            "Incident",
+            "incidentCount",
+            "lastIncidentAddedAt",
+            "incidentSeverityId",
+            "IncidentSeverity",
+            EpisodeKind::Incident,
+        )
+    } else {
+        (
+            "AlertEpisode",
+            "AlertEpisodeMember",
+            "alertEpisodeId",
+            "alertId",
+            "Alert",
+            "alertCount",
+            "lastAlertAddedAt",
+            "alertSeverityId",
+            "AlertSeverity",
+            EpisodeKind::Alert,
+        )
+    };
+
+    // 1. Update record's direct episode pointer (`incidentEpisodeId` / `alertEpisodeId`).
+    if let Some(rec_uuid) = record_id {
+        if added {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{rec_table}"
+                   SET "{ep_col}" = $1, "updatedAt" = NOW(), "version" = "version" + 1
+                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#
+            )))
+            .bind(episode_id)
+            .bind(rec_uuid)
+            .execute(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        } else {
+            let fallback_ep: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "{ep_col}"
+                   FROM "{member_table}"
+                   WHERE "{rec_col}" = $1
+                     AND "deletedAt" IS NULL
+                   ORDER BY "addedAt" DESC, "createdAt" DESC
+                   LIMIT 1"#
+            )))
+            .bind(rec_uuid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{rec_table}"
+                   SET "{ep_col}" = $1, "updatedAt" = NOW(), "version" = "version" + 1
+                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#
+            )))
+            .bind(fallback_ep)
+            .bind(rec_uuid)
+            .execute(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        }
+    }
+
+    // 2. Recount live members.
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::bigint
+           FROM "{member_table}" m
+           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+           WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+
+    let count_i32 = i32::try_from(count.max(0)).unwrap_or(i32::MAX);
+    let count_usize = usize::try_from(count.max(0)).unwrap_or(0);
+
+    // 3. Load current episode templates & severity.
+    let ep_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{sev_col}", "titleTemplate", "descriptionTemplate"
+           FROM "{ep_table}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+
+    let Some(ep_row) = ep_row else {
+        return Ok(());
+    };
+    let current_sev: Option<Uuid> = ep_row.try_get(sev_col).ok().flatten();
+    let title_template: Option<String> = ep_row.try_get("titleTemplate").ok().flatten();
+    let desc_template: Option<String> = ep_row.try_get("descriptionTemplate").ok().flatten();
+
+    // 4. Raise episode severity if the newly added member has a higher severity (lower `order`).
+    let mut new_sev = current_sev;
+    if added {
+        if let Some(rec_uuid) = record_id {
+            let rec_sev: Option<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT s."_id", COALESCE(s."order", 1000)::int
+                   FROM "{rec_table}" r
+                   JOIN "{sev_table}" s ON s."_id" = r."{sev_col}" AND s."deletedAt" IS NULL
+                   WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#
+            )))
+            .bind(rec_uuid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+
+            if let Some((rec_sev_id, rec_order)) = rec_sev {
+                let should_raise = match current_sev {
+                    None => true,
+                    Some(cur_id) if cur_id == rec_sev_id => false,
+                    Some(cur_id) => {
+                        let cur_order: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                            r#"SELECT COALESCE("order", 1000)::int FROM "{sev_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                        )))
+                        .bind(cur_id)
+                        .fetch_optional(pool)
+                        .await
+                        .map_err(|e| DbError::Database(e.to_string()))?;
+                        cur_order.is_none_or(|co| rec_order < co)
+                    }
+                };
+                if should_raise {
+                    new_sev = Some(rec_sev_id);
+                }
+            }
+        }
+    }
+
+    // 5. Re-render title / description templates if present.
+    let rendered_title = title_template
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|tpl| {
+            let r = EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1));
+            EpisodeTemplateVariables::fit_episode_title(&r)
+        })
+        .filter(|s| !s.is_empty());
+    let rendered_desc = desc_template
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1)));
+
+    let now = Utc::now();
+    if added {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{ep_table}"
+               SET "{count_col}" = $2,
+                   "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
+                   "{sev_col}" = COALESCE($4, "{sev_col}"),
+                   "title" = COALESCE($5, "title"),
+                   "description" = COALESCE($6, "description"),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        )))
+        .bind(episode_id)
+        .bind(count_i32)
+        .bind(now)
+        .bind(new_sev)
+        .bind(rendered_title)
+        .bind(rendered_desc)
+        .execute(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{ep_table}"
+               SET "{count_col}" = $2,
+                   "title" = COALESCE($3, "title"),
+                   "description" = COALESCE($4, "description"),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        )))
+        .bind(episode_id)
+        .bind(count_i32)
+        .bind(rendered_title)
+        .bind(rendered_desc)
+        .execute(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    }
+
+    Ok(())
+}
+
 #[async_trait]
 impl ModelHooks for EpisodeMemberFeedHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let (ep_col, rec_col, member_table, limit_col, noun) = if self.is_incident {
+            (
+                "incidentEpisodeId",
+                "incidentId",
+                "IncidentEpisodeMember",
+                "limitIncidentsToOneEpisode",
+                "incident",
+            )
+        } else {
+            (
+                "alertEpisodeId",
+                "alertId",
+                "AlertEpisodeMember",
+                "limitAlertsToOneEpisode",
+                "alert",
+            )
+        };
+
+        if !is_set(&create_by.data, "addedAt") {
+            create_by
+                .data
+                .insert("addedAt".to_string(), json!(Utc::now().to_rfc3339()));
+        }
+
+        let ep_id = id_of(&create_by.data, ep_col);
+        let rec_id = id_of(&create_by.data, rec_col);
+        let project_id =
+            project_of(&create_by.data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
+
+        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&ep_id),
+            Uuid::parse_str(&rec_id),
+        ) {
+            let dup: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "{member_table}"
+                       WHERE "{ep_col}" = $1
+                         AND "{rec_col}" = $2
+                         AND "deletedAt" IS NULL
+                   )"#
+            )))
+            .bind(ep_uuid)
+            .bind(rec_uuid)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            if dup {
+                return refuse(format!("This {noun} is already a member of this episode."));
+            }
+
+            let limit_one: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT COALESCE("{limit_col}", FALSE)
+                   FROM "Project"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            )))
+            .bind(proj_uuid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?
+            .unwrap_or(false);
+            if limit_one {
+                let in_other: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    r#"SELECT EXISTS(
+                           SELECT 1 FROM "{member_table}"
+                           WHERE "{rec_col}" = $1
+                             AND "{ep_col}" <> $2
+                             AND "deletedAt" IS NULL
+                       )"#
+                )))
+                .bind(rec_uuid)
+                .bind(ep_uuid)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                if in_other {
+                    return refuse(format!(
+                        "This {noun} is already in another episode, and this project allows each {noun} in only one episode."
+                    ));
+                }
+            }
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -898,6 +1218,31 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         let rec_id = id_of(&created, rec_col);
         if project_id.is_empty() || ep_id.is_empty() || rec_id.is_empty() {
             return Ok(created);
+        }
+
+        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&ep_id),
+            Uuid::parse_str(&rec_id),
+        ) {
+            if let Err(err) = sync_episode_after_member_change(
+                pool,
+                self.is_incident,
+                proj_uuid,
+                ep_uuid,
+                Some(rec_uuid),
+                true,
+            )
+            .await
+            {
+                error!(
+                    episode_id = %ep_uuid,
+                    record_id = %rec_uuid,
+                    error = %err,
+                    "Failed syncing episode after member create"
+                );
+            }
         }
 
         let defer = on_create
@@ -963,9 +1308,10 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         let Some(carried) = on_delete.carry_forward.take::<DeletedEpisodeMembers>() else {
             return Ok(());
         };
-        let (ep_col, feed_kind, event_type, noun) = if self.is_incident {
+        let (ep_col, rec_col, feed_kind, event_type, noun) = if self.is_incident {
             (
                 "incidentEpisodeId",
+                "incidentId",
                 FeedRecordKind::IncidentEpisode,
                 "IncidentRemoved",
                 "incident",
@@ -973,6 +1319,7 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         } else {
             (
                 "alertEpisodeId",
+                "alertId",
                 FeedRecordKind::AlertEpisode,
                 "AlertRemoved",
                 "alert",
@@ -988,8 +1335,33 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             }
             let project_id = id_of(&row, "projectId");
             let ep_id = id_of(&row, ep_col);
+            let rec_id = id_of(&row, rec_col);
             if project_id.is_empty() || ep_id.is_empty() {
                 continue;
+            }
+            if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
+                self.postgres.as_ref(),
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&ep_id),
+            ) {
+                let rec_uuid = Uuid::parse_str(&rec_id).ok();
+                if let Err(err) = sync_episode_after_member_change(
+                    pool,
+                    self.is_incident,
+                    proj_uuid,
+                    ep_uuid,
+                    rec_uuid,
+                    false,
+                )
+                .await
+                {
+                    error!(
+                        episode_id = %ep_uuid,
+                        record_id = %rec_id,
+                        error = %err,
+                        "Failed syncing episode after member delete"
+                    );
+                }
             }
             write_feed_entry(
                 ctx.service,
@@ -1009,8 +1381,14 @@ impl ModelHooks for EpisodeMemberFeedHooks {
 }
 
 // ============================================================================
-// ScheduledMaintenance Feed + Delete Monitor Release (`#14421` F3, `#14406` F1)
+// ScheduledMaintenance Lifecycle: Rules, Reminders, Feed & Delete Monitor Release
 // ============================================================================
+
+const SCHEDULED_MAINTENANCE_OWNER_PICKS: OwnerPicks<'static> = OwnerPicks {
+    owner_user_table: "ScheduledMaintenanceOwnerUser",
+    owner_team_table: "ScheduledMaintenanceOwnerTeam",
+    record_column: "scheduledMaintenanceId",
+};
 
 struct ScheduledMaintenanceLifecycleHooks {
     postgres: Option<PgPool>,
@@ -1028,6 +1406,37 @@ struct UpdatedMaintenanceSnapshot {
 
 #[async_trait]
 impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        check_owners_picked_on_create(
+            ctx,
+            SCHEDULED_MAINTENANCE_OWNER_PICKS,
+            &create_by.data,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
+        if !create_by
+            .data
+            .contains_key("nextSubscriberNotificationBeforeTheEventAt")
+        {
+            if let Some(next_at) = lifecycle::compute_next_subscriber_reminder_for_maintenance(
+                &create_by.data,
+                Utc::now(),
+            ) {
+                create_by.data.insert(
+                    "nextSubscriberNotificationBeforeTheEventAt".to_string(),
+                    json!(next_at.to_rfc3339()),
+                );
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -1037,11 +1446,83 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         let project_id = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
             .unwrap_or_default();
         let event_id = id_of(&created, "_id");
-        let title = created
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Scheduled Maintenance");
+
         if !project_id.is_empty() && !event_id.is_empty() {
+            let misc = &on_create.create_by.misc_data_props;
+            let notifies =
+                on_create.create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
+            if let Err(err) = add_owners(
+                ctx,
+                SCHEDULED_MAINTENANCE_OWNER_PICKS,
+                &event_id,
+                &project_id,
+                misc,
+                &on_create.create_by.props,
+                Some(!notifies),
+            )
+            .await
+            {
+                error!(
+                    event_id,
+                    project_id,
+                    error = %err,
+                    "Add owners failed in ScheduledMaintenance.onCreateSuccess"
+                );
+            }
+
+            if let (Some(pool), Ok(proj_uuid), Ok(ev_uuid)) = (
+                self.postgres.as_ref(),
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&event_id),
+            ) {
+                if let Err(err) = apply_label_rules(
+                    pool,
+                    RuleRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    ev_uuid,
+                )
+                .await
+                {
+                    error!(event_id, project_id, error = %err, "Label rules failed on ScheduledMaintenance create");
+                }
+                if let Err(err) = apply_owner_rules(
+                    pool,
+                    ctx.service,
+                    RuleRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    ev_uuid,
+                )
+                .await
+                {
+                    error!(event_id, project_id, error = %err, "Owner rules failed on ScheduledMaintenance create");
+                }
+                if let Err(err) = apply_runbook_rules(
+                    pool,
+                    RuleRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    ev_uuid,
+                )
+                .await
+                {
+                    error!(event_id, project_id, error = %err, "Runbook rules failed on ScheduledMaintenance create");
+                }
+                if let Err(err) = refresh_reminder_schedule(
+                    pool,
+                    ReminderRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    ev_uuid,
+                    Utc::now(),
+                )
+                .await
+                {
+                    error!(event_id, project_id, error = %err, "Reminder schedule refresh failed on ScheduledMaintenance create");
+                }
+            }
+
+            let title = created
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Scheduled Maintenance");
             write_feed_entry(
                 ctx.service,
                 FeedRecordKind::ScheduledMaintenance,
@@ -1063,10 +1544,15 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
+
         let watches = update_by.data.contains_key("title")
             || update_by.data.contains_key("description")
             || update_by.data.contains_key("startsAt")
-            || update_by.data.contains_key("endsAt");
+            || update_by.data.contains_key("endsAt")
+            || update_by.data.contains_key("labels")
+            || update_by.data.contains_key("monitors")
+            || update_by.data.contains_key("enableReminders");
         if !watches {
             return Ok(OnUpdate::new(update_by));
         }
@@ -1104,24 +1590,32 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 changed_fields.push(label);
             }
         }
-        if changed_fields.is_empty() {
-            return Ok(());
-        }
-        let summary = format!(
-            "Scheduled maintenance {} updated.",
-            changed_fields.join(", ")
-        );
+        let affects_rules = on_update.update_by.data.contains_key("title")
+            || on_update.update_by.data.contains_key("description")
+            || on_update.update_by.data.contains_key("labels")
+            || on_update.update_by.data.contains_key("monitors");
+        let affects_reminders =
+            affects_rules || on_update.update_by.data.contains_key("enableReminders");
+
         let updated_set: HashSet<String> = updated_ids
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
+        let now = Utc::now();
         for row in snapshot.rows {
             let id = id_of(&row, "_id");
             if !updated_set.contains(&id.to_ascii_lowercase()) {
                 continue;
             }
             let project_id = id_of(&row, "projectId");
-            if !project_id.is_empty() && !id.is_empty() {
+            if project_id.is_empty() || id.is_empty() {
+                continue;
+            }
+            if !changed_fields.is_empty() {
+                let summary = format!(
+                    "Scheduled maintenance {} updated.",
+                    changed_fields.join(", ")
+                );
                 write_feed_entry(
                     ctx.service,
                     FeedRecordKind::ScheduledMaintenance,
@@ -1134,6 +1628,38 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                     &on_update.update_by.props,
                 )
                 .await;
+            }
+            if let (Some(pool), Ok(proj_uuid), Ok(ev_uuid)) = (
+                self.postgres.as_ref(),
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&id),
+            ) {
+                if affects_rules {
+                    if let Err(err) = apply_owner_rules(
+                        pool,
+                        ctx.service,
+                        RuleRecordKind::ScheduledMaintenance,
+                        proj_uuid,
+                        ev_uuid,
+                    )
+                    .await
+                    {
+                        error!(event_id = %ev_uuid, project_id = %proj_uuid, error = %err, "Owner rules failed on ScheduledMaintenance update");
+                    }
+                }
+                if affects_reminders {
+                    if let Err(err) = refresh_reminder_schedule(
+                        pool,
+                        ReminderRecordKind::ScheduledMaintenance,
+                        proj_uuid,
+                        ev_uuid,
+                        now,
+                    )
+                    .await
+                    {
+                        error!(event_id = %ev_uuid, project_id = %proj_uuid, error = %err, "Reminder schedule refresh failed on ScheduledMaintenance update");
+                    }
+                }
             }
         }
         Ok(())
@@ -1223,12 +1749,11 @@ pub(crate) fn extract_relation_ids(value: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// Releases monitors paused by a deleted (or resolved) `Incident`: clears
-/// `disableActiveMonitoringBecauseOfManualIncident` whenever no other open holding incident
-/// holds the monitor, and restores `currentMonitorStatusId` to the project's canonical
-/// operational status when no other open incident or in-progress maintenance holds it.
+/// Releases monitors paused by a deleted (or resolved) `Incident`: delegates to
+/// [`sync_monitors_after_release`] so pause flags, most-severe remaining held status,
+/// operational restoration, and `MonitorStatusTimeline` rows stay consistent.
 pub(crate) async fn release_monitors_for_incident(
-    ctx: HookContext<'_>,
+    _ctx: HookContext<'_>,
     pool: Option<&PgPool>,
     project_id: &str,
     monitor_ids: &[String],
@@ -1236,121 +1761,32 @@ pub(crate) async fn release_monitors_for_incident(
     if monitor_ids.is_empty() {
         return Ok(());
     }
-    let unresolved_incident_states =
-        unresolved_state_ids_for_table(ctx, "IncidentState", project_id).await?;
-    let in_progress_maint_states = in_progress_maintenance_state_ids(ctx, project_id).await?;
-    let operational_status_id = canonical_operational_monitor_status(ctx, project_id).await?;
-    let root = InteractionProps::root();
-    let monitor_table = table("Monitor")?;
-
-    for monitor_id in monitor_ids {
-        let Some(mon_uuid) = Uuid::parse_str(monitor_id).ok() else {
-            continue;
-        };
-        let (other_manual_inc, other_any_inc, other_maint) = if let Some(pool) = pool {
-            let unresolved_uuids: Vec<Uuid> = unresolved_incident_states
-                .iter()
-                .filter_map(|s| Uuid::parse_str(s).ok())
-                .collect();
-            let maint_uuids: Vec<Uuid> = in_progress_maint_states
-                .iter()
-                .filter_map(|s| Uuid::parse_str(s).ok())
-                .collect();
-
-            let manual: bool = if unresolved_uuids.is_empty() {
-                false
-            } else {
-                sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1
-                           FROM "IncidentMonitor" im
-                           JOIN "Incident" i ON i."_id" = im."incidentId"
-                           WHERE im."monitorId" = $1
-                             AND i."deletedAt" IS NULL
-                             AND i."isCreatedAutomatically" = FALSE
-                             AND COALESCE(i."holdsMonitors", TRUE) = TRUE
-                             AND i."currentIncidentStateId" = ANY($2)
-                       )"#,
-                )
-                .bind(mon_uuid)
-                .bind(&unresolved_uuids)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-            };
-            let any_inc: bool = if unresolved_uuids.is_empty() {
-                false
-            } else {
-                sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1
-                           FROM "IncidentMonitor" im
-                           JOIN "Incident" i ON i."_id" = im."incidentId"
-                           WHERE im."monitorId" = $1
-                             AND i."deletedAt" IS NULL
-                             AND i."currentIncidentStateId" = ANY($2)
-                       )"#,
-                )
-                .bind(mon_uuid)
-                .bind(&unresolved_uuids)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-            };
-            let maint: bool = if maint_uuids.is_empty() {
-                false
-            } else {
-                sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1
-                           FROM "ScheduledMaintenanceMonitor" smm
-                           JOIN "ScheduledMaintenance" sm ON sm."_id" = smm."scheduledMaintenanceId"
-                           WHERE smm."monitorId" = $1
-                             AND sm."deletedAt" IS NULL
-                             AND sm."currentScheduledMaintenanceStateId" = ANY($2)
-                       )"#,
-                )
-                .bind(mon_uuid)
-                .bind(&maint_uuids)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-            };
-            (manual, any_inc, maint)
-        } else {
-            (false, false, false)
-        };
-
-        let mut update = serde_json::Map::new();
-        if !other_manual_inc {
-            update.insert(
-                "disableActiveMonitoringBecauseOfManualIncident".to_string(),
-                json!(false),
-            );
-        }
-        if !other_any_inc && !other_maint {
-            if let Some(ref op_status_id) = operational_status_id {
-                update.insert("currentMonitorStatusId".to_string(), json!(op_status_id));
-            }
-        }
-        if !update.is_empty() {
-            let mut root_no_hooks = root.clone();
-            root_no_hooks.ignore_hooks = true;
-            let _ = ctx
-                .service
-                .update_one_by_id(monitor_table, mon_uuid, update, None, &root_no_hooks)
-                .await;
-        }
+    let (Some(pool), Ok(proj_uuid)) = (pool, Uuid::parse_str(project_id)) else {
+        return Ok(());
+    };
+    let mon_uuids: Vec<Uuid> = monitor_ids
+        .iter()
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .collect();
+    if mon_uuids.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    sync_monitors_after_release(
+        pool,
+        proj_uuid,
+        &mon_uuids,
+        Utc::now(),
+        "Monitor status restored to operational because the incident was deleted.",
+    )
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))
 }
 
-/// Releases monitors paused by a deleted `ScheduledMaintenance` event: clears
-/// `disableActiveMonitoringBecauseOfScheduledMaintenanceEvent` whenever no other in-progress
-/// maintenance event holds the monitor, and restores `currentMonitorStatusId` to the project's
-/// canonical operational status when no active incident or other maintenance holds it.
+/// Releases monitors paused by a deleted `ScheduledMaintenance` event: delegates to
+/// [`sync_monitors_after_release`] so pause flags, remaining held status, operational
+/// restoration, and `MonitorStatusTimeline` rows stay consistent.
 pub(crate) async fn release_monitors_for_deleted_maintenance(
-    ctx: HookContext<'_>,
+    _ctx: HookContext<'_>,
     pool: Option<&PgPool>,
     project_id: &str,
     monitor_ids: &[String],
@@ -1358,192 +1794,23 @@ pub(crate) async fn release_monitors_for_deleted_maintenance(
     if monitor_ids.is_empty() {
         return Ok(());
     }
-    let unresolved_incident_states =
-        unresolved_state_ids_for_table(ctx, "IncidentState", project_id).await?;
-    let in_progress_maint_states = in_progress_maintenance_state_ids(ctx, project_id).await?;
-    let operational_status_id = canonical_operational_monitor_status(ctx, project_id).await?;
-    let monitor_table = table("Monitor")?;
-    let mut root_no_hooks = InteractionProps::root();
-    root_no_hooks.ignore_hooks = true;
-
-    for monitor_id in monitor_ids {
-        let Some(mon_uuid) = Uuid::parse_str(monitor_id).ok() else {
-            continue;
-        };
-        let (other_maint, other_inc) = if let Some(pool) = pool {
-            let maint_uuids: Vec<Uuid> = in_progress_maint_states
-                .iter()
-                .filter_map(|s| Uuid::parse_str(s).ok())
-                .collect();
-            let inc_uuids: Vec<Uuid> = unresolved_incident_states
-                .iter()
-                .filter_map(|s| Uuid::parse_str(s).ok())
-                .collect();
-            let maint: bool = if maint_uuids.is_empty() {
-                false
-            } else {
-                sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1
-                           FROM "ScheduledMaintenanceMonitor" smm
-                           JOIN "ScheduledMaintenance" sm ON sm."_id" = smm."scheduledMaintenanceId"
-                           WHERE smm."monitorId" = $1
-                             AND sm."deletedAt" IS NULL
-                             AND sm."currentScheduledMaintenanceStateId" = ANY($2)
-                       )"#,
-                )
-                .bind(mon_uuid)
-                .bind(&maint_uuids)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-            };
-            let inc: bool = if inc_uuids.is_empty() {
-                false
-            } else {
-                sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1
-                           FROM "IncidentMonitor" im
-                           JOIN "Incident" i ON i."_id" = im."incidentId"
-                           WHERE im."monitorId" = $1
-                             AND i."deletedAt" IS NULL
-                             AND i."currentIncidentStateId" = ANY($2)
-                       )"#,
-                )
-                .bind(mon_uuid)
-                .bind(&inc_uuids)
-                .fetch_one(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-            };
-            (maint, inc)
-        } else {
-            (false, false)
-        };
-
-        let mut update = serde_json::Map::new();
-        if !other_maint {
-            update.insert(
-                "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent".to_string(),
-                json!(false),
-            );
-        }
-        if !other_maint && !other_inc {
-            if let Some(ref op_status_id) = operational_status_id {
-                update.insert("currentMonitorStatusId".to_string(), json!(op_status_id));
-            }
-        }
-        if !update.is_empty() {
-            let _ = ctx
-                .service
-                .update_one_by_id(monitor_table, mon_uuid, update, None, &root_no_hooks)
-                .await;
-        }
+    let (Some(pool), Ok(proj_uuid)) = (pool, Uuid::parse_str(project_id)) else {
+        return Ok(());
+    };
+    let mon_uuids: Vec<Uuid> = monitor_ids
+        .iter()
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .collect();
+    if mon_uuids.is_empty() {
+        return Ok(());
     }
-    Ok(())
-}
-
-async fn unresolved_state_ids_for_table(
-    ctx: HookContext<'_>,
-    state_table: &str,
-    project_id: &str,
-) -> Result<Vec<String>, DbError> {
-    let Some(definition) = state_order::state_list_of_table(state_table) else {
-        return Ok(Vec::new());
-    };
-    let rows = find_rows(
-        ctx,
-        state_table,
-        object([("projectId", json!(project_id))]),
-        columns(&[
-            "_id",
-            "order",
-            "isCreatedState",
-            "isAcknowledgedState",
-            "isResolvedState",
-            "isArchived",
-        ]),
-        None,
-        super::LIMIT_PER_PROJECT,
+    sync_monitors_after_release(
+        pool,
+        proj_uuid,
+        &mon_uuids,
+        Utc::now(),
+        "Monitor status restored to operational because the scheduled maintenance event was deleted.",
     )
-    .await?;
-    let list_rows: Vec<state_order::StateListRow> = rows
-        .iter()
-        .map(|r| state_order::to_state_list_row(definition, r))
-        .collect();
-    Ok(state_order::sort_rows(&list_rows)
-        .into_iter()
-        .filter(|row| {
-            !row.id.is_empty()
-                && !row.has("isResolvedState")
-                && state_order::reached_built_in(definition, &list_rows, row)
-                    != Some("isResolvedState")
-        })
-        .map(|row| row.id)
-        .collect())
-}
-
-async fn in_progress_maintenance_state_ids(
-    ctx: HookContext<'_>,
-    project_id: &str,
-) -> Result<Vec<String>, DbError> {
-    let Some(definition) = state_order::state_list_of_table("ScheduledMaintenanceState") else {
-        return Ok(Vec::new());
-    };
-    let rows = find_rows(
-        ctx,
-        "ScheduledMaintenanceState",
-        object([("projectId", json!(project_id))]),
-        columns(&[
-            "_id",
-            "order",
-            "isScheduledState",
-            "isOngoingState",
-            "isEndedState",
-            "isResolvedState",
-            "isArchived",
-        ]),
-        None,
-        super::LIMIT_PER_PROJECT,
-    )
-    .await?;
-    let list_rows: Vec<state_order::StateListRow> = rows
-        .iter()
-        .map(|r| state_order::to_state_list_row(definition, r))
-        .collect();
-    Ok(state_order::sort_rows(&list_rows)
-        .into_iter()
-        .filter(|row| {
-            !row.id.is_empty()
-                && !row.has("isEndedState")
-                && !row.has("isResolvedState")
-                && (row.has("isOngoingState")
-                    || state_order::reached_built_in(definition, &list_rows, row)
-                        == Some("isOngoingState"))
-        })
-        .map(|row| row.id)
-        .collect())
-}
-
-async fn canonical_operational_monitor_status(
-    ctx: HookContext<'_>,
-    project_id: &str,
-) -> Result<Option<String>, DbError> {
-    let rows = find_rows(
-        ctx,
-        "MonitorStatus",
-        object([
-            ("projectId", json!(project_id)),
-            ("isOperationalState", json!(true)),
-        ]),
-        columns(&["_id", "priority", "createdAt"]),
-        Some(("priority", "ASC")),
-        1,
-    )
-    .await?;
-    Ok(rows
-        .first()
-        .map(|r| id_of(r, "_id"))
-        .filter(|id| !id.is_empty()))
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))
 }

@@ -758,6 +758,15 @@ pub fn source_map_blob_key(
     format!("source-maps/{project_id}/{service_id}/{safe_ver}/{safe_bundle}.map")
 }
 
+/// Computes an immutable content-addressed `ou-blob` key for a source map (`#14396`).
+pub fn source_map_content_blob_key(
+    project_id: &str,
+    service_id: &str,
+    content_hash: &str,
+) -> String {
+    format!("source-maps/{project_id}/{service_id}/content/{content_hash}.map")
+}
+
 /// Brotli compression quality matching Node's `SOURCE_MAP_BROTLI_QUALITY`.
 pub const SOURCE_MAP_BROTLI_QUALITY: u32 = 5;
 
@@ -1237,13 +1246,11 @@ impl SourceMapsStore for PgSourceMapsStore {
         service_version: &str,
         bundle_path: &str,
         content: &str,
-        blob_key: &str,
+        _blob_key: &str,
     ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
         let size_bytes = content.len();
-        // Store in `ou-blob` first so a blob outage fails before mutating PG rows.
-        self.blob_store
-            .put(blob_key, Bytes::from(content.as_bytes().to_vec()))
-            .await?;
+        let content_hash = sha256_hex(content.as_bytes());
+        let content_blob_key = source_map_content_blob_key(project_id, service_id, &content_hash);
 
         // Collect content hashes of replaced rows so orphaned content rows can be freed after save.
         let replaced_hashes: Vec<String> = sqlx::query_scalar(
@@ -1276,7 +1283,6 @@ impl SourceMapsStore for PgSourceMapsStore {
         .execute(&self.pool)
         .await?;
 
-        let content_hash = sha256_hex(content.as_bytes());
         let row_id = Uuid::new_v4();
         let size_i32 = i32::try_from(size_bytes).unwrap_or(i32::MAX);
 
@@ -1295,19 +1301,46 @@ impl SourceMapsStore for PgSourceMapsStore {
         .execute(&self.pool)
         .await?;
 
+        // PostgreSQL `TelemetrySourceMapContent` is the canonical, cross-replica
+        // source of truth (`#14396`).
         if let Err(err) = self
             .keep_content(project_id, service_id, &content_hash, content)
             .await
         {
             // Roll back the map row if its deduplicated content could not be stored.
-            let _ = sqlx::query(
+            if let Err(rb_err) = sqlx::query(
                 r#"DELETE FROM "TelemetrySourceMap" WHERE "_id" = $1 AND "projectId" = $2::uuid"#,
             )
             .bind(row_id)
             .bind(project_id)
             .execute(&self.pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    project_id,
+                    service_id,
+                    %row_id,
+                    error = %rb_err,
+                    "failed to roll back TelemetrySourceMap row after content write error"
+                );
+            }
             return Err(err);
+        }
+
+        // Best-effort immutable content-addressed blob cache; never blocks uploads
+        // when the local container temp directory is read-only or ephemeral (`#14396`).
+        if let Err(err) = self
+            .blob_store
+            .put(&content_blob_key, Bytes::from(content.as_bytes().to_vec()))
+            .await
+        {
+            tracing::debug!(
+                project_id,
+                service_id,
+                content_blob_key,
+                error = %err,
+                "best-effort source map blob cache write failed; PostgreSQL TelemetrySourceMapContent remains authoritative"
+            );
         }
 
         // Best-effort cleanup of replaced content hashes no longer referenced by any map row.
@@ -1327,6 +1360,20 @@ impl SourceMapsStore for PgSourceMapsStore {
                     "failed to purge replaced source map content rows; daily retention sweep will collect them"
                 );
             }
+            for orphan_hash in &orphan_candidates {
+                let orphan_key = source_map_content_blob_key(project_id, service_id, orphan_hash);
+                if let Err(err) = self.blob_store.delete(&orphan_key).await {
+                    if !matches!(err, BlobError::NotFound(_)) {
+                        tracing::debug!(
+                            project_id,
+                            service_id,
+                            orphan_key,
+                            error = %err,
+                            "failed to remove orphaned source map blob cache entry"
+                        );
+                    }
+                }
+            }
         }
 
         Ok(StoredSourceMapRecord {
@@ -1337,7 +1384,7 @@ impl SourceMapsStore for PgSourceMapsStore {
                 service_name: service_name.to_string(),
                 service_version: service_version.to_string(),
                 bundle_path: bundle_path.to_string(),
-                blob_key: blob_key.to_string(),
+                blob_key: content_blob_key,
                 size_bytes,
                 legacy_db_content: None,
             },
@@ -1352,6 +1399,7 @@ impl SourceMapsStore for PgSourceMapsStore {
     ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError> {
         let rows = sqlx::query(
             r#"SELECT m."bundlePath" AS bundle_path,
+                      m."contentHash" AS content_hash,
                       m."content" AS legacy_content,
                       c."compressedContent" AS compressed_content,
                       c."sizeInBytes" AS content_size
@@ -1382,41 +1430,94 @@ impl SourceMapsStore for PgSourceMapsStore {
             if !seen.insert(norm) {
                 continue;
             }
-            let blob_key =
-                source_map_blob_key(project_id, service_id, service_version, &bundle_path);
-            let content = match self.blob_store.get(&blob_key).await {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                Err(BlobError::NotFound(_)) => {
-                    let compressed: Option<Vec<u8>> = row.try_get("compressed_content")?;
-                    let content_size: Option<i32> = row.try_get("content_size")?;
-                    let legacy: Option<String> = row.try_get("legacy_content")?;
-                    if let (Some(bytes), Some(sz)) = (compressed, content_size) {
-                        let expected = usize::try_from(sz).unwrap_or(0);
-                        match inflate_source_map_brotli(&bytes, expected) {
-                            Ok(json) => json,
-                            Err(err) => {
-                                tracing::warn!(
-                                    project_id,
-                                    service_id,
-                                    bundle_path,
-                                    error = %err,
-                                    "failed to inflate compressed source map content from PostgreSQL"
-                                );
-                                continue;
-                            }
-                        }
-                    } else if let Some(legacy_json) = legacy {
-                        legacy_json
-                    } else {
-                        continue;
+            let content_hash: Option<String> = row.try_get("content_hash")?;
+            let compressed: Option<Vec<u8>> = row.try_get("compressed_content")?;
+            let content_size: Option<i32> = row.try_get("content_size")?;
+            let legacy: Option<String> = row.try_get("legacy_content")?;
+
+            // 1. Prefer canonical PostgreSQL `TelemetrySourceMapContent` so a
+            //    stale local temp blob on one replica never shadows a fresher
+            //    upload persisted by another replica (`#14396`).
+            let mut resolved: Option<String> = None;
+            if let (Some(bytes), Some(sz)) = (compressed, content_size) {
+                let expected = usize::try_from(sz).unwrap_or(0);
+                match inflate_source_map_brotli(&bytes, expected) {
+                    Ok(json) => resolved = Some(json),
+                    Err(err) => {
+                        tracing::warn!(
+                            project_id,
+                            service_id,
+                            bundle_path,
+                            error = %err,
+                            "failed to inflate compressed source map content from PostgreSQL"
+                        );
                     }
                 }
-                Err(err) => return Err(SourceMapStoreError::Blob(err)),
-            };
-            bundles.push(SourceMapBundle {
-                bundle_path,
-                content,
-            });
+            }
+
+            // 2. Fallback to legacy inline column on `TelemetrySourceMap`.
+            if resolved.is_none() {
+                if let Some(legacy_json) = legacy {
+                    resolved = Some(legacy_json);
+                }
+            }
+
+            // 3. Fallback to content-addressed blob cache (verified against `contentHash`).
+            if resolved.is_none() {
+                if let Some(ref hash) = content_hash {
+                    let content_key = source_map_content_blob_key(project_id, service_id, hash);
+                    match self.blob_store.get(&content_key).await {
+                        Ok(bytes) if sha256_hex(&bytes) == *hash => {
+                            resolved = Some(String::from_utf8_lossy(&bytes).into_owned());
+                        }
+                        Ok(_) => {
+                            tracing::warn!(
+                                project_id,
+                                service_id,
+                                bundle_path,
+                                content_key,
+                                "content-addressed source map blob failed SHA-256 verification; ignoring"
+                            );
+                        }
+                        Err(BlobError::NotFound(_)) => {}
+                        Err(err) => return Err(SourceMapStoreError::Blob(err)),
+                    }
+                }
+            }
+
+            // 4. Final legacy unhashed blob fallback: ONLY accept if `contentHash`
+            //    is absent or matches SHA-256 so stale local temp files are never served.
+            if resolved.is_none() {
+                let legacy_key =
+                    source_map_blob_key(project_id, service_id, service_version, &bundle_path);
+                match self.blob_store.get(&legacy_key).await {
+                    Ok(bytes) => {
+                        let matches_hash = content_hash
+                            .as_deref()
+                            .is_none_or(|expected| sha256_hex(&bytes) == expected);
+                        if matches_hash {
+                            resolved = Some(String::from_utf8_lossy(&bytes).into_owned());
+                        } else {
+                            tracing::warn!(
+                                project_id,
+                                service_id,
+                                bundle_path,
+                                legacy_key,
+                                "ignoring stale legacy source map blob whose SHA-256 does not match PostgreSQL contentHash"
+                            );
+                        }
+                    }
+                    Err(BlobError::NotFound(_)) => {}
+                    Err(err) => return Err(SourceMapStoreError::Blob(err)),
+                }
+            }
+
+            if let Some(content) = resolved {
+                bundles.push(SourceMapBundle {
+                    bundle_path,
+                    content,
+                });
+            }
         }
         Ok(bundles)
     }

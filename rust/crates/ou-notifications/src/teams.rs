@@ -1920,6 +1920,253 @@ impl MicrosoftTeamsClient {
         result
     }
 
+    /// Opens (or retrieves) a 1:1 personal Bot Framework conversation with `user_id`
+    /// (`POST {serviceUrl}/v3/conversations`, `#14450` Finding 3).
+    pub async fn create_personal_conversation(
+        &self,
+        service_url: Option<&str>,
+        bot_token: &str,
+        bot_id: &str,
+        user_id: &str,
+        tenant_id: &str,
+    ) -> Result<String, TeamsError> {
+        let resolved = self.resolve_service_url(service_url)?;
+        let url = format!("{}/v3/conversations", resolved.trim_end_matches('/'));
+        let body = json!({
+            "bot": { "id": bot_id },
+            "members": [{ "id": user_id }],
+            "channelData": {
+                "tenant": { "id": tenant_id }
+            },
+            "isGroup": false,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(bot_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            let conv_id = parsed
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    TeamsError::Transport(
+                        "Teams createConversation response missing conversation id".to_owned(),
+                    )
+                })?;
+            return Ok(conv_id.to_owned());
+        }
+        let err_code = parsed
+            .pointer("/error/code")
+            .or_else(|| parsed.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: err_code,
+            message: text,
+        })
+    }
+
+    /// Updates an existing Bot Framework Adaptive Card activity in place
+    /// (`PUT {serviceUrl}/v3/conversations/{conversationId}/activities/{activityId}`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_proactive_card(
+        &self,
+        service_url: Option<&str>,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+        title: &str,
+        markdown: &str,
+        buttons: &[TeamsCardButton],
+    ) -> Result<String, TeamsError> {
+        let resolved = self.resolve_service_url(service_url)?;
+        let url = format!(
+            "{}/v3/conversations/{}/activities/{}",
+            resolved.trim_end_matches('/'),
+            conversation_id.trim(),
+            activity_id.trim()
+        );
+        let card = build_adaptive_card_v15(
+            title,
+            markdown,
+            buttons,
+            MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES[0],
+            true,
+        );
+        let activity = json!({
+            "type": "message",
+            "id": activity_id,
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card
+            }]
+        });
+        let resp = self
+            .client
+            .put(&url)
+            .bearer_auth(bot_token)
+            .json(&activity)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(parsed
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(activity_id)
+                .to_owned());
+        }
+        let err_code = parsed
+            .pointer("/error/code")
+            .or_else(|| parsed.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: err_code,
+            message: text,
+        })
+    }
+
+    /// Creates a standard channel in a Microsoft Teams team via Microsoft Graph.
+    pub async fn create_team_channel(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        display_name: &str,
+        description: Option<&str>,
+    ) -> Result<(String, String), TeamsError> {
+        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let url = format!("{graph}/v1.0/teams/{}/channels", team_id.trim());
+        let body = json!({
+            "displayName": display_name,
+            "description": description.unwrap_or(""),
+            "membershipType": "standard",
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(graph_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            let id = parsed
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let name = parsed
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or(display_name)
+                .to_owned();
+            return Ok((id, name));
+        }
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: parsed
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message: text,
+        })
+    }
+
+    /// Lists channels in a Microsoft Teams team via Microsoft Graph.
+    pub async fn list_team_channels(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+    ) -> Result<Vec<(String, String)>, TeamsError> {
+        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let url = format!("{graph}/v1.0/teams/{}/channels", team_id.trim());
+        let resp = self
+            .client
+            .get(&url)
+            .bearer_auth(graph_token)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            let items = parsed
+                .get("value")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let id = item.get("id")?.as_str()?.to_owned();
+                            let name = item.get("displayName")?.as_str()?.to_owned();
+                            Some((id, name))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Ok(items);
+        }
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: parsed
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message: text,
+        })
+    }
+
+    /// Archives a Microsoft Teams channel via Microsoft Graph.
+    pub async fn archive_team_channel(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        channel_id: &str,
+    ) -> Result<(), TeamsError> {
+        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let url = format!(
+            "{graph}/v1.0/teams/{}/channels/{}/archive",
+            team_id.trim(),
+            channel_id.trim()
+        );
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(graph_token)
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let text = resp.text().await.unwrap_or_default();
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: None,
+            message: text,
+        })
+    }
+
     /// Sends a `MessageCard` (`<= 24 KiB`) to an allowlisted Teams Incoming Webhook URL.
     pub async fn send_incoming_webhook(
         &self,

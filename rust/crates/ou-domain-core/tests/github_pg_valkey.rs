@@ -11,7 +11,9 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
-use ou_domain_core::github::{sha256_hex, DELIVERY_DEDUPE_PREFIX, WORKSPACE_OAUTH_STATE_PREFIX};
+use ou_domain_core::github::{
+    compute_code_host_hmac_sha256, sha256_hex, DELIVERY_DEDUPE_PREFIX, WORKSPACE_OAUTH_STATE_PREFIX,
+};
 use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, GitHubAppConfig, InMemoryGitHubClient,
     PgCoreStore, BROWSER_BINDING_COOKIE_NAME,
@@ -646,5 +648,228 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
         let _ = valkey.delete(key).await;
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ => return Ok(()),
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+
+    let project_id = Uuid::new_v4();
+    let gitlab_repo_id = Uuid::new_v4();
+    let forgejo_repo_id = Uuid::new_v4();
+    let run_tag = Uuid::new_v4().simple().to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId")
+           VALUES ($1, 1, 'CodeHost Test', $2, 'growth-plan')"#,
+    )
+    .bind(project_id)
+    .bind(format!("codehost-test-{run_tag}"))
+    .execute(&pool)
+    .await?;
+
+    let gitlab_secret = "gl-secret-token-xyz";
+    let gitlab_enc = ou_crypto::encrypt(gitlab_secret, ENCRYPTION_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName",
+               "repositoryUrl", "gitLabProjectId", "secretToken", "isGitHubCommandsEnabled"
+           ) VALUES (
+               $1, 1, $2, 'gl-repo', $3,
+               'GitLab', 'acme-group', 'payments',
+               'https://gitlab.example.com/acme-group/payments', '7742', $4, true
+           )"#,
+    )
+    .bind(gitlab_repo_id)
+    .bind(project_id)
+    .bind(format!("gl-repo-{run_tag}"))
+    .bind(&gitlab_enc)
+    .execute(&pool)
+    .await?;
+
+    let forgejo_secret = "fj-hmac-secret-abc";
+    let forgejo_enc = ou_crypto::encrypt(forgejo_secret, ENCRYPTION_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName",
+               "repositoryUrl", "secretToken", "isGitHubCommandsEnabled"
+           ) VALUES (
+               $1, 1, $2, 'fj-repo', $3,
+               'Forgejo', 'team-eng', 'worker',
+               'https://code.example.com/team-eng/worker', $4, true
+           )"#,
+    )
+    .bind(forgejo_repo_id)
+    .bind(project_id)
+    .bind(format!("fj-repo-{run_tag}"))
+    .bind(&forgejo_enc)
+    .execute(&pool)
+    .await?;
+
+    let auth_resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    let store = Arc::new(
+        PgCoreStore::new(pool.clone())
+            .with_encryption_secret(ENCRYPTION_SECRET)
+            .with_atomic_cache(Arc::clone(&valkey)),
+    );
+    let config = CoreDomainConfig {
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        github_webhook_secret: Some(WEBHOOK_SECRET.to_string()),
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(
+        config,
+        auth_resolver as Arc<dyn ou_base_api::AuthResolver>,
+        store,
+    );
+    state.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+    state.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
+    let app = build_router(Arc::new(state));
+
+    // 1. GitLab missing token -> 400.
+    let gl_body = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": {
+            "id": 7742,
+            "path_with_namespace": "acme-group/payments",
+            "web_url": "https://gitlab.example.com/acme-group/payments"
+        },
+        "user": { "username": "dev-alice", "bot": false },
+        "object_attributes": { "note": "@oneuptime explain the retry logic" }
+    }))?;
+    let resp_missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/gitlab/webhook")
+                .header("content-type", "application/json")
+                .body(Body::from(gl_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(resp_missing.status(), StatusCode::BAD_REQUEST);
+
+    // 2. GitLab valid token -> 200 and parses @oneuptime command.
+    let gl_dlv = format!("gl-uuid-{run_tag}");
+    let resp_gl = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/gitlab/webhook/{gitlab_repo_id}"))
+                .header("content-type", "application/json")
+                .header("x-gitlab-token", gitlab_secret)
+                .header("x-gitlab-event", "Note Hook")
+                .header("x-gitlab-event-uuid", &gl_dlv)
+                .body(Body::from(gl_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(resp_gl.status(), StatusCode::OK);
+    let gl_json: Value = serde_json::from_slice(&resp_gl.into_body().collect().await?.to_bytes())?;
+    assert_eq!(gl_json["success"], json!(true));
+    assert_eq!(gl_json["handled"], json!(true));
+
+    // Duplicate delivery deduplicated.
+    let resp_gl_dup = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/gitlab/webhook")
+                .header("content-type", "application/json")
+                .header("x-gitlab-token", gitlab_secret)
+                .header("x-gitlab-event", "Note Hook")
+                .header("x-gitlab-event-uuid", &gl_dlv)
+                .body(Body::from(gl_body))?,
+        )
+        .await?;
+    assert_eq!(resp_gl_dup.status(), StatusCode::OK);
+    let gl_dup_json: Value =
+        serde_json::from_slice(&resp_gl_dup.into_body().collect().await?.to_bytes())?;
+    assert_eq!(gl_dup_json["outcome"], json!("duplicate-delivery"));
+
+    // 3. Forgejo & Gitea valid HMAC-SHA256 -> 200; wrong signature -> 400.
+    let fj_body = serde_json::to_vec(&json!({
+        "action": "created",
+        "repository": {
+            "id": 99,
+            "full_name": "team-eng/worker",
+            "html_url": "https://code.example.com/team-eng/worker"
+        },
+        "comment": {
+            "body": "@oneuptime review this",
+            "user": { "login": "bob", "type": "User" }
+        }
+    }))?;
+    let fj_sig = compute_code_host_hmac_sha256(&fj_body, forgejo_secret)
+        .ok_or_else(|| "hmac failed".to_string())?;
+    let resp_fj_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/forgejo/webhook")
+                .header("content-type", "application/json")
+                .header(
+                    "x-forgejo-signature",
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                )
+                .header("x-forgejo-event", "issue_comment")
+                .body(Body::from(fj_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(resp_fj_bad.status(), StatusCode::BAD_REQUEST);
+
+    let resp_fj = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/forgejo/webhook/{forgejo_repo_id}"))
+                .header("content-type", "application/json")
+                .header("x-forgejo-signature", &fj_sig)
+                .header("x-forgejo-event", "issue_comment")
+                .header("x-forgejo-delivery", format!("fj-dlv-{run_tag}"))
+                .body(Body::from(fj_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(resp_fj.status(), StatusCode::OK);
+    let fj_json: Value = serde_json::from_slice(&resp_fj.into_body().collect().await?.to_bytes())?;
+    assert_eq!(fj_json["handled"], json!(true));
+
+    let resp_gt = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/gitea/webhook")
+                .header("content-type", "application/json")
+                .header("x-gitea-signature", &fj_sig)
+                .header("x-gitea-event", "issue_comment")
+                .header("x-gitea-delivery", format!("gt-dlv-{run_tag}"))
+                .body(Body::from(fj_body))?,
+        )
+        .await?;
+    assert_eq!(resp_gt.status(), StatusCode::OK);
+    let gt_json: Value = serde_json::from_slice(&resp_gt.into_body().collect().await?.to_bytes())?;
+    assert_eq!(gt_json["provider"], json!("Gitea"));
+    assert_eq!(gt_json["handled"], json!(true));
+
+    // Clean up dedupe keys.
+    for key in [
+        format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:{gl_dlv}"),
+        format!("code-host-webhook-delivery-forgejo:{forgejo_repo_id}:fj-dlv-{run_tag}"),
+        format!("code-host-webhook-delivery-gitea:{forgejo_repo_id}:gt-dlv-{run_tag}"),
+    ] {
+        let _ = valkey.delete(&key).await;
+    }
     Ok(())
 }

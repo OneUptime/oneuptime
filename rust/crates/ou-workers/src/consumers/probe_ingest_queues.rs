@@ -665,12 +665,11 @@ impl ProbeIngestQueueConsumer {
         let Some(resource_id) = parse_uuid_field(collection, target.id_field) else {
             return Ok(());
         };
-        let succeeded = collection
-            .get("succeeded")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let status = if succeeded { "Healthy" } else { "Error" };
-        let error_code = if succeeded {
+        let (status, counts_as_successful) =
+            resolve_agentless_collection_status(self.kind, collection);
+        let clear_error = status == "Succeeded";
+        let is_halted = matches!(status, "AuthFailed" | "UntrustedIdentity");
+        let error_code = if clear_error {
             None
         } else {
             collection
@@ -678,7 +677,7 @@ impl ProbeIngestQueueConsumer {
                 .and_then(Value::as_str)
                 .map(|s| clip_chars(s, 100))
         };
-        let error_message = if succeeded {
+        let error_message = if clear_error {
             None
         } else {
             collection
@@ -706,6 +705,12 @@ impl ProbeIngestQueueConsumer {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
 
+        let next_collection_expr = if is_halted {
+            "NULL"
+        } else {
+            r#"$7 + make_interval(mins => GREATEST(COALESCE("collectionIntervalInMinutes", 2), 1)::int)"#
+        };
+
         let sql = format!(
             r#"UPDATE "{table}"
                SET "collectionStatus" = $3,
@@ -714,7 +719,7 @@ impl ProbeIngestQueueConsumer {
                    "collectionSummary" = COALESCE($6, "collectionSummary"),
                    "lastCollectionAt" = $7,
                    "lastSuccessfulCollectionAt" = CASE WHEN $8 THEN $7 ELSE "lastSuccessfulCollectionAt" END,
-                   "nextCollectionAt" = $7 + make_interval(mins => GREATEST(COALESCE("collectionIntervalInMinutes", 2), 1)::int),
+                   "nextCollectionAt" = {next_collection_expr},
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
                WHERE "_id" = $1
@@ -732,7 +737,7 @@ impl ProbeIngestQueueConsumer {
             .bind(error_message)
             .bind(summary)
             .bind(collected_at)
-            .bind(succeeded)
+            .bind(counts_as_successful)
             .bind(settings_version)
             .execute(&self.deps.pool)
             .await
@@ -1017,12 +1022,10 @@ impl ProbeIngestQueueConsumer {
             return Ok(());
         };
 
-        let succeeded = result
-            .get("succeeded")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let (scan_status, counts_as_successful) = resolve_data_probe_status(result);
         let error_message = result
             .get("error")
+            .or_else(|| result.get("errorMessage"))
             .and_then(Value::as_str)
             .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS));
         let scanned_at = result
@@ -1036,7 +1039,6 @@ impl ProbeIngestQueueConsumer {
             .cloned()
             .unwrap_or_default();
         let findings_found = i32::try_from(findings.len()).unwrap_or(i32::MAX);
-        let scan_status = if succeeded { "Completed" } else { "Failed" };
         let scan_id = Uuid::new_v4();
 
         sqlx::query(
@@ -1062,7 +1064,7 @@ impl ProbeIngestQueueConsumer {
         .await
         .map_err(db_err)?;
 
-        if succeeded {
+        if counts_as_successful {
             for finding in &findings {
                 let schema_name = finding
                     .get("schemaName")
@@ -1202,21 +1204,18 @@ impl ProbeIngestQueueConsumer {
             return Ok(());
         }
 
-        let succeeded = result
-            .get("succeeded")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let (status, counts_as_successful) = resolve_data_probe_status(result);
         let collected_at = result
             .get("collectedAt")
             .and_then(Value::as_str)
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
-        let status = if succeeded { "Healthy" } else { "Error" };
-        let message = if succeeded {
+        let message = if status == "Succeeded" {
             None
         } else {
             result
                 .get("error")
+                .or_else(|| result.get("errorMessage"))
                 .and_then(Value::as_str)
                 .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS))
         };
@@ -1240,7 +1239,7 @@ impl ProbeIngestQueueConsumer {
         )
         .bind(data_store_id)
         .bind(collected_at)
-        .bind(succeeded)
+        .bind(counts_as_successful)
         .bind(status)
         .bind(message)
         .bind(asset_count)
@@ -1271,6 +1270,86 @@ struct ConnectionTestTarget {
     identity_col: Option<&'static str>,
     identity_field: Option<&'static str>,
     secret_cols: &'static [&'static str],
+}
+
+/// Maps a failure `errorCode` to its canonical product collection status (`#14427`).
+fn failure_status_from_error_code(error_code: Option<&str>) -> &'static str {
+    match error_code.map(str::trim) {
+        Some("AuthenticationFailed") => "AuthFailed",
+        Some(
+            "HostKeyUntrusted" | "HostKeyChanged" | "CertificateUntrusted" | "CertificateChanged",
+        ) => "UntrustedIdentity",
+        _ => "Failed",
+    }
+}
+
+/// Resolves the canonical product collection status (`Succeeded` / `Failed` /
+/// `AuthFailed` / `UntrustedIdentity` / `PartiallySucceeded`) and whether the
+/// collection counts as a successful run (`#14427`).
+pub fn resolve_agentless_collection_status(
+    kind: ProbeIngestQueueKind,
+    collection: &Value,
+) -> (&'static str, bool) {
+    let error_code = collection.get("errorCode").and_then(Value::as_str);
+    let explicit = collection
+        .get("status")
+        .or_else(|| collection.get("collectionStatus"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+
+    match explicit {
+        Some("Succeeded" | "Healthy") => return ("Succeeded", true),
+        Some("PartiallySucceeded" | "Partly succeeded") => return ("PartiallySucceeded", true),
+        Some("AuthFailed") => return ("AuthFailed", false),
+        Some("UntrustedIdentity") => return ("UntrustedIdentity", false),
+        Some("Failed" | "Error") => {
+            let status = if kind == ProbeIngestQueueKind::HostCollection {
+                failure_status_from_error_code(error_code)
+            } else {
+                "Failed"
+            };
+            return (status, false);
+        }
+        _ => {}
+    }
+
+    if collection.get("succeeded").and_then(Value::as_bool) == Some(true) {
+        return ("Succeeded", true);
+    }
+
+    if kind == ProbeIngestQueueKind::HostCollection {
+        (failure_status_from_error_code(error_code), false)
+    } else {
+        ("Failed", false)
+    }
+}
+
+/// Resolves the canonical product status (`Succeeded` / `Failed` / `AuthFailed` /
+/// `UntrustedIdentity` / `PartiallySucceeded`) for Data Security and Data Observability
+/// probe results (`#14427`).
+pub fn resolve_data_probe_status(result: &Value) -> (&'static str, bool) {
+    let error_code = result.get("errorCode").and_then(Value::as_str);
+    let explicit = result
+        .get("status")
+        .or_else(|| result.get("tableHealthStatus"))
+        .or_else(|| result.get("contentScanStatus"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+
+    match explicit {
+        Some("Succeeded" | "Healthy" | "Completed") => return ("Succeeded", true),
+        Some("PartiallySucceeded" | "Partly succeeded") => return ("PartiallySucceeded", true),
+        Some("AuthFailed") => return ("AuthFailed", false),
+        Some("UntrustedIdentity") => return ("UntrustedIdentity", false),
+        Some("Failed" | "Error") => return (failure_status_from_error_code(error_code), false),
+        _ => {}
+    }
+
+    if result.get("succeeded").and_then(Value::as_bool) == Some(true) {
+        ("Succeeded", true)
+    } else {
+        (failure_status_from_error_code(error_code), false)
+    }
 }
 
 fn parse_uuid_field(obj: &Value, field: &str) -> Option<Uuid> {
@@ -1430,7 +1509,11 @@ fn _touch_row_import(_r: &sqlx::postgres::PgRow) -> Option<Uuid> {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_pcap_packets, sanitize_filename, PROBE_INGEST_RAW_QUEUES};
+    use super::{
+        count_pcap_packets, resolve_agentless_collection_status, resolve_data_probe_status,
+        sanitize_filename, ProbeIngestQueueKind, PROBE_INGEST_RAW_QUEUES,
+    };
+    use serde_json::json;
 
     #[test]
     fn probe_ingest_raw_queues_has_all_17_entries() {
@@ -1462,5 +1545,89 @@ mod tests {
             "eth0---core-switch"
         );
         assert_eq!(sanitize_filename("///"), "capture");
+    }
+
+    #[test]
+    fn canonical_probe_result_statuses_never_emit_healthy_or_error() {
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::HostCollection,
+                &json!({ "succeeded": true })
+            ),
+            ("Succeeded", true)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::HostCollection,
+                &json!({ "succeeded": false, "errorCode": "AuthenticationFailed" })
+            ),
+            ("AuthFailed", false)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::HostCollection,
+                &json!({ "succeeded": false, "errorCode": "HostKeyChanged" })
+            ),
+            ("UntrustedIdentity", false)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::HostCollection,
+                &json!({ "succeeded": false, "errorCode": "CertificateUntrusted" })
+            ),
+            ("UntrustedIdentity", false)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::HostCollection,
+                &json!({ "succeeded": false, "errorCode": "Timeout" })
+            ),
+            ("Failed", false)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::OpenStackCollection,
+                &json!({ "status": "PartiallySucceeded" })
+            ),
+            ("PartiallySucceeded", true)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::VmwareCollection,
+                &json!({ "status": "Succeeded" })
+            ),
+            ("Succeeded", true)
+        );
+        assert_eq!(
+            resolve_agentless_collection_status(
+                ProbeIngestQueueKind::StorageArrayCollection,
+                &json!({ "status": "Failed" })
+            ),
+            ("Failed", false)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({ "succeeded": true })),
+            ("Succeeded", true)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({ "succeeded": false, "error": "timeout" })),
+            ("Failed", false)
+        );
+        assert_eq!(
+            resolve_data_probe_status(&json!({ "status": "PartiallySucceeded" })),
+            ("PartiallySucceeded", true)
+        );
+        assert_eq!(
+            resolve_data_probe_status(
+                &json!({ "succeeded": false, "errorCode": "AuthenticationFailed" })
+            ),
+            ("AuthFailed", false)
+        );
+        assert_eq!(
+            resolve_data_probe_status(
+                &json!({ "succeeded": false, "errorCode": "CertificateChanged" })
+            ),
+            ("UntrustedIdentity", false)
+        );
     }
 }

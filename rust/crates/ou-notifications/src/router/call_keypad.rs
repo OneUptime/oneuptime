@@ -764,9 +764,17 @@ impl PgCallKeypadHandler {
 
         // Acknowledge the underlying Incident / Alert / IncidentEpisode / AlertEpisode (#14415 Finding 6).
         if let Some(project_id) = item.project_id {
-            let _ = self
+            if let Err(err) = self
                 .acknowledge_triggered_record_in_pg(project_id, item, now)
-                .await;
+                .await
+            {
+                tracing::error!(
+                    %project_id,
+                    timeline_id = %item.id,
+                    error = %err,
+                    "Failed to acknowledge triggered record after on-call call keypad ack"
+                );
+            }
         }
 
         Ok(true)
@@ -923,8 +931,10 @@ impl PgCallKeypadHandler {
 
             if let Some((status, ack_at)) = exec_row {
                 if ack_at.is_some()
-                    || status.as_deref() == Some("Execution Completed")
-                    || status.as_deref() == Some("Acknowledged")
+                    || matches!(
+                        status.as_deref(),
+                        Some("Execution Completed" | "Execution Completed - No One Notified")
+                    )
                 {
                     return Ok(PassOnOutcome::AlreadyAcknowledged);
                 }
@@ -1075,12 +1085,19 @@ impl CallKeypadHandler for PgCallKeypadHandler {
         // 4. Verify Twilio webhook signature against per-project + server Twilio accounts.
         let mut candidate_tokens = Vec::new();
         if let Some(proj_id) = item.project_id {
-            if let Ok(project_tokens) = self
+            match self
                 .data_store
                 .list_project_twilio_auth_tokens(&proj_id.to_string())
                 .await
             {
-                candidate_tokens.extend(project_tokens);
+                Ok(project_tokens) => candidate_tokens.extend(project_tokens),
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %proj_id,
+                        error = %err,
+                        "Failed to load per-project Twilio auth tokens for call keypad verification"
+                    );
+                }
             }
         }
         if let Some(server_tok) = req

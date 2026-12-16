@@ -1,0 +1,618 @@
+//! Wave 4D live PostgreSQL regression tests for `ou-telemetry-jobs`:
+//! - `TelemetryEntity:SyncInventoryEntities` (7 inventory tables, lowercase types, 16-hex SHA-256
+//!   entity keys, orphan deletion vs custom-field archiving, no duplicate Service/Host rows)
+//! - `TelemetryEntity:PruneStaleEntities` (Node lowercase TTL pruning, preserving `inventory` rows)
+//! - `DatabaseServer:DiscoverContainerDatabases` (real K8s pod & Docker image discovery,
+//!   zeroing `instanceCount` when pods disappear, ignoring disconnected parents)
+//! - `DatabaseServer:CleanupStaleResources` (collector disconnect + auto-archive + manual restore grace)
+//! - `Cloud:CleanupStaleResources` (15m/60m disconnect + auto-archive + auto-restore + instance prune)
+//! - `MessageQueue:CleanupStaleResources` (`traces`/`broker-metrics` auto-archive, preserving `manual`)
+//! - `Rum:CleanupStaleResources` (`'disconnected'` without touching `updatedAt` + `ReceivingCoverage` gap skipping)
+//! - `Measurement:Backfill` (real `IncidentMeasurementValue` / `AlertMeasurementValue` /
+//!   `ScheduledMaintenanceMeasurementValue` computation, CAS cursor advancement, completion stamp).
+
+use crate::common::{deps, run_job, write_unchecked, TestResult};
+use chrono::{DateTime, Duration, Utc};
+use ou_telemetry_jobs::entity_jobs::{
+    compute_entity_key, entity_key_for_inventory_row, COMPUTE_SERVICE_DEPENDENCIES_JOB,
+    PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
+};
+use ou_telemetry_jobs::liveness_sweeps::{
+    classify_database_image, compute_receiving_silence_cutoff, CLOUD_CLEANUP_JOB,
+    DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB,
+    RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
+};
+use ou_telemetry_jobs::measurement_backfill::MEASUREMENT_BACKFILL_JOB;
+use ou_telemetry_jobs::register_executors;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::execution::JobDeadline;
+use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+async fn seed_project(pool: &PgPool) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let pid = Uuid::new_v4();
+    let sql = format!(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ('{pid}', NOW(), NOW(), 1, 'Jobs Test', 'jobs-{}')"#,
+        &pid.simple().to_string()[..8]
+    );
+    write_unchecked(pool, &sql).await?;
+    Ok(pid)
+}
+
+#[test]
+fn entity_key_sha256_and_database_image_classifier_match_node() -> TestResult {
+    let pid = "11111111-1111-4000-8000-000000000001";
+    let k1 = compute_entity_key(
+        pid,
+        "service",
+        &BTreeMap::from([("service.name".to_string(), "Checkout-API ".to_string())]),
+    );
+    let k2 = compute_entity_key(
+        pid,
+        "service",
+        &BTreeMap::from([("service.name".to_string(), "checkout-api".to_string())]),
+    );
+    assert_eq!(k1, k2);
+    assert_eq!(k1.len(), 16);
+
+    assert_eq!(
+        classify_database_image("postgres:16-alpine"),
+        Some("postgresql")
+    );
+    assert_eq!(
+        classify_database_image("docker.io/bitnami/redis:7.2@sha256:abcdef"),
+        Some("redis")
+    );
+    assert_eq!(
+        classify_database_image("clickhouse/clickhouse-server:24.8"),
+        Some("clickhouse")
+    );
+    assert_eq!(
+        classify_database_image("prom/postgres-exporter:v0.15"),
+        None
+    );
+    assert_eq!(classify_database_image("nginx:1.25"), None);
+    Ok(())
+}
+
+async fn run_registered(
+    reg: &DomainExecutorRegistry,
+    job_name: &str,
+) -> Result<ou_workers::catalog::JobExecutionResult, Box<dyn std::error::Error>> {
+    let spec = find_job_spec(job_name, false).ok_or("missing job spec")?;
+    let exec = reg.resolve(spec);
+    Ok(run_job(exec.as_ref(), job_name, JobDeadline::none()).await??)
+}
+
+#[tokio::test]
+async fn live_sync_inventory_entities_and_prune_stale_entities() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let d = deps(&pool);
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &d);
+
+    let net_dev_id = Uuid::new_v4();
+    let docker_host_id = Uuid::new_v4();
+    let orphan_plain_id = Uuid::new_v4();
+    let orphan_cf_id = Uuid::new_v4();
+
+    // Seed live NetworkDevice + DockerHost + a Service (which SyncInventoryEntities must NOT duplicate!).
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "NetworkDevice" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostname")
+               VALUES ('{net_dev_id}', NOW(), NOW(), 1, '{pid}', 'core-switch-01', 'core-switch-01', '10.0.0.1')"#,
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "DockerHost" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostIdentifier")
+               VALUES ('{docker_host_id}', NOW(), NOW(), 1, '{pid}', 'docker-prod-1', 'docker-prod-1', 'docker-prod-1')"#,
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "Service" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "telemetryServiceName", "serviceColor")
+               VALUES ('{}', NOW(), NOW(), 1, '{pid}', 'api-gateway', 'api-gateway', 'api-gateway', '#6366f1')"#,
+            Uuid::new_v4()
+        ),
+    )
+    .await?;
+
+    // Seed two orphan inventory items (one without customFields -> deleted; one with customFields -> archived!).
+    let k_plain = entity_key_for_inventory_row(
+        &pid.to_string(),
+        "network.device",
+        &orphan_plain_id.to_string(),
+    );
+    let k_cf = entity_key_for_inventory_row(
+        &pid.to_string(),
+        "network.device",
+        &orphan_cf_id.to_string(),
+    );
+    sqlx::query(
+        r#"INSERT INTO "InventoryItem" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "entityType", "entityKey", "displayName", "source",
+               "resourceType", "resourceId", "customFields",
+               "firstSeenAt", "lastSeenAt", "isArchived"
+           ) VALUES
+               ($1, NOW(), NOW(), 1, $5, 'network.device', $2, 'deleted-switch', 'inventory', 'NetworkDevice', $6, NULL, NOW(), NOW(), FALSE),
+               ($3, NOW(), NOW(), 1, $5, 'network.device', $4, 'asset-switch', 'inventory', 'NetworkDevice', $7, '{"assetTag":"SW-99"}'::jsonb, NOW(), NOW(), FALSE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(&k_plain)
+    .bind(Uuid::new_v4())
+    .bind(&k_cf)
+    .bind(pid)
+    .bind(orphan_plain_id)
+    .bind(orphan_cf_id)
+    .execute(&pool)
+    .await?;
+
+    let res = run_registered(&reg, SYNC_INVENTORY_ENTITIES_JOB).await?;
+    assert!(res.records_processed >= 4);
+
+    let expected_net_key =
+        entity_key_for_inventory_row(&pid.to_string(), "network.device", &net_dev_id.to_string());
+    let expected_docker_key =
+        entity_key_for_inventory_row(&pid.to_string(), "docker.host", &docker_host_id.to_string());
+
+    let net_found: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
+           WHERE "projectId" = $1 AND "entityType" = 'network.device' AND "entityKey" = $2 AND "source" = 'inventory'"#,
+    )
+    .bind(pid)
+    .bind(&expected_net_key)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(net_found, 1);
+
+    let docker_found: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
+           WHERE "projectId" = $1 AND "entityType" = 'docker.host' AND "entityKey" = $2 AND "source" = 'inventory'"#,
+    )
+    .bind(pid)
+    .bind(&expected_docker_key)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(docker_found, 1);
+
+    // Service must NOT be duplicated by SyncInventoryEntities!
+    let svc_inv_cnt: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
+           WHERE "projectId" = $1 AND LOWER("entityType") = 'service'"#,
+    )
+    .bind(pid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(svc_inv_cnt, 0);
+
+    // Plain orphan deleted; custom-field orphan archived!
+    let plain_left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "InventoryItem" WHERE "projectId" = $1 AND "entityKey" = $2"#,
+    )
+    .bind(pid)
+    .bind(&k_plain)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(plain_left, 0);
+
+    let cf_archived: bool = sqlx::query_scalar(
+        r#"SELECT "isArchived" FROM "InventoryItem" WHERE "projectId" = $1 AND "entityKey" = $2"#,
+    )
+    .bind(pid)
+    .bind(&k_cf)
+    .fetch_one(&pool)
+    .await?;
+    assert!(cf_archived);
+
+    // PruneStaleEntities: deletes stale discovered lowercase `k8s.pod` (>24h), keeps fresh `k8s.pod` & `inventory` items!
+    let stale_pod_key = "1111222233334444";
+    let fresh_pod_key = "5555666677778888";
+    let old_ts = Utc::now() - Duration::hours(36);
+    sqlx::query(
+        r#"INSERT INTO "InventoryItem" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "entityType", "entityKey", "displayName", "source",
+               "firstSeenAt", "lastSeenAt", "coarseLastSeenAt", "isArchived"
+           ) VALUES
+               ($1, $5, $5, 1, $3, 'k8s.pod', $2, 'old-pod', 'discovered', $5, $5, $5, FALSE),
+               ($4, NOW(), NOW(), 1, $3, 'k8s.pod', $6, 'live-pod', 'discovered', NOW(), NOW(), NOW(), FALSE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(stale_pod_key)
+    .bind(pid)
+    .bind(Uuid::new_v4())
+    .bind(old_ts)
+    .bind(fresh_pod_key)
+    .execute(&pool)
+    .await?;
+
+    let prune_res = run_registered(&reg, PRUNE_STALE_ENTITIES_JOB).await?;
+    assert_eq!(prune_res.records_processed, 1);
+
+    let remaining_pods: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "entityKey" FROM "InventoryItem" WHERE "projectId" = $1 AND "entityType" = 'k8s.pod'"#,
+    )
+    .bind(pid)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(remaining_pods, vec![fresh_pod_key.to_string()]);
+
+    // Verify ComputeServiceDependencies executor is registered as well.
+    assert!(reg
+        .job_overrides()
+        .contains(&COMPUTE_SERVICE_DEPENDENCIES_JOB));
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let d = deps(&pool);
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &d);
+
+    let now = Utc::now();
+
+    // 1. ReceivingCoverage gap skipping: if OneUptime was not receiving for 20 minutes
+    //    between 25m ago and 5m ago, a 15-minute silence cutoff must walk past the gap to > 35m ago!
+    sqlx::query(
+        r#"INSERT INTO "InstanceReceivingPeriod" ("_id", "createdAt", "updatedAt", "version", "startedAt", "lastReceivingAt")
+           VALUES
+               ($1, NOW(), NOW(), 1, $2, $3),
+               ($4, NOW(), NOW(), 1, $5, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(now - Duration::hours(2))
+    .bind(now - Duration::minutes(25))
+    .bind(Uuid::new_v4())
+    .bind(now - Duration::minutes(5))
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    let cutoff = compute_receiving_silence_cutoff(&pool, 15, now).await;
+    assert!(
+        cutoff < now - Duration::minutes(30),
+        "cutoff {cutoff} must skip the 20m downtime gap"
+    );
+
+    // Clear ledger so remaining tests use clean wall-clock cutoffs.
+    sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
+        .execute(&pool)
+        .await?;
+
+    // 2. Rum:CleanupStaleResources flips quiet RumApplication -> 'disconnected' WITHOUT updating `updatedAt`!
+    let rum_id = Uuid::new_v4();
+    let old_updated = now - Duration::hours(3);
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "name", "slug", "appIdentifier", "otelCollectorStatus", "lastSeenAt"
+           ) VALUES ($1, $3, $3, 1, $2, 'web-shop', 'web-shop', 'web-shop', $4, $5)"#,
+    )
+    .bind(rum_id)
+    .bind(pid)
+    .bind(old_updated)
+    .bind(STATUS_CONNECTED)
+    .bind(now - Duration::minutes(25))
+    .execute(&pool)
+    .await?;
+    let rum_res = run_registered(&reg, RUM_CLEANUP_JOB).await?;
+    assert_eq!(rum_res.records_processed, 1);
+    let rum_row = sqlx::query(
+        r#"SELECT "otelCollectorStatus", "updatedAt" FROM "RumApplication" WHERE "_id" = $1"#,
+    )
+    .bind(rum_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        rum_row.try_get::<Option<String>, _>("otelCollectorStatus")?,
+        Some(STATUS_DISCONNECTED.to_string())
+    );
+    let updated_after: DateTime<Utc> = rum_row.try_get("updatedAt")?;
+    assert_eq!(
+        updated_after.timestamp(),
+        old_updated.timestamp(),
+        "Rum cleanup must NOT touch updatedAt"
+    );
+
+    // 3. Cloud:CleanupStaleResources: disconnect + auto-archive + auto-restore!
+    let cloud_archive_id = Uuid::new_v4();
+    let cloud_restore_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "name", "slug", "resourceIdentifier", "cloudResourceKind",
+               "otelCollectorStatus", "lastSeenAt", "isArchived", "autoArchivedAt"
+           ) VALUES
+               ($1, NOW(), NOW(), 1, $3, 'old-rds', 'old-rds', 'arn:rds:old', 'resource', $4, $5, FALSE, NULL),
+               ($2, NOW(), NOW(), 1, $3, 'back-rds', 'back-rds', 'arn:rds:back', 'resource', $6, $7, TRUE, $8)"#,
+    )
+    .bind(cloud_archive_id)
+    .bind(cloud_restore_id)
+    .bind(pid)
+    .bind(STATUS_CONNECTED)
+    .bind(now - Duration::days(10))
+    .bind(STATUS_DISCONNECTED)
+    .bind(now - Duration::minutes(2))
+    .bind(now - Duration::days(2))
+    .execute(&pool)
+    .await?;
+    let _ = run_registered(&reg, CLOUD_CLEANUP_JOB).await?;
+    let archived_flag: bool =
+        sqlx::query_scalar(r#"SELECT "isArchived" FROM "CloudResource" WHERE "_id" = $1"#)
+            .bind(cloud_archive_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        archived_flag,
+        "10-day silent cloud resource must be auto-archived"
+    );
+    let restored_row = sqlx::query(
+        r#"SELECT "isArchived", "otelCollectorStatus" FROM "CloudResource" WHERE "_id" = $1"#,
+    )
+    .bind(cloud_restore_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        !restored_row.try_get::<bool, _>("isArchived")?,
+        "reporting resource must auto-restore"
+    );
+    assert_eq!(
+        restored_row.try_get::<Option<String>, _>("otelCollectorStatus")?,
+        Some(STATUS_CONNECTED.to_string())
+    );
+
+    // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d, preserves `'manual'`!
+    let mq_trace_id = Uuid::new_v4();
+    let mq_manual_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MessageQueue" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "name", "slug", "queueIdentifier", "messagingSystem", "destinationName",
+               "discoverySource", "lastSeenAt", "isArchived"
+           ) VALUES
+               ($1, NOW(), NOW(), 1, $3, 'orders-topic', 'orders-topic', 'kafka:orders', 'kafka', 'orders', 'traces', $4, FALSE),
+               ($2, NOW(), NOW(), 1, $3, 'manual-topic', 'manual-topic', 'kafka:manual', 'kafka', 'manual', 'manual', $4, FALSE)"#,
+    )
+    .bind(mq_trace_id)
+    .bind(mq_manual_id)
+    .bind(pid)
+    .bind(now - Duration::days(10))
+    .execute(&pool)
+    .await?;
+    let mq_res = run_registered(&reg, MESSAGE_QUEUE_CLEANUP_JOB).await?;
+    assert_eq!(mq_res.records_processed, 1);
+    let mq_trace_arch: bool =
+        sqlx::query_scalar(r#"SELECT "isArchived" FROM "MessageQueue" WHERE "_id" = $1"#)
+            .bind(mq_trace_id)
+            .fetch_one(&pool)
+            .await?;
+    let mq_manual_arch: bool =
+        sqlx::query_scalar(r#"SELECT "isArchived" FROM "MessageQueue" WHERE "_id" = $1"#)
+            .bind(mq_manual_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(mq_trace_arch);
+    assert!(!mq_manual_arch);
+
+    // 5. DatabaseServer:DiscoverContainerDatabases + DatabaseServer:CleanupStaleResources!
+    let k8s_id = Uuid::new_v4();
+    let docker_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "clusterIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'prod-k8s', 'prod-k8s', 'prod-k8s', $3, NOW())"#,
+    )
+    .bind(k8s_id)
+    .bind(pid)
+    .bind(STATUS_CONNECTED)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DockerHost" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostIdentifier", "otelCollectorStatus", "lastSeenAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'docker-db-host', 'docker-db-host', 'docker-db-host', $3, NOW())"#,
+    )
+    .bind(docker_id)
+    .bind(pid)
+    .bind(STATUS_CONNECTED)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DockerResource" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "dockerHostId",
+               "kind", "name", "containerId", "imageName", "state", "lastSeenAt"
+           ) VALUES (
+               $1, NOW(), NOW(), 1, $2, $3,
+               'Container', '/cache-redis', 'cid-redis-1', 'redis:7-alpine', 'running', NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(pid)
+    .bind(docker_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesResource" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "kubernetesClusterId",
+               "kind", "namespaceKey", "name", "phase", "isReady", "ownerReferences", "spec", "lastSeenAt"
+           ) VALUES (
+               $1, NOW(), NOW(), 1, $2, $3,
+               'Pod', 'data', 'pg-primary-0', 'Running', TRUE,
+               '[{"kind":"StatefulSet","name":"pg-primary"}]'::jsonb,
+               '{"containers":[{"name":"postgres","image":"postgres:16-alpine"}]}'::jsonb,
+               NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(pid)
+    .bind(k8s_id)
+    .execute(&pool)
+    .await?;
+
+    let disc_res = run_registered(&reg, DISCOVER_CONTAINER_DATABASES_JOB).await?;
+    assert_eq!(disc_res.records_processed, 2);
+
+    let db_row = sqlx::query(
+        r#"SELECT "_id", "dbSystem", "instanceCount", "discoverySource"
+           FROM "DatabaseServer"
+           WHERE "projectId" = $1 AND "kubernetesClusterId" = $2"#,
+    )
+    .bind(pid)
+    .bind(k8s_id)
+    .fetch_one(&pool)
+    .await?;
+    let db_id: Uuid = db_row.try_get("_id")?;
+    assert_eq!(db_row.try_get::<String, _>("dbSystem")?, "postgresql");
+    assert_eq!(db_row.try_get::<Option<i32>, _>("instanceCount")?, Some(1));
+    assert_eq!(
+        db_row.try_get::<Option<String>, _>("discoverySource")?,
+        Some("kubernetes-inventory".to_string())
+    );
+
+    // Age collectorLastSeenAt + lastSeenAt past 10 days -> CleanupStaleResources disconnects AND auto-archives!
+    sqlx::query(
+        r#"UPDATE "DatabaseServer"
+           SET "otelCollectorStatus" = $2,
+               "collectorLastSeenAt" = $3,
+               "lastSeenAt" = $3,
+               "workloadLastSeenAt" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(db_id)
+    .bind(STATUS_CONNECTED)
+    .bind(now - Duration::days(10))
+    .execute(&pool)
+    .await?;
+
+    let _ = run_registered(&reg, DATABASE_SERVER_CLEANUP_JOB).await?;
+    let db_after = sqlx::query(
+        r#"SELECT "otelCollectorStatus", "isArchived" FROM "DatabaseServer" WHERE "_id" = $1"#,
+    )
+    .bind(db_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        db_after.try_get::<Option<String>, _>("otelCollectorStatus")?,
+        Some(STATUS_DISCONNECTED.to_string())
+    );
+    assert!(db_after.try_get::<bool, _>("isArchived")?);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_measurement_backfill_computes_incident_measurement_values_and_completes() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let d = deps(&pool);
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &d);
+
+    let now = Utc::now();
+    let sev_id = Uuid::new_v4();
+    let st_created = Uuid::new_v4();
+    let st_resolved = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let meas_id = Uuid::new_v4();
+
+    // Seed IncidentSeverity, IncidentStates (Created + Resolved), an Incident, its timeline
+    // (resolved 600s later), and a pending IncidentMeasurement backfill request.
+    let created = (now - Duration::seconds(600)).to_rfc3339();
+    let resolved = now.to_rfc3339();
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{sev_id}', NOW(), NOW(), 1, '{pid}', 'Critical', 'critical', '#ef4444', 1)"#,
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "IncidentState" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "isCreatedState", "isResolvedState", "order")
+               VALUES
+                   ('{st_created}', NOW(), NOW(), 1, '{pid}', 'Investigating', 'investigating', '#ef4444', TRUE, FALSE, 1),
+                   ('{st_resolved}', NOW(), NOW(), 1, '{pid}', 'Resolved', 'resolved', '#22c55e', FALSE, TRUE, 2)"#,
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "Incident" ("_id", "createdAt", "updatedAt", "version", "projectId", "title", "slug", "incidentSeverityId", "currentIncidentStateId", "declaredAt")
+               VALUES ('{inc_id}', '{created}', '{created}', 1, '{pid}', 'DB outage', 'db-outage', '{sev_id}', '{st_resolved}', '{created}')"#,
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "IncidentStateTimeline" ("_id", "createdAt", "updatedAt", "version", "projectId", "incidentId", "incidentStateId", "startsAt")
+               VALUES
+                   ('{}', '{created}', '{created}', 1, '{pid}', '{inc_id}', '{st_created}', '{created}'),
+                   ('{}', '{resolved}', '{resolved}', 1, '{pid}', '{inc_id}', '{st_resolved}', '{resolved}')"#,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "IncidentMeasurement" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "name", "key", "metricName",
+                   "startAnchorType", "endAnchorType", "endIncidentStateRole",
+                   "unit", "isEnabled", "backfillRequestedAt"
+               ) VALUES (
+                   '{meas_id}', NOW(), NOW(), 1, '{pid}',
+                   'Time to Resolve', 'time_to_resolve', 'oneuptime.incident.time_to_resolve',
+                   'CreatedAt', 'StateRoleEntered', 'Resolved',
+                   'seconds', TRUE, NOW()
+               )"#,
+        ),
+    )
+    .await?;
+
+    let res = run_registered(&reg, MEASUREMENT_BACKFILL_JOB).await?;
+    assert_eq!(res.records_processed, 1);
+
+    let val_row = sqlx::query(
+        r#"SELECT "status", "valueInSeconds"
+           FROM "IncidentMeasurementValue"
+           WHERE "incidentId" = $1 AND "incidentMeasurementId" = $2"#,
+    )
+    .bind(inc_id)
+    .bind(meas_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(val_row.try_get::<String, _>("status")?, "Computed");
+    assert_eq!(
+        val_row.try_get::<Option<i32>, _>("valueInSeconds")?,
+        Some(600)
+    );
+
+    let completed_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "backfillCompletedAt" FROM "IncidentMeasurement" WHERE "_id" = $1"#,
+    )
+    .bind(meas_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        completed_at.is_some(),
+        "backfillCompletedAt must be stamped after finishing"
+    );
+    Ok(())
+}
