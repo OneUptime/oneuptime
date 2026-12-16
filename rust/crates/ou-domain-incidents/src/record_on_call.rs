@@ -184,6 +184,7 @@ struct RecordSnapshot {
     title: String,
     description: String,
     severity_id: Option<Uuid>,
+    is_created_by_person: bool,
     label_ids: HashSet<Uuid>,
     monitors: Vec<MonitorInfo>,
 }
@@ -192,6 +193,7 @@ struct RecordSnapshot {
 struct LoadedOnCallRule {
     id: Uuid,
     page_as_observers: bool,
+    when_to_page: String,
     ai_hold_time_in_minutes: Option<i32>,
     criteria: Option<Value>,
     title_pattern: Option<String>,
@@ -346,10 +348,55 @@ async fn schedule_on_call_policies_for_record_with_clock(
             Some(rule_rec) => engine.compute_rule_paging_hold(rule_rec, now).await?,
             None => None,
         };
-        let ai_hold = rule
-            .ai_hold_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| now + chrono::Duration::minutes(i64::from(m)));
+        let ai_hold = if rule
+            .when_to_page
+            .trim()
+            .eq_ignore_ascii_case("After OneUptime AI")
+            && matches!(
+                spec.kind,
+                TriggeredRecordKind::Incident | TriggeredRecordKind::Alert
+            ) {
+            let is_alert = matches!(spec.kind, TriggeredRecordKind::Alert);
+            match ou_ai::decide_ai_first_responder_hold(
+                pool,
+                project_id,
+                is_alert,
+                record_id,
+                Some(rule.when_to_page.as_str()),
+                rule.ai_hold_time_in_minutes,
+                snapshot.is_created_by_person,
+                now,
+            )
+            .await
+            {
+                Ok(ou_ai::AiFirstResponderHoldDecision::Hold {
+                    paging_starts_at, ..
+                }) => Some(paging_starts_at),
+                Ok(ou_ai::AiFirstResponderHoldDecision::PageImmediately { code, reason }) => {
+                    tracing::debug!(
+                        project_id = %project_id,
+                        record_id = %record_id,
+                        rule_id = %rule.id,
+                        code = %code,
+                        reason = %reason,
+                        "AI first-responder hold skipped; paging immediately"
+                    );
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        project_id = %project_id,
+                        record_id = %record_id,
+                        rule_id = %rule.id,
+                        error = %err,
+                        "AI first-responder hold check failed; failing open to page immediately"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let rule_hold: Option<(DateTime<Utc>, bool)> = match (working_hours_hold, ai_hold) {
             (Some(wh), Some(ai)) if ai >= wh => Some((ai, true)),
             (Some(wh), _) => Some((wh, false)),
@@ -522,7 +569,8 @@ async fn load_record_snapshot(
     record_id: Uuid,
 ) -> Result<Option<RecordSnapshot>, DomainError> {
     let sql = format!(
-        r#"SELECT "title", "description", "{sev}" AS severity_id
+        r#"SELECT "title", "description", "{sev}" AS severity_id,
+                  "createdByUserId", "createdByActorType"
            FROM "{table}"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         sev = spec.severity_col,
@@ -547,6 +595,13 @@ async fn load_record_snapshot(
         .map_err(pg_failed)?
         .unwrap_or_default();
     let severity_id: Option<Uuid> = row.try_get("severity_id").map_err(pg_failed)?;
+    let created_by_user_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
+    let created_by_actor_type: Option<String> = row.try_get("createdByActorType").ok().flatten();
+    let is_created_by_person = created_by_user_id.is_some()
+        && !matches!(
+            created_by_actor_type.as_deref(),
+            Some("System" | "Monitor" | "Probe" | "ApiKey" | "Workflow")
+        );
 
     let label_sql = format!(
         r#"SELECT "labelId" FROM "{join}" WHERE "{rec_col}" = $1"#,
@@ -572,6 +627,7 @@ async fn load_record_snapshot(
         title,
         description,
         severity_id,
+        is_created_by_person,
         label_ids,
         monitors,
     }))
@@ -690,6 +746,7 @@ async fn load_enabled_on_call_rules(
     let sql = format!(
         r#"SELECT r."_id",
                   r."pageAs",
+                  r."whenToPage",
                   r."aiHoldTimeInMinutes",
                   r."criteria",
                   r."{title_pat}" AS "titlePattern",
@@ -764,6 +821,11 @@ async fn load_enabled_on_call_rules(
         let page_as_observers = page_as
             .as_deref()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("Observers"));
+        let when_to_page: String = row
+            .try_get::<Option<String>, _>("whenToPage")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Right Away".to_string());
         let ai_hold_time_in_minutes: Option<i32> =
             row.try_get("aiHoldTimeInMinutes").ok().flatten();
         let criteria: Option<Value> = row.try_get("criteria").map_err(pg_failed)?;
@@ -787,6 +849,7 @@ async fn load_enabled_on_call_rules(
         out.push(LoadedOnCallRule {
             id,
             page_as_observers,
+            when_to_page,
             ai_hold_time_in_minutes,
             criteria,
             title_pattern,

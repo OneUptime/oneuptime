@@ -289,7 +289,12 @@ fn ids_of(list: &Value) -> Vec<String> {
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item["id"].as_str().map(ToString::to_string))
+                .filter_map(|item| {
+                    item["_id"]
+                        .as_str()
+                        .or_else(|| item["id"].as_str())
+                        .map(ToString::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -1334,7 +1339,7 @@ async fn active_incidents_are_read_with_the_callers_permissions() -> TestResult 
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["count"], 1);
-    assert_eq!(body["data"][0]["id"], INC_1);
+    assert_eq!(body["data"][0]["_id"], INC_1);
     let (status, body) = w.post("/incident/active/count", &across, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["count"], 1);
@@ -3685,7 +3690,7 @@ async fn active_incident_pages_are_read_as_node_reads_them() -> TestResult {
         .post("/incident/active/get-list?limit=1", &owner, json!({}))
         .await?;
     assert_eq!(
-        answer["data"][0]["id"],
+        answer["data"][0]["_id"],
         "d0000000-0000-4000-8000-000000000011"
     );
 
@@ -4766,7 +4771,7 @@ async fn active_incidents_read_the_odd_cases_as_node_does() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["count"], 1);
-    assert_eq!(body["data"][0]["id"], INC_1);
+    assert_eq!(body["data"][0]["_id"], INC_1);
 
     Ok(())
 }

@@ -30,9 +30,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
+use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::rbac::RbacEngine;
 use ou_db_pg::table_permission::{missing_permission_refusal, ModelPermissions, TitledPermission};
-use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, FindBy, InteractionProps, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
 use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -1176,25 +1180,207 @@ fn incident_readable_member_projects(props: &InteractionProps) -> Result<Vec<Str
     Ok(readable)
 }
 
-async fn collect_active_incidents(
-    state: &IncidentsDomainState,
+const ACTIVE_INCIDENTS_STATE_FILTER_MESSAGE: &str = "This list reads incidents that are not resolved yet. Filter it by the IDs of incident states, one ID or a list of IDs (Includes), or leave currentIncidentStateId out.";
+
+fn map_pg_db_error(err: DbError) -> DomainError {
+    match err {
+        DbError::BadData(msg)
+        | DbError::ReauthenticationRequired { message: msg, .. }
+        | DbError::NameTaken { message: msg, .. }
+        | DbError::ValueTaken { message: msg, .. }
+        | DbError::Conflict(msg) => DomainError::BadData(msg),
+        DbError::NotAuthenticated(msg) => DomainError::NotAuthenticated(msg),
+        DbError::NotAuthorized(msg)
+        | DbError::Forbidden(msg)
+        | DbError::PaymentRequired(msg)
+        | DbError::SsoRequired(msg) => DomainError::NotAuthorized(msg),
+        DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DomainError::NotFound(msg),
+        DbError::TooManyRequests(msg)
+        | DbError::Database(msg)
+        | DbError::ServiceUnavailable(msg)
+        | DbError::QueryTimeout(msg) => DomainError::Internal(msg),
+    }
+}
+
+fn parse_active_incident_states_asked(
+    value: Option<&Value>,
+) -> Result<Option<HashSet<String>>, DomainError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let read_one_uuid = |item: &Value| -> Result<String, DomainError> {
+        let text = match item {
+            Value::String(s) => s.as_str(),
+            Value::Object(obj) if obj.get("_type").and_then(Value::as_str) == Some("ObjectID") => {
+                obj.get("value").and_then(Value::as_str).ok_or_else(|| {
+                    DomainError::BadData(ACTIVE_INCIDENTS_STATE_FILTER_MESSAGE.to_string())
+                })?
+            }
+            _ => {
+                return Err(DomainError::BadData(
+                    ACTIVE_INCIDENTS_STATE_FILTER_MESSAGE.to_string(),
+                ));
+            }
+        };
+        parse_uuid(text, ACTIVE_INCIDENTS_STATE_FILTER_MESSAGE)
+    };
+
+    let mut asked = HashSet::new();
+    if let Some(obj) = raw.as_object() {
+        if obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+            let Some(arr) = obj.get("value").and_then(Value::as_array) else {
+                return Err(DomainError::BadData(
+                    ACTIVE_INCIDENTS_STATE_FILTER_MESSAGE.to_string(),
+                ));
+            };
+            for item in arr {
+                asked.insert(read_one_uuid(item)?.to_ascii_lowercase());
+            }
+            return Ok(Some(asked));
+        }
+    }
+    asked.insert(read_one_uuid(raw)?.to_ascii_lowercase());
+    Ok(Some(asked))
+}
+
+async fn resolve_active_incident_project_ids(
     props: &InteractionProps,
-) -> Result<Vec<crate::state::IncidentRecord>, DomainError> {
-    // Read as get-list and count read (`BaseAPI` with `ActiveIncidentsQuery`): a caller
-    // needs credentials, one project is read only by a caller who may read its incidents,
-    // and a read across projects, or naming none, reads every project the caller belongs to
-    // where they may (`TenantPermission`).
+) -> Result<Vec<String>, DomainError> {
     assert_credentials_present(props)?;
-    let project_ids: Vec<String> = match props.tenant_id {
+    match props.tenant_id {
         Some(_) if !props.is_multi_tenant_request => {
             let project_id = assert_tenant_scoped(props)?;
             INCIDENT_READ.assert_held(props, &project_id, "read")?;
-            vec![project_id]
+            Ok(vec![project_id])
         }
-        _ => incident_readable_member_projects(props)?,
-    };
+        _ => incident_readable_member_projects(props),
+    }
+}
 
-    let mut active = Vec::new();
+async fn unresolved_incident_state_ids_for_projects(
+    state: &IncidentsDomainState,
+    project_ids: &[String],
+) -> Result<Vec<String>, DomainError> {
+    let mut all_ids: Vec<String> = Vec::new();
+    for pid in project_ids {
+        let states = state
+            .incidents_store
+            .list_states(pid, StateTimelineRecordKind::Incident)
+            .await?;
+        let resolved_min_order = states
+            .iter()
+            .filter(|s| s.is_resolved_state)
+            .filter_map(|s| s.order)
+            .min();
+        for s in states {
+            let is_resolved = s.is_resolved_state
+                || resolved_min_order
+                    .is_some_and(|min_ord| s.order.is_some_and(|ord| ord >= min_ord));
+            if !is_resolved {
+                all_ids.push(s.id.to_ascii_lowercase());
+            }
+        }
+    }
+    Ok(all_ids)
+}
+
+fn parse_bool_flag(query: &HashMap<String, String>, body: &Map<String, Value>, key: &str) -> bool {
+    if let Some(raw) = query.get(key) {
+        if raw.eq_ignore_ascii_case("true") || raw == "1" {
+            return true;
+        }
+    }
+    matches!(body.get(key), Some(Value::Bool(true)))
+}
+
+fn parse_count_up_to(
+    query: &HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<Option<u64>, DomainError> {
+    let raw = query
+        .get("countUpTo")
+        .filter(|s| !s.is_empty())
+        .and_then(|s| js_parse_int(s))
+        .or_else(|| match body.get("countUpTo") {
+            Some(Value::Number(n)) => js_parse_int(&n.to_string()),
+            Some(Value::String(s)) => js_parse_int(s),
+            _ => None,
+        });
+    let Some(n) = raw else {
+        return Ok(None);
+    };
+    if n < 0 {
+        return Err(DomainError::BadData(
+            "positiveNumber cannot be less than 0".to_string(),
+        ));
+    }
+    Ok(Some(n as u64))
+}
+
+fn active_incidents_pg_service(pool: &sqlx::PgPool, state: &IncidentsDomainState) -> PgService {
+    let config = PgServiceConfig {
+        encryption_secret: state.encryption_secret.clone(),
+        ..PgServiceConfig::default()
+    };
+    PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config)
+}
+
+fn active_incidents_effective_props(props: &InteractionProps) -> InteractionProps {
+    let mut out = props.clone();
+    if out.tenant_id.is_none() {
+        out.is_multi_tenant_request = true;
+    }
+    out
+}
+
+async fn narrow_active_incidents_query(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    caller_query: Map<String, Value>,
+) -> Result<Map<String, Value>, DomainError> {
+    let project_ids = resolve_active_incident_project_ids(props).await?;
+    let states_asked =
+        parse_active_incident_states_asked(caller_query.get("currentIncidentStateId"))?;
+    let mut state_ids = unresolved_incident_state_ids_for_projects(state, &project_ids).await?;
+    if let Some(asked) = states_asked {
+        state_ids.retain(|id| asked.contains(&id.to_ascii_lowercase()));
+    }
+    let mut narrowed = caller_query;
+    narrowed.insert(
+        "currentIncidentStateId".to_string(),
+        json!({
+            "_type": "Includes",
+            "value": state_ids,
+        }),
+    );
+    Ok(narrowed)
+}
+
+/// Fallback for the in-memory reference store (unit tests without PostgreSQL):
+/// applies unresolved state filtering, caller `currentIncidentStateId` and
+/// `currentIncidentState.isCreatedState` ("Not acknowledged") filters, `sort`,
+/// and emits wire-shaped objects carrying `_id` (plus `currentIncidentState` / `incidentSeverity`
+/// when selected).
+async fn collect_active_incidents_in_memory(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    caller_query: &Map<String, Value>,
+    caller_sort: Option<&Map<String, Value>>,
+    caller_select: Option<&Map<String, Value>>,
+) -> Result<Vec<Value>, DomainError> {
+    let project_ids = resolve_active_incident_project_ids(props).await?;
+    let states_asked =
+        parse_active_incident_states_asked(caller_query.get("currentIncidentStateId"))?;
+    let created_state_only = caller_query
+        .get("currentIncidentState")
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("isCreatedState"))
+        == Some(&Value::Bool(true));
+
+    let mut matched: Vec<(
+        crate::state::IncidentRecord,
+        Option<crate::state::StateDefinition>,
+    )> = Vec::new();
     for pid in project_ids {
         let states = state
             .incidents_store
@@ -1205,32 +1391,105 @@ async fn collect_active_incidents(
             .filter(|s| s.is_resolved_state)
             .filter_map(|s| s.order)
             .min();
-        // `IncidentStateService.getUnresolvedIncidentStateIds`: the project's states that are
-        // not its resolved state or one after it. An incident is active only in one of them,
-        // so one in a state that is none of the project's is not.
-        let unresolved_ids: HashSet<String> = states
-            .iter()
-            .filter(|s| {
-                !s.is_resolved_state
-                    && !resolved_min_order
-                        .is_some_and(|min_ord| s.order.is_some_and(|ord| ord >= min_ord))
-            })
-            .map(|s| s.id.to_lowercase())
-            .collect();
+        let mut state_by_id: HashMap<String, crate::state::StateDefinition> = HashMap::new();
+        let mut unresolved_ids: HashSet<String> = HashSet::new();
+        for s in states {
+            let lower = s.id.to_ascii_lowercase();
+            let is_resolved = s.is_resolved_state
+                || resolved_min_order
+                    .is_some_and(|min_ord| s.order.is_some_and(|ord| ord >= min_ord));
+            if !is_resolved {
+                unresolved_ids.insert(lower.clone());
+            }
+            state_by_id.insert(lower, s);
+        }
 
         let teams = caller_teams(state, props, &pid).await;
         for inc in state.incidents_store.list_incidents(&pid).await? {
-            if !unresolved_ids.contains(&inc.current_incident_state_id.to_lowercase()) {
+            let state_key = inc.current_incident_state_id.to_ascii_lowercase();
+            if !unresolved_ids.contains(&state_key) {
+                continue;
+            }
+            if let Some(ref asked) = states_asked {
+                if !asked.contains(&state_key) {
+                    continue;
+                }
+            }
+            let st = state_by_id.get(&state_key).cloned();
+            if created_state_only && !st.as_ref().is_some_and(|s| s.is_created_state) {
                 continue;
             }
             if !can_access_related_record(&inc.privacy, &pid, props, &teams) {
                 continue;
             }
-            active.push(inc);
+            matched.push((inc, st));
         }
     }
-    active.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
-    Ok(active)
+
+    let asc_created = caller_sort
+        .and_then(|s| s.get("createdAt"))
+        .and_then(Value::as_str)
+        .is_some_and(|dir| dir.eq_ignore_ascii_case("ASC"));
+    if asc_created {
+        matched.sort_by(|a, b| {
+            a.0.created_at
+                .cmp(&b.0.created_at)
+                .then(a.0.id.cmp(&b.0.id))
+        });
+    } else {
+        matched.sort_by(|a, b| {
+            b.0.created_at
+                .cmp(&a.0.created_at)
+                .then(a.0.id.cmp(&b.0.id))
+        });
+    }
+
+    let select_state = caller_select
+        .and_then(|s| s.get("currentIncidentState"))
+        .is_some();
+    let rows = matched
+        .into_iter()
+        .map(|(inc, st)| {
+            let mut obj = Map::new();
+            obj.insert("_id".to_string(), json!(inc.id));
+            obj.insert("projectId".to_string(), json!(inc.project_id));
+            obj.insert("title".to_string(), json!(inc.title));
+            obj.insert("incidentNumber".to_string(), json!(inc.incident_number));
+            obj.insert(
+                "incidentNumberWithPrefix".to_string(),
+                json!(inc.incident_number_with_prefix),
+            );
+            obj.insert(
+                "currentIncidentStateId".to_string(),
+                json!(inc.current_incident_state_id),
+            );
+            obj.insert(
+                "incidentSeverityId".to_string(),
+                json!(inc.incident_severity_id),
+            );
+            obj.insert("isPrivate".to_string(), json!(inc.privacy.is_private));
+            obj.insert(
+                "createdAt".to_string(),
+                json!({ "_type": "DateTime", "value": inc.created_at.to_rfc3339() }),
+            );
+            if select_state {
+                if let Some(s) = st {
+                    obj.insert(
+                        "currentIncidentState".to_string(),
+                        json!({
+                            "_id": s.id,
+                            "name": s.name,
+                            "isCreatedState": s.is_created_state,
+                            "isAcknowledgedState": s.is_acknowledged_state,
+                            "isResolvedState": s.is_resolved_state,
+                        }),
+                    );
+                }
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    Ok(rows)
 }
 
 /// `LIMIT_PER_PROJECT`: the most records one page of a list reads.
@@ -1302,7 +1561,96 @@ async fn list_active_incidents(
     // `requireUserAuthentication` comes before `getList` reads the page.
     assert_credentials_present(&props)?;
     let (skip, limit) = list_page(&query, &body_map)?;
-    let active = collect_active_incidents(&state, &props).await?;
+    let count_up_to = parse_count_up_to(&query, &body_map)?;
+    let count_cap = count_up_to.map(|c| c.max((skip as u64).saturating_add(limit as u64)));
+    let skip_count = parse_bool_flag(&query, &body_map, "skipCount");
+    let readable_only = parse_bool_flag(&query, &body_map, "readableColumnsOnly");
+
+    let caller_query = body_map
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut select = body_map.get("select").and_then(Value::as_object).cloned();
+    let sort = body_map
+        .get("sort")
+        .and_then(Value::as_object)
+        .cloned()
+        .or_else(|| {
+            let mut default_sort = Map::new();
+            default_sort.insert("createdAt".to_string(), json!("DESC"));
+            Some(default_sort)
+        });
+
+    if let Some(pool) = state.incidents_store.pg_pool() {
+        let narrowed = narrow_active_incidents_query(&state, &props, caller_query).await?;
+        let effective_props = active_incidents_effective_props(&props);
+        let incident_table = find_table("Incident")
+            .ok_or_else(|| DomainError::Internal("Incident table metadata missing".to_string()))?;
+        let service = active_incidents_pg_service(pool, &state);
+
+        if readable_only {
+            if let Some(ref sel) = select {
+                select = Some(service.rbac().without_unreadable_columns(
+                    incident_table,
+                    sel,
+                    &effective_props,
+                ));
+            }
+        }
+
+        let mut find_by = FindBy::new(narrowed.clone(), effective_props.clone());
+        find_by.select = select;
+        find_by.sort = sort;
+        find_by.skip = skip as u64;
+        find_by.limit = limit as u32;
+
+        let (list_res, count_res) = if skip_count {
+            let lr = service.find_with(incident_table, find_by).await;
+            (
+                lr,
+                Ok(ou_db_pg::CountResult {
+                    count: 0,
+                    is_capped: false,
+                }),
+            )
+        } else {
+            tokio::join!(
+                service.find_with(incident_table, find_by),
+                service.count_by(incident_table, narrowed, count_cap, &effective_props, false)
+            )
+        };
+
+        let list = list_res.map_err(map_pg_db_error)?;
+        let count = count_res.map_err(map_pg_db_error)?;
+        let wire_rows: Vec<Value> = list
+            .rows
+            .into_iter()
+            .map(|row| Value::Object(encode_row_for_wire(incident_table, row)))
+            .collect();
+
+        let mut envelope = json!({
+            "data": wire_rows,
+            "count": count.count,
+            "skip": skip,
+            "limit": limit,
+        });
+        if count.is_capped {
+            if let Some(obj) = envelope.as_object_mut() {
+                obj.insert("isCountCapped".to_string(), json!(true));
+            }
+        }
+        return Ok(json_no_cache(&envelope));
+    }
+
+    let active = collect_active_incidents_in_memory(
+        &state,
+        &props,
+        &caller_query,
+        sort.as_ref(),
+        select.as_ref(),
+    )
+    .await?;
     let total = active.len();
     let page: Vec<_> = active.into_iter().skip(skip).take(limit).collect();
 
@@ -1325,10 +1673,30 @@ async fn count_active_incidents(
         &headers,
         HashMap::new(),
         HashMap::new(),
-        Some(body_map),
+        Some(body_map.clone()),
     )
     .await?;
-    let active = collect_active_incidents(&state, &props).await?;
+    let caller_query = body_map
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    if let Some(pool) = state.incidents_store.pg_pool() {
+        let narrowed = narrow_active_incidents_query(&state, &props, caller_query).await?;
+        let effective_props = active_incidents_effective_props(&props);
+        let incident_table = find_table("Incident")
+            .ok_or_else(|| DomainError::Internal("Incident table metadata missing".to_string()))?;
+        let service = active_incidents_pg_service(pool, &state);
+        let count = service
+            .count_by(incident_table, narrowed, None, &effective_props, false)
+            .await
+            .map_err(map_pg_db_error)?;
+        return Ok(json_no_cache(&json!({ "count": count.count })));
+    }
+
+    let active =
+        collect_active_incidents_in_memory(&state, &props, &caller_query, None, None).await?;
     Ok(json_no_cache(&json!({ "count": active.len() })))
 }
 
@@ -1678,6 +2046,20 @@ async fn add_records_to_episode(
             })
             .await?;
         added.push(rec_id);
+    }
+
+    if !added.is_empty() {
+        let member_type = match kind {
+            EpisodeKind::Incident => "Incident",
+            EpisodeKind::Alert => "Alert",
+        };
+        crate::hooks::enqueue_episode_members_added_post(
+            state.incidents_store.pg_pool(),
+            member_type,
+            &episode_id,
+            &added,
+        )
+        .await;
     }
 
     Ok(json_no_cache(&json!({

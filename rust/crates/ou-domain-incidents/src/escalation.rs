@@ -174,6 +174,10 @@ pub const LEVEL_SKIPPED_BY_ESCALATION_MESSAGE: &str =
 /// (`SENDING_NOTIFICATION_TO_USER_TIMELINE_MESSAGE`, `OnCallPageLine.ts`).
 pub const SENDING_NOTIFICATION_TO_USER_MESSAGE: &str = "Sending notification to user.";
 
+/// The run's line once notifications have been sent/scheduled for a paged responder
+/// (`ON_CALL_PAGE_SENT_STATUS_MESSAGE`, `OnCallPageChannel.ts`).
+pub const ON_CALL_PAGE_SENT_STATUS_MESSAGE: &str = "Alert Sent";
+
 /// The status message of a page as it is written, before its rules run
 /// (`UserNotificationRuleService.startUserNotificationRulesExecution`).
 pub const PAGE_SCHEDULED_MESSAGE: &str = "Scheduled";
@@ -1486,6 +1490,25 @@ impl EscalationEngine {
                 .await
             {
                 Ok(outcome) if outcome.is_reached() => {
+                    // Transition the run's timeline row from `"Executing"` -> `"Notification Sent"`
+                    // matching Node's `UserOnCallLogService.onCreateSuccess` unless the dispatcher
+                    // already wrote a more specific status/message.
+                    let already_updated = self
+                        .oncall_store
+                        .list_execution_log_timelines(&log.id)
+                        .await?
+                        .into_iter()
+                        .find(|row| row.id.eq_ignore_ascii_case(&line_id))
+                        .is_some_and(|row| row.status != "Executing");
+                    if !already_updated {
+                        self.oncall_store
+                            .set_execution_log_timeline_status(
+                                &line_id,
+                                "Notification Sent",
+                                ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+                            )
+                            .await?;
+                    }
                     log.user_notification_event_count += 1;
                     paged_user_ids.push(uid);
                 }

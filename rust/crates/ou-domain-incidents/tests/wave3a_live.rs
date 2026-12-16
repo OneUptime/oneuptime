@@ -1076,12 +1076,14 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     .await?;
     assert_eq!(tl_status, "Sent");
 
-    // 2. Transport failure: updates UserOnCallLogTimeline to 'Error' and returns Ok(false).
+    // 2. Transport failure: updates UserOnCallLogTimeline to 'Error' while still counting as
+    //    dispatched (matching Node's UserOnCallLogService: OnCallDutyPolicyExecutionLogTimeline
+    //    moves to 'Notification Sent' even when downstream SMTP rejects delivery).
     *transports.fail_with.lock() = Some("SMTP 550 mailbox unavailable".to_string());
-    let failed_delivery = strict_dispatcher
+    let dispatched_with_transport_error = strict_dispatcher
         .dispatch_page(PROJ, &exec_id.to_string(), ADA, "Retry INC-1")
         .await?;
-    assert!(!failed_delivery);
+    assert!(dispatched_with_transport_error);
     let (err_status, err_msg): (String, String) = sqlx::query_as(
         r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline"
            WHERE "userNotificationLogId" = $1
@@ -1092,6 +1094,13 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     .await?;
     assert_eq!(err_status, "Error");
     assert!(err_msg.contains("550"), "{err_msg}");
+    let exec_tl_status: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(exec_tl_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(exec_tl_status, "Notification Sent");
     *transports.fail_with.lock() = None;
 
     // 3. Opt-out rule suppresses delivery cleanly -> Ok(false) and no extra emails sent.

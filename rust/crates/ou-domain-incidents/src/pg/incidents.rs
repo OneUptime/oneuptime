@@ -1037,6 +1037,10 @@ fn due_date_of(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, DomainError> 
 
 #[async_trait]
 impl IncidentsStore for PgIncidentsStore {
+    fn pg_pool(&self) -> Option<&PgPool> {
+        Some(&self.pool)
+    }
+
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {
         let Some(id) = uuid_of(project_id) else {
             return Ok(None);

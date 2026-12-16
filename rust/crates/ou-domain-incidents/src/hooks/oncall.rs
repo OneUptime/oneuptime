@@ -1,29 +1,56 @@
 //! The hooks of on-call duty's models.
 
+use super::feeds::{self, FeedRecordKind};
 use super::{
-    is_set, is_uuid, moment_of, object, project_of, refuse, table, whole_number, IncidentsHookDeps,
-    LIMIT_PER_PROJECT,
+    columns, find_rows, id_of, is_set, is_uuid, moment_of, object, project_of, refuse, table,
+    whole_number, IncidentsHookDeps, LIMIT_PER_PROJECT,
 };
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
 use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PlanType, UpdateBy,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_i18n::{to_supported_language, ServerTranslator};
+use ou_model_hooks::feed::{GREEN_500, RED_500};
 use ou_model_hooks::js;
+use ou_notifications::email_service::{MailService, ProviderMailTransports};
+use ou_notifications::email_settings::{
+    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::telephony_config::{
+    build_channel_verification_call, build_channel_verification_email,
+    build_channel_verification_sms,
+};
+use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+use rand::Rng as _;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use tracing::warn;
+use tracing::{error, warn};
 use url::Url;
 use uuid::Uuid;
+
+/// Exact Node refusal message (`INCIDENT_ON_CALL_POLICY_REQUIREMENT_MESSAGES.lastActivePolicyWhileOn`)
+/// when deleting or archiving the last active on-call policy of a project that requires one
+/// when declaring an incident.
+pub const LAST_ACTIVE_ON_CALL_POLICY_MESSAGE: &str = "This project requires an on-call policy when declaring an incident, so at least one active on-call policy must remain. Turn that setting off in Incidents > Settings > Fields & Workflow > On-Call Policy, or add another active on-call policy first.";
 
 /// Registers the hooks of on-call duty's models.
 pub(super) fn register(
@@ -83,11 +110,31 @@ pub(super) fn register(
         )?;
     }
     for (tbl, rule_col, method_kind) in [
-        ("UserEmail", "userEmailId", MethodHookKind::Standard),
-        ("UserSMS", "userSmsId", MethodHookKind::Standard),
-        ("UserCall", "userCallId", MethodHookKind::Standard),
-        ("UserWhatsApp", "userWhatsAppId", MethodHookKind::Standard),
-        ("UserTelegram", "userTelegramId", MethodHookKind::Standard),
+        (
+            "UserEmail",
+            "userEmailId",
+            MethodHookKind::Verifiable(VerifiableChannel::Email),
+        ),
+        (
+            "UserSMS",
+            "userSmsId",
+            MethodHookKind::Verifiable(VerifiableChannel::Sms),
+        ),
+        (
+            "UserCall",
+            "userCallId",
+            MethodHookKind::Verifiable(VerifiableChannel::Call),
+        ),
+        (
+            "UserWhatsApp",
+            "userWhatsAppId",
+            MethodHookKind::Verifiable(VerifiableChannel::WhatsApp),
+        ),
+        (
+            "UserTelegram",
+            "userTelegramId",
+            MethodHookKind::Verifiable(VerifiableChannel::Telegram),
+        ),
         ("UserPush", "userPushId", MethodHookKind::Standard),
         ("UserWebhook", "userWebhookId", MethodHookKind::Webhook),
         (
@@ -124,6 +171,8 @@ pub(super) fn register(
                 rule_column: rule_col,
                 kind: method_kind,
                 postgres: deps.postgres.clone(),
+                encryption_secret: deps.encryption_secret.clone(),
+                billing_enabled: deps.billing_enabled,
             }),
         )?;
     }
@@ -497,6 +546,32 @@ impl ModelHooks for PolicyHooks {
             }
         }
 
+        // Record `OnCallDutyPolicyCreated` activity feed entry (`#14421` Finding 3).
+        let created_policy_name = created
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("On-Call Duty Policy");
+        let created_policy_desc = created
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        feeds::write_feed_entry(
+            ctx.service,
+            FeedRecordKind::OnCallDutyPolicy,
+            &project_id,
+            &policy_id,
+            "OnCallDutyPolicyCreated",
+            format!("On-call duty policy **{created_policy_name}** created."),
+            created_policy_desc,
+            Some(GREEN_500.to_string()),
+            &on_create.create_by.props,
+        )
+        .await;
+
         let Some(carried) = on_create
             .carry_forward
             .get::<OnCallDutyPolicyCreateCarryForward>()
@@ -598,15 +673,33 @@ impl ModelHooks for PolicyHooks {
         Ok(created)
     }
 
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.get("isArchived") == Some(&Value::Bool(true)) {
+            let select = columns(&["_id", "projectId", "isArchived"]);
+            let updating = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            assert_active_policies_remain_for_removal(ctx, &updating).await?;
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
     async fn on_update_success(
         &self,
         _ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if on_update.update_by.data.get("isArchived") == Some(&Value::Bool(true)) {
+        if on_update.update_by.data.get("isArchived") == Some(&Value::Bool(true))
+            && !updated_ids.is_empty()
+        {
             if let Some(ref pool) = self.postgres {
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyTimeLog"
                        SET "endsAt" = NOW(), "updatedAt" = NOW()
                        WHERE "onCallDutyPolicyId" = ANY($1)
@@ -615,10 +708,30 @@ impl ModelHooks for PolicyHooks {
                 )
                 .bind(updated_ids)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    error!(
+                        error = %err,
+                        "Failed to end open OnCallDutyPolicyTimeLog stints for archived policies"
+                    );
+                }
             }
         }
         Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = columns(&["_id", "projectId", "isArchived"]);
+        let deleting = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        assert_active_policies_remain_for_removal(ctx, &deleting).await?;
+        Ok(OnDelete::new(delete_by))
     }
 
     async fn on_delete_success(
@@ -627,8 +740,12 @@ impl ModelHooks for PolicyHooks {
         _on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
         if let Some(ref pool) = self.postgres {
-            let _ = sqlx::query(
+            // 1. Close all open OnCallDutyPolicyTimeLog stints for the deleted policies.
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyTimeLog"
                    SET "endsAt" = NOW(), "updatedAt" = NOW()
                    WHERE "onCallDutyPolicyId" = ANY($1)
@@ -637,10 +754,153 @@ impl ModelHooks for PolicyHooks {
             )
             .bind(deleted_ids)
             .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to end open OnCallDutyPolicyTimeLog stints for deleted policies"
+                );
+            }
+
+            // 2. Soft-delete escalation rules and their responder links (mirroring Node's FK cascade).
+            for cascade_table in [
+                "OnCallDutyPolicyEscalationRuleUser",
+                "OnCallDutyPolicyEscalationRuleTeam",
+                "OnCallDutyPolicyEscalationRuleSchedule",
+                "OnCallDutyPolicyEscalationRule",
+            ] {
+                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"UPDATE "{cascade_table}"
+                       SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                       WHERE "onCallDutyPolicyId" = ANY($1) AND "deletedAt" IS NULL"#
+                )))
+                .bind(deleted_ids)
+                .execute(pool)
+                .await
+                {
+                    error!(
+                        table = cascade_table,
+                        error = %err,
+                        "Failed to cascade soft-delete escalation rows for deleted policies"
+                    );
+                }
+            }
+
+            // 3. Cancel all active execution runs & their active UserOnCallLog rows (`#14406` F1).
+            let stopped_runs: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
+                r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                   SET "status" = 'Execution Completed',
+                       "statusMessage" = 'Execution stopped because the on-call duty policy was deleted.',
+                       "acknowledgementTimeoutStartedAt" = NULL,
+                       "updatedAt" = NOW()
+                   WHERE "onCallDutyPolicyId" = ANY($1)
+                     AND "status" IN ('Scheduled', 'Started', 'Executing', 'Waiting')
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
+            )
+            .bind(deleted_ids)
+            .fetch_all(pool)
             .await;
+
+            match stopped_runs {
+                Ok(run_ids) if !run_ids.is_empty() => {
+                    if let Err(err) = sqlx::query(
+                        r#"UPDATE "UserOnCallLog"
+                           SET "status" = 'Completed',
+                               "statusMessage" = 'Stopped because the on-call duty policy was deleted.',
+                               "updatedAt" = NOW()
+                           WHERE "onCallDutyPolicyExecutionLogId" = ANY($1)
+                             AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
+                             AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(&run_ids)
+                    .execute(pool)
+                    .await
+                    {
+                        error!(
+                            error = %err,
+                            "Failed to cancel active UserOnCallLog rows for deleted policies"
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    error!(
+                        error = %err,
+                        "Failed to cancel active OnCallDutyPolicyExecutionLog runs for deleted policies"
+                    );
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// Refuses deleting or archiving the last active on-call policy of any project whose
+/// `Project.requireOnCallPolicyWhenDeclaringIncident` switch is turned on (`#14406` Finding 1).
+async fn assert_active_policies_remain_for_removal(
+    ctx: HookContext<'_>,
+    policies: &[PgRow],
+) -> Result<(), DbError> {
+    let mut active_by_project: HashMap<String, HashSet<String>> = HashMap::new();
+    for policy in policies {
+        if policy.get("isArchived") == Some(&Value::Bool(true)) {
+            continue;
+        }
+        let project_id = id_of(policy, "projectId");
+        let policy_id = id_of(policy, "_id").to_lowercase();
+        if project_id.is_empty() || policy_id.is_empty() {
+            continue;
+        }
+        active_by_project
+            .entry(project_id)
+            .or_default()
+            .insert(policy_id);
+    }
+
+    for (project_id, excluded) in active_by_project {
+        if excluded.is_empty() {
+            continue;
+        }
+        let proj_rows = find_rows(
+            ctx,
+            "Project",
+            object([("_id", json!(&project_id))]),
+            columns(&["requireOnCallPolicyWhenDeclaringIncident"]),
+            None,
+            1,
+        )
+        .await?;
+        let required = proj_rows
+            .first()
+            .and_then(|r| r.get("requireOnCallPolicyWhenDeclaringIncident"))
+            == Some(&Value::Bool(true));
+        if !required {
+            continue;
+        }
+
+        let limit = u32::try_from(excluded.len().saturating_add(1)).unwrap_or(LIMIT_PER_PROJECT);
+        let active_rows = find_rows(
+            ctx,
+            "OnCallDutyPolicy",
+            object([
+                ("projectId", json!(&project_id)),
+                ("isArchived", json!(false)),
+            ]),
+            columns(&["_id"]),
+            None,
+            limit,
+        )
+        .await?;
+        let has_remaining = active_rows.iter().any(|row| {
+            let id = id_of(row, "_id").to_lowercase();
+            !id.is_empty() && !excluded.contains(&id)
+        });
+        if !has_remaining {
+            return refuse(LAST_ACTIVE_ON_CALL_POLICY_MESSAGE);
+        }
+    }
+    Ok(())
 }
 
 /// The two names of the policy an escalation rule or a run belongs to, ID column first.
@@ -1294,6 +1554,85 @@ impl ModelHooks for ScheduleHooks {
         }
         Ok(())
     }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(ref pool) = self.postgres {
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)
+                     AND "endsAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to close open OnCallDutyPolicyTimeLog stints for deleted schedules"
+                );
+            }
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to soft-delete calendar feeds for deleted schedules"
+                );
+            }
+            for cascade_table in [
+                "OnCallDutyPolicyScheduleLayerUser",
+                "OnCallDutyPolicyScheduleLayer",
+                "OnCallDutyPolicyEscalationRuleSchedule",
+            ] {
+                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"UPDATE "{cascade_table}"
+                       SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                       WHERE "onCallDutyPolicyScheduleId" = ANY($1) AND "deletedAt" IS NULL"#
+                )))
+                .bind(deleted_ids)
+                .execute(pool)
+                .await
+                {
+                    error!(
+                        table = cascade_table,
+                        error = %err,
+                        "Failed to cascade soft-delete child rows for deleted schedules"
+                    );
+                }
+            }
+            if let Err(err) = sqlx::query(
+                r#"DELETE FROM "WorkspaceUserGroupOnCallDutyPolicySchedule"
+                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)"#,
+            )
+            .bind(deleted_ids)
+            .execute(pool)
+            .await
+            {
+                error!(
+                    error = %err,
+                    "Failed to unlink WorkspaceUserGroup rows for deleted schedules"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -1756,8 +2095,8 @@ struct EscalationRuleTargetHooks {
 impl ModelHooks for EscalationRuleTargetHooks {
     async fn on_create_success(
         &self,
-        _ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         let Some(ref pool) = self.postgres else {
@@ -1781,6 +2120,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
         };
 
         let mut feed_msg = String::new();
+        let mut feed_event = "UserAdded";
         match self.kind {
             EscalationTargetKind::User => {
                 if let Some(user_id) = created
@@ -1798,7 +2138,9 @@ impl ModelHooks for EscalationRuleTargetHooks {
                         user_id,
                     )
                     .await;
-                    feed_msg = format!("User `{user_id}` was added to an escalation rule.");
+                    let name = feeds::read_user_display_name(ctx, &user_id.to_string()).await;
+                    feed_event = "UserAdded";
+                    feed_msg = format!("**{name}** was added to an escalation rule.");
                 }
             }
             EscalationTargetKind::Team => {
@@ -1829,7 +2171,9 @@ impl ModelHooks for EscalationRuleTargetHooks {
                         )
                         .await;
                     }
-                    feed_msg = format!("Team `{team_id}` was added to an escalation rule.");
+                    let name = feeds::read_team_name(ctx, &team_id.to_string()).await;
+                    feed_event = "TeamAdded";
+                    feed_msg = format!("Team **{name}** was added to an escalation rule.");
                 }
             }
             EscalationTargetKind::Schedule => {
@@ -1860,24 +2204,24 @@ impl ModelHooks for EscalationRuleTargetHooks {
                         )
                         .await;
                     }
+                    feed_event = "OnCallDutyScheduleAdded";
                     feed_msg = format!("Schedule `{sched_id}` was added to an escalation rule.");
                 }
             }
         }
 
         if !feed_msg.is_empty() {
-            let _ = sqlx::query(
-                r#"INSERT INTO "OnCallDutyPolicyFeed" (
-                       "_id", "version", "projectId", "onCallDutyPolicyId",
-                       "feedInfoInMarkdown", "onCallDutyPolicyFeedEventType", "displayColor",
-                       "postedAt", "createdByActorType", "createdAt", "updatedAt"
-                   ) VALUES ($1, 1, $2, $3, $4, 'OnCallDutyPolicyUpdated', '#10b981', NOW(), 'System', NOW(), NOW())"#,
+            feeds::write_feed_entry(
+                ctx.service,
+                FeedRecordKind::OnCallDutyPolicy,
+                &proj_id.to_string(),
+                &policy_id.to_string(),
+                feed_event,
+                feed_msg,
+                None,
+                Some(GREEN_500.to_string()),
+                &on_create.create_by.props,
             )
-            .bind(Uuid::new_v4())
-            .bind(proj_id)
-            .bind(policy_id)
-            .bind(&feed_msg)
-            .execute(pool)
             .await;
         }
         Ok(created)
@@ -1910,14 +2254,15 @@ impl ModelHooks for EscalationRuleTargetHooks {
 
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let (Some(ref pool), Some(carried)) = (
-            &self.postgres,
-            on_delete.carry_forward.get::<DeletedTargetsCarryForward>(),
-        ) else {
+        let Some(carried) = on_delete
+            .carry_forward
+            .get::<DeletedTargetsCarryForward>()
+            .cloned()
+        else {
             return Ok(());
         };
         for row in &carried.rows {
@@ -1941,21 +2286,39 @@ impl ModelHooks for EscalationRuleTargetHooks {
                         .and_then(read_id)
                         .and_then(|s| Uuid::parse_str(&s).ok())
                     {
-                        let _ = sqlx::query(
-                            r#"UPDATE "OnCallDutyPolicyTimeLog"
-                               SET "endsAt" = NOW(), "updatedAt" = NOW()
-                               WHERE "projectId" = $1
-                                 AND "onCallDutyPolicyId" = $2
-                                 AND "onCallDutyPolicyEscalationRuleId" = $3
-                                 AND "userId" = $4
-                                 AND "endsAt" IS NULL
-                                 AND "deletedAt" IS NULL"#,
+                        if let Some(ref pool) = self.postgres {
+                            if let Err(err) = sqlx::query(
+                                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                                   WHERE "projectId" = $1
+                                     AND "onCallDutyPolicyId" = $2
+                                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                                     AND "userId" = $4
+                                     AND "endsAt" IS NULL
+                                     AND "deletedAt" IS NULL"#,
+                            )
+                            .bind(proj_id)
+                            .bind(policy_id)
+                            .bind(rule_id)
+                            .bind(uid)
+                            .execute(pool)
+                            .await
+                            {
+                                error!(error = %err, "Failed to close time log for removed escalation user");
+                            }
+                        }
+                        let name = feeds::read_user_display_name(ctx, &uid.to_string()).await;
+                        feeds::write_feed_entry(
+                            ctx.service,
+                            FeedRecordKind::OnCallDutyPolicy,
+                            &proj_id.to_string(),
+                            &policy_id.to_string(),
+                            "UserRemoved",
+                            format!("**{name}** was removed from an escalation rule."),
+                            None,
+                            Some(RED_500.to_string()),
+                            &on_delete.delete_by.props,
                         )
-                        .bind(proj_id)
-                        .bind(policy_id)
-                        .bind(rule_id)
-                        .bind(uid)
-                        .execute(pool)
                         .await;
                     }
                 }
@@ -1965,21 +2328,39 @@ impl ModelHooks for EscalationRuleTargetHooks {
                         .and_then(read_id)
                         .and_then(|s| Uuid::parse_str(&s).ok())
                     {
-                        let _ = sqlx::query(
-                            r#"UPDATE "OnCallDutyPolicyTimeLog"
-                               SET "endsAt" = NOW(), "updatedAt" = NOW()
-                               WHERE "projectId" = $1
-                                 AND "onCallDutyPolicyId" = $2
-                                 AND "onCallDutyPolicyEscalationRuleId" = $3
-                                 AND "teamId" = $4
-                                 AND "endsAt" IS NULL
-                                 AND "deletedAt" IS NULL"#,
+                        if let Some(ref pool) = self.postgres {
+                            if let Err(err) = sqlx::query(
+                                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                                   WHERE "projectId" = $1
+                                     AND "onCallDutyPolicyId" = $2
+                                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                                     AND "teamId" = $4
+                                     AND "endsAt" IS NULL
+                                     AND "deletedAt" IS NULL"#,
+                            )
+                            .bind(proj_id)
+                            .bind(policy_id)
+                            .bind(rule_id)
+                            .bind(team_id)
+                            .execute(pool)
+                            .await
+                            {
+                                error!(error = %err, "Failed to close time log for removed escalation team");
+                            }
+                        }
+                        let name = feeds::read_team_name(ctx, &team_id.to_string()).await;
+                        feeds::write_feed_entry(
+                            ctx.service,
+                            FeedRecordKind::OnCallDutyPolicy,
+                            &proj_id.to_string(),
+                            &policy_id.to_string(),
+                            "TeamRemoved",
+                            format!("Team **{name}** was removed from an escalation rule."),
+                            None,
+                            Some(RED_500.to_string()),
+                            &on_delete.delete_by.props,
                         )
-                        .bind(proj_id)
-                        .bind(policy_id)
-                        .bind(rule_id)
-                        .bind(team_id)
-                        .execute(pool)
                         .await;
                     }
                 }
@@ -1989,21 +2370,38 @@ impl ModelHooks for EscalationRuleTargetHooks {
                         .and_then(read_id)
                         .and_then(|s| Uuid::parse_str(&s).ok())
                     {
-                        let _ = sqlx::query(
-                            r#"UPDATE "OnCallDutyPolicyTimeLog"
-                               SET "endsAt" = NOW(), "updatedAt" = NOW()
-                               WHERE "projectId" = $1
-                                 AND "onCallDutyPolicyId" = $2
-                                 AND "onCallDutyPolicyEscalationRuleId" = $3
-                                 AND "onCallDutyPolicyScheduleId" = $4
-                                 AND "endsAt" IS NULL
-                                 AND "deletedAt" IS NULL"#,
+                        if let Some(ref pool) = self.postgres {
+                            if let Err(err) = sqlx::query(
+                                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                                   SET "endsAt" = NOW(), "updatedAt" = NOW()
+                                   WHERE "projectId" = $1
+                                     AND "onCallDutyPolicyId" = $2
+                                     AND "onCallDutyPolicyEscalationRuleId" = $3
+                                     AND "onCallDutyPolicyScheduleId" = $4
+                                     AND "endsAt" IS NULL
+                                     AND "deletedAt" IS NULL"#,
+                            )
+                            .bind(proj_id)
+                            .bind(policy_id)
+                            .bind(rule_id)
+                            .bind(sched_id)
+                            .execute(pool)
+                            .await
+                            {
+                                error!(error = %err, "Failed to close time log for removed escalation schedule");
+                            }
+                        }
+                        feeds::write_feed_entry(
+                            ctx.service,
+                            FeedRecordKind::OnCallDutyPolicy,
+                            &proj_id.to_string(),
+                            &policy_id.to_string(),
+                            "OnCallDutyScheduleRemoved",
+                            format!("Schedule `{sched_id}` was removed from an escalation rule."),
+                            None,
+                            Some(RED_500.to_string()),
+                            &on_delete.delete_by.props,
                         )
-                        .bind(proj_id)
-                        .bind(policy_id)
-                        .bind(rule_id)
-                        .bind(sched_id)
-                        .execute(pool)
                         .await;
                     }
                 }
@@ -2064,9 +2462,18 @@ async fn open_policy_time_log_if_needed(
 // Webhook URL validation & Workspace method provisioning (#14416 F5)
 // ============================================================================
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerifiableChannel {
+    Email,
+    Sms,
+    Call,
+    WhatsApp,
+    Telegram,
+}
+
 enum MethodHookKind {
     Standard,
+    Verifiable(VerifiableChannel),
     Webhook,
     Workspace {
         workspace_type: &'static str,
@@ -2079,6 +2486,216 @@ struct NotificationMethodHooks {
     rule_column: &'static str,
     kind: MethodHookKind,
     postgres: Option<PgPool>,
+    encryption_secret: String,
+    billing_enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PendingVerificationDispatch {
+    channel: VerifiableChannel,
+    code: String,
+}
+
+const VERIFICATION_CODE_HASH_SCHEME: &str = "v1";
+const VERIFICATION_CODE_EXPIRY_MINUTES: i64 = 15;
+const TELEGRAM_TOKEN_TIME_LENGTH: usize = 8;
+
+fn generate_six_digit_verification_code() -> String {
+    let n: u32 = rand::thread_rng().gen_range(0..1_000_000);
+    format!("{n:06}")
+}
+
+/// Keyed HMAC-SHA256 digest matching Node's `VerificationCode.hashCode` and
+/// `ou_domain_core::users::compute_verification_code_digest` (`#14451` Finding 1).
+fn compute_channel_verification_digest(
+    encryption_secret: &str,
+    item_id: &str,
+    code: &str,
+) -> String {
+    let message: String = [
+        VERIFICATION_CODE_HASH_SCHEME,
+        &item_id.to_ascii_lowercase(),
+        code.trim(),
+    ]
+    .iter()
+    .map(|part| format!("{}:{part}", part.encode_utf16().count()))
+    .collect();
+    hex::encode(ou_crypto::derive_purpose_key(encryption_secret, &message))
+}
+
+fn base36_u64(mut value: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        let digit = u32::try_from(value % 36).unwrap_or(0);
+        digits.push(char::from_digit(digit, 36).unwrap_or('0'));
+        value /= 36;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
+/// Mints a Telegram linking token matching Node's `TelegramVerificationToken.mint`.
+fn mint_telegram_verification_token(now_ms: i64) -> String {
+    let issued_at = u64::try_from(now_ms.div_euclid(1_000)).unwrap_or(0);
+    let mut random = [0u8; 32];
+    rand::thread_rng().fill(&mut random[..]);
+    format!(
+        "{:0>width$}_{}",
+        base36_u64(issued_at),
+        URL_SAFE_NO_PAD.encode(random),
+        width = TELEGRAM_TOKEN_TIME_LENGTH
+    )
+}
+
+impl NotificationMethodHooks {
+    fn effective_encryption_secret(&self) -> String {
+        if !self.encryption_secret.is_empty() {
+            return self.encryption_secret.clone();
+        }
+        EnvSource::from_process_env()
+            .ok()
+            .and_then(|e| e.get_non_empty("ENCRYPTION_SECRET"))
+            .unwrap_or_default()
+    }
+
+    async fn dispatch_verification_code(
+        &self,
+        pool: &PgPool,
+        channel: VerifiableChannel,
+        code: &str,
+        created: &PgRow,
+    ) {
+        let destination = match channel {
+            VerifiableChannel::Email => created.get("email").and_then(Value::as_str),
+            VerifiableChannel::Sms | VerifiableChannel::Call | VerifiableChannel::WhatsApp => {
+                created.get("phone").and_then(Value::as_str)
+            }
+            VerifiableChannel::Telegram => return,
+        };
+        let Some(destination) = destination.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let project_id = created
+            .get("projectId")
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok());
+        let user_id = created
+            .get("userId")
+            .and_then(read_id)
+            .and_then(|s| Uuid::parse_str(&s).ok());
+
+        let mut env = EnvSource::from_process_env().unwrap_or_default();
+        let enc_secret = self.effective_encryption_secret();
+        if !enc_secret.is_empty() && env.get_non_empty("ENCRYPTION_SECRET").is_none() {
+            env.set("ENCRYPTION_SECRET", enc_secret.clone());
+        }
+        let mut warnings = Vec::new();
+        let block_private = env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            self.billing_enabled,
+            false,
+            &mut warnings,
+        );
+        let protocol = env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "http".to_string());
+        let host = env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let base_url = format!("{protocol}://{}", host.trim_end_matches('/'));
+        let mail_service = {
+            let pg_cfg = PgServiceConfig {
+                encryption_secret: enc_secret,
+                previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                ..PgServiceConfig::default()
+            };
+            let pg_service = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                pg_cfg,
+            ));
+            let store = Arc::new(PgEmailStore::new(pg_service));
+            let transports = Arc::new(ProviderMailTransports::new(
+                Arc::new(LocalCacheBackend::new(16)),
+                EgressPolicy::new(block_private),
+            ));
+            let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+                .iter()
+                .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+                .collect();
+            let env_reading = read_server_email_environment(&values);
+            let render_settings = EmailRenderSettings {
+                branding: None,
+                is_billing_enabled: self.billing_enabled,
+                server_support_email: None,
+                year: None,
+            };
+            Arc::new(MailService::new(
+                store,
+                transports,
+                env_reading,
+                render_settings,
+                format!("{base_url}/admin"),
+            ))
+        };
+
+        let dispatcher = ChannelDispatcher::new(
+            pool.clone(),
+            Some(mail_service),
+            &env,
+            self.billing_enabled,
+            base_url,
+        );
+        let about = NotificationAbout {
+            project_id,
+            user_id,
+            ..NotificationAbout::default()
+        };
+
+        let outcome = match channel {
+            VerifiableChannel::Email => {
+                let envelope = build_channel_verification_email(code);
+                dispatcher
+                    .send_email(destination, envelope, &about, None)
+                    .await
+            }
+            VerifiableChannel::Sms => {
+                let text = build_channel_verification_sms(code);
+                dispatcher.send_sms(destination, &text, &about).await
+            }
+            VerifiableChannel::Call => {
+                let (plain, steps) = build_channel_verification_call(code);
+                dispatcher
+                    .make_call(destination, &plain, &steps, "en", None, &about)
+                    .await
+            }
+            VerifiableChannel::WhatsApp => {
+                let wa = build_whatsapp_verification_code(code);
+                dispatcher
+                    .send_whatsapp(
+                        destination,
+                        &wa.template_key,
+                        &wa.language_code,
+                        &wa.body_template,
+                        &wa.ordered_param_names,
+                        &wa.variables,
+                        &wa.preview_text,
+                        &about,
+                    )
+                    .await
+            }
+            VerifiableChannel::Telegram => return,
+        };
+        if !outcome.sent {
+            warn!(
+                channel = ?channel,
+                status = %outcome.log_status,
+                reason = %outcome.status_message,
+                "Best-effort verification code dispatch did not deliver on channel create"
+            );
+        }
+    }
 }
 
 fn validate_user_webhook_url(raw: &str) -> Result<String, DbError> {
@@ -2106,8 +2723,82 @@ impl ModelHooks for NotificationMethodHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let mut pending_dispatch: Option<PendingVerificationDispatch> = None;
         match self.kind {
             MethodHookKind::Standard => {}
+            MethodHookKind::Verifiable(channel) => {
+                if !create_by.props.is_root {
+                    create_by
+                        .data
+                        .insert("isVerified".to_string(), Value::Bool(false));
+                }
+                let is_verified = create_by
+                    .data
+                    .get("isVerified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let item_id = create_by
+                    .data
+                    .get("_id")
+                    .and_then(read_id)
+                    .unwrap_or_else(|| {
+                        let id = Uuid::new_v4().to_string();
+                        create_by
+                            .data
+                            .insert("_id".to_string(), Value::String(id.clone()));
+                        id
+                    });
+
+                match channel {
+                    VerifiableChannel::Telegram => {
+                        if !is_set(&create_by.data, "verificationCode") {
+                            let token =
+                                mint_telegram_verification_token(Utc::now().timestamp_millis());
+                            create_by
+                                .data
+                                .insert("verificationCode".to_string(), Value::String(token));
+                        }
+                    }
+                    VerifiableChannel::Email
+                    | VerifiableChannel::Sms
+                    | VerifiableChannel::Call
+                    | VerifiableChannel::WhatsApp => {
+                        let secret = self.effective_encryption_secret();
+                        if is_verified {
+                            if !is_set(&create_by.data, "verificationCode") {
+                                let code = generate_six_digit_verification_code();
+                                let digest =
+                                    compute_channel_verification_digest(&secret, &item_id, &code);
+                                create_by
+                                    .data
+                                    .insert("verificationCode".to_string(), Value::String(digest));
+                            }
+                        } else {
+                            let code = generate_six_digit_verification_code();
+                            let digest =
+                                compute_channel_verification_digest(&secret, &item_id, &code);
+                            let now = Utc::now();
+                            let expires_at =
+                                now + ChronoDuration::minutes(VERIFICATION_CODE_EXPIRY_MINUTES);
+                            create_by
+                                .data
+                                .insert("verificationCode".to_string(), Value::String(digest));
+                            create_by.data.insert(
+                                "verificationCodeExpiresAt".to_string(),
+                                Value::String(expires_at.to_rfc3339()),
+                            );
+                            create_by
+                                .data
+                                .insert("verificationFailedAttempts".to_string(), json!(0));
+                            create_by.data.insert(
+                                "verificationCodeSentAt".to_string(),
+                                Value::String(now.to_rfc3339()),
+                            );
+                            pending_dispatch = Some(PendingVerificationDispatch { channel, code });
+                        }
+                    }
+                }
+            }
             MethodHookKind::Webhook => {
                 let raw = create_by
                     .data
@@ -2211,7 +2902,31 @@ impl ModelHooks for NotificationMethodHooks {
                 }
             }
         }
-        Ok(OnCreate::new(create_by))
+        match pending_dispatch {
+            Some(dispatch) => Ok(OnCreate::with_carry_forward(
+                create_by,
+                CarryForward::new(dispatch),
+            )),
+            None => Ok(OnCreate::new(create_by)),
+        }
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(dispatch) = on_create
+            .carry_forward
+            .take::<PendingVerificationDispatch>()
+        {
+            if let Some(ref pool) = self.postgres {
+                self.dispatch_verification_code(pool, dispatch.channel, &dispatch.code, &created)
+                    .await;
+            }
+        }
+        Ok(created)
     }
 
     async fn on_before_update(

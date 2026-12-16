@@ -11,14 +11,18 @@ use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
 use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
+use chrono_tz::Tz;
+use ou_config::EnvSource;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, FindBy, HookContext,
     InteractionProps, ModelHooks, OnCreate, OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use rand::Rng;
 use serde_json::{Map, Value};
 use std::net::IpAddr;
 use std::sync::Arc;
+use tracing::warn;
 use url::Url;
 use uuid::Uuid;
 
@@ -42,6 +46,15 @@ const MAX_TELEMETRY_RETENTION_DAYS: i64 = 3650;
 const MIN_SESSION_MINUTES: i64 = 15;
 const MAX_SESSION_MINUTES: i64 = 365 * 24 * 60;
 const MAX_SESSION_IDLE_MINUTES: i64 = 30 * 24 * 60;
+/// Exact Node refusal message for invalid session length values (`SessionLength.ts`, `#14489` #13).
+pub const SESSION_LENGTH_PROBLEM: &str =
+    "A session length must be a whole number of minutes from 15 to 525600 (a year), or empty for no limit.";
+/// Exact Node refusal message for invalid idle timeout values (`SessionLength.ts`, `#14489` #13).
+pub const SESSION_IDLE_TIMEOUT_PROBLEM: &str =
+    "An idle timeout must be a whole number of minutes from 15 to 43200 (30 days), or empty for 30 days.";
+/// Exact Node refusal message for invalid `useSeparateSsoSessionLengths` values (`SessionLength.ts`, `#14489` #13).
+pub const SEPARATE_SSO_SESSION_LENGTHS_PROBLEM: &str =
+    "Separate lengths for SSO sign-ins must be true or false.";
 const MIN_TELEGRAM_SECRET_LEN: usize = 32;
 const MAX_TELEGRAM_SECRET_LEN: usize = 100;
 
@@ -187,12 +200,187 @@ const POSITIVE_RETENTION_COLUMNS: &[&str] = &[
     "monitorLogRetentionInDays",
     "monitorMetricRetentionInDays",
     "telemetryUsageRetentionInDays",
-    "notificationLogRetentionInDays",
-    "runLogRetentionInDays",
-    "fullCheckRetentionInDays",
-    "aiHistoryRetentionInDays",
-    "monitorStatusHistoryRetentionInDays",
 ];
+
+/// Choice-validated log & history retention columns where `0`, `""`, or `null`
+/// means "Forever" (stored as SQL `NULL`), matching `LogRetention.ts`,
+/// `StoredCheckRetention.ts`, and `MonitorStatusHistoryRetention.ts`.
+struct ChoiceRetentionRule {
+    column: &'static str,
+    noun: &'static str,
+    choices: &'static [i64],
+}
+
+const CHOICE_LOG_RETENTION_RULES: &[ChoiceRetentionRule] = &[
+    ChoiceRetentionRule {
+        column: "notificationLogRetentionInDays",
+        noun: "notification logs",
+        choices: &[7, 14, 30, 60, 90, 180, 365],
+    },
+    ChoiceRetentionRule {
+        column: "runLogRetentionInDays",
+        noun: "run logs",
+        choices: &[90, 180, 365, 730, 1095],
+    },
+    ChoiceRetentionRule {
+        column: "aiHistoryRetentionInDays",
+        noun: "AI tasks, investigations and chats",
+        choices: &[30, 90, 180, 365, 730, 1095],
+    },
+    ChoiceRetentionRule {
+        column: "fullCheckRetentionInDays",
+        noun: "full checks",
+        choices: &[30, 90, 180, 365, 730],
+    },
+    ChoiceRetentionRule {
+        column: "monitorStatusHistoryRetentionInDays",
+        noun: "monitor status changes",
+        choices: &[400, 730, 1095, 1825],
+    },
+];
+
+/// Allowed choices for resolved incident and alert retention limits
+/// (`RESOLVED_RECORD_RETENTION_CHOICES_IN_DAYS`). `0` or empty clears (`NULL`).
+const RESOLVED_RECORD_RETENTION_CHOICES: &[i64] = &[30, 60, 90, 180, 365, 730, 1095];
+
+const CALL_VOICE_VALUES: &[&str] = &[
+    "Polly.Joanna-Neural",
+    "Polly.Matthew-Neural",
+    "Polly.Amy-Neural",
+    "Polly.Brian-Neural",
+    "Google.en-US-Neural2-F",
+    "Google.en-US-Neural2-J",
+];
+
+const TWILIO_CONFIG_USES: &[&str] = &["Calls and SMS", "SMS only", "Calls only"];
+
+const CALL_AND_SMS_PROVIDERS: &[&str] = &["Twilio", "Gateway"];
+
+const SMS_CAPABLE_PROVIDERS: &[&str] = &[
+    "Twilio",
+    "Gateway",
+    "HTTP Template",
+    "SMPP",
+    "SNPP",
+    "AWS End User Messaging",
+    "Amazon SNS",
+    "Telnyx",
+    "Vonage",
+    "Plivo",
+    "Azure Communication Services",
+    "Sinch",
+];
+
+const CALL_CAPABLE_PROVIDERS: &[&str] = &[
+    "Twilio",
+    "Gateway",
+    "HTTP Template",
+    "AWS End User Messaging",
+    "Telnyx",
+    "Vonage",
+    "Plivo",
+    "Azure Communication Services",
+    "Sinch",
+    "SIP Voice Gateway",
+];
+
+const TWILIO_ACCOUNT_COLUMNS: &[&str] = &[
+    "twilioAccountSID",
+    "twilioAuthToken",
+    "twilioPrimaryPhoneNumber",
+    "twilioSecondaryPhoneNumbers",
+    "twilioSmsPhoneNumbers",
+    "twilioUsedFor",
+];
+
+const EMAIL_SETTINGS_COLUMNS: &[&str] = &[
+    "emailServerType",
+    "smtpFromEmail",
+    "smtpHost",
+    "smtpPort",
+    "smtpUsername",
+    "smtpPassword",
+    "isSMTPSecure",
+    "smtpFromName",
+    "smtpTransportType",
+    "smtpAuthType",
+    "smtpClientId",
+    "smtpClientSecret",
+    "smtpTokenUrl",
+    "smtpScope",
+    "smtpOAuthProviderType",
+    "amazonSesAuthenticationType",
+    "amazonSesAccessKeyId",
+    "amazonSesSecretAccessKey",
+    "amazonSesRegion",
+    "amazonSesFromEmail",
+    "amazonSesFromName",
+    "mailgunApiKey",
+    "mailgunDomain",
+    "mailgunRegion",
+    "mailgunFromEmail",
+    "mailgunFromName",
+    "postmarkServerToken",
+    "postmarkFromEmail",
+    "postmarkFromName",
+    "resendApiKey",
+    "resendFromEmail",
+    "resendFromName",
+    "sendgridApiKey",
+    "sendgridFromEmail",
+    "sendgridFromName",
+];
+
+const SMS_AND_CALL_SETTINGS_COLUMNS: &[&str] = &[
+    "twilioAccountSID",
+    "twilioAuthToken",
+    "twilioPrimaryPhoneNumber",
+    "twilioSecondaryPhoneNumbers",
+    "twilioSmsPhoneNumbers",
+    "twilioUsedFor",
+    "twilioCallVoice",
+    "callAndSmsProvider",
+    "callAndSmsGatewayUrl",
+    "callAndSmsGatewaySecret",
+    "smsProvider",
+    "callProvider",
+    "smsProviderConfig",
+    "smsProviderSecrets",
+    "callProviderConfig",
+    "callProviderSecrets",
+];
+
+const WHATSAPP_SETTINGS_COLUMNS: &[&str] = &[
+    "metaWhatsAppAccessToken",
+    "metaWhatsAppPhoneNumberId",
+    "metaWhatsAppBusinessAccountId",
+    "metaWhatsAppAppId",
+    "metaWhatsAppAppSecret",
+];
+
+const TELEGRAM_SETTINGS_COLUMNS: &[&str] = &[
+    "telegramBotToken",
+    "telegramBotUsername",
+    "telegramWebhookSecretToken",
+    "telegramPollForUpdates",
+];
+
+const GLOBAL_TELEMETRY_BUDGET_COLUMNS: &[&str] = &[
+    "logsDailyIngestionBudgetInGB",
+    "tracesDailyIngestionBudgetInGB",
+    "metricsDailyIngestionBudgetInGB",
+    "profilesDailyIngestionBudgetInGB",
+    "securityEventsDailyIngestionBudgetInGB",
+    "logsIngestionRateLimitInMBPerSecond",
+    "tracesIngestionRateLimitInMBPerSecond",
+    "metricsIngestionRateLimitInMBPerSecond",
+    "profilesIngestionRateLimitInMBPerSecond",
+    "securityEventsIngestionRateLimitInMBPerSecond",
+    "totalDailyIngestionBudgetInGB",
+    "totalIngestionRateLimitInMBPerSecond",
+];
+
+const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 
 /// Model hooks for `GlobalConfig`.
 #[derive(Clone, Default)]
@@ -264,10 +452,433 @@ fn parse_integer_value(column: &str, value: &Value) -> Result<i64, DbError> {
                 )))
             }
         }
+        Value::String(s) => {
+            let trimmed = js::trim(s);
+            let rest = trimmed.strip_prefix('-').unwrap_or(trimmed);
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                trimmed
+                    .parse::<i64>()
+                    .map_err(|_| DbError::BadData(format!("{column} must be a whole number.")))
+            } else {
+                Err(DbError::BadData(format!(
+                    "{column} must be a whole number."
+                )))
+            }
+        }
         _ => Err(DbError::BadData(format!(
             "{column} must be a whole number."
         ))),
     }
+}
+
+fn format_choices_list(choices: &[i64]) -> String {
+    match choices {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [head @ .., last] => {
+            let joined = head
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{joined} or {last}")
+        }
+    }
+}
+
+fn is_empty_retention_value(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => {
+            let trimmed = js::trim(s);
+            trimmed.is_empty() || trimmed == "0"
+        }
+        Value::Number(n) => n.as_i64() == Some(0) || n.as_f64() == Some(0.0),
+        _ => false,
+    }
+}
+
+fn validate_choice_log_retentions(data: &mut PgRow) -> Result<(), DbError> {
+    for rule in CHOICE_LOG_RETENTION_RULES {
+        let Some(raw) = data.get(rule.column).cloned() else {
+            continue;
+        };
+        if is_empty_retention_value(&raw) {
+            data.insert(rule.column.to_string(), Value::Null);
+            continue;
+        }
+        let parsed = parse_integer_value(rule.column, &raw).ok();
+        if let Some(days) = parsed.filter(|d| rule.choices.contains(d)) {
+            data.insert(rule.column.to_string(), Value::from(days));
+        } else {
+            return Err(DbError::BadData(format!(
+                "Pick how long {} are kept: {}\u{00A0}days, or leave it empty to keep every one.",
+                rule.noun,
+                format_choices_list(rule.choices)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn assert_not_set_by_environment(data: &PgRow, props: &InteractionProps) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    let env = EnvSource::from_process_env().unwrap_or_default();
+
+    if touches_any(data, TWILIO_ACCOUNT_COLUMNS)
+        && env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
+    {
+        return Err(DbError::BadData(
+            "This server's Twilio account is set by environment variables (GLOBAL_TWILIO_ACCOUNT_SID and the other GLOBAL_TWILIO_ variables), so it cannot be changed in the Admin Dashboard. Change those variables - twilio in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
+        ));
+    }
+    if data.contains_key("twilioCallVoice")
+        && env.get_non_empty("GLOBAL_TWILIO_CALL_VOICE").is_some()
+    {
+        return Err(DbError::BadData(
+            "This server's call voice is set by the GLOBAL_TWILIO_CALL_VOICE environment variable, so it cannot be changed in the Admin Dashboard. Change it - twilio.callVoice in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
+        ));
+    }
+    if data.contains_key("letProjectsChooseCallVoice")
+        && env
+            .get_non_empty("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")
+            .is_some()
+    {
+        return Err(DbError::BadData(
+            "Whether projects choose their call voice is set by the GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE environment variable on this server, so it cannot be changed in the Admin Dashboard. Change it - twilio.letProjectsChooseCallVoice in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.".to_string(),
+        ));
+    }
+    if touches_any(data, EMAIL_SETTINGS_COLUMNS)
+        && env.get_non_empty("GLOBAL_EMAIL_SERVER_TYPE").is_some()
+    {
+        return Err(DbError::BadData(
+            "This server's email settings are set by environment variables (GLOBAL_EMAIL_SERVER_TYPE and the other GLOBAL_EMAIL_ variables), so they cannot be changed in the Admin Dashboard. Change those variables and restart OneUptime.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_phone_entry(entry: &str) -> bool {
+    let trimmed = js::trim(entry);
+    if !trimmed.starts_with('+') {
+        return false;
+    }
+    let digits: String = trimmed[1..]
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.'))
+        .collect();
+    (7..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn validate_twilio_phone_list(data: &PgRow, column: &str) -> Result<(), DbError> {
+    let Some(raw) = data.get(column).filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let Some(text) = raw.as_str() else {
+        return Err(DbError::BadData(format!(
+            "\"{raw}\" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123."
+        )));
+    };
+    for part in text.split(',') {
+        let entry = js::trim(part);
+        if entry.is_empty() {
+            continue;
+        }
+        if !is_valid_phone_entry(entry) {
+            return Err(DbError::BadData(format!(
+                "\"{entry}\" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_twilio_and_provider_settings(
+    data: &mut PgRow,
+    is_billing_enabled: bool,
+) -> Result<(), DbError> {
+    validate_twilio_phone_list(data, "twilioSmsPhoneNumbers")?;
+    validate_twilio_phone_list(data, "twilioSecondaryPhoneNumbers")?;
+
+    if let Some(raw) = data.get("twilioUsedFor").cloned() {
+        if !raw.is_null() {
+            let valid = raw
+                .as_str()
+                .map(js::trim)
+                .is_some_and(|s| s.is_empty() || TWILIO_CONFIG_USES.contains(&s));
+            if !valid {
+                return Err(DbError::BadData(format!(
+                    "Used For must be \"Calls and SMS\", \"SMS only\" or \"Calls only\", not \"{}\".",
+                    raw.as_str().unwrap_or_default()
+                )));
+            }
+        }
+    }
+
+    if let Some(raw) = data.get("twilioCallVoice").cloned() {
+        if !raw.is_null() {
+            let Some(text) = raw.as_str() else {
+                return Err(DbError::BadData(format!(
+                    "The call voice \"{raw}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
+                    CALL_VOICE_VALUES.join(", ")
+                )));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert("twilioCallVoice".to_string(), Value::Null);
+            } else if !CALL_VOICE_VALUES.contains(&trimmed) {
+                return Err(DbError::BadData(format!(
+                    "The call voice \"{trimmed}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
+                    CALL_VOICE_VALUES.join(", ")
+                )));
+            } else {
+                data.insert(
+                    "twilioCallVoice".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
+
+    if is_billing_enabled && data.get("letProjectsChooseCallVoice") == Some(&Value::Bool(true)) {
+        return Err(DbError::BadData(
+            "On OneUptime Cloud, projects cannot choose the voice of calls through OneUptime's Twilio account.".to_string(),
+        ));
+    }
+
+    if is_billing_enabled
+        && data.get("allowUnverifiedAdminPhoneNotifications") == Some(&Value::Bool(true))
+    {
+        return Err(DbError::BadData(
+            "Sending notifications to unverified admin-added phone numbers is only available on self-hosted installations.".to_string(),
+        ));
+    }
+
+    if let Some(raw) = data.get("callAndSmsProvider").cloned() {
+        if raw.is_null() {
+            data.insert(
+                "callAndSmsProvider".to_string(),
+                Value::String("Twilio".to_string()),
+            );
+        } else {
+            let valid = raw
+                .as_str()
+                .map(js::trim)
+                .is_some_and(|s| CALL_AND_SMS_PROVIDERS.contains(&s));
+            if !valid {
+                return Err(DbError::BadData(format!(
+                    "Send SMS and Calls Through must be \"Twilio\" or \"Gateway\", not \"{}\".",
+                    raw.as_str().unwrap_or_default()
+                )));
+            }
+        }
+    }
+
+    if let Some(raw) = data.get("smsProvider").cloned() {
+        if !raw.is_null() {
+            let Some(text) = raw.as_str() else {
+                return Err(DbError::BadData(format!(
+                    "SMS Provider: \"{raw}\" does not support SMS. Choose one of: {}.",
+                    SMS_CAPABLE_PROVIDERS.join(", ")
+                )));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert("smsProvider".to_string(), Value::Null);
+            } else if !SMS_CAPABLE_PROVIDERS.contains(&trimmed) {
+                return Err(DbError::BadData(format!(
+                    "SMS Provider: \"{trimmed}\" does not support SMS. Choose one of: {}.",
+                    SMS_CAPABLE_PROVIDERS.join(", ")
+                )));
+            } else {
+                data.insert(
+                    "smsProvider".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
+
+    if let Some(raw) = data.get("callProvider").cloned() {
+        if !raw.is_null() {
+            let Some(text) = raw.as_str() else {
+                return Err(DbError::BadData(format!(
+                    "Call Provider: \"{raw}\" does not support calls. Choose one of: {}.",
+                    CALL_CAPABLE_PROVIDERS.join(", ")
+                )));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert("callProvider".to_string(), Value::Null);
+            } else if !CALL_CAPABLE_PROVIDERS.contains(&trimmed) {
+                return Err(DbError::BadData(format!(
+                    "Call Provider: \"{trimmed}\" does not support calls. Choose one of: {}.",
+                    CALL_CAPABLE_PROVIDERS.join(", ")
+                )));
+            } else {
+                data.insert(
+                    "callProvider".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
+
+    if let Some(raw) = data.get("amazonSesAuthenticationType").cloned() {
+        if !raw.is_null() {
+            let Some(text) = raw.as_str() else {
+                return Err(DbError::BadData(
+                    "Amazon SES's Authentication Type must be \"Access Key\" or \"Server IAM Role\".".to_string(),
+                ));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert("amazonSesAuthenticationType".to_string(), Value::Null);
+            } else if trimmed != "Access Key" && trimmed != "Server IAM Role" {
+                return Err(DbError::BadData(
+                    "Amazon SES's Authentication Type must be \"Access Key\" or \"Server IAM Role\".".to_string(),
+                ));
+            } else {
+                data.insert(
+                    "amazonSesAuthenticationType".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+                if trimmed == "Server IAM Role" {
+                    data.insert("amazonSesAccessKeyId".to_string(), Value::Null);
+                    data.insert("amazonSesSecretAccessKey".to_string(), Value::Null);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_global_telemetry_budgets(data: &mut PgRow) -> Result<(), DbError> {
+    for &col in GLOBAL_TELEMETRY_BUDGET_COLUMNS {
+        let Some(raw) = data.get(col).cloned() else {
+            continue;
+        };
+        if raw.is_null() {
+            continue;
+        }
+        if let Some(s) = raw.as_str() {
+            if js::trim(s).is_empty() {
+                data.insert(col.to_string(), Value::Null);
+                continue;
+            }
+        }
+        let parsed = match &raw {
+            Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+            Value::String(s) => js::trim(s).parse::<f64>().ok().filter(|f| f.is_finite()),
+            _ => None,
+        };
+        let Some(val) = parsed.filter(|&v| v > 0.0 && v <= MAX_TELEMETRY_BUDGET_VALUE) else {
+            return Err(DbError::BadData(format!(
+                "{col} must be a positive number up to 1,000,000."
+            )));
+        };
+        data.insert(col.to_string(), Value::from(val));
+    }
+
+    if let Some(raw) = data.get("telemetryIngestionBudgetWarningPercent").cloned() {
+        if !raw.is_null() {
+            if raw.as_str().is_some_and(|s| js::trim(s).is_empty()) {
+                data.insert(
+                    "telemetryIngestionBudgetWarningPercent".to_string(),
+                    Value::Null,
+                );
+            } else {
+                let pct = parse_integer_value("telemetryIngestionBudgetWarningPercent", &raw)?;
+                if !(1..=99).contains(&pct) {
+                    return Err(DbError::BadData(
+                        "telemetryIngestionBudgetWarningPercent must be a whole number between 1 and 99.".to_string(),
+                    ));
+                }
+                data.insert(
+                    "telemetryIngestionBudgetWarningPercent".to_string(),
+                    Value::from(pct),
+                );
+            }
+        }
+    }
+
+    if let Some(raw) = data.get("telemetryIngestionBudgetResetTime").cloned() {
+        if !raw.is_null() {
+            let Some(text) = raw.as_str() else {
+                return Err(DbError::BadData(
+                    "telemetryIngestionBudgetResetTime must be in HH:MM format (00:00 to 23:59)."
+                        .to_string(),
+                ));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert("telemetryIngestionBudgetResetTime".to_string(), Value::Null);
+            } else {
+                let valid = trimmed.split_once(':').is_some_and(|(hh, mm)| {
+                    hh.len() == 2
+                        && mm.len() == 2
+                        && hh.parse::<u8>().is_ok_and(|h| h <= 23)
+                        && mm.parse::<u8>().is_ok_and(|m| m <= 59)
+                });
+                if !valid {
+                    return Err(DbError::BadData(
+                        "telemetryIngestionBudgetResetTime must be in HH:MM format (00:00 to 23:59)."
+                            .to_string(),
+                    ));
+                }
+                data.insert(
+                    "telemetryIngestionBudgetResetTime".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
+
+    if let Some(raw) = data.get("telemetryIngestionBudgetResetTimezone").cloned() {
+        if !raw.is_null() {
+            let Some(text) = raw.as_str() else {
+                return Err(DbError::BadData(
+                    "telemetryIngestionBudgetResetTimezone must be a valid IANA time zone."
+                        .to_string(),
+                ));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert(
+                    "telemetryIngestionBudgetResetTimezone".to_string(),
+                    Value::Null,
+                );
+            } else if trimmed.parse::<Tz>().is_err() {
+                return Err(DbError::BadData(format!(
+                    "\"{trimmed}\" is not a valid IANA time zone."
+                )));
+            } else {
+                data.insert(
+                    "telemetryIngestionBudgetResetTimezone".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn generate_gateway_secret() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn non_empty_str_field(row: &PgRow, key: &str) -> Option<String> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .map(js::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn validate_telegram_secret(data: &mut PgRow) -> Result<(), DbError> {
@@ -316,28 +927,47 @@ fn validate_percentage(column: &str, value: &Value) -> Result<i64, DbError> {
     Ok(pct)
 }
 
-fn validate_session_lengths(data: &PgRow) -> Result<(), DbError> {
-    for col in ["sessionLengthInMinutes", "ssoSessionLengthInMinutes"] {
-        if let Some(val) = data.get(col).filter(|v| !v.is_null()) {
-            let mins = parse_integer_value(col, val)?;
-            if !(MIN_SESSION_MINUTES..=MAX_SESSION_MINUTES).contains(&mins) {
-                return Err(DbError::BadData(format!(
-                    "{col} must be a positive whole number between {MIN_SESSION_MINUTES} and {MAX_SESSION_MINUTES} minutes."
-                )));
-            }
-        }
+fn session_length_setting_problem(column: &str, value: Option<&Value>) -> Option<&'static str> {
+    let val = value?;
+    if val.is_null() {
+        return None;
     }
-    for col in [
-        "sessionIdleTimeoutInMinutes",
-        "ssoSessionIdleTimeoutInMinutes",
-    ] {
-        if let Some(val) = data.get(col).filter(|v| !v.is_null()) {
-            let mins = parse_integer_value(col, val)?;
-            if !(MIN_SESSION_MINUTES..=MAX_SESSION_IDLE_MINUTES).contains(&mins) {
-                return Err(DbError::BadData(format!(
-                    "{col} must be a positive whole number between {MIN_SESSION_MINUTES} and {MAX_SESSION_IDLE_MINUTES} minutes."
-                )));
-            }
+    if column == "useSeparateSsoSessionLengths" {
+        return (!val.is_boolean()).then_some(SEPARATE_SSO_SESSION_LENGTHS_PROBLEM);
+    }
+    let (min, max, problem) = match column {
+        "sessionLengthInMinutes" | "ssoSessionLengthInMinutes" => (
+            MIN_SESSION_MINUTES,
+            MAX_SESSION_MINUTES,
+            SESSION_LENGTH_PROBLEM,
+        ),
+        "sessionIdleTimeoutInMinutes" | "ssoSessionIdleTimeoutInMinutes" => (
+            MIN_SESSION_MINUTES,
+            MAX_SESSION_IDLE_MINUTES,
+            SESSION_IDLE_TIMEOUT_PROBLEM,
+        ),
+        _ => return None,
+    };
+    // Match `ou_auth::session_length::session_length_setting_problem` / JS
+    // `typeof value === "number" && Number.isInteger(value)`: reject strings,
+    // booleans, fractional floats, and out-of-range integers.
+    let n = val.as_i64().or_else(|| {
+        val.as_f64()
+            .filter(|f| {
+                f.is_finite() && f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64
+            })
+            .map(|f| f as i64)
+    });
+    match n {
+        Some(v) if (min..=max).contains(&v) => None,
+        _ => Some(problem),
+    }
+}
+
+fn validate_session_lengths(data: &PgRow) -> Result<(), DbError> {
+    for col in SESSION_LENGTH_COLUMNS {
+        if let Some(problem) = session_length_setting_problem(col, data.get(*col)) {
+            return Err(DbError::BadData(problem.to_string()));
         }
     }
     Ok(())
@@ -408,43 +1038,46 @@ fn validate_retention_pair(
     default_col: &str,
     max_col: &str,
     max_upper: Option<i64>,
+    allowed_choices: Option<&[i64]>,
 ) -> Result<(), DbError> {
     let default_supplied = data.contains_key(default_col);
     let max_supplied = data.contains_key(max_col);
 
-    let parsed_default = match data.get(default_col) {
-        Some(v) if !v.is_null() => {
-            let n = parse_integer_value(default_col, v)?;
-            if n < 1 || max_upper.is_some_and(|u| n > u) {
-                return Err(DbError::BadData(match max_upper {
-                    Some(u) => format!("{default_col} must be a whole number between 1 and {u}."),
-                    None => format!("{default_col} must be a positive whole number."),
-                }));
-            }
-            Some(n)
+    let parse_side = |data: &mut PgRow, col: &str| -> Result<Option<i64>, DbError> {
+        let Some(v) = data.get(col).cloned() else {
+            return Ok(existing
+                .and_then(|row| row.get(col))
+                .and_then(Value::as_i64));
+        };
+        if allowed_choices.is_some() && is_empty_retention_value(&v) {
+            data.insert(col.to_string(), Value::Null);
+            return Ok(None);
         }
-        Some(_) => None,
-        None => existing
-            .and_then(|row| row.get(default_col))
-            .and_then(Value::as_i64),
+        if v.is_null() {
+            return Ok(None);
+        }
+        let n = parse_integer_value(col, &v)?;
+        if let Some(choices) = allowed_choices {
+            if !choices.contains(&n) {
+                return Err(DbError::BadData(format!(
+                    "{col} must be one of {} days, or empty (0) for no limit.",
+                    format_choices_list(choices)
+                )));
+            }
+            data.insert(col.to_string(), Value::from(n));
+            return Ok(Some(n));
+        }
+        if n < 1 || max_upper.is_some_and(|u| n > u) {
+            return Err(DbError::BadData(match max_upper {
+                Some(u) => format!("{col} must be a whole number between 1 and {u}."),
+                None => format!("{col} must be a positive whole number."),
+            }));
+        }
+        Ok(Some(n))
     };
 
-    let parsed_max = match data.get(max_col) {
-        Some(v) if !v.is_null() => {
-            let n = parse_integer_value(max_col, v)?;
-            if n < 1 || max_upper.is_some_and(|u| n > u) {
-                return Err(DbError::BadData(match max_upper {
-                    Some(u) => format!("{max_col} must be a whole number between 1 and {u}."),
-                    None => format!("{max_col} must be a positive whole number."),
-                }));
-            }
-            Some(n)
-        }
-        Some(_) => None,
-        None => existing
-            .and_then(|row| row.get(max_col))
-            .and_then(Value::as_i64),
-    };
+    let parsed_default = parse_side(data, default_col)?;
+    let parsed_max = parse_side(data, max_col)?;
 
     if let (Some(def), Some(max)) = (parsed_default, parsed_max) {
         if def > max {
@@ -464,11 +1097,35 @@ fn validate_retention_pair(
 async fn validate_config_write(
     ctx: HookContext<'_>,
     data: &mut PgRow,
+    props: &InteractionProps,
     existing_query: Option<&Map<String, Value>>,
 ) -> Result<(), DbError> {
+    assert_not_set_by_environment(data, props)?;
     validate_telegram_secret(data)?;
     validate_session_lengths(data)?;
     validate_gateway_url(data)?;
+    validate_choice_log_retentions(data)?;
+    validate_twilio_and_provider_settings(data, ctx.service.rbac().is_billing_enabled)?;
+    validate_global_telemetry_budgets(data)?;
+
+    if let Some(raw_secret) = data.get("callAndSmsGatewaySecret").cloned() {
+        if !raw_secret.is_null() {
+            let Some(text) = raw_secret.as_str() else {
+                return Err(DbError::BadData(
+                    "Gateway Signing Secret must be text.".to_string(),
+                ));
+            };
+            let trimmed = js::trim(text);
+            if trimmed.is_empty() {
+                data.insert("callAndSmsGatewaySecret".to_string(), Value::Null);
+            } else {
+                data.insert(
+                    "callAndSmsGatewaySecret".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
 
     for col in POSITIVE_RETENTION_COLUMNS {
         if let Some(val) = data.get(*col).filter(|v| !v.is_null()) {
@@ -496,48 +1153,151 @@ async fn validate_config_write(
         || data.contains_key("maxIncidentRetentionInDays")
         || data.contains_key("defaultAlertRetentionInDays")
         || data.contains_key("maxAlertRetentionInDays");
+    let touches_gateway = data.contains_key("callAndSmsProvider")
+        || data.contains_key("callAndSmsGatewayUrl")
+        || data.contains_key("callAndSmsGatewaySecret");
+    let touches_twilio_numbers = data.contains_key("twilioUsedFor")
+        || data.contains_key("twilioPrimaryPhoneNumber")
+        || data.contains_key("twilioSmsPhoneNumbers")
+        || data.contains_key("twilioAccountSID");
 
-    let existing =
-        if let (true, Some(query)) = (touches_pruning || touches_retention_pairs, existing_query) {
-            let select = Map::from_iter([
-                (
-                    "clickhouseDataPruningThresholdPercent".to_string(),
-                    Value::Bool(true),
-                ),
-                (
-                    "clickhouseDataPruningTargetPercent".to_string(),
-                    Value::Bool(true),
-                ),
-                (
-                    "defaultTelemetryRetentionInDays".to_string(),
-                    Value::Bool(true),
-                ),
-                ("maxTelemetryRetentionInDays".to_string(), Value::Bool(true)),
-                (
-                    "defaultIncidentRetentionInDays".to_string(),
-                    Value::Bool(true),
-                ),
-                ("maxIncidentRetentionInDays".to_string(), Value::Bool(true)),
-                ("defaultAlertRetentionInDays".to_string(), Value::Bool(true)),
-                ("maxAlertRetentionInDays".to_string(), Value::Bool(true)),
-            ]);
-            let found = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    query.clone(),
-                    Some(&select),
-                    None,
-                    0,
-                    1,
-                    &root_no_hooks(),
-                    false,
-                )
-                .await?;
-            found.rows.into_iter().next()
+    let needs_existing =
+        touches_pruning || touches_retention_pairs || touches_gateway || touches_twilio_numbers;
+
+    let existing = if let (true, Some(query)) = (needs_existing, existing_query) {
+        let select = Map::from_iter([
+            (
+                "clickhouseDataPruningThresholdPercent".to_string(),
+                Value::Bool(true),
+            ),
+            (
+                "clickhouseDataPruningTargetPercent".to_string(),
+                Value::Bool(true),
+            ),
+            (
+                "defaultTelemetryRetentionInDays".to_string(),
+                Value::Bool(true),
+            ),
+            ("maxTelemetryRetentionInDays".to_string(), Value::Bool(true)),
+            (
+                "defaultIncidentRetentionInDays".to_string(),
+                Value::Bool(true),
+            ),
+            ("maxIncidentRetentionInDays".to_string(), Value::Bool(true)),
+            ("defaultAlertRetentionInDays".to_string(), Value::Bool(true)),
+            ("maxAlertRetentionInDays".to_string(), Value::Bool(true)),
+            ("callAndSmsProvider".to_string(), Value::Bool(true)),
+            ("callAndSmsGatewayUrl".to_string(), Value::Bool(true)),
+            ("callAndSmsGatewaySecret".to_string(), Value::Bool(true)),
+            ("twilioAccountSID".to_string(), Value::Bool(true)),
+            ("twilioUsedFor".to_string(), Value::Bool(true)),
+            ("twilioPrimaryPhoneNumber".to_string(), Value::Bool(true)),
+            ("twilioSmsPhoneNumbers".to_string(), Value::Bool(true)),
+        ]);
+        let found = ctx
+            .service
+            .find_by(
+                ctx.table,
+                query.clone(),
+                Some(&select),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?;
+        found.rows.into_iter().next()
+    } else {
+        None
+    };
+
+    if touches_gateway {
+        let eff_provider = if data.contains_key("callAndSmsProvider") {
+            non_empty_str_field(data, "callAndSmsProvider")
         } else {
-            None
+            existing
+                .as_ref()
+                .and_then(|r| non_empty_str_field(r, "callAndSmsProvider"))
         };
+        let eff_url = if data.contains_key("callAndSmsGatewayUrl") {
+            non_empty_str_field(data, "callAndSmsGatewayUrl")
+        } else {
+            existing
+                .as_ref()
+                .and_then(|r| non_empty_str_field(r, "callAndSmsGatewayUrl"))
+        };
+        let eff_secret = if data.contains_key("callAndSmsGatewaySecret") {
+            non_empty_str_field(data, "callAndSmsGatewaySecret")
+        } else {
+            existing
+                .as_ref()
+                .and_then(|r| non_empty_str_field(r, "callAndSmsGatewaySecret"))
+        };
+        if eff_provider.as_deref() == Some("Gateway") && eff_url.is_none() {
+            return Err(DbError::BadData(
+                "To send SMS and calls through your own gateway, add its Gateway URL.".to_string(),
+            ));
+        }
+        if eff_url.is_some() && eff_secret.is_none() {
+            data.insert(
+                "callAndSmsGatewaySecret".to_string(),
+                Value::String(generate_gateway_secret()),
+            );
+        }
+    }
+
+    if touches_twilio_numbers && existing_query.is_some() {
+        let eff_sid = if data.contains_key("twilioAccountSID") {
+            non_empty_str_field(data, "twilioAccountSID")
+        } else {
+            existing
+                .as_ref()
+                .and_then(|r| non_empty_str_field(r, "twilioAccountSID"))
+        };
+        if eff_sid.is_some() {
+            let eff_use = if data.contains_key("twilioUsedFor") {
+                non_empty_str_field(data, "twilioUsedFor")
+            } else {
+                existing
+                    .as_ref()
+                    .and_then(|r| non_empty_str_field(r, "twilioUsedFor"))
+            }
+            .unwrap_or_else(|| "Calls and SMS".to_string());
+            let has_primary = if data.contains_key("twilioPrimaryPhoneNumber") {
+                non_empty_str_field(data, "twilioPrimaryPhoneNumber").is_some()
+            } else {
+                existing
+                    .as_ref()
+                    .and_then(|r| non_empty_str_field(r, "twilioPrimaryPhoneNumber"))
+                    .is_some()
+            };
+            let has_sms = if data.contains_key("twilioSmsPhoneNumbers") {
+                non_empty_str_field(data, "twilioSmsPhoneNumbers").is_some()
+            } else {
+                existing
+                    .as_ref()
+                    .and_then(|r| non_empty_str_field(r, "twilioSmsPhoneNumbers"))
+                    .is_some()
+            };
+            if eff_use == "SMS only" {
+                if !has_sms {
+                    return Err(DbError::BadData(
+                        "A Twilio config used for SMS only needs at least one number in Twilio SMS Phone Numbers: every SMS goes out from one of them.".to_string(),
+                    ));
+                }
+            } else if !has_primary {
+                let use_words = if eff_use == "Calls only" {
+                    "calls only"
+                } else {
+                    "calls and SMS"
+                };
+                return Err(DbError::BadData(format!(
+                    "A Twilio config used for {use_words} needs a Twilio Primary Phone Number: calls go out from it."
+                )));
+            }
+        }
+    }
 
     if touches_pruning {
         let threshold = match data.get("clickhouseDataPruningThresholdPercent") {
@@ -575,6 +1335,7 @@ async fn validate_config_write(
             "defaultTelemetryRetentionInDays",
             "maxTelemetryRetentionInDays",
             Some(MAX_TELEMETRY_RETENTION_DAYS),
+            None,
         )?;
         validate_retention_pair(
             data,
@@ -582,6 +1343,7 @@ async fn validate_config_write(
             "defaultIncidentRetentionInDays",
             "maxIncidentRetentionInDays",
             None,
+            Some(RESOLVED_RECORD_RETENTION_CHOICES),
         )?;
         validate_retention_pair(
             data,
@@ -589,10 +1351,29 @@ async fn validate_config_write(
             "defaultAlertRetentionInDays",
             "maxAlertRetentionInDays",
             None,
+            Some(RESOLVED_RECORD_RETENTION_CHOICES),
         )?;
     }
 
     Ok(())
+}
+
+fn saved_sending_health_channels(data: &PgRow) -> Vec<&'static str> {
+    let mut channels = Vec::new();
+    if touches_any(data, EMAIL_SETTINGS_COLUMNS) {
+        channels.push("email");
+    }
+    if touches_any(data, SMS_AND_CALL_SETTINGS_COLUMNS) {
+        channels.push("sms");
+        channels.push("call");
+    }
+    if touches_any(data, WHATSAPP_SETTINGS_COLUMNS) {
+        channels.push("whatsapp");
+    }
+    if touches_any(data, TELEGRAM_SETTINGS_COLUMNS) {
+        channels.push("telegram");
+    }
+    channels
 }
 
 fn touches_any(data: &PgRow, columns: &[&str]) -> bool {
@@ -641,7 +1422,8 @@ impl ModelHooks for GlobalConfigHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         check_no_root_only_writes(&create_by.data, &create_by.props)?;
-        validate_config_write(ctx, &mut create_by.data, None).await?;
+        let props = create_by.props.clone();
+        validate_config_write(ctx, &mut create_by.data, &props, None).await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -652,15 +1434,16 @@ impl ModelHooks for GlobalConfigHooks {
     ) -> Result<OnUpdate, DbError> {
         check_no_root_only_writes(&update_by.data, &update_by.props)?;
         let query = update_by.query.clone();
-        validate_config_write(ctx, &mut update_by.data, Some(&query)).await?;
+        let props = update_by.props.clone();
+        validate_config_write(ctx, &mut update_by.data, &props, Some(&query)).await?;
         Ok(OnUpdate::new(update_by))
     }
 
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
 
@@ -701,6 +1484,253 @@ impl ModelHooks for GlobalConfigHooks {
             }
         }
 
+        // Reset saved channel entries in `serverSendingHealth` back to untested
+        // (`GlobalConfigService.forgetServerSendingHealthOf`). Best-effort.
+        let reset_channels = saved_sending_health_channels(data);
+        if !reset_channels.is_empty() && !data.contains_key("serverSendingHealth") {
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("serverSendingHealth".to_string(), Value::Bool(true)),
+            ]);
+            for &id in updated_ids {
+                if let Ok(Some(row)) = ctx
+                    .service
+                    .find_one_by_id(ctx.table, id, Some(&select), &root_no_hooks())
+                    .await
+                {
+                    if let Some(mut health_obj) = row
+                        .get("serverSendingHealth")
+                        .and_then(Value::as_object)
+                        .cloned()
+                    {
+                        let mut changed = false;
+                        for ch in &reset_channels {
+                            if health_obj.remove(*ch).is_some() {
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            let mut patch = Map::new();
+                            patch.insert(
+                                "serverSendingHealth".to_string(),
+                                Value::Object(health_obj),
+                            );
+                            let mut upd = UpdateBy::by_id(id, patch, root_no_hooks());
+                            upd.limit = 1;
+                            if let Err(err) = ctx.service.update_by(ctx.table, upd).await {
+                                warn!(
+                                    error = %err,
+                                    "failed to reset serverSendingHealth after channel settings update"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map_of(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn five_retention_columns_accept_zero_as_forever_null_and_reject_bad_choices() {
+        let mut data = map_of(json!({
+            "notificationLogRetentionInDays": 0,
+            "runLogRetentionInDays": "0",
+            "aiHistoryRetentionInDays": "",
+            "fullCheckRetentionInDays": 0,
+            "monitorStatusHistoryRetentionInDays": 0,
+        }));
+        assert!(validate_choice_log_retentions(&mut data).is_ok());
+        for col in [
+            "notificationLogRetentionInDays",
+            "runLogRetentionInDays",
+            "aiHistoryRetentionInDays",
+            "fullCheckRetentionInDays",
+            "monitorStatusHistoryRetentionInDays",
+        ] {
+            assert_eq!(data.get(col), Some(&Value::Null), "{col} must become NULL");
+        }
+
+        // Valid explicit choices pass and coerce cleanly.
+        let mut valid = map_of(json!({
+            "notificationLogRetentionInDays": 90,
+            "runLogRetentionInDays": 180,
+            "aiHistoryRetentionInDays": 365,
+            "fullCheckRetentionInDays": 90,
+            "monitorStatusHistoryRetentionInDays": 730,
+        }));
+        assert!(validate_choice_log_retentions(&mut valid).is_ok());
+        assert_eq!(valid.get("fullCheckRetentionInDays"), Some(&json!(90)));
+
+        // Invalid choice off the allowlist is rejected.
+        let mut bad_notif = map_of(json!({ "notificationLogRetentionInDays": 45 }));
+        assert!(validate_choice_log_retentions(&mut bad_notif).is_err());
+
+        let mut bad_full = map_of(json!({ "fullCheckRetentionInDays": 10 }));
+        assert!(validate_choice_log_retentions(&mut bad_full).is_err());
+
+        let mut bad_hist = map_of(json!({ "monitorStatusHistoryRetentionInDays": 15 }));
+        assert!(validate_choice_log_retentions(&mut bad_hist).is_err());
+    }
+
+    #[test]
+    fn incident_and_alert_server_retentions_accept_zero_as_null_and_enforce_choices() {
+        let mut data = map_of(json!({
+            "defaultIncidentRetentionInDays": 0,
+            "maxIncidentRetentionInDays": 0,
+            "defaultAlertRetentionInDays": 90,
+            "maxAlertRetentionInDays": 365,
+        }));
+        assert!(validate_retention_pair(
+            &mut data,
+            None,
+            "defaultIncidentRetentionInDays",
+            "maxIncidentRetentionInDays",
+            None,
+            Some(RESOLVED_RECORD_RETENTION_CHOICES),
+        )
+        .is_ok());
+        assert_eq!(
+            data.get("defaultIncidentRetentionInDays"),
+            Some(&Value::Null)
+        );
+        assert_eq!(data.get("maxIncidentRetentionInDays"), Some(&Value::Null));
+        assert!(validate_retention_pair(
+            &mut data,
+            None,
+            "defaultAlertRetentionInDays",
+            "maxAlertRetentionInDays",
+            None,
+            Some(RESOLVED_RECORD_RETENTION_CHOICES),
+        )
+        .is_ok());
+
+        let mut invalid = map_of(json!({ "defaultIncidentRetentionInDays": 45 }));
+        assert!(validate_retention_pair(
+            &mut invalid,
+            None,
+            "defaultIncidentRetentionInDays",
+            "maxIncidentRetentionInDays",
+            None,
+            Some(RESOLVED_RECORD_RETENTION_CHOICES),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn provider_ses_and_telemetry_budget_validations_work() {
+        let mut ses = map_of(json!({
+            "amazonSesAuthenticationType": "Server IAM Role",
+            "amazonSesAccessKeyId": "AKIAOLD",
+            "amazonSesSecretAccessKey": "secret",
+        }));
+        assert!(validate_twilio_and_provider_settings(&mut ses, false).is_ok());
+        assert_eq!(ses.get("amazonSesAccessKeyId"), Some(&Value::Null));
+        assert_eq!(ses.get("amazonSesSecretAccessKey"), Some(&Value::Null));
+
+        let mut bad_voice = map_of(json!({ "twilioCallVoice": "UnknownVoice" }));
+        assert!(validate_twilio_and_provider_settings(&mut bad_voice, false).is_err());
+
+        let mut cloud_only = map_of(json!({ "letProjectsChooseCallVoice": true }));
+        assert!(validate_twilio_and_provider_settings(&mut cloud_only, true).is_err());
+        assert!(validate_twilio_and_provider_settings(&mut cloud_only, false).is_ok());
+
+        let mut bad_budget = map_of(json!({
+            "telemetryIngestionBudgetWarningPercent": 100,
+        }));
+        assert!(validate_global_telemetry_budgets(&mut bad_budget).is_err());
+
+        let mut bad_tz = map_of(json!({
+            "telemetryIngestionBudgetResetTimezone": "Mars/Olympus",
+        }));
+        assert!(validate_global_telemetry_budgets(&mut bad_tz).is_err());
+
+        let mut good_budget = map_of(json!({
+            "telemetryIngestionBudgetMonthlyGb": 250,
+            "telemetryIngestionBudgetWarningPercent": 80,
+            "telemetryIngestionBudgetResetTime": "06:30",
+            "telemetryIngestionBudgetResetTimezone": "America/New_York",
+        }));
+        assert!(validate_global_telemetry_budgets(&mut good_budget).is_ok());
+    }
+
+    #[test]
+    fn session_length_validation_matches_ou_auth_and_node_refusals() {
+        let valid = map_of(json!({
+            "sessionLengthInMinutes": 15,
+            "sessionIdleTimeoutInMinutes": 43200,
+            "useSeparateSsoSessionLengths": true,
+            "ssoSessionLengthInMinutes": 525600,
+            "ssoSessionIdleTimeoutInMinutes": null,
+        }));
+        assert!(validate_session_lengths(&valid).is_ok());
+
+        let exact_float_int = map_of(json!({
+            "sessionLengthInMinutes": 60.0,
+            "sessionIdleTimeoutInMinutes": 30.0,
+        }));
+        assert!(validate_session_lengths(&exact_float_int).is_ok());
+
+        // Session length refusals (below min, above max, string, fractional, boolean).
+        for bad in [
+            json!(14),
+            json!(525601),
+            json!("60"),
+            json!(60.5),
+            json!(true),
+        ] {
+            for col in ["sessionLengthInMinutes", "ssoSessionLengthInMinutes"] {
+                let row = map_of(json!({ col: bad }));
+                let result = validate_session_lengths(&row);
+                assert!(
+                    matches!(&result, Err(DbError::BadData(msg)) if msg == SESSION_LENGTH_PROBLEM),
+                    "expected BadData({SESSION_LENGTH_PROBLEM}) for {col}={bad}, got {result:?}"
+                );
+            }
+        }
+
+        // Idle timeout refusals (below min, above max, string, fractional, boolean).
+        for bad in [
+            json!(14),
+            json!(43201),
+            json!("30"),
+            json!(30.25),
+            json!(false),
+        ] {
+            for col in [
+                "sessionIdleTimeoutInMinutes",
+                "ssoSessionIdleTimeoutInMinutes",
+            ] {
+                let row = map_of(json!({ col: bad }));
+                let result = validate_session_lengths(&row);
+                assert!(
+                    matches!(&result, Err(DbError::BadData(msg)) if msg == SESSION_IDLE_TIMEOUT_PROBLEM),
+                    "expected BadData({SESSION_IDLE_TIMEOUT_PROBLEM}) for {col}={bad}, got {result:?}"
+                );
+            }
+        }
+
+        // `useSeparateSsoSessionLengths` must be boolean or null.
+        let null_flag = map_of(json!({ "useSeparateSsoSessionLengths": null }));
+        assert!(validate_session_lengths(&null_flag).is_ok());
+        for bad in [json!("true"), json!(1), json!(0), json!([])] {
+            let row = map_of(json!({ "useSeparateSsoSessionLengths": bad }));
+            let result = validate_session_lengths(&row);
+            assert!(
+                matches!(&result, Err(DbError::BadData(msg)) if msg == SEPARATE_SSO_SESSION_LENGTHS_PROBLEM),
+                "expected BadData({SEPARATE_SSO_SESSION_LENGTHS_PROBLEM}) for flag={bad}, got {result:?}"
+            );
+        }
     }
 }

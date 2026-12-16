@@ -728,6 +728,8 @@ impl StateTimelineEngine {
             return Err(DomainError::BadData(refusal));
         }
 
+        let had_predecessor = predecessor.is_some();
+
         // Chain predecessor's ends_at -> starts_at.
         if let Some(mut prev) = predecessor {
             prev.ends_at = Some(starts_at);
@@ -763,6 +765,29 @@ impl StateTimelineEngine {
                     resolved_at,
                 )
                 .await?;
+        }
+
+        // Record state-change activity feed item for every non-initial transition (`#14421` F3).
+        if had_predecessor {
+            let feed_kind = match req.record_kind {
+                StateTimelineRecordKind::Incident => "Incident",
+                StateTimelineRecordKind::Alert => "Alert",
+                StateTimelineRecordKind::IncidentEpisode => "IncidentEpisode",
+                StateTimelineRecordKind::AlertEpisode => "AlertEpisode",
+                StateTimelineRecordKind::ScheduledMaintenance => "ScheduledMaintenance",
+            };
+            crate::postmortem::create_state_change_feed_items(
+                self.store.as_ref(),
+                &req.project_id,
+                feed_kind,
+                vec![(
+                    req.record_id.clone(),
+                    target_state.name.clone(),
+                    props.user_id.clone(),
+                )],
+                self.clock.now(),
+            )
+            .await?;
         }
 
         // Apply writtenRootCause side effect if requested on an incident.
