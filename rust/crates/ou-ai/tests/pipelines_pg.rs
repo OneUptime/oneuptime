@@ -1038,7 +1038,9 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
     let store = PgAiPipelinesStore::with_service(pool.clone(), service);
     assert!(store.service().is_some());
 
-    // AIInsight lifecycle: create -> verdict -> triage -> resolve -> reopen -> deploy regression revert.
+    // AIInsight lifecycle (`AIInsightService`): create -> confirm -> triage -> dismiss (closes)
+    // -> confirm (reopens) -> resolve (closes) -> resolve again (unchanged) -> reopen (clears the
+    // verdict), each read back from the row.
     let now = Utc::now();
     let insight_id = Uuid::new_v4().to_string();
     let created_insight = store
@@ -1067,6 +1069,16 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         })
         .await?;
     assert_eq!(created_insight.status, "ActionRequired");
+    let stored_status = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
+                .bind(Uuid::parse_str(&id)?)
+                .fetch_one(&pool)
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+        }
+    };
 
     let after_verdict = store
         .apply_insight_action(
@@ -1079,6 +1091,7 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         .await?
         .ok_or("missing insight")?;
     assert_eq!(after_verdict.human_verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(after_verdict.status, "ActionRequired");
 
     let after_triage = store
         .apply_insight_action(
@@ -1092,36 +1105,98 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         .ok_or("missing insight")?;
     assert!(after_triage.triage_completed_at.is_some());
 
+    let dismissed = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Verdict {
+                verdict: "Dismissed".to_string(),
+                user_id: Some(user_id.to_string()),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(dismissed.status, "Dismissed");
+    assert_eq!(stored_status(insight_id.clone()).await?, "Dismissed");
+
+    let confirmed_again = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Verdict {
+                verdict: "Confirmed".to_string(),
+                user_id: Some(user_id.to_string()),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(confirmed_again.status, "ActionRequired");
+    assert_eq!(stored_status(insight_id.clone()).await?, "ActionRequired");
+
     let resolved = store
-        .apply_insight_action(&insight_id, AiInsightAction::Resolve)
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Resolve {
+                user_id: Some(user_id.to_string()),
+            },
+        )
         .await?
         .ok_or("missing insight")?;
     assert_eq!(resolved.status, "Resolved");
+    assert_eq!(resolved.human_verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(stored_status(insight_id.clone()).await?, "Resolved");
 
     let reopened = store
         .apply_insight_action(&insight_id, AiInsightAction::Reopen)
         .await?
         .ok_or("missing insight")?;
     assert_eq!(reopened.status, "ActionRequired");
+    assert_eq!(reopened.human_verdict, None);
+    assert_eq!(reopened.human_verdict_at, None);
+    assert_eq!(reopened.human_verdict_by_user_id, None);
 
-    let reverted = store
+    // Reopening an open insight changes nothing.
+    let still_open = store
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(still_open.status, "ActionRequired");
+
+    // Resolving an insight with no verdict stamps Confirmed (at, by); resolving a closed one
+    // leaves it as it is.
+    let resolved = store
         .apply_insight_action(
             &insight_id,
-            AiInsightAction::DeployRegressionRevert {
-                payload: json!({"targetCommit": "abc123"}),
+            AiInsightAction::Resolve {
+                user_id: Some(user_id.to_string()),
             },
         )
         .await?
         .ok_or("missing insight")?;
-    assert_eq!(reverted.status, "Resolved");
-    assert_eq!(
-        reverted
-            .evidence
-            .as_ref()
-            .and_then(|e| e.get("deployRegressionRevert"))
-            .and_then(|v| v.get("targetCommit")),
-        Some(&json!("abc123"))
-    );
+    assert_eq!(resolved.status, "Resolved");
+    assert_eq!(resolved.human_verdict.as_deref(), Some("Confirmed"));
+    assert!(resolved.human_verdict_at.is_some());
+    assert_eq!(resolved.human_verdict_by_user_id, Some(user_id.to_string()));
+    sqlx::query(r#"UPDATE "AIInsight" SET "status" = 'Dismissed' WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&insight_id)?)
+        .execute(&pool)
+        .await?;
+    let unchanged = store
+        .apply_insight_action(&insight_id, AiInsightAction::Resolve { user_id: None })
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(unchanged.status, "Dismissed");
+
+    // An insight whose AI fix was opened reopens to FixOpened.
+    sqlx::query(r#"UPDATE "AIInsight" SET "fixAiRunId" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&insight_id)?)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+    let fix_reopened = store
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(fix_reopened.status, "FixOpened");
+    assert_eq!(stored_status(insight_id.clone()).await?, "FixOpened");
 
     // SecurityCase triage, evidence, action approval/denial, take-over, and page-now.
     assert!(
@@ -1692,31 +1767,176 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             classification: None,
         })
         .await?;
-    for (uri, payload) in [
-        (
-            "/ai-insight/verdict",
-            json!({"insightId": insight_id, "verdict": "Confirmed"}),
-        ),
-        (
-            "/ai-insight/triage-run",
-            json!({"projectId": project_id.to_string(), "insightId": insight_id}),
-        ),
-        ("/ai-insight/resolve", json!({"insightId": insight_id})),
-        ("/ai-insight/reopen", json!({"insightId": insight_id})),
-        (
-            "/ai-insight/deploy-regression-revert",
-            json!({"insightId": insight_id, "sha": "deadbeef"}),
-        ),
-    ] {
-        let (st, resp) = send_json(&app, Method::POST, uri, Some(payload)).await?;
-        assert_eq!(st, StatusCode::OK, "{uri}: {resp}");
-    }
+    let insight_row = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>, Option<Value>)>(
+                r#"SELECT "status", "humanVerdict", "evidence" FROM "AIInsight" WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::parse_str(&id)?)
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+        }
+    };
+
+    // Dismiss closes the insight, and the row says so after a reload.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": insight_id, "verdict": "Dismissed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp,
+        json!({"insightId": insight_id, "verdict": "Dismissed", "status": "Dismissed"})
+    );
+    assert_eq!(insight_row(insight_id.clone()).await?.0, "Dismissed");
+
+    // Confirm on a dismissed insight reopens it.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": insight_id, "verdict": "Confirmed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["status"], json!("ActionRequired"));
+    let (status, verdict, _) = insight_row(insight_id.clone()).await?;
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(verdict.as_deref(), Some("Confirmed"));
+
+    // A verdict the inbox does not know is refused and changes nothing.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": insight_id, "verdict": "confirmed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("verdict must be \"Confirmed\" or \"Dismissed\".")
+    );
+
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/triage-run",
+        Some(json!({"projectId": project_id.to_string(), "insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+
+    // The inbox leads with the open insight.
+    let (st, highlights) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/highlights",
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{highlights}");
+    assert_eq!(highlights["openCount"], json!(1));
+    assert_eq!(highlights["topFinding"]["id"], json!(insight_id));
+    assert_eq!(highlights["topFinding"]["severity"], json!("High"));
+    assert_eq!(highlights["isPartial"], json!(false));
+
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/resolve",
+        Some(json!({"insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp, json!({"insightId": insight_id, "status": "Resolved"}));
+    assert_eq!(insight_row(insight_id.clone()).await?.0, "Resolved");
+
+    // A resolved insight is not resolved again.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/resolve",
+        Some(json!({"insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("This AI insight is already resolved and cannot be resolved again.")
+    );
+
+    // Nothing is open any more.
+    let (st, highlights) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/highlights",
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{highlights}");
+    assert_eq!(highlights["openCount"], json!(0));
+    assert!(highlights.get("topFinding").is_none());
+
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/reopen",
+        Some(json!({"insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp,
+        json!({"insightId": insight_id, "status": "ActionRequired"})
+    );
+    let (status, verdict, _) = insight_row(insight_id.clone()).await?;
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(verdict, None);
+
+    // Opening a revert pull request is refused, and the insight is left as it was.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/deploy-regression-revert",
+        Some(json!({"insightId": insight_id, "sha": "deadbeef"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!(ou_ai::insights_api::DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE)
+    );
+    let (status, _, evidence) = insight_row(insight_id.clone()).await?;
+    assert_eq!(status, "ActionRequired");
+    assert!(evidence
+        .as_ref()
+        .and_then(|e| e.get("deployRegressionRevert"))
+        .is_none());
+
+    // An insight that does not exist is refused in Node's words.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/reopen",
+        Some(json!({"insightId": Uuid::new_v4().to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("AI insight not found (or you do not have access to it).")
+    );
     let final_insight = pg_store
         .get_insight(&insight_id)
         .await?
         .ok_or("missing insight")?;
-    assert_eq!(final_insight.status, "Resolved");
-    assert_eq!(final_insight.human_verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(final_insight.status, "ActionRequired");
     assert!(final_insight.triage_summary_markdown.is_some());
 
     // 5. Code-Fix Tasks, Heartbeat, and PR Cap persisted to PostgreSQL.
