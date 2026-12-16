@@ -750,8 +750,10 @@ fn feature_set_name(feature_set: Option<FeatureSet>) -> &'static str {
 }
 
 impl FeatureMounts {
-    /// Says in the log what was mounted, and what was not and why.
+    /// Says in the log what was mounted, and what was not and why, and what
+    /// the server does less of than Node did ([`crate::not_ported::log`]).
     pub fn log(&self) {
+        crate::not_ported::log();
         for mounted in &self.mounted {
             let (feature_set, router) = (feature_set_name(mounted.feature_set), mounted.router);
             tracing::info!(feature_set, router, "mounted");
@@ -923,7 +925,9 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
 }
 
 /// `/api/runtime-info`: the role, its feature sets, and what they mounted
-/// (empty lists, and `mounted: false`, until the boot has mounted them).
+/// (empty lists, and `mounted: false`, until the boot has mounted them),
+/// and what this server does less of than Node did (`notPorted`, with the
+/// issue that tracks each gap).
 pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
     let role = config.role.as_str();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
@@ -935,6 +939,7 @@ pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
             body["routesMounted"] = json!(mounts.is_some());
             body["role"] = json!(role);
             body["features"] = json!(features);
+            body["notPorted"] = crate::not_ported::to_json();
             async move { Json(body) }
         }),
     )
@@ -1391,6 +1396,9 @@ fn not_served_yet(router: Router) -> Router {
     not_served::refuse_under(router, "/api", NOT_SERVED)
 }
 
+/// The Code product's routes' name in the report.
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
@@ -1413,13 +1421,30 @@ fn ai(
         Arc::clone(&resolver),
         ai_core.store.clone(),
         ai_core.store.clone(),
-        ai_core.usage,
+        ai_core.usage.clone(),
         ai_core.billing.clone(),
     );
     builder.mount(
         feature_set,
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
+    );
+    let code_state = ou_ai::code_task::CodeTaskApiState::new(
+        Arc::clone(&resolver),
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.usage.clone(),
+        ai_core.billing.clone(),
+    );
+    builder.mount(
+        feature_set,
+        CODE_TASK_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
         llm_type: ou_ai::LlmType::OpenAI,

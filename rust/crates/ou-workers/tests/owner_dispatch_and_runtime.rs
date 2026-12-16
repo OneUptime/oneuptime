@@ -18,6 +18,7 @@ use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
     ProcessRegistry, ScheduledJobOutcome, UnknownJobAction,
 };
+use ou_workers::not_ported::is_not_run;
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, build_owner_notification_probe, owner_notification_run_key,
     DispatchedOwnerNotificationJob, InMemoryOwnerProbeRunner, InMemoryProductGate,
@@ -38,6 +39,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
+
+/// How many core jobs matching `filter` the not-ported register says are not
+/// run: the server neither registers, schedules nor dispatches them.
+fn not_run_core_jobs(filter: impl Fn(&JobSpec) -> bool) -> usize {
+    core_job_catalog()
+        .iter()
+        .filter(|spec| filter(spec) && is_not_run(spec.name))
+        .count()
+}
 
 #[test]
 fn complete_catalog_inventory_invariants_351_core_jobs_without_ee_specs() -> Result<(), String> {
@@ -402,8 +412,15 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
             .get_handler(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME)
     )
     .contains("CatalogJobHandler"));
-    assert_eq!(init_report.catalog.catalog_jobs_registered, 351);
-    assert_eq!(init_report.catalog.dispatched_owner_jobs, 65);
+    // The register's jobs that are not run are neither registered nor dispatched.
+    assert_eq!(
+        init_report.catalog.catalog_jobs_registered,
+        351 - not_run_core_jobs(|_| true)
+    );
+    assert_eq!(
+        init_report.catalog.dispatched_owner_jobs,
+        65 - not_run_core_jobs(|spec| spec.kind == JobKind::OwnerDispatched)
+    );
     assert_eq!(init_report.catalog.enterprise_placeholders, 19);
     assert!(!init_report.startup_jobs_enqueued.is_empty());
     assert!(init_report.startup_jobs_deduplicated.is_empty());
@@ -540,11 +557,11 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         })
     ));
 
-    mem_exec.record_partial_failure_for("Cloud:WatchCloudTags", "tags", 2, 8, "throttled");
+    mem_exec.record_partial_failure_for("Host:CleanupStaleHosts", "hosts", 2, 8, "throttled");
     runtime
         .enqueue_named_job(NamedJobRequest::scheduled(
             QueueName::Worker,
-            "Cloud:WatchCloudTags",
+            "Host:CleanupStaleHosts",
         ))
         .await?;
     assert!(matches!(
@@ -821,7 +838,11 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         Utc::now() - ChronoDuration::minutes(10),
         || async { Ok(()) },
     )?;
-    assert!(runtime.basic_cron().run_now("ServerAlerts:Standby").await);
+    // Not while the register says the standby is not run.
+    assert_eq!(
+        runtime.basic_cron().run_now("ServerAlerts:Standby").await,
+        !is_not_run("ServerAlerts:Standby")
+    );
     runtime.basic_cron().shutdown_all();
 
     // 8. Enterprise-enabled WorkerRuntime::in_memory smoke check with injected extra specs
@@ -844,10 +865,16 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     let (_ee_exec, mut ee_reg) = WorkerRuntime::default_in_memory_executors();
     ee_reg.register_extra_jobs(&EXTRA_TEST_SPECS);
     let ee_init = ee_rt.init_catalog(ee_reg).await?;
-    assert_eq!(ee_init.catalog.catalog_jobs_registered, 352);
+    assert_eq!(
+        ee_init.catalog.catalog_jobs_registered,
+        352 - not_run_core_jobs(|_| true)
+    );
     assert_eq!(ee_init.catalog.enterprise_placeholders, 0);
-    // critical-worker only schedules the 20 WorkerCritical crons!
-    assert_eq!(ee_rt.dictionary().active_schedules().len(), 20);
+    // critical-worker only schedules the 20 WorkerCritical crons, but those not run!
+    assert_eq!(
+        ee_rt.dictionary().active_schedules().len(),
+        20 - not_run_core_jobs(|spec| spec.queue == QueueName::WorkerCritical)
+    );
     // Excluded queue returns Ok(None) once booted
     ee_rt.boot(true, true, &NoopBootMigrationHooks, &[]).await?;
     assert_eq!(ee_rt.process_next_job(QueueName::Worker).await?, None);

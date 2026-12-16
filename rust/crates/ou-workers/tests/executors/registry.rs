@@ -1,6 +1,7 @@
 //! Verification that `DomainExecutorRegistry::all_ported(&deps)` and
-//! `register_executors` cover ALL 351 core jobs with zero `NoRustExecutor`
-//! fallbacks and activate `OwnerNotifications:Dispatch` automatically.
+//! `register_executors` cover every core job but those `ou-domain-incidents`
+//! owns, run each but those the not-ported register says are not run
+//! (`ou_workers::not_ported`), and activate `OwnerNotifications:Dispatch`.
 
 use crate::fixtures::{deps, TestResult};
 use ou_config::EnvSource;
@@ -11,6 +12,7 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::ai_and_platform::AI_INSIGHT_SCAN_NOT_REGISTERED;
 use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
+use ou_workers::not_ported::is_not_run;
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use ou_workers::{register_executors, WorkerConfig, WorkerRuntime};
 use serde_json::json;
@@ -18,9 +20,11 @@ use sqlx::postgres::PgPoolOptions;
 use std::time::{Duration, Instant};
 
 /// `register_executors` keeps the dedicated per-job overrides and registers
-/// domain executors covering all 351 core jobs (`DomainExecutorRegistry::all_ported`).
+/// domain executors covering every core job (`DomainExecutorRegistry::all_ported`);
+/// of them, those the not-ported register says are not run are neither
+/// scheduled nor taken.
 #[tokio::test]
-async fn all_ported_covers_all_351_core_jobs_with_zero_unported() -> TestResult {
+async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() -> TestResult {
     ou_testkit::trace_everything();
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let (deps, _cache) = deps(&pool, Vec::new());
@@ -50,24 +54,31 @@ async fn all_ported_covers_all_351_core_jobs_with_zero_unported() -> TestResult 
     // `DomainExecutorRegistry::all_ported(&deps)` covers every `ou-workers`-owned core job
     // and intentionally refuses the 12 `ou-domain-incidents`-owned on-call jobs with
     // `NoRustExecutor` so a server missing `ou-domain-incidents` never silently marks
-    // pages done without sending notifications (`#14397` Finding 7).
+    // pages done without sending notifications (`#14397` Finding 7). It runs none of the
+    // jobs the not-ported register says are not run, whatever executes them.
     let all_ported = DomainExecutorRegistry::all_ported(&deps);
     let core = core_job_catalog();
     assert_eq!(core.len(), CORE_JOB_COUNT);
     for spec in core {
         let is_domain_incidents_owned = REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name);
         assert_eq!(
-            all_ported.runs(spec),
+            all_ported.has_executor(spec),
             !is_domain_incidents_owned,
             "unexpected executor registration state for core job {} (domain {})",
             spec.name,
             spec.domain
         );
+        assert_eq!(
+            all_ported.runs(spec),
+            !is_domain_incidents_owned && !is_not_run(spec.name),
+            "core job {} runs unless it is not ported",
+            spec.name
+        );
     }
 
-    // Initializing a WorkerRuntime catalog with `all_ported` registers all `ou-workers`-owned
-    // jobs, reports ONLY the 12 `ou-domain-incidents`-owned jobs as unported, and activates
-    // `OwnerNotifications:Dispatch`!
+    // Initializing a WorkerRuntime catalog with `all_ported` registers the jobs it runs,
+    // reports the 12 `ou-domain-incidents`-owned jobs and those not ported as unported, and
+    // activates `OwnerNotifications:Dispatch`!
     let env = EnvSource::from_pairs([
         ("APP_VERSION", "18.7.0"),
         ("WORKER_QUEUES", "all"),
@@ -76,15 +87,27 @@ async fn all_ported_covers_all_351_core_jobs_with_zero_unported() -> TestResult 
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&env));
     let report = runtime.init_catalog(all_ported).await?;
 
-    let expected_registered = CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len();
-    assert_eq!(report.catalog.catalog_jobs_registered, expected_registered);
-    let unported_names: Vec<&str> = report.catalog.unported.iter().map(|u| u.job_name).collect();
-    assert_eq!(unported_names, REPLACED_BY_DOMAIN_INCIDENTS);
+    let unported: Vec<&str> = core
+        .iter()
+        .map(|spec| spec.name)
+        .filter(|name| REPLACED_BY_DOMAIN_INCIDENTS.contains(name) || is_not_run(name))
+        .collect();
+    assert!(unported.len() > REPLACED_BY_DOMAIN_INCIDENTS.len());
     assert_eq!(
-        runtime.unported_jobs().len(),
-        REPLACED_BY_DOMAIN_INCIDENTS.len()
+        report.catalog.catalog_jobs_registered,
+        CORE_JOB_COUNT - unported.len()
     );
-    assert_eq!(report.catalog.dispatched_owner_jobs, 65);
+    let unported_names: Vec<&str> = report.catalog.unported.iter().map(|u| u.job_name).collect();
+    assert_eq!(unported_names, unported);
+    assert_eq!(runtime.unported_jobs().len(), unported.len());
+    let owner_jobs_not_ported = core
+        .iter()
+        .filter(|spec| spec.kind == JobKind::OwnerDispatched && is_not_run(spec.name))
+        .count();
+    assert_eq!(
+        report.catalog.dispatched_owner_jobs,
+        65 - owner_jobs_not_ported
+    );
     assert!(
         runtime
             .dictionary()
