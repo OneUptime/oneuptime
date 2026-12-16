@@ -202,7 +202,7 @@ async fn find_owner_as_caller(
 /// Refuses what a product that is switched off would do (Node's
 /// `ServerProductRoutes.refuseWhileOff` and `assertProductIsOn`): 403 in
 /// Node's words.
-async fn assert_product_is_on(
+pub(crate) async fn assert_product_is_on(
     state: &CoreDomainState,
     pool: &PgPool,
     product: ProductKey,

@@ -47,6 +47,27 @@ pub fn exception_answer(code: ExceptionCode, message: &str, request_id: &str) ->
     wire_answer(code, message, request_id)
 }
 
+/// A route's `next(new BadDataExceptionWithDetails(message, details))`: the
+/// exception's status and `{ "error": message }`, with `details` - a
+/// refusal's `refusalCode`, and what goes with it - beside the message.
+pub fn exception_answer_with_details(
+    code: ExceptionCode,
+    message: &str,
+    details: &Map<String, Value>,
+    request_id: &str,
+) -> Response {
+    let wire = build_error_response(
+        code,
+        message,
+        ErrorField::Error,
+        Some(details),
+        Some(request_id),
+        None,
+    );
+    let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(wire.body))).into_response()
+}
+
 /// A route's `next(err)` with an error that is no OneUptime exception (a
 /// lost database connection): `500` and the sentence that says the server
 /// could not explain it, with the request's `reference`.

@@ -51,7 +51,12 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_cost_reports::routes::{
+    routes as cloud_cost_report_routes, ReportRoutesState,
+};
+use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -144,6 +149,9 @@ pub struct Context<'a> {
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
     /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
     pub email_event_secrets: EmailEventSecrets,
+    /// The pending migrations, run as this server's start runs them, where
+    /// it applies them as it starts.
+    pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -168,6 +176,9 @@ pub struct Composition {
     pub gate: StartupGate,
     /// What the boot's tries started.
     pub started: Started,
+    /// The pending migrations, run as this server's start runs them, where
+    /// it applies them as it starts: OneUptime Health runs them again.
+    pub migrations: Option<ou_admin::health_actions::MigrationsRunner>,
 }
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
@@ -416,6 +427,7 @@ impl Composition {
             otlp: otlp.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
+            migrations: self.migrations.as_ref(),
         };
         let _mqtt_broker = self
             .started
@@ -1159,7 +1171,33 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         app_role: context.config.role.as_str().to_string(),
         ..HealthSettings::from_env(env, context.edition.is_enterprise())
     })
+    // OneUptime Health's fixes: run once the master admin's own session
+    // confirmed it's theirs, the test email through the server's mail
+    // settings, and the migrations as this server's start runs them.
+    .with_session_confirmation(Arc::new(
+        crate::health_actions::CoreSessionConfirmation::new(crate::core_domain::state(
+            context.config,
+            env,
+            context.datastores,
+            context.database,
+            context.edition,
+            context.auth.clone(),
+            context.datastores.app_cache(),
+        )),
+    ))
+    .with_test_email(Arc::new(crate::health_actions::MailServerTestEmail::new(
+        Arc::new(crate::mail::mail_service(
+            context.config,
+            env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+    )))
     .with_pg_installation_health(HealthThresholds::default());
+    let state = match context.migrations {
+        Some(runner) => state.with_migrations_runner(runner.clone()),
+        None => state,
+    };
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
 
@@ -1475,6 +1513,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
         "its token signing key, set once as the server starts",
     );
+    let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
     ai(context, builder, Arc::clone(&resolver), ai_core);
     let app_cache = context.datastores.app_cache();
     builder.mount(
@@ -1484,6 +1523,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             context,
             Arc::clone(&resolver),
             Arc::clone(&app_cache),
+            Some(project_llm_for_platform),
         )),
     );
     builder.mount(
@@ -1497,6 +1537,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             Some(ai_service_for_core),
         ),
     );
+    cloud_cost_reports(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
 }
 
@@ -1795,6 +1836,41 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
         feature_set,
         ANALYTICS_ROUTER,
         not_served_yet(Router::new().nest("/api", router)),
+    );
+}
+
+/// The cost report routes' name in the report.
+const CLOUD_COST_REPORT_ROUTER: &str = "ou_domain_core::cloud_cost_reports::routes (a cost report's preview and the copy a person sends themselves; under /api) on ClickHouse, the mail service and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostReportAPI`'s preview and copy: a report's figures read from ClickHouse as the
+/// person asking may read them, and emailed to them.
+fn cloud_cost_reports(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(ReportRoutesState {
+        auth: resolver,
+        reader: ReportReader::new(
+            context.datastores.postgres.clone(),
+            context.datastores.clickhouse.clone(),
+            format!("{}/dashboard", context.config.base_url()),
+        ),
+        mail: Arc::new(crate::mail::mail_service(
+            context.config,
+            context.env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_REPORT_ROUTER,
+        Router::new().nest("/api", cloud_cost_report_routes(state)),
     );
 }
 
