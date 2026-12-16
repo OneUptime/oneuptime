@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### ساختن سرور Rust
+
+سرور به زبان Rust نوشته شده است: crateهای آن در `rust/` و crateهای Enterprise Edition در `ee/Rust/` هستند. پشتهٔ توسعه آن را از کد دریافت‌شدهٔ شما در یک کانتینر Linux (`rust/Dockerfile.app`) می‌سازد، روی macOS هم.
+
+برای ساختن آن با `cargo` بیرون از کانتینرها، از Linux استفاده کنید. روی Debian یا Ubuntu، `build-essential`، `pkg-config` و `libssl-dev` را نصب کنید، و Rust را با rustup، که نسخه را از `rust/rust-toolchain.toml` برمی‌دارد. روی macOS، `cargo` را در یک ماشین مجازی Linux یا یک کانتینر Linux اجرا کنید: `cargo build` بومی روی macOS هنوز کار نمی‌کند ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### مهاجرت‌های پایگاه داده
 
 | پایگاه داده | چگونه یک مهاجرت اضافه کنید |

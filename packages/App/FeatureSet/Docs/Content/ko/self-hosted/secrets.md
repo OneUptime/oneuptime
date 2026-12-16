@@ -88,7 +88,7 @@ npm run adopt-encryption-secret -- --apply
 그 발견 사항에서 **ENCRYPTION_SECRET 채택**을 누르세요. 큰 데이터베이스에서는 목록이 20초 후에 멈출 수 있습니다. 앱 파드에서 시험 실행을 하면 모든 값을 나열하고 아무것도 바꾸지 않습니다:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 그런 다음 `extraEnv`에서 `ALLOW_ENCRYPTION_SECRET_MISMATCH`를 빼고 `helm upgrade`를 실행하세요.

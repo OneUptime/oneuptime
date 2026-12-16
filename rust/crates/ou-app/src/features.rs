@@ -1190,7 +1190,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             host: context.config.host.clone(),
             encryption: EncryptionSecrets::new(
                 keys::encryption_secret(env),
-                env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                env.previous_encryption_secret(),
             ),
         },
         AdminServices {
@@ -1630,7 +1630,7 @@ fn ai(
         )
         .with_encryption_keys(
             keys::encryption_secret(context.env),
-            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            context.env.previous_encryption_secret(),
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
@@ -1775,7 +1775,8 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
             .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env)),
+            .with_encryption_secret(keys::encryption_secret(context.env))
+            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
     );
     let router = analytics_router(Arc::clone(&state))
         .merge(build_telemetry_exception_dashboard_summary_router(state));
@@ -1878,7 +1879,7 @@ async fn load_email_event_secrets(
     env: &EnvSource,
 ) -> Result<EmailEventSecrets, String> {
     let secret = keys::encryption_secret(env);
-    let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous = env.previous_encryption_secret();
     let row: Option<EmailEventSecretsRow> = sqlx::query_as(
         r#"SELECT "sendgridEventWebhookVerificationKey",
                   "mailgunWebhookSigningKey",
@@ -2580,7 +2581,7 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
             .with_encryption_secrets(
                 crate::keys::encryption_secret(context.env),
-                context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                context.env.previous_encryption_secret(),
             ),
     );
     let ai_core = build_ai_core(context);

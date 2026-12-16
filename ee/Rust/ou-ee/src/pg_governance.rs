@@ -7,6 +7,7 @@
 //! `BackupRun`, `CustomNotificationChannel`, `UserNotificationRule`, and ClickHouse
 //! `AuditLogV2`.
 
+use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
     build_session_audit_changes, build_test_export_record, decrypt_json_secrets,
     deliver_audit_export_batch, deliver_audit_export_batch_with_retries,
@@ -29,8 +30,8 @@ use crate::backup_engine::{
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
     license_required_response, refused_value, stealth_not_found, validate_branding_image_data_url,
-    validate_readonly_query, BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS,
-    AUDIT_LOG_OBJECT_FLUSH_AGE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
+    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_OBJECT_FLUSH_AGE_SECS,
+    BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
 };
 use crate::help_and_support::{
     apply_help_item_change, apply_white_label_update, build_help_and_support_answer,
@@ -43,6 +44,7 @@ use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::pg_billing::BillingMailer;
 use crate::session_length::parse_session_length_preview;
 use crate::team_compliance::{evaluate_team_compliance_pg, TeamComplianceStatusJson};
+use crate::{admin_health, admin_health_clickhouse, admin_query_console};
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -52,7 +54,7 @@ use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLengths};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::{DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{
@@ -71,7 +73,7 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Column, PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::net::IpAddr;
@@ -1561,9 +1563,9 @@ impl PgGovernanceStore {
     fn encryption_secrets(&self) -> (String, Option<String>) {
         let env = self.backup_env.read();
         let current = env
-            .get_non_empty("ENCRYPTION_SECRET")
+            .encryption_secret()
             .unwrap_or_else(|| "secret".to_string());
-        let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let previous = env.previous_encryption_secret();
         (current, previous)
     }
 
@@ -2971,28 +2973,6 @@ impl PgGovernanceStore {
         Ok(finished)
     }
 
-    /// Reads live PostgreSQL cluster health statistics (`pg_stat_activity`, DB size, version).
-    pub async fn postgres_health_snapshot(&self) -> Result<serde_json::Value, sqlx::Error> {
-        let connections: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity")
-            .fetch_one(&self.pool)
-            .await?;
-        let db_size: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
-            .fetch_one(&self.pool)
-            .await?;
-        let version_num: String = sqlx::query_scalar("SHOW server_version_num")
-            .fetch_one(&self.pool)
-            .await?;
-        let major = version_num
-            .parse::<u32>()
-            .map(get_postgres_major)
-            .unwrap_or(0);
-        Ok(serde_json::json!({
-            "connections": connections,
-            "databaseSizeInBytes": db_size,
-            "serverMajorVersion": major,
-        }))
-    }
-
     /// Reads live PostgreSQL activity for `GET /admin/health/postgres-activity`
     /// (`ee/Server/AdminHealth/HealthDashboards.ts`: `getPostgresActivity`):
     /// running queries, lock blocking pairs, `pg_stat_statements` (when installed),
@@ -3123,82 +3103,19 @@ impl PgGovernanceStore {
         })
     }
 
-    /// Probes Valkey/Redis connectivity.
-    pub async fn redis_health_snapshot(&self) -> serde_json::Value {
-        let connected = match &self.cache {
-            Some(c) => c.get("oneuptime:health:ping").await.is_ok(),
-            None => false,
-        };
-        serde_json::json!({ "connected": connected })
+    /// The instance's Valkey, when its cache is one.
+    pub fn valkey(&self) -> Option<&ValkeyCacheBackend> {
+        self.cache.as_deref().and_then(|cache| cache.as_valkey())
     }
 
-    /// Executes a validated read-only `SELECT`/`EXPLAIN`/`SHOW` query on PostgreSQL
-    /// (inside a dedicated `BEGIN TRANSACTION READ ONLY` + 30s `statement_timeout`,
-    /// unconditionally rolled back) or ClickHouse (with HTTP `readonly=1` and
-    /// `max_execution_time=30`).
-    pub async fn run_readonly_query(
-        &self,
-        engine: &str,
-        query: &str,
-    ) -> Result<Vec<serde_json::Value>, String> {
-        let clean = validate_readonly_query(query)?;
-        if engine == "clickhouse" {
-            return self
-                .clickhouse
-                .query_readonly_json_rows::<serde_json::Value>(&clean, 30)
-                .await
-                .map_err(gov_err_str);
-        }
-        let mut conn = self.pool.acquire().await.map_err(gov_err_str)?;
-        sqlx::query("BEGIN TRANSACTION READ ONLY")
-            .execute(&mut *conn)
-            .await
-            .map_err(gov_err_str)?;
-        let query_result = async {
-            sqlx::query("SET LOCAL statement_timeout = '30000'")
-                .execute(&mut *conn)
-                .await?;
-            sqlx::query(sqlx::AssertSqlSafe(clean.as_str()))
-                .fetch_all(&mut *conn)
-                .await
-        }
-        .await;
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-        let rows = query_result.map_err(gov_err_str)?;
-        let mut out = Vec::with_capacity(rows.len().min(100));
-        for row in rows.into_iter().take(100) {
-            let mut obj = serde_json::Map::new();
-            for col in row.columns() {
-                let name = col.name().to_string();
-                let val = row
-                    .try_get::<Option<String>, _>(col.ordinal())
-                    .ok()
-                    .flatten()
-                    .map(serde_json::Value::String)
-                    .or_else(|| {
-                        row.try_get::<Option<i64>, _>(col.ordinal())
-                            .ok()
-                            .flatten()
-                            .map(|n| serde_json::Value::Number(n.into()))
-                    })
-                    .or_else(|| {
-                        row.try_get::<Option<i32>, _>(col.ordinal())
-                            .ok()
-                            .flatten()
-                            .map(|n| serde_json::Value::Number(n.into()))
-                    })
-                    .or_else(|| {
-                        row.try_get::<Option<bool>, _>(col.ordinal())
-                            .ok()
-                            .flatten()
-                            .map(serde_json::Value::Bool)
-                    })
-                    .unwrap_or(serde_json::Value::Null);
-                obj.insert(name, val);
-            }
-            out.push(serde_json::Value::Object(obj));
-        }
-        Ok(out)
+    /// The ClickHouse cluster OneUptime's tables are spread over
+    /// (`CLICKHOUSE_CLUSTER_NAME`, `oneuptime` when it names none).
+    pub fn clickhouse_cluster_name(&self) -> String {
+        let named = self
+            .backup_env
+            .read()
+            .get_non_empty("CLICKHOUSE_CLUSTER_NAME");
+        named.unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string())
     }
 }
 
@@ -4363,161 +4280,128 @@ async fn pg_require_instance_health(state: &PgGovernanceApiState) -> Result<(), 
     Ok(())
 }
 
+/// `GET /overview` (`getHealthSummary`): PostgreSQL, ClickHouse and Valkey
+/// as they answer, and the background queues rolled up.
 async fn pg_admin_health_overview(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let pg_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&state.store.pool)
-        .await
-        .is_ok();
-    let ch_ok = state.store.clickhouse.ping().await.is_ok();
-    let redis = state.store.redis_health_snapshot().await;
-    let status = if pg_ok && ch_ok {
-        "healthy"
-    } else {
-        "degraded"
-    };
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "status": status,
-            "postgres": pg_ok,
-            "clickhouse": ch_ok,
-            "redis": redis["connected"],
-        })),
-    )
-        .into_response())
+    let store = &state.store;
+    let (postgres, clickhouse, valkey, queues) = tokio::join!(
+        admin_health::postgres_stats(&store.pool),
+        admin_health_clickhouse::clickhouse_connected(&store.clickhouse),
+        admin_health::valkey_stats(store.valkey()),
+        admin_health::queue_stats(&store.pool, Utc::now()),
+    );
+    let summary = admin_health::health_summary(&postgres, clickhouse, &valkey, &queues);
+    Ok(Json(serde_json::json!({ "summary": summary })).into_response())
 }
 
+/// `GET /queues` (`getQueueStats`): every queue's jobs, workers and failures.
 async fn pg_admin_health_queues(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let rows: Vec<(String, i64)> = sqlx::query_as(
-        r#"SELECT queue_name, COUNT(*) FROM ou_job_queue WHERE status = 'pending' GROUP BY queue_name"#,
-    )
-    .fetch_all(&state.store.pool)
-    .await
-    .unwrap_or_default();
-    let queues: Vec<serde_json::Value> = rows
-        .into_iter()
-        .map(|(name, pending)| serde_json::json!({ "name": name, "pending": pending }))
-        .collect();
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "queues": queues })),
-    )
-        .into_response())
+    let queues = admin_health::queue_stats(&state.store.pool, Utc::now()).await;
+    Ok(Json(serde_json::json!({ "queues": queues })).into_response())
 }
 
+/// `GET /redis` (`getRedisStats`): Valkey's memory, clients and persistence.
 async fn pg_admin_health_redis(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    Ok((
-        StatusCode::OK,
-        Json(state.store.redis_health_snapshot().await),
-    )
-        .into_response())
+    Ok(Json(admin_health::valkey_stats(state.store.valkey()).await).into_response())
 }
 
+/// `GET /queues/{queue}/failed-jobs`: one queue's counts and its latest jobs
+/// that ran out of attempts; an error when they cannot be read.
 async fn pg_admin_health_failed_jobs(
     State(state): State<Arc<PgGovernanceApiState>>,
     AxumPath(queue_name): AxumPath<String>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        r#"SELECT job_name, last_error FROM ou_job_queue
-           WHERE queue_name = $1 AND status = 'failed'
-           ORDER BY updated_at DESC LIMIT 50"#,
-    )
-    .bind(&queue_name)
-    .fetch_all(&state.store.pool)
-    .await
-    .unwrap_or_default();
-    let failed: Vec<serde_json::Value> = rows
-        .into_iter()
-        .map(|(job, err)| serde_json::json!({ "jobName": job, "error": err }))
-        .collect();
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "queue": queue_name, "failedJobs": failed })),
-    )
-        .into_response())
+    let Some(queue) = admin_health::known_queue(&queue_name) else {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!("Unknown queue: {queue_name}"),
+        ));
+    };
+    let pool = &state.store.pool;
+    let counts = admin_health::read_queue_counts(pool, &[queue])
+        .await
+        .map_err(gov_db_error)?;
+    let failed_jobs = admin_health::failed_jobs_for_queue(pool, queue)
+        .await
+        .map_err(gov_db_error)?;
+    let stats = counts.get(queue).copied().unwrap_or_default().to_json();
+    Ok(Json(serde_json::json!({
+        "name": queue,
+        "stats": stats,
+        "failedJobs": failed_jobs,
+    }))
+    .into_response())
 }
 
+/// `GET /clickhouse-cluster`: `{ connected, ...clusterHealth }`.
 async fn pg_admin_health_ch_cluster(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let nodes = state
-        .store
-        .clickhouse
-        .query_json_rows::<serde_json::Value>(
-            "SELECT cluster, host_name, port FROM system.clusters LIMIT 50",
-        )
-        .await
-        .unwrap_or_default();
-    Ok((StatusCode::OK, Json(serde_json::json!({ "nodes": nodes }))).into_response())
+    let store = &state.store;
+    let health = admin_health_clickhouse::clickhouse_cluster_health(
+        &store.clickhouse,
+        &store.clickhouse_cluster_name(),
+        store.clickhouse.database(),
+    )
+    .await;
+    Ok(Json(health).into_response())
 }
 
+/// `GET /clickhouse-telemetry-ingestion`: each signal's rows and size.
 async fn pg_admin_health_ch_ingestion(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let series = state
-        .store
-        .clickhouse
-        .query_json_rows::<serde_json::Value>(
-            "SELECT name, total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() LIMIT 50",
-        )
-        .await
-        .unwrap_or_default();
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "series": series })),
+    let store = &state.store;
+    let ingestion = admin_health_clickhouse::telemetry_ingestion_by_signal(
+        &store.clickhouse,
+        &store.clickhouse_cluster_name(),
+        store.clickhouse.database(),
     )
-        .into_response())
+    .await;
+    Ok(Json(ingestion).into_response())
 }
 
+/// `GET /clickhouse-telemetry-ingestion-by-project`: each project's rows per signal.
 async fn pg_admin_health_ch_ingestion_by_project(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let projects = state
-        .store
-        .clickhouse
-        .query_json_rows::<serde_json::Value>(&format!(
-            "SELECT projectId, count() AS entries FROM {AUDIT_LOG_CH_TABLE} GROUP BY projectId LIMIT 50"
-        ))
-        .await
-        .unwrap_or_default();
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "projects": projects })),
+    let store = &state.store;
+    let ingestion = admin_health_clickhouse::telemetry_ingestion_by_project(
+        &store.clickhouse,
+        &store.pool,
+        store.clickhouse.database(),
     )
-        .into_response())
+    .await;
+    Ok(Json(ingestion).into_response())
 }
 
+/// `GET /postgres-cluster` (`getPostgresClusterHealth`).
 async fn pg_admin_health_pg_cluster(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     pg_require_admin_health(&state, &caller).await?;
-    let snap = state
-        .store
-        .postgres_health_snapshot()
-        .await
-        .map_err(gov_db_error)?;
-    Ok((StatusCode::OK, Json(snap)).into_response())
+    Ok(Json(admin_health::postgres_cluster_health(&state.store.pool).await).into_response())
 }
 
 /// `GET /postgres-activity` (`HealthDashboards.ts`): JWT-only master admin
@@ -4532,36 +4416,49 @@ async fn pg_admin_health_pg_activity(
     Ok((StatusCode::OK, Json(snap)).into_response())
 }
 
-#[derive(Deserialize)]
-struct AdminHealthQueryBody {
-    query: String,
-}
-
+/// `POST /query/{engine}` (`QueryConsole.ts`): JWT-only master admin, refused
+/// on OneUptime Cloud and without the InstanceHealth feature; a statement that
+/// is refused or fails answers `200 { success: false, error }` as Node's does.
 async fn pg_admin_health_query(
     State(state): State<Arc<PgGovernanceApiState>>,
     AxumPath(engine): AxumPath<String>,
     Extension(caller): Extension<Caller>,
-    Json(body): Json<AdminHealthQueryBody>,
+    Json(body): Json<Value>,
 ) -> Result<Response, Response> {
     caller.master_admin().await?;
     if state.is_billing_enabled {
-        return Ok(StatusCode::PAYMENT_REQUIRED.into_response());
+        return Err(thrown(
+            StatusCode::PAYMENT_REQUIRED,
+            admin_query_console::QUERY_CONSOLE_NOT_ON_CLOUD_MESSAGE,
+        ));
     }
     pg_require_instance_health(&state).await?;
-    if !matches!(engine.as_str(), "postgres" | "clickhouse") {
-        return Ok(StatusCode::BAD_REQUEST.into_response());
+    if !admin_query_console::QUERY_CONSOLE_ENGINES.contains(&engine.as_str()) {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!("Unknown query engine: {engine}"),
+        ));
     }
-    if let Err(reason) = validate_readonly_query(&body.query) {
-        return Ok(thrown(StatusCode::BAD_REQUEST, reason));
+    let query = match &body["query"] {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    if query.trim().is_empty() {
+        return Err(thrown(StatusCode::BAD_REQUEST, "A query is required."));
     }
-    match state.store.run_readonly_query(&engine, &body.query).await {
-        Ok(rows) => Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({ "engine": engine, "rows": rows })),
-        )
-            .into_response()),
-        Err(err) => Ok(thrown(StatusCode::BAD_REQUEST, &err)),
-    }
+    let read_only = body["readOnly"] != Value::Bool(false);
+    let row_limit = admin_query_console::resolve_row_limit(body.get("maxRows"));
+    let store = &state.store;
+    let targets = admin_query_console::ConsoleTargets {
+        pool: &store.pool,
+        clickhouse: &store.clickhouse,
+        valkey: store.valkey(),
+    };
+    let answer =
+        admin_query_console::run_console_query(&targets, &engine, &query, read_only, row_limit)
+            .await;
+    Ok(Json(answer).into_response())
 }
 
 fn parse_ch_datetime(raw: &str) -> Option<DateTime<Utc>> {

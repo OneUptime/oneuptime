@@ -362,7 +362,7 @@ impl UsageAmount {
 
 /// A number as JavaScript writes it into JSON: a whole one without a
 /// fraction.
-fn js_number(value: f64) -> Value {
+pub(crate) fn js_number(value: f64) -> Value {
     const SAFE: f64 = 9_007_199_254_740_991.0;
     if value.is_finite() && value.fract() == 0.0 && value.abs() <= SAFE {
         // Whole and within 2^53: the cast is exact.
@@ -1094,7 +1094,7 @@ fn pool(state: &CoreDomainState) -> Result<&sqlx::PgPool, DomainError> {
 /// The project a caller asks about: their own, as its member or one of its
 /// API keys (`assertAuthenticatedProjectPrincipal`), or - for a master
 /// admin - any the request names (`assertTenantScoped`).
-fn caller_project(props: &InteractionProps) -> Result<Uuid, DomainError> {
+pub(crate) fn caller_project(props: &InteractionProps) -> Result<Uuid, DomainError> {
     let project_id = if props.is_master_admin {
         assert_tenant_scoped(props)?
     } else {

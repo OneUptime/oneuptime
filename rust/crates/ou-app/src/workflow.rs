@@ -157,7 +157,11 @@ fn build_parts(
     ));
 
     let integration_backend = LiveIntegrationBackend::new()
-        .with_pg_workspace_auth(pool)
+        .with_pg_workspace_auth_with_secrets(
+            pool,
+            crate::keys::encryption_secret(env),
+            env.previous_encryption_secret(),
+        )
         .with_ssrf_policy(build_webhook_ssrf_policy(env))
         .with_smtp_ssrf_policy(build_smtp_ssrf_policy(env))
         .with_on_call_page_backend(on_call_backend)
