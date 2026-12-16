@@ -208,3 +208,51 @@ async fn a_refusal_that_quotes_a_time_limit_is_no_timeout() -> TestResult {
     }
     Ok(())
 }
+
+/// A query run under settings of its own answers ClickHouse's body as it was
+/// sent, in the format the query names: `FORMAT JSON`'s `meta` and `data`,
+/// read under the settings given; a refused one is an HTTP error.
+#[tokio::test]
+async fn a_query_with_settings_answers_its_own_format() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let body = client
+        .query_with_settings(
+            "SELECT getSetting('max_result_rows') AS rows, number FROM numbers(5) FORMAT JSON",
+            &[
+                ("max_result_rows", "3"),
+                ("result_overflow_mode", "break"),
+                ("readonly", "2"),
+                ("output_format_json_quote_64bit_integers", "1"),
+            ],
+        )
+        .await?;
+    let answer: serde_json::Value = serde_json::from_str(&body)?;
+    assert_eq!(answer["meta"][0]["name"], "rows");
+    assert_eq!(answer["meta"][1]["type"], "UInt64");
+    // The settings were applied: the setting read back, and 64-bit integers
+    // quoted (`getSetting` answers a constant of the smallest type, UInt8).
+    assert_eq!(answer["data"][0]["rows"], 3);
+    assert_eq!(answer["data"][0]["number"], "0");
+    let returned = answer["data"].as_array().map(Vec::len).unwrap_or(0);
+    assert!((3..=5).contains(&returned), "{answer}");
+    match client
+        .query_with_settings("SELECT nope FROM system.one", &[("readonly", "2")])
+        .await
+    {
+        Err(ClickHouseError::Http(message)) => {
+            assert!(message.contains("UNKNOWN_IDENTIFIER"), "{message}");
+        }
+        other => return Err(format!("expected an HTTP error, got {other:?}").into()),
+    }
+    match client
+        .query_with_settings(
+            "SELECT sleepEachRow(1) FROM numbers(3)",
+            &[("max_execution_time", "1"), ("max_block_size", "1")],
+        )
+        .await
+    {
+        Err(ClickHouseError::Timeout(_)) | Err(ClickHouseError::Http(_)) => {}
+        other => return Err(format!("expected a refusal, got {other:?}").into()),
+    }
+    Ok(())
+}

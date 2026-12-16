@@ -698,16 +698,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
     ),
     not_run(
-        "InstanceHealth:EvaluatePostgresHealth",
-        14399,
-        "Checked PostgreSQL storage, connections, transaction-ID wraparound and replication slots, recorded health and emailed master admins; the job here recorded nothing.",
-    ),
-    not_run(
-        "InstanceHealth:EvaluateRedisHealth",
-        14399,
-        "Checked Valkey memory, connections, evictions and persistence, recorded health and emailed admins; the job here recorded nothing.",
-    ),
-    not_run(
         "InstanceHealth:EvaluateServedCertificate",
         14399,
         "Opened a TLS connection to the host, read the served certificate and failed orders, and emailed master admins; the job here only read the stored expiry.",
