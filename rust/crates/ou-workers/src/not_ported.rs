@@ -249,16 +249,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Signs in to AWS, Azure or Google Cloud and records the connection's status only; Node read resources, metrics, inventory and costs.",
     ),
     not_run(
-        "CloudSavings:RunOffHoursSchedules",
-        14468,
-        "Stopped and started resources on their off-hours schedules through the cloud's API; nothing here calls one.",
-    ),
-    not_run(
-        "CloudSavings:StepActions",
-        14468,
-        "Took approved savings actions through the cloud's API, step by step; nothing here calls one.",
-    ),
-    not_run(
         "CloudStream:ReadDueEventHubs",
         14468,
         "Queued Event Hubs reads for Azure streaming connections; not run while the read itself is not ported.",
