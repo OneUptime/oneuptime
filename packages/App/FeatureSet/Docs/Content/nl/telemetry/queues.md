@@ -90,7 +90,7 @@ Elk messaging-attribuut in OpenTelemetry is nog gemarkeerd als in ontwikkeling, 
 - **De bestemming**: de eerste van de sleutels `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` en `message_bus.destination` die de span draagt. Een span zonder een van die sleutels valt terug op de eigen sleutels van zijn systeem: de SQS-wachtrij-URL (`aws.sqs.queue.url`, `aws.queue_url`, of een wachtrij-URL in `messaging.url`, `server.address` of `net.peer.name`), de SNS-topic-ARN (`aws.sns.topic.arn`) en, voor RabbitMQ, de routing key (`messaging.rabbitmq.destination.routing_key` of `messaging.rabbitmq.routing_key`), die de naam van de wachtrij is wanneer een bericht via de standaard-exchange gaat.
 - **De richting**: eerst `messaging.operation.type`, dan het soort span (PRODUCER publiceert, CONSUMER consumeert), dan het oudere `messaging.operation`, dan `messaging.operation.name` en, voor SQS en SNS, de operatie van de AWS-SDK in `rpc.method` (`SendMessage`, `ReceiveMessage`, …). Het soort gaat voor de oudere sleutels, omdat sommige instrumentaties die verkeerd invulden: confluent-kafka voor Python schreef `receive` op zijn producer-spans.
 
-Een wachtrij wordt uit traces **aangemaakt** zodra haar spans in het venster van 15 minuten dat een run bekijkt minstens 3 tellen (`MESSAGE_QUEUE_MIN_SPANS`), zodat een eenmalig script er geen aanmaakt, en alleen zolang het project onder zijn [budget voor automatisch aanmaken](#het-budget-voor-automatisch-aanmaken) zit. Spans die geen wachtrij aanmaken, tellen nog steeds mee voor een bestaande.
+Een wachtrij wordt uit traces **aangemaakt** zodra haar spans in het venster van 15 minuten dat een run bekijkt minstens 3 tellen, zodat een eenmalig script er geen aanmaakt, en alleen zolang het project onder zijn [budget voor automatisch aanmaken](#het-budget-voor-automatisch-aanmaken) zit. Spans die geen wachtrij aanmaken, tellen nog steeds mee voor een bestaande.
 
 Elke messaging-span wordt bij ingestie ook gemarkeerd met zijn wachtrij, zodat het tabblad **Traces** van de wachtrij elke span toont die haar noemt, ook spans die zijn verstuurd voordat de wachtrij werd aangemaakt.
 
@@ -156,7 +156,7 @@ OneUptime kiest bij twijfel voor geen wachtrij: een naam die per aanvraag of per
 
 ### Het budget voor automatisch aanmaken
 
-Traces en brokermetrics maken alleen zelf wachtrijen aan zolang het project minder dan 500 actieve, niet-gearchiveerde gedetecteerde wachtrijen heeft (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, zie [Afstemming voor self-hosting](#afstemming-voor-self-hosting)). Wachtrijen die je handmatig aanmaakt, tellen nooit mee en worden nooit geblokkeerd; gearchiveerde wachtrijen tellen niet mee, dus [automatische archivering](#levenscyclus-en-archivering) maakt budget vrij; en wachtrijen die al bestaan, worden gewoon verder gekoppeld en bijgewerkt.
+Traces en brokermetrics maken alleen zelf wachtrijen aan zolang het project minder dan 500 actieve, niet-gearchiveerde gedetecteerde wachtrijen heeft. Wachtrijen die je handmatig aanmaakt, tellen nooit mee en worden nooit geblokkeerd; gearchiveerde wachtrijen tellen niet mee, dus [automatische archivering](#levenscyclus-en-archivering) maakt budget vrij; en wachtrijen die al bestaan, worden gewoon verder gekoppeld en bijgewerkt.
 
 ### Levenscyclus en archivering
 
@@ -1047,8 +1047,6 @@ Self-hosted installaties kunnen de detectie afstemmen met deze omgevingsvariabel
 
 | Variabele | Standaard | Wat hij regelt |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Spans die een bestemming nodig heeft binnen het venster van 15 minuten dat elke run van 10 minuten bekijkt, voordat traces er een wachtrij voor aanmaken |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Actieve, niet-gearchiveerde gedetecteerde wachtrijen die een project kan hebben voordat traces en brokermetrics geen nieuwe meer aanmaken. Handmatig aangemaakte wachtrijen zijn uitgezonderd; `0` zet automatisch aanmaken uit |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Dagen zonder waarneming voordat een onaangeroerde gedetecteerde wachtrij wordt gearchiveerd (minimaal 1) |
 
 ## Problemen oplossen

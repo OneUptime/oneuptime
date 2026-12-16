@@ -224,7 +224,8 @@ async fn enter(
 }
 
 /// What takes a change's steps: refused, before anything is written, on a server that
-/// reaches no cloud.
+/// reaches no cloud. It tells the owners what a person's undo could not start again, as the
+/// step job does.
 fn engine_of(state: &CoreDomainState, pool: &PgPool) -> Result<Engine, DomainError> {
     let clouds = state.clouds.clone().ok_or_else(|| {
         DomainError::ServiceUnavailable(
@@ -237,7 +238,7 @@ fn engine_of(state: &CoreDomainState, pool: &PgPool) -> Result<Engine, DomainErr
         clouds,
         state.config.encryption_secret.clone(),
         state.config.previous_encryption_secret.clone(),
-        None,
+        state.savings_mail.clone(),
     ))
 }
 

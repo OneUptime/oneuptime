@@ -75,6 +75,20 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **Values that set nothing any more are
+  named.** The Rust server reads a setting only where it still changes
+  something, so these values are gone from `values.yaml`, and no pod gets them:
+  `sessionReplay.inlineStagingMaxBytes` and `sessionReplay.workerConcurrency`;
+  `telemetryFanInMaxBatchRowsSessionReplay`, `telemetryFanInMaxPendingRows` and
+  `telemetryFanInRetryMaxAttempts` under `app`, `worker` and `telemetryWriter`;
+  `testServer.disableTelemetryCollection` and `testServer.enableProfiling`;
+  `inboundEmail.provider`; and `incomingRequests`. `values.schema.json` still
+  takes them, so your values file renders as before. When it sets one to a
+  value of your own, not the one a release shipped, the chart's notes and
+  OneUptime Health name it, with why, and so do they an `extraEnv` entry that
+  sets a setting nothing reads. The settings reference lists each one
+  ([settings OneUptime no longer reads](https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads)).
+  Delete them from your values when you like.
 - **Unreleased (after 18.7.0)** — **Cut the worker tier over from Node to Rust
   in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable
   jobs and queued background work in BullMQ (Valkey), while Rust workers
@@ -241,8 +255,8 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   one knew. Now it logs the error with its stack, takes up to 10 seconds to
   finish its jobs and save its data, and exits with code 1. A pod whose queue
   worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
-  too. Set `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` to keep
-  pods running as before. See
+  too. Setting `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` kept
+  pods running as before, until 18.8.0, whose Rust server does not read it. See
   [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).
 
 - **Unreleased (after 18.3.0)** — Each pod that runs OneUptime's code gets
