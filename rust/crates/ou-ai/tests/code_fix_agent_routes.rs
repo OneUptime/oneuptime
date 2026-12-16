@@ -592,8 +592,12 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["repository"]["setupCommand"], Value::Null);
+    // An exception fix is no request from Code, so it is told none.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("This task is not a request from Code.")
+    );
 
     // create-log records ProgressLog event on AIRun.
     let (st, body) = post_json(
