@@ -1525,24 +1525,25 @@ async fn a_master_admin_is_told_updates_are_not_checked_yet() -> TestResult {
     Ok(())
 }
 
-/// Trying the call and SMS gateway takes a number to try it on.
+/// Trying the call and SMS gateway validates `to`, refuses when unconfigured,
+/// and sends a real signed HTTP test request to a configured gateway.
 #[tokio::test]
 async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/call-and-sms-gateway/test";
-    let reply = fx
-        .post(uri)
+
+    // Unconfigured gateway must refuse honestly instead of returning canned ok: true.
+    fx.post(uri)
         .by_master()
         .json(json!({ "to": "+15551230100" }))
         .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json, json!({ "ok": true, "to": "+15551230100" }));
-    for body in [
-        json!({}),
-        json!({ "to": "  " }),
-        json!({ "to": 15551230100_u64 }),
-    ] {
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Call and SMS Gateway is not configured on this server. Save a gateway URL and secret first.",
+        );
+
+    for body in [json!({ "to": "  " }), json!({ "to": 15551230100_u64 })] {
         fx.post(uri)
             .by_master()
             .json(body)
@@ -1553,6 +1554,58 @@ async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
                 "Destination phone number 'to' is required.",
             );
     }
+
+    // Spin up a real local mock gateway and verify signed delivery.
+    let received_event = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let received_sig = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let ev_clone = Arc::clone(&received_event);
+    let sig_clone = Arc::clone(&received_sig);
+    let mock_app = axum::Router::new().route(
+        "/gateway",
+        axum::routing::post(move |headers: axum::http::HeaderMap| {
+            let ev = Arc::clone(&ev_clone);
+            let sig = Arc::clone(&sig_clone);
+            async move {
+                if let Some(v) = headers
+                    .get("x-oneuptime-event")
+                    .and_then(|h| h.to_str().ok())
+                {
+                    *ev.lock().await = v.to_string();
+                }
+                if let Some(v) = headers
+                    .get("x-oneuptime-signature")
+                    .and_then(|h| h.to_str().ok())
+                {
+                    *sig.lock().await = v.to_string();
+                }
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let reply = fx
+        .post(uri)
+        .by_master()
+        .json(json!({
+            "url": format!("http://{addr}/gateway"),
+            "secret": "test-gw-secret",
+            "to": "+15551230100",
+        }))
+        .send()
+        .await?;
+    server.abort();
+    reply.assert_ok();
+    assert_eq!(reply.json["ok"], true);
+    assert_eq!(reply.json["delivered"], true);
+    assert_eq!(reply.json["statusCode"], 200);
+    assert_eq!(reply.json["to"], "+15551230100");
+    assert_eq!(received_event.lock().await.as_str(), "test");
+    assert!(received_sig.lock().await.starts_with("sha256="));
     Ok(())
 }
 

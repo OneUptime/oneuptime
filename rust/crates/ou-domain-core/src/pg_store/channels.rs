@@ -309,12 +309,7 @@ fn preferred_sound(preferences: &Value) -> Option<String> {
         .or_else(|| preferences.get("criticalAlertSound"))
         .and_then(Value::as_str)
         .and_then(nonempty)
-        .filter(|s| {
-            matches!(
-                *s,
-                "default" | "klaxon" | "siren" | "digital" | "smoke_alarm" | "rising"
-            )
-        })
+        .filter(|s| ou_notifications::push_support::is_valid_critical_alert_sound(s))
         .map(str::to_string)
 }
 

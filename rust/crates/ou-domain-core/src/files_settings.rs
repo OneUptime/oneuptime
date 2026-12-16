@@ -25,15 +25,22 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::Utc;
 use ou_auth::HttpProtocol;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
+use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, preset_of,
     server_products_off, switchable_products, ProductKey, ServerProductsPreset,
     ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR, TELEMETRY_INGESTION_PRODUCTS,
 };
 use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
+use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
+use ou_notifications::voice_sms::{
+    build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
+};
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -454,12 +461,91 @@ fn content_disposition(disposition: &str, name: &str) -> String {
     format!("{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
+/// Parsed single-byte-range header result (`#14421` Finding 8, RFC 9110 §14.1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRange {
+    /// Inclusive byte range `[start, end]` within the file.
+    Valid { start: usize, end: usize },
+    /// Range header was syntactically valid `bytes=...` but outside the file size (`416`).
+    Unsatisfiable,
+    /// No `Range` header, non-`bytes` unit, or multi-range request: serve `200 OK`.
+    Ignore,
+}
+
+fn safe_range_integer(digits: &str) -> Option<usize> {
+    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    digits
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value <= MAX_SAFE_INTEGER)
+        .and_then(|value| usize::try_from(value).ok())
+}
+
+/// Parses one `bytes=start-end` HTTP `Range` header for a file of `total` bytes
+/// (matching Node's `Response.sendFileResponse` & `ou-domain-platform::file_response`).
+pub fn parse_byte_range(range: Option<&str>, total: usize) -> ByteRange {
+    let Some(trimmed) = range.map(str::trim).filter(|r| !r.is_empty()) else {
+        return ByteRange::Ignore;
+    };
+    if trimmed.contains(',') {
+        return ByteRange::Ignore;
+    }
+    let Some(spec) = trimmed
+        .get(..6)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bytes="))
+        .map(|_| &trimmed[6..])
+    else {
+        return ByteRange::Ignore;
+    };
+    let Some((start, end)) = spec.split_once('-') else {
+        return ByteRange::Ignore;
+    };
+    let is_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !is_digits(start) || !is_digits(end) || (start.is_empty() && end.is_empty()) {
+        return ByteRange::Ignore;
+    }
+    if total == 0 {
+        return ByteRange::Unsatisfiable;
+    }
+    if start.is_empty() {
+        return match safe_range_integer(end).filter(|suffix| *suffix > 0) {
+            Some(suffix) => ByteRange::Valid {
+                start: total.saturating_sub(suffix),
+                end: total - 1,
+            },
+            None => ByteRange::Unsatisfiable,
+        };
+    }
+    let Some(first) = safe_range_integer(start).filter(|first| *first < total) else {
+        return ByteRange::Unsatisfiable;
+    };
+    if end.is_empty() {
+        return ByteRange::Valid {
+            start: first,
+            end: total - 1,
+        };
+    }
+    match safe_range_integer(end).filter(|last| *last >= first) {
+        Some(last) => ByteRange::Valid {
+            start: first,
+            end: last.min(total - 1),
+        },
+        None => ByteRange::Unsatisfiable,
+    }
+}
+
 /// A stored file as Node's `Response.sendFileResponse` sends it: its type
 /// made safe; nosniff, a sandboxing policy and no framing, so a crafted file
 /// never runs as a page on OneUptime's origin; shown in the page only when it
 /// is a raster image or a playable video and not asked for as an attachment,
-/// downloaded otherwise.
-fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: bool) -> Response {
+/// downloaded otherwise; with HTTP `Range` / `206 Partial Content` +
+/// `Accept-Ranges: bytes` support so Safari/iOS play uploaded videos (`#14421` Finding 8).
+fn build_file_response(
+    file: &StoredFileRecord,
+    as_attachment: bool,
+    is_public: bool,
+    request_headers: &HeaderMap,
+) -> Response {
     let file_type = safe_file_type(&file.mime_type);
     let shows_inline = !as_attachment
         && (SAFE_IMAGE_MIME_TYPES.contains(&file_type)
@@ -472,25 +558,128 @@ fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: 
     } else {
         "private, no-store"
     };
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, file_type.to_string()),
+    let total = file.bytes.len();
+    let range_header = request_headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+
+    match parse_byte_range(range_header, total) {
+        ByteRange::Unsatisfiable => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_RANGE, format!("bytes */{total}")),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    FILE_CONTENT_SECURITY_POLICY.to_string(),
+                ),
+                (header::X_FRAME_OPTIONS, "DENY".to_string()),
+                (header::CACHE_CONTROL, cache_control.to_string()),
+            ],
+            Vec::<u8>::new(),
+        )
+            .into_response(),
+        ByteRange::Valid { start, end } => {
+            let slice = file.bytes[start..=end].to_vec();
             (
-                header::CONTENT_DISPOSITION,
-                content_disposition(disposition, &file.name),
-            ),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                FILE_CONTENT_SECURITY_POLICY.to_string(),
-            ),
-            (header::X_FRAME_OPTIONS, "DENY".to_string()),
-            (header::CACHE_CONTROL, cache_control.to_string()),
-        ],
-        file.bytes.clone(),
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, file_type.to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        content_disposition(disposition, &file.name),
+                    ),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total}"),
+                    ),
+                    (header::CONTENT_LENGTH, slice.len().to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        FILE_CONTENT_SECURITY_POLICY.to_string(),
+                    ),
+                    (header::X_FRAME_OPTIONS, "DENY".to_string()),
+                    (header::CACHE_CONTROL, cache_control.to_string()),
+                ],
+                slice,
+            )
+                .into_response()
+        }
+        ByteRange::Ignore => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, file_type.to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    content_disposition(disposition, &file.name),
+                ),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_LENGTH, total.to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    FILE_CONTENT_SECURITY_POLICY.to_string(),
+                ),
+                (header::X_FRAME_OPTIONS, "DENY".to_string()),
+                (header::CACHE_CONTROL, cache_control.to_string()),
+            ],
+            file.bytes.clone(),
+        )
+            .into_response(),
+    }
+}
+
+/// Checks if a private image is now shown by an active scheduled announcement
+/// (`StatusPageAnnouncement.showAnnouncementAt <= now()`) and promotes it to
+/// `isPublic = true` (`PublishedImages.publishWhenShown`).
+async fn promote_due_scheduled_announcement_image(
+    state: &CoreDomainState,
+    file: &StoredFileRecord,
+    token: &str,
+) -> bool {
+    let Some(pool) = state.store.pg_pool() else {
+        return false;
+    };
+    let Some(pid) = file
+        .project_id
+        .as_deref()
+        .and_then(|p| Uuid::parse_str(p.trim()).ok())
+    else {
+        return false;
+    };
+    let Ok(fid) = Uuid::parse_str(file.id.trim()) else {
+        return false;
+    };
+    let pattern = format!("%/file/image/access-token/{token}%");
+    let shown: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "StatusPageAnnouncement"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND ("showAnnouncementAt" IS NULL OR "showAnnouncementAt" <= now())
+                 AND "description" IS NOT NULL
+                 AND "description" LIKE $2
+           )"#,
     )
-        .into_response()
+    .bind(pid)
+    .bind(pattern)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if shown {
+        let _ = sqlx::query(
+            r#"UPDATE "File" SET "isPublic" = true, "updatedAt" = now()
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(fid)
+        .bind(pid)
+        .execute(pool)
+        .await;
+    }
+    shown
 }
 
 /// The signed-in person an image request comes from, read as Node's
@@ -522,13 +711,14 @@ async fn get_image_by_token(
     };
 
     // Public only while marked public, as Node reads `isPublic: true` alone:
-    // an icon is made public when the record showing it is saved.
-    if file.is_public {
-        return Ok(build_file_response(&file, false, true));
+    // an icon is made public when the record showing it is saved; a scheduled
+    // announcement whose show time has arrived promotes its image on first fetch.
+    if file.is_public || promote_due_scheduled_announcement_image(&state, &file, trimmed).await {
+        return Ok(build_file_response(&file, false, true, &headers));
     }
 
     if may_view_private_image(&state, &file, &headers, qp).await {
-        Ok(build_file_response(&file, false, false))
+        Ok(build_file_response(&file, false, false, &headers))
     } else {
         Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()))
     }
@@ -602,6 +792,7 @@ async fn session_in(
 async fn get_public_image_by_id(
     State(state): State<Arc<CoreDomainState>>,
     Path(image_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let Ok(uuid) = Uuid::parse_str(image_id.trim()) else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
@@ -615,7 +806,7 @@ async fn get_public_image_by_id(
     if !file.is_public {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     }
-    Ok(build_file_response(&file, false, true))
+    Ok(build_file_response(&file, false, true, &headers))
 }
 
 async fn download_custom_field_file(
@@ -713,7 +904,7 @@ async fn download_custom_field_file(
         return Err(not_found());
     }
 
-    Ok(build_file_response(&file, true, false))
+    Ok(build_file_response(&file, true, false, &headers))
 }
 
 // ============================================================================
@@ -1468,23 +1659,177 @@ async fn global_config_update_status(
 pub const UPDATE_STATUS_NOT_SERVED_MESSAGE: &str =
     "Checking for updates is not served by this OneUptime server yet.";
 
+fn decrypt_server_telephony_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
+        decrypt_with_rotation(
+            trimmed,
+            &state.config.encryption_secret,
+            state.config.previous_encryption_secret.as_deref(),
+        )
+        .ok()
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 async fn global_config_test_call_sms_gateway(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let payload = parse_json_object(&body)?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let to = payload
-        .get("to")
+
+    // If `to` is supplied, require a non-blank string; `Check Gateway` in Admin Dashboard sends `{}`.
+    let to: Option<String> = match payload.get("to") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "Destination phone number 'to' is required.".to_string(),
+            ));
+        }
+    };
+
+    let explicit_provider = payload
+        .get("provider")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            DomainError::BadData("Destination phone number 'to' is required.".to_string())
-        })?;
-    Ok(Json(json!({ "ok": true, "to": to })))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit_url = payload
+        .get("url")
+        .or_else(|| payload.get("baseUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let explicit_secret = payload
+        .get("secret")
+        .or_else(|| payload.get("apiKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let server_cfg = if let Some(pool) = state.store.pg_pool() {
+        Some(
+            load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
+                raw.and_then(|s| decrypt_server_telephony_secret(&state, &s))
+            })
+            .await,
+        )
+    } else {
+        None
+    };
+
+    let is_sip_requested = explicit_provider.is_some_and(|p| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "sipvoicegateway" | "sip-voice-gateway" | "sip_voice_gateway" | "sip"
+        )
+    });
+    let saved_sip_cfg = server_cfg
+        .as_ref()
+        .and_then(|c| c.call_alt_provider.as_ref())
+        .filter(|c| c.kind == TelephonyProviderKind::SipVoiceGateway);
+
+    if is_sip_requested || (explicit_url.is_none() && saved_sip_cfg.is_some()) {
+        let sip_cfg = if let Some(url) = explicit_url {
+            AlternativeProviderConfig {
+                kind: TelephonyProviderKind::SipVoiceGateway,
+                base_url: url,
+                api_key: explicit_secret.unwrap_or_default(),
+                sip_override: payload.get("sip").cloned(),
+                custom_ca_pem: payload
+                    .get("customCaPem")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                reject_unauthorized: payload.get("rejectUnauthorized").and_then(Value::as_bool),
+                ..AlternativeProviderConfig::default()
+            }
+        } else if let Some(saved) = saved_sip_cfg {
+            saved.clone()
+        } else {
+            return Err(DomainError::BadData(
+                "SIP Voice Gateway URL is required.".to_string(),
+            ));
+        };
+
+        let dispatcher = AlternativeTelephonyDispatcher::new();
+        return match dispatcher.test_sip_voice_gateway(&sip_cfg).await {
+            Ok(result) => Ok(Json(json!({
+                "ok": true,
+                "provider": "SipVoiceGateway",
+                "statusMessage": "Your SIP voice gateway answered the test request.",
+                "result": result,
+            }))),
+            Err(err) => Ok(Json(json!({
+                "ok": false,
+                "provider": "SipVoiceGateway",
+                "statusMessage": err.to_string(),
+            }))),
+        };
+    }
+
+    let gateway_pair: Option<(String, String)> = match explicit_url {
+        Some(url) => Some((url, explicit_secret.unwrap_or_default())),
+        None => server_cfg.as_ref().and_then(|c| c.gateway_config()),
+    };
+
+    let Some((gw_url, gw_secret)) = gateway_pair else {
+        return Err(DomainError::BadData(
+            "Call and SMS Gateway is not configured on this server. Save a gateway URL and secret first."
+                .to_string(),
+        ));
+    };
+
+    let event = match payload
+        .get("event")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("sms") => CallAndSmsGatewayEvent::Sms,
+        Some("call") => CallAndSmsGatewayEvent::Call,
+        _ => CallAndSmsGatewayEvent::Test,
+    };
+
+    let gw_payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+        event,
+        id: Uuid::new_v4().to_string(),
+        sent_at: Utc::now(),
+        to: to.clone(),
+        message: "This is a test request from OneUptime to check your Call and SMS Gateway."
+            .to_string(),
+        is_sensitive: false,
+        project: None,
+        actions: None,
+        in_language: None,
+        status_callback_url: None,
+    });
+    let gw_client = CallAndSmsGatewayClient::new(gw_url, gw_secret);
+    let outcome = gw_client.send(event, &gw_payload).await;
+    let mut resp = Map::new();
+    resp.insert("ok".to_string(), json!(outcome.delivered));
+    resp.insert("delivered".to_string(), json!(outcome.delivered));
+    resp.insert("statusMessage".to_string(), json!(outcome.message));
+    if let Some(code) = outcome.status_code {
+        resp.insert("statusCode".to_string(), json!(code));
+    }
+    if let Some(dest) = to {
+        resp.insert("to".to_string(), json!(dest));
+    }
+    Ok(Json(Value::Object(resp)))
 }
 
 async fn global_config_server_alerts(

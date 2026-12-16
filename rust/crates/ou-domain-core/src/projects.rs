@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
@@ -27,8 +27,10 @@ use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, product_off_message,
     server_products_off, OffProduct, ProductKey, ServerProductOffReason,
 };
+use ou_db_pg::PermissionScope;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
+use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -163,6 +165,10 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             post(remove_user_from_project),
         )
         .route("/team-member/{id}/leave", post(leave_team))
+    // NOTE: Do NOT merge `archivable_usage_routes()` here — `ou-base-api/src/router.rs`
+    // already mounts `GET|POST /<model>/{id}/usage` and `POST /<model>/usage` for all 11
+    // archivable value models under `/api` (via `ou_base_api::archivable_usage`). Merging
+    // them again here would cause an Axum overlapping-route panic in `ou-app`.
 }
 
 async fn require_project(
@@ -213,30 +219,52 @@ pub(crate) async fn enforce_team_minimum_member_invariant(
     Ok(())
 }
 
-/// Removes a user from all teams in `project_id`, enforcing `shouldHaveAtLeastOneMember`.
+/// Removes a user from all teams in `project_id`, enforcing `shouldHaveAtLeastOneMember`,
+/// and runs leave-project cleanup (`#14486` Finding 5) on PostgreSQL.
 pub(crate) async fn remove_user_memberships_in_project(
     state: &CoreDomainState,
     project_id: &str,
     target_user_id: &str,
 ) -> Result<usize, DomainError> {
     let members = state.store.list_team_members_in_project(project_id).await?;
-    let to_remove: Vec<String> = members
+    let matching: Vec<&TeamMemberRecord> = members
         .iter()
         .filter(|m| {
             m.user_id
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(target_user_id))
         })
-        .map(|m| m.id.to_ascii_lowercase())
         .collect();
-    if to_remove.is_empty() {
+    if matching.is_empty() {
         return Ok(0);
     }
+    let to_remove: Vec<String> = matching.iter().map(|m| m.id.to_ascii_lowercase()).collect();
+    let team_ids: Vec<String> = matching
+        .iter()
+        .filter(|m| !m.team_id.is_empty())
+        .map(|m| m.team_id.clone())
+        .collect();
+    let had_accepted = matching.iter().any(|m| m.has_accepted_invitation);
     let set: HashSet<String> = to_remove.iter().cloned().collect();
     enforce_team_minimum_member_invariant(state, project_id, &set).await?;
     let mut removed = 0usize;
     for id in to_remove {
         removed += usize::from(state.store.delete_team_member(&id).await?);
+    }
+    if removed > 0 {
+        if let Some(pool) = state.store.pg_pool() {
+            for team_id in &team_ids {
+                crate::project_defaults::end_on_call_time_logs_for_team(
+                    pool,
+                    project_id,
+                    target_user_id,
+                    team_id,
+                )
+                .await;
+            }
+            crate::project_defaults::leave_project(pool, target_user_id, project_id, had_accepted)
+                .await;
+        }
     }
     Ok(removed)
 }
@@ -1305,9 +1333,24 @@ async fn update_project_products_visibility(
     };
 
     let settings_json = build_product_settings_json(&next_hidden, &next_kept, &uid, state.now_ms());
-    project.visible_products = crate::pg_store::visible_products_of(Some(&settings_json));
-    project.product_settings_raw = Some(settings_json);
-    state.store.upsert_project(project).await?;
+    if let Some(pool) = state.store.pg_pool() {
+        let pid_uuid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "productSettings" = $2, "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid_uuid)
+        .bind(&settings_json)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        project.visible_products = crate::pg_store::visible_products_of(Some(&settings_json));
+        project.product_settings_raw = Some(settings_json);
+        state.store.upsert_project(project).await?;
+    }
 
     let answer = build_project_products_answer(&state, &props, &project_id, &uid).await?;
     Ok(Json(answer))
@@ -1372,11 +1415,36 @@ async fn update_project_products_pins(
             }
         }
     }
-    project.user_pinned_products.insert(
-        uid.to_ascii_lowercase(),
-        pins.iter().map(|k| k.as_str().to_string()).collect(),
-    );
-    state.store.upsert_project(project).await?;
+    let pin_strings: Vec<String> = pins.iter().map(|k| k.as_str().to_string()).collect();
+    if let Some(pool) = state.store.pg_pool() {
+        let (pid_uuid, uid_uuid) = (
+            Uuid::parse_str(&project_id)
+                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+            Uuid::parse_str(&uid)
+                .map_err(|_| DomainError::BadData("Invalid user ID.".to_string()))?,
+        );
+        // Narrow write: touch ONLY ProjectUserPreference, never Project (`#14486` Finding 7).
+        sqlx::query(
+            r#"INSERT INTO "ProjectUserPreference" ("projectId", "userId", "pinnedProducts", "version")
+               VALUES ($1, $2, $3, 1)
+               ON CONFLICT ("projectId", "userId") DO UPDATE SET
+                 "pinnedProducts" = EXCLUDED."pinnedProducts",
+                 "updatedAt" = now(),
+                 "version" = "ProjectUserPreference"."version" + 1
+               WHERE "ProjectUserPreference"."pinnedProducts" IS DISTINCT FROM EXCLUDED."pinnedProducts""#,
+        )
+        .bind(pid_uuid)
+        .bind(uid_uuid)
+        .bind(json!(pin_strings))
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        project
+            .user_pinned_products
+            .insert(uid.to_ascii_lowercase(), pin_strings);
+        state.store.upsert_project(project).await?;
+    }
 
     let answer = build_project_products_answer(&state, &props, &project_id, &uid).await?;
     Ok(Json(answer))
@@ -1430,6 +1498,542 @@ fn sign_in_provider_listing(providers: &[Value]) -> Value {
     })
 }
 
+const MEMBER_ONBOARDING_EDIT_PERMISSIONS: &[&str] =
+    &["ProjectOwner", "ProjectAdmin", "EditProject"];
+const MEMBER_ONBOARDING_TITLE_MAX_LENGTH: usize = 120;
+const MEMBER_ONBOARDING_INSTRUCTIONS_MAX_LENGTH: usize = 8_000;
+const MEMBER_ONBOARDING_EDIT_DENIED_MESSAGE: &str = "Only a Project Owner, Project Admin, or someone with Edit Project permission can change member onboarding settings.";
+const MEMBER_ONBOARDING_INVALID_STEP_MODE_MESSAGE: &str =
+    "Each onboarding step must be set to Required, Optional, or Off.";
+const MEMBER_ONBOARDING_TITLE_TOO_LONG_MESSAGE: &str =
+    "The instructions heading can be at most 120 characters.";
+const MEMBER_ONBOARDING_TITLE_HTML_MESSAGE: &str =
+    "The instructions heading is plain text and cannot contain < or >.";
+const MEMBER_ONBOARDING_TITLE_CONTROL_MESSAGE: &str =
+    "The instructions heading can hold letters, numbers, and punctuation only.";
+const MEMBER_ONBOARDING_INSTRUCTIONS_TOO_LONG_MESSAGE: &str =
+    "Custom instructions can be at most 8000 characters.";
+const MEMBER_ONBOARDING_INSTRUCTIONS_HTML_MESSAGE: &str = "Custom instructions use Markdown rather than raw HTML. Remove HTML tags and use Markdown formatting or [label](https://...) links instead.";
+const MEMBER_ONBOARDING_INSTRUCTIONS_UNSAFE_LINK_MESSAGE: &str = "Links in custom instructions must start with https://, http://, or mailto:. Other link schemes are refused for security.";
+const MEMBER_ONBOARDING_INSTRUCTIONS_CONTROL_MESSAGE: &str =
+    "Custom instructions can hold text, punctuation, and line breaks only.";
+const MEMBER_ONBOARDING_INSTRUCTIONS_MISSING_MESSAGE: &str = "Write custom instructions before turning on the team instructions step, or set that step to Off.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedOnboardingConfig {
+    open_for_new_members_on_join: bool,
+    enabled_at: Option<String>,
+    phone_step_mode: String,
+    workspace_step_mode: String,
+    test_page_step_mode: String,
+    custom_instructions_step_mode: String,
+    custom_instructions_title: String,
+    custom_instructions_markdown: String,
+}
+
+impl Default for ParsedOnboardingConfig {
+    fn default() -> Self {
+        Self {
+            open_for_new_members_on_join: false,
+            enabled_at: None,
+            phone_step_mode: "optional".to_string(),
+            workspace_step_mode: "optional".to_string(),
+            test_page_step_mode: "optional".to_string(),
+            custom_instructions_step_mode: "off".to_string(),
+            custom_instructions_title: String::new(),
+            custom_instructions_markdown: String::new(),
+        }
+    }
+}
+
+impl ParsedOnboardingConfig {
+    fn to_json(&self) -> Value {
+        json!({
+            "openForNewMembersOnJoin": self.open_for_new_members_on_join,
+            "enabledAt": self.enabled_at,
+            "phoneStepMode": self.phone_step_mode,
+            "workspaceStepMode": self.workspace_step_mode,
+            "testPageStepMode": self.test_page_step_mode,
+            "customInstructionsStepMode": self.custom_instructions_step_mode,
+            "customInstructionsTitle": self.custom_instructions_title,
+            "customInstructionsMarkdown": self.custom_instructions_markdown,
+        })
+    }
+}
+
+fn is_step_mode(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| matches!(*s, "required" | "optional" | "off"))
+}
+
+fn has_control_character(value: &str, allow_line_breaks: bool) -> bool {
+    value.chars().any(|ch| {
+        let code = ch as u32;
+        if allow_line_breaks && (code == 0x0a || code == 0x09) {
+            return false;
+        }
+        code < 0x20 || (0x7f..=0x9f).contains(&code)
+    })
+}
+
+fn normalize_instructions_markdown(value: &str) -> String {
+    value
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
+}
+
+fn contains_raw_html_tag(markdown: &str) -> bool {
+    let bytes = markdown.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let tail = &markdown[i..];
+            let rest = &tail[1..];
+            let starts_tag_or_comment = rest.starts_with("!--")
+                || rest
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic())
+                || (rest.starts_with('/')
+                    && rest
+                        .as_bytes()
+                        .get(1)
+                        .is_some_and(|b| b.is_ascii_alphabetic()));
+            if starts_tag_or_comment {
+                let lower_rest = rest.to_ascii_lowercase();
+                let is_safe_autolink = lower_rest.starts_with("http://")
+                    || lower_rest.starts_with("https://")
+                    || lower_rest.starts_with("mailto:");
+                if !is_safe_autolink {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_unsafe_markdown_link(markdown: &str) -> bool {
+    let lower = markdown.to_ascii_lowercase();
+    for bad_scheme in ["javascript:", "vbscript:", "data:"] {
+        if lower.contains(bad_scheme) {
+            return true;
+        }
+    }
+    let is_safe_target = |raw: &str| -> bool {
+        let cleaned = raw
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim()
+            .to_ascii_lowercase();
+        cleaned.starts_with("https://")
+            || cleaned.starts_with("http://")
+            || cleaned.starts_with("mailto:")
+    };
+    // Check inline links: [label](target...)
+    let mut rest = markdown;
+    while let Some(bracket_close) = rest.find("](") {
+        let after = &rest[bracket_close + 2..];
+        if let Some(paren_close) = after.find(')') {
+            let inside = after[..paren_close].trim();
+            let target = inside.split_whitespace().next().unwrap_or("");
+            if target.is_empty() || !is_safe_target(target) {
+                return true;
+            }
+            rest = &after[paren_close + 1..];
+        } else {
+            break;
+        }
+    }
+    // Check reference link definitions: [id]: target
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            if let Some(colon_pos) = trimmed.find("]:") {
+                let target = trimmed[colon_pos + 2..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                if target.is_empty() || !is_safe_target(target) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn validate_custom_instructions_title(value: &Value) -> Option<&'static str> {
+    if value.is_null() {
+        return None;
+    }
+    let Some(s) = value.as_str() else {
+        return Some(MEMBER_ONBOARDING_TITLE_CONTROL_MESSAGE);
+    };
+    if s.is_empty() {
+        return None;
+    }
+    let trimmed = s.trim();
+    if trimmed.chars().count() > MEMBER_ONBOARDING_TITLE_MAX_LENGTH {
+        return Some(MEMBER_ONBOARDING_TITLE_TOO_LONG_MESSAGE);
+    }
+    if trimmed.contains('<') || trimmed.contains('>') {
+        return Some(MEMBER_ONBOARDING_TITLE_HTML_MESSAGE);
+    }
+    if has_control_character(trimmed, false) {
+        return Some(MEMBER_ONBOARDING_TITLE_CONTROL_MESSAGE);
+    }
+    None
+}
+
+fn validate_custom_instructions_markdown(value: &Value) -> Option<&'static str> {
+    if value.is_null() {
+        return None;
+    }
+    let Some(s) = value.as_str() else {
+        return Some(MEMBER_ONBOARDING_INSTRUCTIONS_CONTROL_MESSAGE);
+    };
+    if s.is_empty() {
+        return None;
+    }
+    let normalized = normalize_instructions_markdown(s);
+    if normalized.chars().count() > MEMBER_ONBOARDING_INSTRUCTIONS_MAX_LENGTH {
+        return Some(MEMBER_ONBOARDING_INSTRUCTIONS_TOO_LONG_MESSAGE);
+    }
+    if has_control_character(&normalized, true) {
+        return Some(MEMBER_ONBOARDING_INSTRUCTIONS_CONTROL_MESSAGE);
+    }
+    if contains_raw_html_tag(&normalized) {
+        return Some(MEMBER_ONBOARDING_INSTRUCTIONS_HTML_MESSAGE);
+    }
+    if has_unsafe_markdown_link(&normalized) {
+        return Some(MEMBER_ONBOARDING_INSTRUCTIONS_UNSAFE_LINK_MESSAGE);
+    }
+    None
+}
+
+fn parse_member_onboarding_config(raw: Option<&Value>) -> ParsedOnboardingConfig {
+    let defaults = ParsedOnboardingConfig::default();
+    let Some(obj) = raw.and_then(Value::as_object) else {
+        return defaults;
+    };
+    let open = obj
+        .get("openForNewMembersOnJoin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let enabled_at = if open {
+        obj.get("enabledAt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+    let phone_step_mode = obj
+        .get("phoneStepMode")
+        .and_then(is_step_mode)
+        .map(ToString::to_string)
+        .unwrap_or(defaults.phone_step_mode);
+    let workspace_step_mode = obj
+        .get("workspaceStepMode")
+        .and_then(is_step_mode)
+        .map(ToString::to_string)
+        .unwrap_or(defaults.workspace_step_mode);
+    let test_page_step_mode = obj
+        .get("testPageStepMode")
+        .and_then(is_step_mode)
+        .map(ToString::to_string)
+        .unwrap_or(defaults.test_page_step_mode);
+    let title = obj
+        .get("customInstructionsTitle")
+        .filter(|v| validate_custom_instructions_title(v).is_none())
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let markdown = obj
+        .get("customInstructionsMarkdown")
+        .filter(|v| validate_custom_instructions_markdown(v).is_none())
+        .and_then(Value::as_str)
+        .map(normalize_instructions_markdown)
+        .unwrap_or_default();
+    let raw_custom_mode = obj
+        .get("customInstructionsStepMode")
+        .and_then(is_step_mode)
+        .map(ToString::to_string)
+        .unwrap_or(defaults.custom_instructions_step_mode);
+    let custom_mode = if markdown.is_empty() {
+        "off".to_string()
+    } else {
+        raw_custom_mode
+    };
+    ParsedOnboardingConfig {
+        open_for_new_members_on_join: open,
+        enabled_at,
+        phone_step_mode,
+        workspace_step_mode,
+        test_page_step_mode,
+        custom_instructions_step_mode: custom_mode,
+        custom_instructions_title: title,
+        custom_instructions_markdown: markdown,
+    }
+}
+
+fn apply_member_onboarding_config_update(
+    current: &ParsedOnboardingConfig,
+    body: &Map<String, Value>,
+    now_iso: &str,
+) -> Result<ParsedOnboardingConfig, DomainError> {
+    for field in [
+        "phoneStepMode",
+        "workspaceStepMode",
+        "testPageStepMode",
+        "customInstructionsStepMode",
+    ] {
+        if let Some(val) = body.get(field) {
+            if is_step_mode(val).is_none() {
+                return Err(DomainError::BadData(
+                    MEMBER_ONBOARDING_INVALID_STEP_MODE_MESSAGE.to_string(),
+                ));
+            }
+        }
+    }
+    if let Some(val) = body.get("customInstructionsTitle") {
+        if let Some(err) = validate_custom_instructions_title(val) {
+            return Err(DomainError::BadData(err.to_string()));
+        }
+    }
+    if let Some(val) = body.get("customInstructionsMarkdown") {
+        if let Some(err) = validate_custom_instructions_markdown(val) {
+            return Err(DomainError::BadData(err.to_string()));
+        }
+    }
+
+    let next_open = body
+        .get("openForNewMembersOnJoin")
+        .and_then(Value::as_bool)
+        .unwrap_or(current.open_for_new_members_on_join);
+    let next_enabled_at = if next_open {
+        if current.open_for_new_members_on_join {
+            current
+                .enabled_at
+                .clone()
+                .or_else(|| Some(now_iso.to_string()))
+        } else {
+            Some(now_iso.to_string())
+        }
+    } else {
+        None
+    };
+
+    let next_title = match body.get("customInstructionsTitle") {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(_) => String::new(),
+        None => current.custom_instructions_title.clone(),
+    };
+    let next_markdown = match body.get("customInstructionsMarkdown") {
+        Some(Value::String(s)) => normalize_instructions_markdown(s),
+        Some(_) => String::new(),
+        None => current.custom_instructions_markdown.clone(),
+    };
+    let next_custom_mode = body
+        .get("customInstructionsStepMode")
+        .and_then(is_step_mode)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| current.custom_instructions_step_mode.clone());
+    if next_custom_mode != "off" && next_markdown.is_empty() {
+        return Err(DomainError::BadData(
+            MEMBER_ONBOARDING_INSTRUCTIONS_MISSING_MESSAGE.to_string(),
+        ));
+    }
+
+    Ok(ParsedOnboardingConfig {
+        open_for_new_members_on_join: next_open,
+        enabled_at: next_enabled_at,
+        phone_step_mode: body
+            .get("phoneStepMode")
+            .and_then(is_step_mode)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| current.phone_step_mode.clone()),
+        workspace_step_mode: body
+            .get("workspaceStepMode")
+            .and_then(is_step_mode)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| current.workspace_step_mode.clone()),
+        test_page_step_mode: body
+            .get("testPageStepMode")
+            .and_then(is_step_mode)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| current.test_page_step_mode.clone()),
+        custom_instructions_step_mode: next_custom_mode,
+        custom_instructions_title: next_title,
+        custom_instructions_markdown: next_markdown,
+    })
+}
+
+async fn read_member_onboarding_user_state_iso(
+    state: &CoreDomainState,
+    project_id: &str,
+    user_id: &str,
+) -> Result<(Option<String>, Option<String>), DomainError> {
+    if let Some(pool) = state.store.pg_pool() {
+        let (Ok(pid), Ok(uid)) = (Uuid::parse_str(project_id), Uuid::parse_str(user_id)) else {
+            return Ok((None, None));
+        };
+        let raw: Option<Option<Value>> = sqlx::query_scalar(
+            r#"SELECT "memberOnboardingState" FROM "ProjectUserPreference"
+               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(uid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let obj = raw.flatten();
+        let read_iso = |key: &str| -> Option<String> {
+            obj.as_ref()
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        };
+        return Ok((read_iso("completedAt"), read_iso("deferredAt")));
+    }
+
+    let progress = state
+        .store
+        .get_member_onboarding(project_id, user_id)
+        .await?;
+    let iso = progress
+        .updated_at_ms
+        .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true));
+    let completed_at = if progress.completed {
+        iso.clone()
+    } else {
+        None
+    };
+    let deferred_at = if progress.deferred { iso } else { None };
+    Ok((completed_at, deferred_at))
+}
+
+async fn build_member_onboarding_answer(
+    state: &CoreDomainState,
+    props: &ou_db_pg::InteractionProps,
+    project_id: &str,
+    user_id: &str,
+) -> Result<Value, DomainError> {
+    let (raw_config, is_require_phone_for_on_call_on, created_by_user_id, member_joined_at) =
+        if let Some(pool) = state.store.pg_pool() {
+            let (pid, uid) = (
+                Uuid::parse_str(project_id)
+                    .map_err(|_| DomainError::NotFound("Project not found.".to_string()))?,
+                Uuid::parse_str(user_id)
+                    .map_err(|_| DomainError::BadData("Invalid user ID.".to_string()))?,
+            );
+            let row = sqlx::query(
+                r#"SELECT "memberOnboardingConfig", "requirePhoneMethodForOnCall", "createdByUserId"
+                   FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+            .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+            let raw_cfg: Option<Value> = row.try_get("memberOnboardingConfig").ok().flatten();
+            let req_phone = row
+                .try_get::<Option<bool>, _>("requirePhoneMethodForOnCall")
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            let creator: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
+            let joined: Option<DateTime<Utc>> = sqlx::query_scalar(
+                r#"SELECT COALESCE("invitationAcceptedAt", "createdAt")
+                   FROM "TeamMember"
+                   WHERE "projectId" = $1 AND "userId" = $2
+                     AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" ASC LIMIT 1"#,
+            )
+            .bind(pid)
+            .bind(uid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            (raw_cfg, req_phone, creator.map(|u| u.to_string()), joined)
+        } else {
+            let project = require_project(state, project_id).await?;
+            let raw_cfg = if project.onboarding_config.is_null() {
+                None
+            } else {
+                Some(project.onboarding_config.clone())
+            };
+            (raw_cfg, false, None, None)
+        };
+
+    let config = parse_member_onboarding_config(raw_config.as_ref());
+    let has_explicit_phone = raw_config
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("phoneStepMode"))
+        .and_then(is_step_mode)
+        .is_some();
+    let effective_phone_step_mode = if !has_explicit_phone && is_require_phone_for_on_call_on {
+        "required".to_string()
+    } else {
+        config.phone_step_mode.clone()
+    };
+
+    let (completed_at, deferred_at) =
+        read_member_onboarding_user_state_iso(state, project_id, user_id).await?;
+
+    let is_project_creator = created_by_user_id
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case(user_id));
+    let has_any_step = effective_phone_step_mode != "off"
+        || config.workspace_step_mode != "off"
+        || config.test_page_step_mode != "off"
+        || (config.custom_instructions_step_mode != "off"
+            && !config.custom_instructions_markdown.trim().is_empty());
+
+    let mut should_auto_open = config.open_for_new_members_on_join
+        && !is_project_creator
+        && completed_at.is_none()
+        && deferred_at.is_none()
+        && has_any_step;
+    if should_auto_open {
+        if let (Some(enabled_str), Some(joined)) = (config.enabled_at.as_deref(), member_joined_at)
+        {
+            if let Ok(enabled_dt) = DateTime::parse_from_rfc3339(enabled_str) {
+                if joined.timestamp_millis() < enabled_dt.timestamp_millis() {
+                    should_auto_open = false;
+                }
+            }
+        }
+    }
+
+    let can_edit_config = props.is_master_admin
+        || holds_any_of(props, project_id, MEMBER_ONBOARDING_EDIT_PERMISSIONS);
+
+    Ok(json!({
+        "config": config.to_json(),
+        "effectivePhoneStepMode": effective_phone_step_mode,
+        "isRequirePhoneForOnCallOn": is_require_phone_for_on_call_on,
+        "userState": {
+            "completedAt": completed_at,
+            "deferredAt": deferred_at,
+        },
+        "shouldAutoOpen": should_auto_open,
+        "canEditConfig": can_edit_config,
+    }))
+}
+
 async fn get_member_onboarding(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1438,13 +2042,8 @@ async fn get_member_onboarding(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     let uid = assert_authenticated_project_member(&props, &project_id)?;
-    let project = require_project(&state, &project_id).await?;
-    let progress = state.store.get_member_onboarding(&project_id, &uid).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "config": project.onboarding_config,
-        "state": progress,
-    })))
+    let answer = build_member_onboarding_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
 }
 
 async fn update_onboarding_config(
@@ -1457,19 +2056,121 @@ async fn update_onboarding_config(
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
-        "Only Project Owners or Admins can configure member onboarding.",
+        MEMBER_ONBOARDING_EDIT_PERMISSIONS,
+        MEMBER_ONBOARDING_EDIT_DENIED_MESSAGE,
     )?;
-    let mut project = require_project(&state, &project_id).await?;
-    project.onboarding_config = Value::Object(payload);
-    state.store.upsert_project(project.clone()).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "config": project.onboarding_config,
-    })))
+
+    let now_iso = Utc
+        .timestamp_millis_opt(state.now_ms())
+        .single()
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::NotFound("Project not found.".to_string()))?;
+        let raw_cfg: Option<Option<Value>> = sqlx::query_scalar(
+            r#"SELECT "memberOnboardingConfig" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let Some(existing_raw) = raw_cfg else {
+            return Err(DomainError::NotFound("Project not found.".to_string()));
+        };
+        let current = parse_member_onboarding_config(existing_raw.as_ref());
+        let next = apply_member_onboarding_config_update(&current, &payload, &now_iso)?;
+        let next_json = next.to_json();
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "memberOnboardingConfig" = $2, "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&next_json)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        let mut project = require_project(&state, &project_id).await?;
+        let current = parse_member_onboarding_config(Some(&project.onboarding_config));
+        let next = apply_member_onboarding_config_update(&current, &payload, &now_iso)?;
+        project.onboarding_config = next.to_json();
+        state.store.upsert_project(project).await?;
+    }
+
+    let answer = build_member_onboarding_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
+}
+
+async fn update_member_onboarding_user_timestamp(
+    state: &CoreDomainState,
+    project_id: &str,
+    user_id: &str,
+    mark_completed: bool,
+) -> Result<(), DomainError> {
+    let now_ms = state.now_ms();
+    let now_iso = Utc
+        .timestamp_millis_opt(now_ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    if let Some(pool) = state.store.pg_pool() {
+        let (pid, uid) = (
+            Uuid::parse_str(project_id)
+                .map_err(|_| DomainError::NotFound("Project not found.".to_string()))?,
+            Uuid::parse_str(user_id)
+                .map_err(|_| DomainError::BadData("Invalid user ID.".to_string()))?,
+        );
+        let (cur_completed, cur_deferred) =
+            read_member_onboarding_user_state_iso(state, project_id, user_id).await?;
+        let next_json = if mark_completed {
+            json!({
+                "completedAt": now_iso,
+                "deferredAt": cur_deferred,
+            })
+        } else {
+            json!({
+                "completedAt": cur_completed,
+                "deferredAt": now_iso,
+            })
+        };
+        sqlx::query(
+            r#"INSERT INTO "ProjectUserPreference" ("projectId", "userId", "memberOnboardingState", "version")
+               VALUES ($1, $2, $3, 1)
+               ON CONFLICT ("projectId", "userId") DO UPDATE SET
+                 "memberOnboardingState" = EXCLUDED."memberOnboardingState",
+                 "updatedAt" = now(),
+                 "version" = "ProjectUserPreference"."version" + 1"#,
+        )
+        .bind(pid)
+        .bind(uid)
+        .bind(next_json)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        let cur = state
+            .store
+            .get_member_onboarding(project_id, user_id)
+            .await?;
+        let next = MemberOnboardingState {
+            completed: if mark_completed { true } else { cur.completed },
+            deferred: if mark_completed { cur.deferred } else { true },
+            updated_at_ms: Some(now_ms),
+        };
+        state
+            .store
+            .set_member_onboarding(project_id, user_id, next)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn complete_onboarding(
@@ -1480,16 +2181,10 @@ async fn complete_onboarding(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     let uid = assert_authenticated_project_member(&props, &project_id)?;
-    let next = MemberOnboardingState {
-        completed: true,
-        deferred: false,
-        updated_at_ms: Some(state.now_ms()),
-    };
-    state
-        .store
-        .set_member_onboarding(&project_id, &uid, next.clone())
-        .await?;
-    Ok(Json(json!({ "state": next })))
+    let _ = require_project(&state, &project_id).await?;
+    update_member_onboarding_user_timestamp(&state, &project_id, &uid, true).await?;
+    let answer = build_member_onboarding_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
 }
 
 async fn defer_onboarding(
@@ -1500,69 +2195,223 @@ async fn defer_onboarding(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     let uid = assert_authenticated_project_member(&props, &project_id)?;
-    let next = MemberOnboardingState {
-        completed: false,
-        deferred: true,
-        updated_at_ms: Some(state.now_ms()),
-    };
-    state
-        .store
-        .set_member_onboarding(&project_id, &uid, next.clone())
-        .await?;
-    Ok(Json(json!({ "state": next })))
+    let _ = require_project(&state, &project_id).await?;
+    update_member_onboarding_user_timestamp(&state, &project_id, &uid, false).await?;
+    let answer = build_member_onboarding_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
 }
 
 // ============================================================================
 // TeamMemberAPI Handlers
 // ============================================================================
 
+const TEAM_MEMBER_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "ProjectUser",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+    "ReadProjectTeam",
+    "ReadTeamMember",
+    "ReadAllProjectResources",
+    "ProjectApiKey",
+];
+
+const EMAIL_LOG_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "ReadEmailLog",
+    "ReadAllProjectResources",
+    "ProjectApiKey",
+];
+
+const MAX_MEMBERSHIPS_PER_SIGN_UP_READ: usize = 100;
+const MAX_PEOPLE_PER_INVITATION_EMAILS_READ: usize = 100;
+const MAX_PEOPLE_PER_PROJECT_REMOVAL_REACH: usize = 100;
+const PROJECT_MEMBER_SEARCH_LIMIT: usize = 5;
+
+fn read_project_member_search_text(payload: &Map<String, Value>) -> Result<String, DomainError> {
+    let raw = payload.get("text").and_then(Value::as_str).ok_or_else(|| {
+        DomainError::BadData("Send what was typed as text, a string.".to_string())
+    })?;
+    let cut: String = raw.trim().chars().take(100).collect();
+    let text = cut.trim().to_string();
+    if text.chars().count() < 2 {
+        return Err(DomainError::BadData(
+            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
+        ));
+    }
+    Ok(text)
+}
+
+fn rank_project_member_match(name: &str, email: Option<&str>, needle: &str) -> (u8, String) {
+    let n_lower = name.to_ascii_lowercase();
+    let e_lower = email.map(str::to_ascii_lowercase).unwrap_or_default();
+    let score = if n_lower == needle || (!e_lower.is_empty() && e_lower == needle) {
+        0
+    } else if n_lower.starts_with(needle) || (!e_lower.is_empty() && e_lower.starts_with(needle)) {
+        1
+    } else {
+        2
+    };
+    let sort_key = if !n_lower.is_empty() {
+        n_lower
+    } else {
+        e_lower
+    };
+    (score, sort_key)
+}
+
 async fn search_members(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
+    let text = read_project_member_search_text(&payload)?;
 
-    let query = payload
-        .get("query")
-        .or_else(|| payload.get("search"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if query.chars().count() < 2 {
-        return Err(DomainError::BadData(
-            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
+    let can_see = props.is_root
+        || props.is_master_admin
+        || holds_any_of(&props, &project_id, TEAM_MEMBER_READ_PERMISSIONS);
+    if !can_see {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to see this project's members.".to_string(),
         ));
     }
-    let needle = query.to_ascii_lowercase();
-    let members = state
-        .store
-        .list_team_members_in_project(&project_id)
-        .await?;
-    let mut seen = HashSet::new();
-    let mut matches = Vec::new();
-    for m in members {
-        if m.has_accepted_invitation
-            && (m.email.to_ascii_lowercase().contains(&needle)
-                || m.name.to_ascii_lowercase().contains(&needle))
-            && seen.insert(m.email.to_ascii_lowercase())
-        {
-            matches.push(json!({
-                "id": m.id,
-                "userId": m.user_id,
-                "name": m.name,
-                "email": m.email,
-            }));
+
+    let needle = text.to_ascii_lowercase();
+    let mut best_by_user: HashMap<String, (String, String, Option<String>)> = HashMap::new();
+
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let rows = sqlx::query(
+            r#"SELECT tm."userId",
+                      tm."hasAcceptedInvitation",
+                      tm."inviteeName",
+                      tm."inviteeEmail",
+                      u."name" AS "userName",
+                      u."email" AS "userEmail"
+               FROM "TeamMember" tm
+               LEFT JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
+               WHERE tm."projectId" = $1 AND tm."deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        for row in rows {
+            let Some(uid): Option<Uuid> = row.try_get("userId").ok().flatten() else {
+                continue;
+            };
+            let accepted = row
+                .try_get::<Option<bool>, _>("hasAcceptedInvitation")
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            let visible_name = if accepted {
+                row.try_get::<Option<String>, _>("userName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            } else {
+                row.try_get::<Option<String>, _>("inviteeName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            };
+            let visible_email = if accepted {
+                row.try_get::<Option<String>, _>("userEmail").ok().flatten()
+            } else {
+                row.try_get::<Option<String>, _>("inviteeEmail")
+                    .ok()
+                    .flatten()
+                    .or_else(|| row.try_get::<Option<String>, _>("userEmail").ok().flatten())
+            };
+            let name_trim = visible_name.trim().to_string();
+            let email_trim = visible_email
+                .map(|e| e.trim().to_string())
+                .filter(|e| !e.is_empty());
+            let name_matches = name_trim.to_ascii_lowercase().contains(&needle);
+            let email_matches = email_trim
+                .as_deref()
+                .is_some_and(|e| e.to_ascii_lowercase().contains(&needle));
+            if !name_matches && !email_matches {
+                continue;
+            }
+            let uid_str = uid.to_string();
+            let key = uid_str.to_ascii_lowercase();
+            best_by_user
+                .entry(key)
+                .and_modify(|(_, existing_name, existing_email)| {
+                    if existing_name.is_empty() && !name_trim.is_empty() {
+                        *existing_name = name_trim.clone();
+                    }
+                    if existing_email.is_none() && email_trim.is_some() {
+                        *existing_email = email_trim.clone();
+                    }
+                })
+                .or_insert((uid_str, name_trim, email_trim));
+        }
+    } else {
+        let members = state
+            .store
+            .list_team_members_in_project(&project_id)
+            .await?;
+        for m in members {
+            let Some(uid) = m.user_id.as_deref().filter(|u| !u.trim().is_empty()) else {
+                continue;
+            };
+            let name_trim = m.name.trim().to_string();
+            let email_trim = (!m.email.trim().is_empty()).then(|| m.email.trim().to_string());
+            let name_matches = name_trim.to_ascii_lowercase().contains(&needle);
+            let email_matches = email_trim
+                .as_deref()
+                .is_some_and(|e| e.to_ascii_lowercase().contains(&needle));
+            if !name_matches && !email_matches {
+                continue;
+            }
+            let key = uid.to_ascii_lowercase();
+            best_by_user
+                .entry(key)
+                .or_insert((uid.to_string(), name_trim, email_trim));
         }
     }
-    Ok(Json(json!({
-        "data": matches,
-        "count": matches.len(),
-    })))
+
+    let mut ranked: Vec<(String, String, Option<String>)> = best_by_user.into_values().collect();
+    ranked.sort_by(|a, b| {
+        rank_project_member_match(&a.1, a.2.as_deref(), &needle).cmp(&rank_project_member_match(
+            &b.1,
+            b.2.as_deref(),
+            &needle,
+        ))
+    });
+    ranked.truncate(PROJECT_MEMBER_SEARCH_LIMIT);
+
+    let members_json: Vec<Value> = ranked
+        .into_iter()
+        .map(|(user_id, name, email)| {
+            let mut obj = Map::new();
+            obj.insert("userId".to_string(), json!(user_id));
+            obj.insert("name".to_string(), json!(name));
+            if let Some(em) = email {
+                obj.insert("email".to_string(), json!(em));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+
+    Ok(no_cache_json(json!({ "members": members_json })))
 }
 
 fn parse_invite_suggestions_request(
@@ -1923,53 +2772,233 @@ async fn invitation_link(
     ))
 }
 
+fn read_uuid_list_field(
+    payload: &Map<String, Value>,
+    field: &str,
+    max: usize,
+    invalid_message: &str,
+    too_many_message: &str,
+) -> Result<Vec<String>, DomainError> {
+    let arr = payload
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| DomainError::BadData(invalid_message.to_string()))?;
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err(DomainError::BadData(invalid_message.to_string()));
+        };
+        let Ok(u) = Uuid::parse_str(s.trim()) else {
+            return Err(DomainError::BadData(invalid_message.to_string()));
+        };
+        let lower = u.to_string().to_ascii_lowercase();
+        if seen.insert(lower.clone()) {
+            unique.push(lower);
+        }
+    }
+    if unique.len() > max {
+        return Err(DomainError::BadData(too_many_message.to_string()));
+    }
+    Ok(unique)
+}
+
 async fn not_signed_up(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     // Whether an address has an account on this server is the server's to
-    // tell, not a project's: master administrators only, like the link
-    // itself (Node's TeamMemberAPI: MasterAdminAuthorization).
+    // tell, not a project's: master administrators only, works with or without
+    // a tenant header (Node's TeamMemberAPI: MasterAdminAuthorization).
     assert_master_admin(&props)?;
-    let members = state
-        .store
-        .list_team_members_in_project(&project_id)
-        .await?;
-    let pending: Vec<Value> = members
-        .into_iter()
-        .filter(|m| !m.has_signed_up)
-        .map(|m| json!({ "id": m.id, "email": m.email, "teamId": m.team_id }))
-        .collect();
-    Ok(Json(json!({
-        "data": pending,
-        "count": pending.len(),
-    })))
+
+    let team_member_ids = read_uuid_list_field(
+        &payload,
+        "teamMemberIds",
+        MAX_MEMBERSHIPS_PER_SIGN_UP_READ,
+        "Team member IDs are required.",
+        "Ask about at most 100 memberships at a time.",
+    )?;
+    if team_member_ids.is_empty() {
+        return Ok(no_cache_json(json!({ "teamMemberIds": [] })));
+    }
+
+    let mut not_signed_up_ids: Vec<String> = Vec::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let parsed: Vec<Uuid> = team_member_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT tm."_id"
+               FROM "TeamMember" tm
+               INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
+               WHERE tm."_id" = ANY($1::uuid[])
+                 AND tm."deletedAt" IS NULL
+                 AND (u."password" IS NULL OR btrim(u."password") = '')"#,
+        )
+        .bind(&parsed)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let match_set: HashSet<String> = rows
+            .into_iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        for id in &team_member_ids {
+            if match_set.contains(id) {
+                not_signed_up_ids.push(id.clone());
+            }
+        }
+    } else {
+        for id in &team_member_ids {
+            if let Some(m) = state.store.get_team_member(id).await? {
+                let has_password = if let Some(uid) = m.user_id.as_deref() {
+                    state
+                        .store
+                        .get_user(uid)
+                        .await?
+                        .and_then(|u| u.password_hash)
+                        .is_some_and(|h| !h.trim().is_empty())
+                } else {
+                    m.has_signed_up
+                };
+                if !has_password && !m.has_signed_up {
+                    not_signed_up_ids.push(m.id.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
+    Ok(no_cache_json(json!({ "teamMemberIds": not_signed_up_ids })))
 }
 
 async fn invitation_emails_not_sent(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let members = state
-        .store
-        .list_team_members_in_project(&project_id)
-        .await?;
-    let unsent: Vec<Value> = members
-        .into_iter()
-        .filter(|m| !m.has_accepted_invitation && !m.invitation_email_sent)
-        .map(|m| json!({ "id": m.id, "email": m.email, "teamId": m.team_id }))
-        .collect();
-    Ok(Json(json!({
-        "data": unsent,
-        "count": unsent.len(),
-    })))
+
+    let user_ids = read_uuid_list_field(
+        &payload,
+        "userIds",
+        MAX_PEOPLE_PER_INVITATION_EMAILS_READ,
+        "Name the people to ask about by user ID.",
+        "Ask about at most 100 people at a time.",
+    )?;
+    if user_ids.is_empty() {
+        return Ok(no_cache_json(json!({ "people": [] })));
+    }
+
+    let can_read_email_logs = props.is_root
+        || props.is_master_admin
+        || holds_any_of(&props, &project_id, EMAIL_LOG_READ_PERMISSIONS);
+    if !can_read_email_logs {
+        return Ok(no_cache_json(json!({ "people": [] })));
+    }
+
+    let mut people: Vec<Value> = Vec::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let uids: Vec<Uuid> = user_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+        let limit = i64::try_from(uids.len().saturating_mul(10)).unwrap_or(1_000);
+        let rows = sqlx::query(
+            r#"SELECT "userId", "status", "statusMessage"
+               FROM "EmailLog"
+               WHERE "projectId" = $1
+                 AND "userId" = ANY($2::uuid[])
+                 AND ("templateType" IS NULL OR "templateType" = 'InviteMember')
+                 AND "incidentId" IS NULL
+                 AND "alertId" IS NULL
+                 AND "monitorId" IS NULL
+                 AND "scheduledMaintenanceId" IS NULL
+                 AND "statusPageId" IS NULL
+                 AND "statusPageAnnouncementId" IS NULL
+                 AND "onCallDutyPolicyId" IS NULL
+                 AND "onCallDutyPolicyEscalationRuleId" IS NULL
+                 AND "onCallDutyPolicyScheduleId" IS NULL
+                 AND "teamId" IS NULL
+                 AND "userOnCallLogTimelineId" IS NULL
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT $3"#,
+        )
+        .bind(pid)
+        .bind(&uids)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let mut seen: HashSet<String> = HashSet::new();
+        for row in rows {
+            let Some(uid): Option<Uuid> = row.try_get("userId").ok().flatten() else {
+                continue;
+            };
+            let uid_lower = uid.to_string().to_ascii_lowercase();
+            if !seen.insert(uid_lower.clone()) {
+                continue;
+            }
+            let status: String = row
+                .try_get::<Option<String>, _>("status")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if status != "Error" && status != "Bounced" {
+                continue;
+            }
+            let status_message = row
+                .try_get::<Option<String>, _>("statusMessage")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let mut obj = Map::new();
+            obj.insert("userId".to_string(), json!(uid_lower));
+            obj.insert("statusMessage".to_string(), json!(status_message));
+            if status == "Bounced" {
+                obj.insert("isBounced".to_string(), json!(true));
+            }
+            people.push(Value::Object(obj));
+        }
+    } else {
+        let asked: HashSet<String> = user_ids.iter().cloned().collect();
+        let members = state
+            .store
+            .list_team_members_in_project(&project_id)
+            .await?;
+        let mut seen: HashSet<String> = HashSet::new();
+        for m in members {
+            let Some(uid) = m.user_id.as_deref().map(str::to_ascii_lowercase) else {
+                continue;
+            };
+            if !asked.contains(&uid) || m.has_accepted_invitation || m.invitation_email_sent {
+                continue;
+            }
+            if seen.insert(uid.clone()) {
+                people.push(json!({
+                    "userId": uid,
+                    "statusMessage": "",
+                }));
+            }
+        }
+    }
+
+    Ok(no_cache_json(json!({ "people": people })))
 }
 
 async fn invitation_emails_not_sent_in_projects(
@@ -1977,44 +3006,178 @@ async fn invitation_emails_not_sent_in_projects(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     // The Admin Dashboard's question, across every project: master
     // administrators only (Node's TeamMemberAPI: MasterAdminAuthorization).
     assert_master_admin(&props)?;
 
-    let requested: HashSet<String> = payload
-        .get("projectIds")
+    let raw_invitees = payload
+        .get("invitees")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let all = state.store.list_all_team_members().await?;
-    let mut unsent = Vec::new();
-    for m in all {
-        if m.has_accepted_invitation || m.invitation_email_sent {
-            continue;
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Name the people to ask about by project ID and user ID.".to_string(),
+            )
+        })?;
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for entry in raw_invitees {
+        let Some(obj) = entry.as_object() else {
+            return Err(DomainError::BadData(
+                "Name the people to ask about by project ID and user ID.".to_string(),
+            ));
+        };
+        let Some(pid_raw) = obj.get("projectId").and_then(Value::as_str) else {
+            return Err(DomainError::BadData(
+                "Name the people to ask about by project ID and user ID.".to_string(),
+            ));
+        };
+        let Some(uid_raw) = obj.get("userId").and_then(Value::as_str) else {
+            return Err(DomainError::BadData(
+                "Name the people to ask about by project ID and user ID.".to_string(),
+            ));
+        };
+        let (Ok(pid), Ok(uid)) = (
+            Uuid::parse_str(pid_raw.trim()),
+            Uuid::parse_str(uid_raw.trim()),
+        ) else {
+            return Err(DomainError::BadData(
+                "Name the people to ask about by project ID and user ID.".to_string(),
+            ));
+        };
+        let pair = (
+            pid.to_string().to_ascii_lowercase(),
+            uid.to_string().to_ascii_lowercase(),
+        );
+        if seen_pairs.insert(pair.clone()) {
+            pairs.push(pair);
         }
-        let pid = m.project_id.to_ascii_lowercase();
-        if !requested.is_empty() && !requested.contains(&pid) {
-            continue;
-        }
-        unsent.push(json!({
-            "id": m.id,
-            "projectId": m.project_id,
-            "email": m.email,
-        }));
     }
-    Ok(Json(json!({
-        "data": unsent,
-        "count": unsent.len(),
-    })))
+    if pairs.len() > MAX_PEOPLE_PER_INVITATION_EMAILS_READ {
+        return Err(DomainError::BadData(
+            "Ask about at most 100 people at a time.".to_string(),
+        ));
+    }
+    if pairs.is_empty() {
+        return Ok(no_cache_json(json!({ "invitees": [] })));
+    }
+
+    let mut invitees: Vec<Value> = Vec::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let mut pids: Vec<Uuid> = Vec::new();
+        let mut uids: Vec<Uuid> = Vec::new();
+        let mut pid_set: HashSet<Uuid> = HashSet::new();
+        let mut uid_set: HashSet<Uuid> = HashSet::new();
+        for (p, u) in &pairs {
+            if let Ok(pu) = Uuid::parse_str(p) {
+                if pid_set.insert(pu) {
+                    pids.push(pu);
+                }
+            }
+            if let Ok(uu) = Uuid::parse_str(u) {
+                if uid_set.insert(uu) {
+                    uids.push(uu);
+                }
+            }
+        }
+        let limit = i64::try_from(
+            pids.len()
+                .saturating_mul(uids.len())
+                .min(MAX_PEOPLE_PER_INVITATION_EMAILS_READ)
+                .saturating_mul(10),
+        )
+        .unwrap_or(1_000);
+        let rows = sqlx::query(
+            r#"SELECT "projectId", "userId", "status", "statusMessage"
+               FROM "EmailLog"
+               WHERE "projectId" = ANY($1::uuid[])
+                 AND "userId" = ANY($2::uuid[])
+                 AND ("templateType" IS NULL OR "templateType" = 'InviteMember')
+                 AND "incidentId" IS NULL
+                 AND "alertId" IS NULL
+                 AND "monitorId" IS NULL
+                 AND "scheduledMaintenanceId" IS NULL
+                 AND "statusPageId" IS NULL
+                 AND "statusPageAnnouncementId" IS NULL
+                 AND "onCallDutyPolicyId" IS NULL
+                 AND "onCallDutyPolicyEscalationRuleId" IS NULL
+                 AND "onCallDutyPolicyScheduleId" IS NULL
+                 AND "teamId" IS NULL
+                 AND "userOnCallLogTimelineId" IS NULL
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT $3"#,
+        )
+        .bind(&pids)
+        .bind(&uids)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for row in rows {
+            let (Some(pid), Some(uid)): (Option<Uuid>, Option<Uuid>) = (
+                row.try_get("projectId").ok().flatten(),
+                row.try_get("userId").ok().flatten(),
+            ) else {
+                continue;
+            };
+            let key = (
+                pid.to_string().to_ascii_lowercase(),
+                uid.to_string().to_ascii_lowercase(),
+            );
+            if !seen_pairs.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            let status: String = row
+                .try_get::<Option<String>, _>("status")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if status != "Error" && status != "Bounced" {
+                continue;
+            }
+            let status_message = row
+                .try_get::<Option<String>, _>("statusMessage")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let mut obj = Map::new();
+            obj.insert("projectId".to_string(), json!(key.0));
+            obj.insert("userId".to_string(), json!(key.1));
+            obj.insert("statusMessage".to_string(), json!(status_message));
+            if status == "Bounced" {
+                obj.insert("isBounced".to_string(), json!(true));
+            }
+            invitees.push(Value::Object(obj));
+        }
+    } else {
+        let all = state.store.list_all_team_members().await?;
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for m in all {
+            if m.has_accepted_invitation || m.invitation_email_sent {
+                continue;
+            }
+            let Some(uid) = m.user_id.as_deref().map(str::to_ascii_lowercase) else {
+                continue;
+            };
+            let key = (m.project_id.to_ascii_lowercase(), uid);
+            if seen_pairs.contains(&key) && seen.insert(key.clone()) {
+                invitees.push(json!({
+                    "projectId": key.0,
+                    "userId": key.1,
+                    "statusMessage": "",
+                }));
+            }
+        }
+    }
+
+    Ok(no_cache_json(json!({ "invitees": invitees })))
 }
 
 async fn resend_invitation(
@@ -2053,51 +3216,190 @@ async fn resend_invitation(
     })))
 }
 
+const TEAM_MEMBER_DELETE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "DeleteProjectTeam",
+    "RemoveProjectTeamMembers",
+    "DeleteTeamMember",
+];
+
 async fn project_removal_reach(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
 
-    let user_id_raw = payload
-        .get("userId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("userId is required.".to_string()))?;
-    let target_uid = parse_uuid(user_id_raw, "Invalid userId.")?;
+    let user_ids = read_uuid_list_field(
+        &payload,
+        "userIds",
+        MAX_PEOPLE_PER_PROJECT_REMOVAL_REACH,
+        "Name the people to ask about by user ID.",
+        "Ask about at most 100 people at a time.",
+    )?;
+    if user_ids.is_empty() || props.is_root || props.is_master_admin {
+        return Ok(no_cache_json(json!({ "people": [] })));
+    }
 
+    // Check caller's delete permissions in this project: unscoped allow covers every team.
+    let project_perms = props
+        .user_tenant_access_permission
+        .get(&project_id)
+        .or_else(|| {
+            props
+                .user_tenant_access_permission
+                .get(&project_id.to_ascii_lowercase())
+        });
+    let mut has_unscoped_delete = false;
+    let mut has_owned_delete = false;
+    let mut owned_grant_team_ids: Vec<Uuid> = Vec::new();
+    if let Some(tp) = project_perms {
+        for perm in &tp.permissions {
+            if perm.is_block_permission {
+                continue;
+            }
+            if TEAM_MEMBER_DELETE_PERMISSIONS.contains(&perm.permission.as_str()) {
+                if perm.scope == Some(PermissionScope::Owned) {
+                    has_owned_delete = true;
+                    if let Some(tid) = perm
+                        .team_id
+                        .as_deref()
+                        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                    {
+                        owned_grant_team_ids.push(tid);
+                    }
+                } else if perm.label_ids.is_empty() {
+                    has_unscoped_delete = true;
+                }
+            }
+        }
+    }
+    if has_unscoped_delete {
+        return Ok(no_cache_json(json!({ "people": [] })));
+    }
+
+    // Determine which teams the caller owns (when delete is scoped to owned teams)
+    // and which teams the caller may read (for naming out-of-reach teams).
+    let can_read_teams = holds_any_of(&props, &project_id, TEAM_MEMBER_READ_PERMISSIONS);
+    let owned_team_ids: HashSet<String> = if has_owned_delete {
+        let mut set: HashSet<String> = HashSet::new();
+        if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
+            if let Some(caller_uid) = props
+                .user_id
+                .as_deref()
+                .and_then(|u| Uuid::parse_str(u.trim()).ok())
+            {
+                let direct: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "ownedTeamId" FROM "TeamOwnerUser"
+                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .bind(caller_uid)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                for u in direct {
+                    set.insert(u.to_string().to_ascii_lowercase());
+                }
+            }
+            if !owned_grant_team_ids.is_empty() {
+                let via_teams: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "ownedTeamId" FROM "TeamOwnerTeam"
+                       WHERE "projectId" = $1 AND "teamId" = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .bind(&owned_grant_team_ids)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                for u in via_teams {
+                    set.insert(u.to_string().to_ascii_lowercase());
+                }
+            }
+        }
+        set
+    } else {
+        HashSet::new()
+    };
+
+    let asked_set: HashSet<String> = user_ids.iter().cloned().collect();
+    let teams = state.store.list_teams_in_project(&project_id).await?;
+    let team_name_by_id: HashMap<String, String> = teams
+        .into_iter()
+        .map(|t| (t.id.to_ascii_lowercase(), t.name))
+        .collect();
     let members = state
         .store
         .list_team_members_in_project(&project_id)
         .await?;
-    let target_members: Vec<&TeamMemberRecord> = members
-        .iter()
-        .filter(|m| {
-            m.user_id
-                .as_deref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(&target_uid))
-        })
-        .collect();
-    let removing_ids: HashSet<String> = target_members
-        .iter()
-        .map(|m| m.id.to_ascii_lowercase())
-        .collect();
-    let blocked_by_last_member =
-        enforce_team_minimum_member_invariant(&state, &project_id, &removing_ids)
-            .await
-            .is_err();
-    let team_ids: Vec<String> = target_members.iter().map(|m| m.team_id.clone()).collect();
-    Ok(Json(json!({
-        "projectId": project_id,
-        "userId": target_uid,
-        "teamCount": team_ids.len(),
-        "teamIds": team_ids,
-        "canRemove": !blocked_by_last_member,
-    })))
+
+    struct ReachAccum {
+        team_names: Vec<String>,
+        team_ids_seen: HashSet<String>,
+        hidden_team_count: usize,
+        has_team_in_reach: bool,
+    }
+    let mut by_user: HashMap<String, ReachAccum> = HashMap::new();
+    for m in members {
+        let Some(uid) = m.user_id.as_deref().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if !asked_set.contains(&uid) {
+            continue;
+        }
+        let acc = by_user.entry(uid).or_insert_with(|| ReachAccum {
+            team_names: Vec::new(),
+            team_ids_seen: HashSet::new(),
+            hidden_team_count: 0,
+            has_team_in_reach: false,
+        });
+        let tid_lower = m.team_id.to_ascii_lowercase();
+        let reachable = has_owned_delete && owned_team_ids.contains(&tid_lower);
+        if reachable {
+            acc.has_team_in_reach = true;
+        } else if tid_lower.is_empty() {
+            acc.hidden_team_count += 1;
+        } else if acc.team_ids_seen.insert(tid_lower.clone()) {
+            if can_read_teams {
+                if let Some(name) = team_name_by_id
+                    .get(&tid_lower)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    acc.team_names.push(name.to_string());
+                } else {
+                    acc.hidden_team_count += 1;
+                }
+            } else {
+                acc.hidden_team_count += 1;
+            }
+        }
+    }
+
+    let mut people: Vec<Value> = Vec::new();
+    for uid in &user_ids {
+        let Some(mut acc) = by_user.remove(uid) else {
+            continue;
+        };
+        if acc.team_names.is_empty() && acc.hidden_team_count == 0 {
+            continue;
+        }
+        acc.team_names.sort();
+        acc.team_names.dedup();
+        people.push(json!({
+            "userId": uid,
+            "teamNames": acc.team_names,
+            "hiddenTeamCount": acc.hidden_team_count,
+            "hasTeamInReach": acc.has_team_in_reach,
+        }));
+    }
+
+    Ok(no_cache_json(json!({ "people": people })))
 }
 
 async fn remove_user_from_project(
@@ -2113,7 +3415,7 @@ async fn remove_user_from_project(
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin", "DeleteTeamMember"],
+        TEAM_MEMBER_DELETE_PERMISSIONS,
         "You do not have permission to remove users from this project.",
     )?;
 
@@ -2127,6 +3429,7 @@ async fn remove_user_from_project(
         "projectId": project_id,
         "userId": target_uid,
         "removedMemberships": removed,
+        "numberOfMembershipsDeleted": removed,
     })))
 }
 
@@ -2159,9 +3462,899 @@ async fn leave_team(
     let mut set = HashSet::new();
     set.insert(member.id.to_ascii_lowercase());
     enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
-    state.store.delete_team_member(&member.id).await?;
+    let deleted = state.store.delete_team_member(&member.id).await?;
+    if deleted {
+        if let Some(pool) = state.store.pg_pool() {
+            if !member.team_id.is_empty() {
+                crate::project_defaults::end_on_call_time_logs_for_team(
+                    pool,
+                    &member.project_id,
+                    &caller_id,
+                    &member.team_id,
+                )
+                .await;
+            }
+            crate::project_defaults::leave_project(
+                pool,
+                &caller_id,
+                &member.project_id,
+                member.has_accepted_invitation,
+            )
+            .await;
+        }
+    }
     Ok(Json(json!({
         "teamMemberId": member.id,
         "left": true,
+    })))
+}
+
+// ============================================================================
+// ArchivableValueAPI — Generic Usage Routes (`#14406` Finding 2)
+// ============================================================================
+
+const ARCHIVABLE_VALUE_TABLES: &[(&str, &str)] = &[
+    ("/incident-state", "IncidentState"),
+    ("/incident-severity", "IncidentSeverity"),
+    ("/alert-state", "AlertState"),
+    ("/alert-severity", "AlertSeverity"),
+    ("/monitor-status", "MonitorStatus"),
+    ("/scheduled-maintenance-state", "ScheduledMaintenanceState"),
+    ("/label", "Label"),
+    ("/incident-role", "IncidentRole"),
+    ("/incident-postmortem-status", "IncidentPostmortemStatus"),
+    ("/security-case-status", "SecurityCaseStatus"),
+    ("/security-case-priority", "SecurityCasePriority"),
+];
+
+const ARCHIVABLE_USAGE_COUNT_CAP: i64 = 10_000;
+const ARCHIVABLE_VALUES_USAGE_MAX_IDS: usize = 100;
+
+const SETTINGS_TABLE_SUFFIXES: &[&str] = &[
+    "Rule",
+    "Template",
+    "Setting",
+    "Measurement",
+    "Feed",
+    "Connection",
+    "Permission",
+];
+
+const SETTINGS_REFERENCES: &[(&str, &str)] = &[
+    ("Project", "incidentInvestigationMinimumSeverity"),
+    ("Project", "alertInvestigationMinimumSeverity"),
+    ("StatusPage", "downtimeMonitorStatuses"),
+    ("ServiceLevelObjective", "downtimeMonitorStatuses"),
+    ("ServiceLevelObjective", "monitorLabels"),
+    ("Monitor", "suppressAlertsWhenParentMonitorStatuses"),
+    ("NetworkSite", "alertSeverity"),
+    ("SecurityPlaybook", "minimumSecurityCasePriority"),
+    ("HostCollectorConfig", "labels"),
+];
+
+struct JsonUsageSpec {
+    table_name: &'static str,
+    column: &'static str,
+    value_tables: &'static [&'static str],
+    title: &'static str,
+    singular_title: &'static str,
+}
+
+const JSON_USAGE_COLUMNS: &[JsonUsageSpec] = &[
+    JsonUsageSpec {
+        table_name: "Monitor",
+        column: "monitorSteps",
+        value_tables: &[
+            "MonitorStatus",
+            "IncidentSeverity",
+            "AlertSeverity",
+            "Label",
+            "IncidentRole",
+        ],
+        title: "Monitors",
+        singular_title: "Monitor",
+    },
+    JsonUsageSpec {
+        table_name: "MonitorTemplate",
+        column: "monitorSteps",
+        value_tables: &[
+            "MonitorStatus",
+            "IncidentSeverity",
+            "AlertSeverity",
+            "Label",
+            "IncidentRole",
+        ],
+        title: "Monitor Templates",
+        singular_title: "Monitor Template",
+    },
+    JsonUsageSpec {
+        table_name: "IncidentGroupingRule",
+        column: "episodeMemberRoleAssignments",
+        value_tables: &["IncidentRole"],
+        title: "Incident Grouping Rules",
+        singular_title: "Incident Grouping Rule",
+    },
+    JsonUsageSpec {
+        table_name: "Workflow",
+        column: "graph",
+        value_tables: &[
+            "IncidentState",
+            "IncidentSeverity",
+            "AlertState",
+            "AlertSeverity",
+            "MonitorStatus",
+            "ScheduledMaintenanceState",
+            "Label",
+            "IncidentRole",
+        ],
+        title: "Workflows",
+        singular_title: "Workflow",
+    },
+    JsonUsageSpec {
+        table_name: "SecurityPlaybook",
+        column: "steps",
+        value_tables: &["SecurityCasePriority", "SecurityCaseStatus"],
+        title: "Security Playbooks",
+        singular_title: "Security Playbook",
+    },
+];
+
+/// Mounts `GET|POST /<model>/{id}/usage` and `POST /<model>/usage` for all 11
+/// archivable value tables (`packages/Common/Server/API/ArchivableValueAPI.ts`).
+pub fn archivable_usage_routes() -> Router<Arc<CoreDomainState>> {
+    let mut router = Router::new();
+    for &(api_path, table_name) in ARCHIVABLE_VALUE_TABLES {
+        let single_path = format!("{api_path}/{{id}}/usage");
+        let bulk_path = format!("{api_path}/usage");
+        router = router
+            .route(
+                &single_path,
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        archivable_single_usage(st, table_name, id, headers, qp).await
+                    },
+                )
+                .post(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        archivable_single_usage(st, table_name, id, headers, qp).await
+                    },
+                ),
+            )
+            .route(
+                &bulk_path,
+                post(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        archivable_bulk_usage(st, table_name, headers, qp, body).await
+                    },
+                ),
+            );
+    }
+    router
+}
+
+fn check_may_manage_archivable_value(
+    props: &ou_db_pg::InteractionProps,
+    project_id: &str,
+    table_name: &str,
+) -> Result<(), DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let Some(table) = ou_schema_ir::find_pg_table(table_name) else {
+        return Err(DomainError::Internal(format!(
+            "Unknown archivable value table {table_name}"
+        )));
+    };
+    let can_update = holds_any_of(props, project_id, table.update_permissions());
+    let can_delete = holds_any_of(props, project_id, table.delete_permissions());
+    if can_update || can_delete {
+        Ok(())
+    } else {
+        Err(DomainError::NotAuthorized(format!(
+            "You do not have permission to manage {} in this project.",
+            table.plural_name
+        )))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum UsageDeleteEffect {
+    Refused,
+    Deleted,
+    Cleared,
+    RemovedFromList,
+    LeftDangling,
+}
+
+impl UsageDeleteEffect {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Refused => "Refused",
+            Self::Deleted => "Deleted",
+            Self::Cleared => "Cleared",
+            Self::RemovedFromList => "RemovedFromList",
+            Self::LeftDangling => "LeftDangling",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum UsageKind {
+    Records,
+    Settings,
+    Personal,
+}
+
+impl UsageKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Records => "Records",
+            Self::Settings => "Settings",
+            Self::Personal => "Personal",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum UsageSourceQuery {
+    DirectFk {
+        record_table: &'static str,
+        fk_column: String,
+        project_column: Option<&'static str>,
+        has_deleted_at: bool,
+        person_column: Option<&'static str>,
+    },
+    ManyToMany {
+        record_table: &'static str,
+        join_table: &'static str,
+        join_record_col: String,
+        join_value_col: String,
+        project_column: Option<&'static str>,
+        has_deleted_at: bool,
+        person_column: Option<&'static str>,
+    },
+    JsonColumn {
+        record_table: &'static str,
+        json_column: &'static str,
+        project_column: Option<&'static str>,
+        has_deleted_at: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct UsageSource {
+    record_table: &'static str,
+    title: &'static str,
+    singular_title: &'static str,
+    effect: UsageDeleteEffect,
+    kind: UsageKind,
+    is_list: bool,
+    is_personal: bool,
+    query: UsageSourceQuery,
+}
+
+fn is_settings_reference(table_name: &str, property_name: &str) -> bool {
+    SETTINGS_TABLE_SUFFIXES
+        .iter()
+        .any(|suffix| table_name.ends_with(suffix))
+        || SETTINGS_REFERENCES
+            .iter()
+            .any(|&(t, p)| t == table_name && p == property_name)
+}
+
+fn effect_of_on_delete(on_delete: Option<&str>) -> UsageDeleteEffect {
+    match on_delete.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
+        Some("CASCADE") => UsageDeleteEffect::Deleted,
+        Some("SET NULL") | Some("SET DEFAULT") => UsageDeleteEffect::Cleared,
+        _ => UsageDeleteEffect::Refused,
+    }
+}
+
+fn project_column_of(table: &ou_schema_ir::PgTableDescriptor) -> Option<&'static str> {
+    if let Some(tc) = table.tenant_column {
+        if table.columns().iter().any(|c| c.name == tc) {
+            return Some(tc);
+        }
+    }
+    if table.columns().iter().any(|c| c.name == "projectId") {
+        return Some("projectId");
+    }
+    None
+}
+
+fn person_column_of(table: &ou_schema_ir::PgTableDescriptor) -> Option<&'static str> {
+    let col = ou_db_pg::metadata::current_user_column(table.table_name)?;
+    let has_col = table.columns().iter().any(|c| c.name == col);
+    let has_project = table.columns().iter().any(|c| c.name == "projectId");
+    if has_col && has_project {
+        Some(col)
+    } else {
+        None
+    }
+}
+
+fn collect_archivable_usage_sources(value_table: &str) -> Vec<UsageSource> {
+    let mut sources: Vec<UsageSource> = Vec::new();
+    for table in ou_schema_ir::pg_tables() {
+        if table.table_name == value_table {
+            continue;
+        }
+        let project_column = project_column_of(table);
+        let has_deleted_at = table.columns().iter().any(|c| c.name == "deletedAt");
+        let person_column = person_column_of(table);
+        let title = if table.plural_name.is_empty() {
+            table.table_name
+        } else {
+            table.plural_name
+        };
+        let singular_title = if table.singular_name.is_empty() {
+            table.table_name
+        } else {
+            table.singular_name
+        };
+
+        for rel in table.relations() {
+            if rel.target_table != value_table {
+                continue;
+            }
+            let kind = if person_column.is_some() {
+                UsageKind::Personal
+            } else if is_settings_reference(table.table_name, rel.property_name) {
+                UsageKind::Settings
+            } else {
+                UsageKind::Records
+            };
+            if rel.relation_type == "many-to-many" {
+                let Some(join_table) = rel.join_table else {
+                    continue;
+                };
+                let (join_record_col, join_value_col) =
+                    ou_db_pg::metadata::join_table_columns(table, rel);
+                sources.push(UsageSource {
+                    record_table: table.table_name,
+                    title,
+                    singular_title,
+                    effect: UsageDeleteEffect::RemovedFromList,
+                    kind,
+                    is_list: true,
+                    is_personal: person_column.is_some(),
+                    query: UsageSourceQuery::ManyToMany {
+                        record_table: table.table_name,
+                        join_table,
+                        join_record_col,
+                        join_value_col,
+                        project_column,
+                        has_deleted_at,
+                        person_column,
+                    },
+                });
+            } else if rel.relation_type == "many-to-one" {
+                let fk_col = rel
+                    .join_column
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("{}Id", rel.property_name));
+                if !table.columns().iter().any(|c| c.name == fk_col) {
+                    continue;
+                }
+                sources.push(UsageSource {
+                    record_table: table.table_name,
+                    title,
+                    singular_title,
+                    effect: effect_of_on_delete(rel.on_delete),
+                    kind,
+                    is_list: false,
+                    is_personal: person_column.is_some(),
+                    query: UsageSourceQuery::DirectFk {
+                        record_table: table.table_name,
+                        fk_column: fk_col,
+                        project_column,
+                        has_deleted_at,
+                        person_column,
+                    },
+                });
+            }
+        }
+    }
+
+    for spec in JSON_USAGE_COLUMNS {
+        if !spec.value_tables.contains(&value_table) {
+            continue;
+        }
+        let Some(table) = ou_schema_ir::find_pg_table(spec.table_name) else {
+            continue;
+        };
+        if !table.columns().iter().any(|c| c.name == spec.column) {
+            continue;
+        }
+        sources.push(UsageSource {
+            record_table: spec.table_name,
+            title: spec.title,
+            singular_title: spec.singular_title,
+            effect: UsageDeleteEffect::LeftDangling,
+            kind: UsageKind::Settings,
+            is_list: false,
+            is_personal: false,
+            query: UsageSourceQuery::JsonColumn {
+                record_table: spec.table_name,
+                json_column: spec.column,
+                project_column: project_column_of(table),
+                has_deleted_at: table.columns().iter().any(|c| c.name == "deletedAt"),
+            },
+        });
+    }
+
+    sources
+}
+
+fn build_record_conditions_sql(
+    project_column: Option<&str>,
+    has_deleted_at: bool,
+    person_column: Option<&str>,
+) -> Vec<String> {
+    let mut conds = Vec::new();
+    if let Some(pcol) = project_column {
+        conds.push(format!(r#""record"."{pcol}" = $2"#));
+    }
+    if has_deleted_at {
+        conds.push(r#""record"."deletedAt" IS NULL"#.to_string());
+    }
+    if let Some(ucol) = person_column {
+        conds.push(format!(
+            r#"EXISTS (SELECT 1 FROM "TeamMember" AS "tm" WHERE "tm"."projectId" = $2 AND "tm"."userId" = "record"."{ucol}" AND "tm"."hasAcceptedInvitation" = true AND "tm"."deletedAt" IS NULL)"#
+        ));
+    }
+    conds
+}
+
+fn source_select_sql(source: &UsageSource) -> String {
+    match &source.query {
+        UsageSourceQuery::DirectFk {
+            record_table,
+            fk_column,
+            project_column,
+            has_deleted_at,
+            person_column,
+        } => {
+            let counted = person_column.unwrap_or("_id");
+            let mut conds = vec![format!(r#""record"."{fk_column}" = ANY($1::uuid[])"#)];
+            conds.extend(build_record_conditions_sql(
+                *project_column,
+                *has_deleted_at,
+                *person_column,
+            ));
+            format!(
+                r#"SELECT "record"."{counted}" AS "countedId" FROM "{record_table}" AS "record" WHERE {}"#,
+                conds.join(" AND ")
+            )
+        }
+        UsageSourceQuery::ManyToMany {
+            record_table,
+            join_table,
+            join_record_col,
+            join_value_col,
+            project_column,
+            has_deleted_at,
+            person_column,
+        } => {
+            let counted = person_column.unwrap_or("_id");
+            let mut conds = vec![format!(r#""join"."{join_value_col}" = ANY($1::uuid[])"#)];
+            conds.extend(build_record_conditions_sql(
+                *project_column,
+                *has_deleted_at,
+                *person_column,
+            ));
+            format!(
+                r#"SELECT "record"."{counted}" AS "countedId" FROM "{join_table}" AS "join" INNER JOIN "{record_table}" AS "record" ON "record"."_id" = "join"."{join_record_col}" WHERE {}"#,
+                conds.join(" AND ")
+            )
+        }
+        UsageSourceQuery::JsonColumn {
+            record_table,
+            json_column,
+            project_column,
+            has_deleted_at,
+        } => {
+            let mut conds = vec![format!(
+                r#""record"."{json_column}" IS NOT NULL AND "record"."{json_column}"::text LIKE ANY($3::text[])"#
+            )];
+            conds.extend(build_record_conditions_sql(
+                *project_column,
+                *has_deleted_at,
+                None,
+            ));
+            format!(
+                r#"SELECT "record"."_id" AS "countedId" FROM "{record_table}" AS "record" WHERE {}"#,
+                conds.join(" AND ")
+            )
+        }
+    }
+}
+
+async fn count_distinct_usage(
+    pool: &sqlx::PgPool,
+    sources: &[&UsageSource],
+    value_ids: &[Uuid],
+    project_id: Uuid,
+    patterns: &[String],
+) -> Result<i64, DomainError> {
+    if sources.is_empty() || value_ids.is_empty() {
+        return Ok(0);
+    }
+    let is_personal = sources.iter().any(|s| s.is_personal);
+    let rows_per_record: usize = sources
+        .iter()
+        .map(|s| if s.is_list { value_ids.len() } else { 1 })
+        .sum();
+    let selects: Vec<String> = sources.iter().map(|s| source_select_sql(s)).collect();
+    let cap_plus_one = ARCHIVABLE_USAGE_COUNT_CAP + 1;
+
+    let sql = if !is_personal && rows_per_record == 1 {
+        format!(
+            r#"SELECT COUNT(*)::bigint AS "count" FROM ({} LIMIT {cap_plus_one}) AS "uses""#,
+            selects[0]
+        )
+    } else {
+        let union = selects.join(" UNION ALL ");
+        let bounded = if is_personal {
+            union
+        } else {
+            let inner_limit =
+                cap_plus_one.saturating_mul(i64::try_from(rows_per_record).unwrap_or(1));
+            format!("{union} LIMIT {inner_limit}")
+        };
+        format!(
+            r#"SELECT COUNT(*)::bigint AS "count" FROM (SELECT DISTINCT "countedId" FROM ({bounded}) AS "rows" LIMIT {cap_plus_one}) AS "uses""#
+        )
+    };
+
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(value_ids)
+        .bind(project_id)
+        .bind(patterns)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    Ok(count)
+}
+
+async fn count_archivable_uses(
+    pool: &sqlx::PgPool,
+    value_table: &str,
+    value_ids: &[Uuid],
+    project_id: Uuid,
+    effects_filter: Option<&[UsageDeleteEffect]>,
+) -> Result<Vec<Value>, DomainError> {
+    if value_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all_sources = collect_archivable_usage_sources(value_table);
+    let patterns: Vec<String> = value_ids
+        .iter()
+        .map(|id| format!("%{}%", id.to_string().to_ascii_lowercase()))
+        .collect();
+
+    // Group sources by (record_table, kind, effect) in deterministic order.
+    let mut group_order: Vec<(&'static str, UsageKind, UsageDeleteEffect)> = Vec::new();
+    let mut grouped: HashMap<(&'static str, UsageKind, UsageDeleteEffect), Vec<&UsageSource>> =
+        HashMap::new();
+    for src in &all_sources {
+        if let Some(allowed) = effects_filter {
+            if !allowed.contains(&src.effect) {
+                continue;
+            }
+        }
+        let key = (src.record_table, src.kind, src.effect);
+        if !grouped.contains_key(&key) {
+            group_order.push(key);
+        }
+        grouped.entry(key).or_default().push(src);
+    }
+
+    struct RawItem {
+        table_name: &'static str,
+        title: &'static str,
+        singular_title: &'static str,
+        count: i64,
+        is_count_capped: bool,
+        total_count: Option<i64>,
+        is_total_count_capped: bool,
+        effect: UsageDeleteEffect,
+        kind: UsageKind,
+    }
+
+    let mut raw_items: Vec<RawItem> = Vec::new();
+    for key in group_order {
+        let Some(srcs) = grouped.get(&key) else {
+            continue;
+        };
+        let raw_count = count_distinct_usage(pool, srcs, value_ids, project_id, &patterns).await?;
+        if raw_count <= 0 {
+            continue;
+        }
+        let first = srcs[0];
+        raw_items.push(RawItem {
+            table_name: first.record_table,
+            title: first.title,
+            singular_title: first.singular_title,
+            count: raw_count.min(ARCHIVABLE_USAGE_COUNT_CAP),
+            is_count_capped: raw_count > ARCHIVABLE_USAGE_COUNT_CAP,
+            total_count: None,
+            is_total_count_capped: false,
+            effect: first.effect,
+            kind: first.kind,
+        });
+    }
+
+    // Compute combined totalCount when a (table, kind) appears with >= 2 effects.
+    let mut table_kind_counts: HashMap<(&'static str, UsageKind), usize> = HashMap::new();
+    for item in &raw_items {
+        *table_kind_counts
+            .entry((item.table_name, item.kind))
+            .or_insert(0) += 1;
+    }
+    for ((table_name, kind), n) in table_kind_counts {
+        if n < 2 {
+            continue;
+        }
+        let combined_sources: Vec<&UsageSource> = all_sources
+            .iter()
+            .filter(|s| {
+                s.record_table == table_name
+                    && s.kind == kind
+                    && effects_filter.is_none_or(|allowed| allowed.contains(&s.effect))
+            })
+            .collect();
+        let total =
+            count_distinct_usage(pool, &combined_sources, value_ids, project_id, &patterns).await?;
+        for item in &mut raw_items {
+            if item.table_name == table_name && item.kind == kind {
+                item.total_count = Some(total.min(ARCHIVABLE_USAGE_COUNT_CAP).max(item.count));
+                item.is_total_count_capped = total > ARCHIVABLE_USAGE_COUNT_CAP;
+            }
+        }
+    }
+
+    Ok(raw_items
+        .into_iter()
+        .map(|item| {
+            let mut obj = Map::new();
+            obj.insert("tableName".to_string(), json!(item.table_name));
+            obj.insert("title".to_string(), json!(item.title));
+            obj.insert("singularTitle".to_string(), json!(item.singular_title));
+            obj.insert("count".to_string(), json!(item.count));
+            obj.insert("isCountCapped".to_string(), json!(item.is_count_capped));
+            obj.insert("effect".to_string(), json!(item.effect.as_str()));
+            obj.insert("kind".to_string(), json!(item.kind.as_str()));
+            if let Some(tc) = item.total_count {
+                obj.insert("totalCount".to_string(), json!(tc));
+                obj.insert(
+                    "isTotalCountCapped".to_string(),
+                    json!(item.is_total_count_capped),
+                );
+            }
+            Value::Object(obj)
+        })
+        .collect())
+}
+
+async fn get_refused_archivable_value_ids(
+    pool: &sqlx::PgPool,
+    value_table: &str,
+    value_ids: &[Uuid],
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, DomainError> {
+    if value_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all_sources = collect_archivable_usage_sources(value_table);
+    let mut refused_set: HashSet<Uuid> = HashSet::new();
+    for src in &all_sources {
+        if src.effect != UsageDeleteEffect::Refused || src.is_list {
+            continue;
+        }
+        if let UsageSourceQuery::DirectFk {
+            record_table,
+            fk_column,
+            project_column,
+            has_deleted_at,
+            person_column,
+        } = &src.query
+        {
+            let mut conds = vec![format!(r#""record"."{fk_column}" = "asked"."valueId""#)];
+            conds.extend(build_record_conditions_sql(
+                *project_column,
+                *has_deleted_at,
+                *person_column,
+            ));
+            let sql = format!(
+                r#"SELECT "asked"."valueId" AS "valueId"
+                   FROM unnest($1::uuid[]) AS "asked"("valueId")
+                   WHERE EXISTS (SELECT 1 FROM "{record_table}" AS "record" WHERE {})"#,
+                conds.join(" AND ")
+            );
+            let matched: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(value_ids)
+                .bind(project_id)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+            for id in matched {
+                refused_set.insert(id);
+            }
+        }
+    }
+    Ok(value_ids
+        .iter()
+        .copied()
+        .filter(|id| refused_set.contains(id))
+        .collect())
+}
+
+async fn archivable_single_usage(
+    state: Arc<CoreDomainState>,
+    table_name: &'static str,
+    id_raw: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Response, DomainError> {
+    let value_id_str = parse_uuid(&id_raw, "Invalid value ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    check_may_manage_archivable_value(&props, &project_id, table_name)?;
+
+    let singular = ou_schema_ir::find_pg_table(table_name)
+        .map(|t| t.singular_name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Value");
+
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(no_cache_json(json!({ "usage": [] })));
+    };
+    let (val_uuid, pid_uuid) = (
+        Uuid::parse_str(&value_id_str)
+            .map_err(|_| DomainError::BadData("Invalid value ID.".to_string()))?,
+        Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?,
+    );
+    let exists: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "{table_name}" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#
+    )))
+    .bind(val_uuid)
+    .bind(pid_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if exists.is_none() {
+        return Err(DomainError::NotFound(format!("{singular} not found.")));
+    }
+
+    let usage = count_archivable_uses(pool, table_name, &[val_uuid], pid_uuid, None).await?;
+    Ok(no_cache_json(json!({ "usage": usage })))
+}
+
+async fn archivable_bulk_usage(
+    state: Arc<CoreDomainState>,
+    table_name: &'static str,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let purpose_delete = payload.get("purpose").and_then(Value::as_str) == Some("Delete");
+    let raw_ids = payload
+        .get("ids")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| DomainError::BadData("ids should be a list of value ids.".to_string()))?;
+    if raw_ids.len() > ARCHIVABLE_VALUES_USAGE_MAX_IDS {
+        return Err(DomainError::BadData(format!(
+            "Ask about at most {ARCHIVABLE_VALUES_USAGE_MAX_IDS} values at once."
+        )));
+    }
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    let mut asked_uuids: Vec<Uuid> = Vec::new();
+    for entry in raw_ids {
+        let Some(s) = entry.as_str() else {
+            return Err(DomainError::BadData(
+                "ids should be a list of value ids.".to_string(),
+            ));
+        };
+        let parsed_str = parse_uuid(s, "ids should be a list of value ids.")?;
+        let u = Uuid::parse_str(&parsed_str)
+            .map_err(|_| DomainError::BadData("ids should be a list of value ids.".to_string()))?;
+        if seen.insert(u) {
+            asked_uuids.push(u);
+        }
+    }
+
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    check_may_manage_archivable_value(&props, &project_id, table_name)?;
+
+    let plural = ou_schema_ir::find_pg_table(table_name)
+        .map(|t| t.plural_name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Values");
+
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(no_cache_json(json!({
+            "usage": [],
+            "refusedValueIds": [],
+            "refusedUsage": [],
+        })));
+    };
+    let pid_uuid = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+
+    let existing_rows: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "{table_name}" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(&asked_uuids)
+    .bind(pid_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+    if existing_rows.is_empty() {
+        return Err(DomainError::NotFound(format!("{plural} not found.")));
+    }
+    let existing_set: HashSet<Uuid> = existing_rows.into_iter().collect();
+    let value_ids: Vec<Uuid> = asked_uuids
+        .into_iter()
+        .filter(|u| existing_set.contains(u))
+        .collect();
+
+    if !purpose_delete {
+        let usage = count_archivable_uses(pool, table_name, &value_ids, pid_uuid, None).await?;
+        return Ok(no_cache_json(json!({
+            "usage": usage,
+            "refusedValueIds": [],
+            "refusedUsage": [],
+        })));
+    }
+
+    let refused_ids =
+        get_refused_archivable_value_ids(pool, table_name, &value_ids, pid_uuid).await?;
+    let refused_set: HashSet<Uuid> = refused_ids.iter().copied().collect();
+    let deletable_ids: Vec<Uuid> = value_ids
+        .iter()
+        .copied()
+        .filter(|u| !refused_set.contains(u))
+        .collect();
+
+    let usage = if deletable_ids.is_empty() {
+        Vec::new()
+    } else {
+        count_archivable_uses(pool, table_name, &deletable_ids, pid_uuid, None).await?
+    };
+    let refused_usage = if refused_ids.is_empty() {
+        Vec::new()
+    } else {
+        count_archivable_uses(
+            pool,
+            table_name,
+            &refused_ids,
+            pid_uuid,
+            Some(&[UsageDeleteEffect::Refused]),
+        )
+        .await?
+    };
+    let refused_id_strings: Vec<String> = refused_ids
+        .into_iter()
+        .map(|u| u.to_string().to_ascii_lowercase())
+        .collect();
+
+    Ok(no_cache_json(json!({
+        "usage": usage,
+        "refusedValueIds": refused_id_strings,
+        "refusedUsage": refused_usage,
     })))
 }

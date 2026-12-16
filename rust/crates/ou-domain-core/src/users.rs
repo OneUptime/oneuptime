@@ -26,16 +26,47 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::{DateTime, SecondsFormat, Utc};
+use chrono_tz::Tz;
 use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
 use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PRODUCT_NAME};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
-use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
-use ou_db_pg::{InteractionProps, UserType};
+use ou_auth::HttpProtocol;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_crypto::{
+    decrypt_with_rotation, encrypt as encrypt_secret_value, generate_password_salt, hash_password,
+    timing_safe_equal, verify_hs256_jwt, ENCRYPTED_VALUE_PREFIX,
+};
+use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
+use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::email_service::{MailService, ProviderMailTransports};
+use ou_notifications::email_settings::{
+    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::messaging_push::PushDeliveryLevel;
+use ou_notifications::push_support::{
+    build_expo_push_client, deactivate_gone_push_device, hash_push_device_token,
+    is_valid_critical_alert_sound, load_or_create_vapid_keys_with_pool, send_push_to_device,
+    DevicePushMessage, DEFAULT_VAPID_SUBJECT,
+};
+use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::telephony_config::{
+    build_channel_verification_call, build_channel_verification_email,
+    build_channel_verification_sms, build_telegram_verification_info,
+    load_server_telephony_config_with_pool,
+};
+use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
-use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -663,6 +694,159 @@ fn judge_attempt(attempt: u32, max_attempts: u32, code_matches: bool) -> Result<
     Ok(())
 }
 
+/// Builds a live `ChannelDispatcher` backed by `pool` and this state's secrets/config.
+fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> ChannelDispatcher {
+    let mut env = EnvSource::from_process_env().unwrap_or_default();
+    if !state.config.encryption_secret.is_empty()
+        && env.get_non_empty("ENCRYPTION_SECRET").is_none()
+    {
+        env.set("ENCRYPTION_SECRET", state.config.encryption_secret.clone());
+    }
+    if let Some(prev) = state.config.previous_encryption_secret.as_ref() {
+        if !prev.is_empty() && env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS").is_none() {
+            env.set("ENCRYPTION_SECRET_PREVIOUS", prev.clone());
+        }
+    }
+    let mut warnings = Vec::new();
+    let block_private = env.parse_switch(
+        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+        state.config.billing_enabled,
+        false,
+        &mut warnings,
+    );
+    let scheme = match state.config.http_protocol {
+        HttpProtocol::Https => "https",
+        HttpProtocol::Http => "http",
+    };
+    let base_url = format!("{scheme}://{}", state.config.host.trim_end_matches('/'));
+    let mail_service = {
+        let pg_cfg = PgServiceConfig {
+            encryption_secret: state.config.encryption_secret.clone(),
+            previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+            ..PgServiceConfig::default()
+        };
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            pg_cfg,
+        ));
+        let store = Arc::new(PgEmailStore::new(pg_service));
+        let transports = Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(block_private),
+        ));
+        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+            .collect();
+        let env_reading = read_server_email_environment(&values);
+        let render_settings = EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: state.config.billing_enabled,
+            server_support_email: None,
+            year: None,
+        };
+        Arc::new(MailService::new(
+            store,
+            transports,
+            env_reading,
+            render_settings,
+            format!("{base_url}/admin"),
+        ))
+    };
+    let mut dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        Some(mail_service),
+        &env,
+        state.config.billing_enabled,
+        base_url,
+    );
+    if let Some(cache) = state.cache.clone() {
+        dispatcher = dispatcher.with_cache(cache);
+    }
+    dispatcher
+}
+
+fn decrypt_config_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
+        decrypt_with_rotation(
+            trimmed,
+            &state.config.encryption_secret,
+            state.config.previous_encryption_secret.as_deref(),
+        )
+        .ok()
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Dispatches the freshly issued 6-digit verification code for `channel` through
+/// the live notification transports (`#14451` Finding 1) when a PostgreSQL pool is wired.
+async fn dispatch_channel_verification_code(
+    state: &CoreDomainState,
+    channel: &NotificationChannelRecord,
+    code: &str,
+) {
+    let Some(pool) = state.store.pg_pool() else {
+        return;
+    };
+    let destination = channel.address.trim();
+    if destination.is_empty() {
+        return;
+    }
+    let dispatcher = build_live_channel_dispatcher(state, pool);
+    let about = NotificationAbout {
+        project_id: Uuid::parse_str(&channel.project_id).ok(),
+        user_id: Uuid::parse_str(&channel.user_id).ok(),
+        ..NotificationAbout::default()
+    };
+    let outcome = match channel.kind {
+        VerificationChannelKind::Email => {
+            let envelope = build_channel_verification_email(code);
+            dispatcher
+                .send_email(destination, envelope, &about, None)
+                .await
+        }
+        VerificationChannelKind::Sms | VerificationChannelKind::IncomingCallNumber => {
+            let text = build_channel_verification_sms(code);
+            dispatcher.send_sms(destination, &text, &about).await
+        }
+        VerificationChannelKind::Call => {
+            let (plain, steps) = build_channel_verification_call(code);
+            dispatcher
+                .make_call(destination, &plain, &steps, "en", None, &about)
+                .await
+        }
+        VerificationChannelKind::WhatsApp => {
+            let wa = build_whatsapp_verification_code(code);
+            dispatcher
+                .send_whatsapp(
+                    destination,
+                    &wa.template_key,
+                    &wa.language_code,
+                    &wa.body_template,
+                    &wa.ordered_param_names,
+                    &wa.variables,
+                    &wa.preview_text,
+                    &about,
+                )
+                .await
+        }
+    };
+    if !outcome.sent {
+        tracing::warn!(
+            channel_kind = ?channel.kind,
+            channel_id = %channel.id,
+            status = %outcome.log_status,
+            message = %outcome.status_message,
+            "Verification code delivery did not succeed"
+        );
+    }
+}
+
 async fn handle_channel_resend(
     state: Arc<CoreDomainState>,
     kind: VerificationChannelKind,
@@ -683,7 +867,8 @@ async fn handle_channel_resend(
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
-    let (updated, _code) = issue_channel_verification_code(&state, channel).await?;
+    let (updated, code) = issue_channel_verification_code(&state, channel).await?;
+    dispatch_channel_verification_code(&state, &updated, &code).await;
 
     // Where the new code stands, so the dialog shows its times and the next
     // cooldown without asking again (Node's ChannelVerificationResendRoute).
@@ -1083,39 +1268,496 @@ async fn reauthentication_webauthn_options(
     Ok(no_cache_json(json!({ "options": options })))
 }
 
+const MAX_BULK_USER_PROFILE_ROWS: usize = 500;
+const USER_PROJECTS_DEFAULT_LIMIT: usize = 10;
+
+const READER_LANGUAGE_CODES: &[&str] = &[
+    "en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN", "zh-TW",
+    "hi", "fa", "ar",
+];
+
+fn unsupported_user_language_message() -> String {
+    format!(
+        "Language must be one of: {}. Leave it empty for English.",
+        READER_LANGUAGE_CODES.join(", ")
+    )
+}
+
+fn normalize_user_language_to_store(language: &str) -> Option<String> {
+    let trimmed = language.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
+        || lower.starts_with("zh-hant-")
+        || lower.starts_with("zh_hant_")
+    {
+        return Some("zh-TW".to_string());
+    }
+    if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+        return Some("zh-CN".to_string());
+    }
+    if let Some(&exact) = READER_LANGUAGE_CODES
+        .iter()
+        .find(|&&code| code.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(exact.to_string());
+    }
+    let base = lower.split(['-', '_']).next().unwrap_or_default();
+    if matches!(base, "no" | "nb" | "nn") {
+        return Some("no".to_string());
+    }
+    READER_LANGUAGE_CODES
+        .iter()
+        .find(|&&code| code == base)
+        .map(|&code| code.to_string())
+}
+
+fn is_valid_import_email(email: &str) -> bool {
+    let trimmed = email.trim();
+    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+struct CsvProfileRow {
+    row_number: usize,
+    email: String,
+    name: Option<String>,
+    phone: Option<String>,
+    timezone: Option<String>,
+    language: Option<String>,
+}
+
+struct CsvProfileParseError {
+    row_number: usize,
+    email: String,
+    message: String,
+}
+
+struct CsvProfileParseResult {
+    fatal_error: Option<String>,
+    rows: Vec<CsvProfileRow>,
+    errors: Vec<CsvProfileParseError>,
+}
+
+fn parse_csv_lines(csv_text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut current_field = String::new();
+    let mut in_quotes = false;
+    let text = csv_text.strip_prefix('\u{FEFF}').unwrap_or(csv_text);
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_quotes {
+            if ch == '"' {
+                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                    current_field.push('"');
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+            } else {
+                current_field.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            current_row.push(current_field.trim().to_string());
+            current_field.clear();
+        } else if ch == '\r' || ch == '\n' {
+            if ch == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+                i += 1;
+            }
+            current_row.push(current_field.trim().to_string());
+            current_field.clear();
+            if current_row.iter().any(|cell| !cell.is_empty()) {
+                rows.push(std::mem::take(&mut current_row));
+            } else {
+                current_row.clear();
+            }
+        } else {
+            current_field.push(ch);
+        }
+        i += 1;
+    }
+
+    current_row.push(current_field.trim().to_string());
+    if current_row.iter().any(|cell| !cell.is_empty()) {
+        rows.push(current_row);
+    }
+    rows
+}
+
+fn normalize_csv_header(header: &str) -> String {
+    header
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '_' && *ch != '-')
+        .collect()
+}
+
+fn parse_user_profile_import_csv(csv_text: &str) -> CsvProfileParseResult {
+    let raw_rows = parse_csv_lines(csv_text);
+    if raw_rows.is_empty() {
+        return CsvProfileParseResult {
+            fatal_error: Some(
+                "CSV is empty. Add a header row with at least an email column.".to_string(),
+            ),
+            rows: Vec::new(),
+            errors: Vec::new(),
+        };
+    }
+
+    let header_row: Vec<String> = raw_rows[0]
+        .iter()
+        .map(|h| normalize_csv_header(h))
+        .collect();
+    let find_col = |aliases: &[&str]| -> Option<usize> {
+        header_row
+            .iter()
+            .position(|h| aliases.contains(&h.as_str()))
+    };
+
+    let Some(email_idx) = find_col(&["email", "emailaddress"]) else {
+        return CsvProfileParseResult {
+            fatal_error: Some(
+                "Missing required \"email\" column in header row. Expected columns: email, name, phone, timezone, language."
+                    .to_string(),
+            ),
+            rows: Vec::new(),
+            errors: Vec::new(),
+        };
+    };
+
+    let name_idx = find_col(&["name", "fullname"]);
+    let first_name_idx = find_col(&["firstname", "givenname"]);
+    let last_name_idx = find_col(&["lastname", "familyname", "surname"]);
+    let phone_idx = find_col(&[
+        "phone",
+        "phonenumber",
+        "companyphonenumber",
+        "workphone",
+        "mobile",
+        "mobilephone",
+    ]);
+    let timezone_idx = find_col(&["timezone", "tz"]);
+    let language_idx = find_col(&["language", "locale"]);
+
+    let data_count = raw_rows.len().saturating_sub(1);
+    if data_count > MAX_BULK_USER_PROFILE_ROWS {
+        return CsvProfileParseResult {
+            fatal_error: Some(format!(
+                "CSV has {data_count} rows. Upload at most {MAX_BULK_USER_PROFILE_ROWS} rows at a time."
+            )),
+            rows: Vec::new(),
+            errors: Vec::new(),
+        };
+    }
+
+    let cell = |cells: &[String], idx: Option<usize>| -> Option<String> {
+        idx.and_then(|i| cells.get(i))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+    for (offset, cells) in raw_rows.iter().skip(1).enumerate() {
+        let row_number = offset + 2;
+        let email = cells
+            .get(email_idx)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if email.is_empty() {
+            errors.push(CsvProfileParseError {
+                row_number,
+                email: String::new(),
+                message: "Missing email address.".to_string(),
+            });
+            continue;
+        }
+        let mut name = cell(cells, name_idx);
+        if name.is_none() && (first_name_idx.is_some() || last_name_idx.is_some()) {
+            let parts: Vec<String> = [cell(cells, first_name_idx), cell(cells, last_name_idx)]
+                .into_iter()
+                .flatten()
+                .collect();
+            let combined = parts.join(" ");
+            if !combined.trim().is_empty() {
+                name = Some(combined.trim().to_string());
+            }
+        }
+        rows.push(CsvProfileRow {
+            row_number,
+            email,
+            name,
+            phone: cell(cells, phone_idx),
+            timezone: cell(cells, timezone_idx),
+            language: cell(cells, language_idx),
+        });
+    }
+
+    CsvProfileParseResult {
+        fatal_error: None,
+        rows,
+        errors,
+    }
+}
+
 async fn bulk_update_profiles(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let uid = assert_authenticated_user(&props)?;
+    assert_master_admin(&props)?;
     assert_credential_can_write(&props)?;
-    let mut user = require_user(&state, &uid).await?;
 
-    if let Some(name) = payload
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        user.name = name.to_string();
+    let csv_text = payload.get("csvText").and_then(Value::as_str).unwrap_or("");
+    let create_missing_users = payload
+        .get("createMissingUsers")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let parsed = parse_user_profile_import_csv(csv_text);
+    if let Some(fatal) = parsed.fatal_error {
+        return Err(DomainError::BadData(fatal));
     }
-    if let Some(tz) = payload.get("timezone").and_then(Value::as_str) {
-        user.timezone = Some(tz.trim().to_string());
+
+    let mut failed: Vec<Value> = parsed
+        .errors
+        .into_iter()
+        .map(|e| {
+            json!({
+                "rowNumber": e.row_number,
+                "email": e.email,
+                "error": e.message,
+            })
+        })
+        .collect();
+    let mut updated_count: usize = 0;
+    let mut created_count: usize = 0;
+    let mut skipped_count: usize = 0;
+    let actor_uid = props
+        .user_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+
+    for row in parsed.rows {
+        if !is_valid_import_email(&row.email) {
+            failed.push(json!({
+                "rowNumber": row.row_number,
+                "email": row.email,
+                "error": "Invalid email address.",
+            }));
+            continue;
+        }
+        if let Some(ref tz) = row.timezone {
+            if Tz::from_str(tz.trim()).is_err() {
+                failed.push(json!({
+                    "rowNumber": row.row_number,
+                    "email": row.email,
+                    "error": format!(
+                        "Unsupported timezone \"{tz}\". Use an IANA timezone such as \"America/New_York\" or \"UTC\"."
+                    ),
+                }));
+                continue;
+            }
+        }
+        let normalized_language = if let Some(ref lang) = row.language {
+            match normalize_user_language_to_store(lang) {
+                Some(code) => Some(code),
+                None => {
+                    failed.push(json!({
+                        "rowNumber": row.row_number,
+                        "email": row.email,
+                        "error": unsupported_user_language_message(),
+                    }));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        let email_lower = row.email.trim().to_ascii_lowercase();
+        if let Some(pool) = state.store.pg_pool() {
+            let existing = sqlx::query(
+                r#"SELECT "_id", "name", "companyPhoneNumber", "timezone", "language"
+                   FROM "User"
+                   WHERE lower("email") = $1 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(&email_lower)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+            if let Some(existing_row) = existing {
+                let existing_id: Uuid = existing_row
+                    .try_get("_id")
+                    .map_err(|e| DomainError::Internal(e.to_string()))?;
+                let cur_name: String = existing_row
+                    .try_get::<Option<String>, _>("name")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let cur_phone: String = existing_row
+                    .try_get::<Option<String>, _>("companyPhoneNumber")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let cur_tz: String = existing_row
+                    .try_get::<Option<String>, _>("timezone")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let cur_lang: String = existing_row
+                    .try_get::<Option<String>, _>("language")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+
+                let new_name = row.name.as_deref().filter(|n| *n != cur_name.as_str());
+                let new_phone = row.phone.as_deref().filter(|p| *p != cur_phone.as_str());
+                let new_tz = row.timezone.as_deref().filter(|t| *t != cur_tz.as_str());
+                let new_lang = normalized_language
+                    .as_deref()
+                    .filter(|l| *l != cur_lang.as_str());
+
+                if new_name.is_none()
+                    && new_phone.is_none()
+                    && new_tz.is_none()
+                    && new_lang.is_none()
+                {
+                    skipped_count += 1;
+                    continue;
+                }
+
+                let res = sqlx::query(
+                    r#"UPDATE "User"
+                       SET "name" = COALESCE($2, "name"),
+                           "companyPhoneNumber" = COALESCE($3, "companyPhoneNumber"),
+                           "isCompanyPhoneNumberAddedByAdmin" = CASE WHEN $3 IS NOT NULL THEN true ELSE "isCompanyPhoneNumberAddedByAdmin" END,
+                           "timezone" = COALESCE($4, "timezone"),
+                           "language" = COALESCE($5, "language"),
+                           "version" = "version" + 1,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(existing_id)
+                .bind(new_name)
+                .bind(new_phone)
+                .bind(new_tz)
+                .bind(new_lang)
+                .execute(pool)
+                .await;
+                match res {
+                    Ok(_) => updated_count += 1,
+                    Err(err) => failed.push(json!({
+                        "rowNumber": row.row_number,
+                        "email": row.email,
+                        "error": err.to_string(),
+                    })),
+                }
+            } else if create_missing_users {
+                let new_id = Uuid::new_v4();
+                let slug = Slug::get_slug(&email_lower, Some(100));
+                let res = sqlx::query(
+                    r#"INSERT INTO "User" (
+                           "_id", "email", "slug", "name", "companyPhoneNumber",
+                           "isCompanyPhoneNumberAddedByAdmin", "timezone", "language",
+                           "isEmailVerified", "isBlocked", "isMasterAdmin",
+                           "enableTwoFactorAuth", "isPasswordGenerated",
+                           "createdByUserId", "version", "createdAt", "updatedAt"
+                       ) VALUES (
+                           $1, $2, $3, $4, $5, $6, $7, $8,
+                           false, false, false, false, false,
+                           $9, 1, now(), now()
+                       )"#,
+                )
+                .bind(new_id)
+                .bind(&email_lower)
+                .bind(slug)
+                .bind(row.name.as_deref())
+                .bind(row.phone.as_deref())
+                .bind(row.phone.is_some())
+                .bind(row.timezone.as_deref())
+                .bind(normalized_language.as_deref())
+                .bind(actor_uid)
+                .execute(pool)
+                .await;
+                match res {
+                    Ok(_) => created_count += 1,
+                    Err(err) => failed.push(json!({
+                        "rowNumber": row.row_number,
+                        "email": row.email,
+                        "error": err.to_string(),
+                    })),
+                }
+            } else {
+                skipped_count += 1;
+            }
+        } else if let Some(mut user) = state.store.find_user_by_email(&email_lower).await? {
+            let mut changed = false;
+            if let Some(ref name) = row.name {
+                if name != &user.name {
+                    user.name = name.clone();
+                    changed = true;
+                }
+            }
+            if let Some(ref tz) = row.timezone {
+                if user.timezone.as_deref() != Some(tz.as_str()) {
+                    user.timezone = Some(tz.clone());
+                    changed = true;
+                }
+            }
+            if !changed && row.phone.is_none() && normalized_language.is_none() {
+                skipped_count += 1;
+                continue;
+            }
+            state.store.upsert_user(user).await?;
+            updated_count += 1;
+        } else if create_missing_users {
+            let mut created = UserRecord::new(
+                Uuid::new_v4().to_string(),
+                &email_lower,
+                row.name.as_deref().unwrap_or(""),
+            );
+            created.timezone = row.timezone.clone();
+            state.store.upsert_user(created).await?;
+            created_count += 1;
+        } else {
+            skipped_count += 1;
+        }
     }
-    if let Some(company) = payload.get("companyName").and_then(Value::as_str) {
-        user.company_name = Some(company.trim().to_string());
-    }
-    state.store.upsert_user(user.clone()).await?;
-    Ok(Json(json!({
-        "updated": true,
-        "userId": user.id,
-        "name": user.name,
-        "timezone": user.timezone,
-        "companyName": user.company_name,
+
+    Ok(no_cache_json(json!({
+        "updatedCount": updated_count,
+        "createdCount": created_count,
+        "skippedCount": skipped_count,
+        "failed": failed,
     })))
 }
 
@@ -1150,6 +1792,30 @@ async fn profile_picture(
     Ok(resp)
 }
 
+fn parse_non_negative_query_usize(
+    qp: &HashMap<String, String>,
+    key: &str,
+    fallback: usize,
+) -> usize {
+    qp.get(key)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(fallback)
+}
+
+struct GroupedUserProject {
+    project_id: String,
+    project_name: String,
+    project_slug: Option<String>,
+    teams: Vec<(String, String)>,
+    team_ids_seen: HashSet<String>,
+    team_member_ids: Vec<String>,
+    has_accepted_invitation: bool,
+    pending_team_count: usize,
+    joined_at: Option<DateTime<Utc>>,
+}
+
 async fn admin_user_projects(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
@@ -1157,23 +1823,210 @@ async fn admin_user_projects(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let skip = parse_non_negative_query_usize(&qp, "skip", 0);
+    let limit = parse_non_negative_query_usize(&qp, "limit", USER_PROJECTS_DEFAULT_LIMIT);
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     // A read Node opens to the master API key as well (UserAPI).
     assert_master_admin_or_master_api_key(&props)?;
-    let memberships = state.store.list_team_members_for_user(&target_uid).await?;
-    let mut project_ids = HashSet::new();
-    for m in memberships {
-        project_ids.insert(m.project_id.to_ascii_lowercase());
-    }
-    let mut projects = Vec::new();
-    for pid in project_ids {
-        if let Some(p) = state.store.get_project(&pid).await? {
-            projects.push(json!({ "id": p.id, "name": p.name }));
+
+    let mut groups: HashMap<String, GroupedUserProject> = HashMap::new();
+    if let Some(pool) = state.store.pg_pool() {
+        let uid_uuid = Uuid::parse_str(&target_uid)
+            .map_err(|_| DomainError::BadData("Invalid user ID.".to_string()))?;
+        let rows = sqlx::query(
+            r#"SELECT tm."_id" AS "tmId",
+                      tm."projectId",
+                      tm."teamId",
+                      tm."hasAcceptedInvitation",
+                      tm."createdAt",
+                      p."name" AS "projectName",
+                      p."slug" AS "projectSlug",
+                      t."name" AS "teamName"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               LEFT JOIN "Team" t ON t."_id" = tm."teamId" AND t."deletedAt" IS NULL
+               WHERE tm."userId" = $1 AND tm."deletedAt" IS NULL"#,
+        )
+        .bind(uid_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        for row in rows {
+            let tm_id: Uuid = row
+                .try_get("tmId")
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+            let project_id: Uuid = row
+                .try_get("projectId")
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+            let team_id: Option<Uuid> = row.try_get("teamId").ok().flatten();
+            let accepted = row
+                .try_get::<Option<bool>, _>("hasAcceptedInvitation")
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
+            let project_name: String = row
+                .try_get::<Option<String>, _>("projectName")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let project_slug: Option<String> = row.try_get("projectSlug").ok().flatten();
+            let team_name: Option<String> = row.try_get("teamName").ok().flatten();
+
+            let pid_str = project_id.to_string();
+            let entry = groups
+                .entry(pid_str.to_ascii_lowercase())
+                .or_insert_with(|| GroupedUserProject {
+                    project_id: pid_str.clone(),
+                    project_name: project_name.clone(),
+                    project_slug: project_slug.clone(),
+                    teams: Vec::new(),
+                    team_ids_seen: HashSet::new(),
+                    team_member_ids: Vec::new(),
+                    has_accepted_invitation: false,
+                    pending_team_count: 0,
+                    joined_at: None,
+                });
+            if accepted {
+                entry.has_accepted_invitation = true;
+            } else {
+                entry.pending_team_count += 1;
+            }
+            entry.team_member_ids.push(tm_id.to_string());
+            if let Some(ts) = created_at {
+                if entry.joined_at.is_none_or(|cur| ts < cur) {
+                    entry.joined_at = Some(ts);
+                }
+            }
+            if let Some(tid) = team_id {
+                let tid_str = tid.to_string();
+                if entry.team_ids_seen.insert(tid_str.to_ascii_lowercase()) {
+                    entry.teams.push((tid_str, team_name.unwrap_or_default()));
+                }
+            }
+        }
+    } else {
+        let memberships = state.store.list_team_members_for_user(&target_uid).await?;
+        for m in memberships {
+            let pid_lower = m.project_id.to_ascii_lowercase();
+            let Some(project) = state.store.get_project(&m.project_id).await? else {
+                continue;
+            };
+            if project.is_deleted {
+                continue;
+            }
+            let teams_in_project = state.store.list_teams_in_project(&project.id).await?;
+            let team_name = teams_in_project
+                .iter()
+                .find(|t| t.id.eq_ignore_ascii_case(&m.team_id))
+                .map(|t| t.name.clone());
+            let entry = groups
+                .entry(pid_lower)
+                .or_insert_with(|| GroupedUserProject {
+                    project_id: project.id.clone(),
+                    project_name: project.name.clone(),
+                    project_slug: None,
+                    teams: Vec::new(),
+                    team_ids_seen: HashSet::new(),
+                    team_member_ids: Vec::new(),
+                    has_accepted_invitation: false,
+                    pending_team_count: 0,
+                    joined_at: None,
+                });
+            if m.has_accepted_invitation {
+                entry.has_accepted_invitation = true;
+            } else {
+                entry.pending_team_count += 1;
+            }
+            entry.team_member_ids.push(m.id.clone());
+            if !m.team_id.is_empty() && entry.team_ids_seen.insert(m.team_id.to_ascii_lowercase()) {
+                if let Some(tname) = team_name {
+                    entry.teams.push((m.team_id.clone(), tname));
+                }
+            }
         }
     }
+
+    let mut sorted_groups: Vec<GroupedUserProject> = groups.into_values().collect();
+    for g in &mut sorted_groups {
+        g.teams.sort_by_key(|a| a.1.to_ascii_lowercase());
+        g.team_member_ids.sort();
+    }
+    sorted_groups.sort_by(|a, b| {
+        let ka = if a.project_name.trim().is_empty() {
+            a.project_id.to_ascii_lowercase()
+        } else {
+            a.project_name.to_ascii_lowercase()
+        };
+        let kb = if b.project_name.trim().is_empty() {
+            b.project_id.to_ascii_lowercase()
+        } else {
+            b.project_name.to_ascii_lowercase()
+        };
+        match (ka.is_empty(), kb.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => ka.cmp(&kb),
+        }
+    });
+
+    let total = sorted_groups.len();
+    let page: Vec<Value> = sorted_groups
+        .into_iter()
+        .skip(skip)
+        .take(limit)
+        .map(|g| {
+            let row_id = g
+                .team_member_ids
+                .first()
+                .cloned()
+                .unwrap_or_else(|| g.project_id.clone());
+            let mut project_obj = Map::new();
+            project_obj.insert("_id".to_string(), json!(g.project_id));
+            project_obj.insert("name".to_string(), json!(g.project_name));
+            if let Some(slug) = g.project_slug {
+                project_obj.insert("slug".to_string(), json!(slug));
+            }
+            let teams_json: Vec<Value> = g
+                .teams
+                .iter()
+                .map(|(tid, tname)| {
+                    json!({
+                        "_id": tid,
+                        "name": tname,
+                    })
+                })
+                .collect();
+            let mut row = Map::new();
+            row.insert("_id".to_string(), json!(row_id));
+            row.insert("userId".to_string(), json!(target_uid));
+            row.insert("projectId".to_string(), json!(g.project_id));
+            row.insert(
+                "hasAcceptedInvitation".to_string(),
+                json!(g.has_accepted_invitation),
+            );
+            if let Some(ts) = g.joined_at {
+                row.insert(
+                    "createdAt".to_string(),
+                    json!(ts.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            }
+            row.insert("project".to_string(), Value::Object(project_obj));
+            row.insert("teamCount".to_string(), json!(teams_json.len()));
+            row.insert("teams".to_string(), Value::Array(teams_json));
+            row.insert("pendingTeamCount".to_string(), json!(g.pending_team_count));
+            row.insert("teamMemberIds".to_string(), json!(g.team_member_ids));
+            Value::Object(row)
+        })
+        .collect();
+
     Ok(Json(json!({
-        "userId": target_uid,
-        "projects": projects,
+        "data": page,
+        "count": total,
+        "skip": skip,
+        "limit": limit,
     })))
 }
 
@@ -2078,7 +2931,9 @@ async fn admin_add_notification_method(
             .await?;
         record
     } else {
-        issue_channel_verification_code(&state, record).await?.0
+        let (issued, code) = issue_channel_verification_code(&state, record).await?;
+        dispatch_channel_verification_code(&state, &issued, &code).await;
+        issued
     };
     let view = admin_method_view(&saved, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
@@ -2145,7 +3000,8 @@ async fn admin_resend_notification_method_code(
                 && c.user_id.eq_ignore_ascii_case(&target_uid)
         })
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
-    let _ = issue_channel_verification_code(&state, channel).await?;
+    let (updated, code) = issue_channel_verification_code(&state, channel).await?;
+    dispatch_channel_verification_code(&state, &updated, &code).await;
     Ok(Json(json!({})))
 }
 
@@ -2198,7 +3054,9 @@ async fn admin_update_notification_method(
             .as_deref()
             .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
         channel.verification_code_sent_at_ms = None;
-        channel = issue_channel_verification_code(&state, channel).await?.0;
+        let (issued, code) = issue_channel_verification_code(&state, channel).await?;
+        dispatch_channel_verification_code(&state, &issued, &code).await;
+        channel = issued;
     } else {
         state
             .store
@@ -2280,6 +3138,49 @@ async fn custom_channel_available(
     Ok(Json(json!({ "channels": channels })))
 }
 
+fn is_valid_custom_channel_page_token(
+    state: &CoreDomainState,
+    token: &str,
+    notification_id: &str,
+) -> bool {
+    const MAX_PAGE_TOKEN_LEN: usize = 2048;
+    if token.is_empty() || token.encode_utf16().count() > MAX_PAGE_TOKEN_LEN {
+        return false;
+    }
+    let now_secs = (state.now_ms() / 1_000) as f64;
+    let secrets = std::iter::once(state.config.encryption_secret.as_str())
+        .chain(state.config.previous_encryption_secret.as_deref());
+    for key in secrets {
+        if key.trim().is_empty() {
+            continue;
+        }
+        let Ok(Value::Object(claims)) = verify_hs256_jwt::<Value>(token, key) else {
+            continue;
+        };
+        let not_expired = match claims.get("exp") {
+            None => true,
+            Some(v) => v.as_f64().is_some_and(|exp| now_secs < exp),
+        };
+        let already_valid = match claims.get("nbf") {
+            None => true,
+            Some(v) => v.as_f64().is_some_and(|nbf| nbf <= now_secs),
+        };
+        let purpose_ok = claims
+            .get("purpose")
+            .and_then(Value::as_str)
+            .is_some_and(|p| matches!(p, "on-call-page" | "custom-channel-page"));
+        let notification_matches = claims
+            .get("notification")
+            .or_else(|| claims.get("notificationId"))
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case(notification_id));
+        if not_expired && already_valid && purpose_ok && notification_matches {
+            return true;
+        }
+    }
+    false
+}
+
 async fn custom_channel_test(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2297,9 +3198,70 @@ async fn custom_channel_test(
         "Only Project Owners or Admins can test custom notification channels.",
     )?;
     let channel_id = payload
-        .get("channelId")
+        .get("customNotificationChannelId")
+        .or_else(|| payload.get("channelId"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("channelId is required.".to_string()))?;
+
+    if let Some(pool) = state.store.pg_pool() {
+        let cid = Uuid::parse_str(channel_id).map_err(|_| {
+            DomainError::NotFound("Custom notification channel not found.".to_string())
+        })?;
+        let row = sqlx::query(
+            r#"SELECT "name", "webhookUrl", "secret", "transport"
+               FROM "CustomNotificationChannel"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let Some(row) = row else {
+            return Err(DomainError::NotFound(
+                "Custom notification channel not found.".to_string(),
+            ));
+        };
+        let name: String = row.try_get("name").unwrap_or_default();
+        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
+        let secret_raw: Option<String> = row.try_get("secret").unwrap_or(None);
+        let secret = secret_raw
+            .as_deref()
+            .and_then(|s| decrypt_config_secret(&state, s));
+        let Some(url) = webhook_url.filter(|u| !u.trim().is_empty()) else {
+            return Err(DomainError::BadData(
+                "Custom notification channel has no webhook URL configured.".to_string(),
+            ));
+        };
+        let dispatcher = build_live_channel_dispatcher(&state, pool);
+        let about = NotificationAbout {
+            project_id: Uuid::parse_str(&project_id).ok(),
+            user_id: props
+                .user_id
+                .as_deref()
+                .and_then(|u| Uuid::parse_str(u).ok()),
+            ..NotificationAbout::default()
+        };
+        let test_payload = json!({
+            "event": "test",
+            "channelId": channel_id,
+            "channelName": name,
+            "projectId": project_id,
+            "message": "This is a test notification from OneUptime.",
+        });
+        let outcome = dispatcher
+            .send_webhook(&url, secret.as_deref(), Some("test"), &test_payload, &about)
+            .await;
+        return Ok(Json(json!({
+            "ok": outcome.sent,
+            "delivered": outcome.sent,
+            "projectId": project_id,
+            "channelId": channel_id,
+            "statusMessage": outcome.status_message,
+        })));
+    }
+
     Ok(Json(json!({
         "ok": true,
         "projectId": project_id,
@@ -2316,11 +3278,96 @@ async fn custom_channel_instance_test(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let target = payload
+    let explicit_url = payload
         .get("url")
+        .or_else(|| payload.get("webhookUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let channel_id = payload
+        .get("customNotificationChannelId")
         .or_else(|| payload.get("channelId"))
         .and_then(Value::as_str)
-        .unwrap_or("default");
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(pool) = state.store.pg_pool() {
+        let (target_url, secret, target_label) = if let Some(url) = explicit_url {
+            let sec = payload
+                .get("secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            (url.to_string(), sec, url.to_string())
+        } else if let Some(cid_str) = channel_id {
+            let cid = Uuid::parse_str(cid_str).map_err(|_| {
+                DomainError::NotFound("Custom notification channel not found.".to_string())
+            })?;
+            let row = sqlx::query(
+                r#"SELECT "webhookUrl", "secret"
+                   FROM "CustomNotificationChannel"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(cid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+            let Some(row) = row else {
+                return Err(DomainError::NotFound(
+                    "Custom notification channel not found.".to_string(),
+                ));
+            };
+            let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
+            let secret_raw: Option<String> = row.try_get("secret").unwrap_or(None);
+            let Some(url) = webhook_url.filter(|u| !u.trim().is_empty()) else {
+                return Err(DomainError::BadData(
+                    "Custom notification channel has no webhook URL configured.".to_string(),
+                ));
+            };
+            let sec = secret_raw
+                .as_deref()
+                .and_then(|s| decrypt_config_secret(&state, s));
+            (url, sec, cid_str.to_string())
+        } else {
+            return Err(DomainError::BadData(
+                "Custom notification channel URL or ID is required.".to_string(),
+            ));
+        };
+
+        let dispatcher = build_live_channel_dispatcher(&state, pool);
+        let about = NotificationAbout {
+            user_id: props
+                .user_id
+                .as_deref()
+                .and_then(|u| Uuid::parse_str(u).ok()),
+            ..NotificationAbout::default()
+        };
+        let test_payload = json!({
+            "event": "test",
+            "scope": "instance",
+            "target": target_label,
+            "message": "This is an instance test notification from OneUptime.",
+        });
+        let outcome = dispatcher
+            .send_webhook(
+                &target_url,
+                secret.as_deref(),
+                Some("test"),
+                &test_payload,
+                &about,
+            )
+            .await;
+        return Ok(Json(json!({
+            "ok": outcome.sent,
+            "delivered": outcome.sent,
+            "scope": "instance",
+            "target": target_label,
+            "statusMessage": outcome.status_message,
+        })));
+    }
+
+    let target = explicit_url.or(channel_id).unwrap_or("default");
     Ok(Json(json!({
         "ok": true,
         "scope": "instance",
@@ -2335,13 +3382,248 @@ async fn custom_channel_page_action(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notification_id, "Invalid notificationId.")?;
-    let _props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let normalized = action.trim().to_ascii_lowercase();
     if !matches!(normalized.as_str(), "acknowledge" | "escalate" | "seen") {
         return Err(DomainError::BadData(format!(
             "Unsupported custom notification page action '{action}'."
         )));
     }
+
+    let presented_token = qp
+        .get("token")
+        .or_else(|| qp.get("pageToken"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let (authenticated_via_token, session_props) = if let Some(ref token) = presented_token {
+        if !is_valid_custom_channel_page_token(&state, token, &nid) {
+            return Err(DomainError::NotAuthenticated(
+                "Invalid or expired page action token.".to_string(),
+            ));
+        }
+        (true, None)
+    } else {
+        let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+        (false, Some(props))
+    };
+
+    if let Some(pool) = state.store.pg_pool() {
+        let timeline_uuid = Uuid::parse_str(&nid)
+            .map_err(|_| DomainError::BadData("Invalid notificationId.".to_string()))?;
+        let row = sqlx::query(
+            r#"SELECT "projectId", "userId", "userNotificationLogId",
+                      "triggeredByIncidentId", "triggeredByAlertId",
+                      "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId"
+               FROM "UserOnCallLogTimeline"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(timeline_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let Some(row) = row else {
+            return Err(DomainError::NotFound(
+                "On-call notification not found.".to_string(),
+            ));
+        };
+        let project_id: Uuid = row
+            .try_get("projectId")
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let owner_user_id: Option<Uuid> = row.try_get("userId").unwrap_or(None);
+        let user_log_id: Option<Uuid> = row.try_get("userNotificationLogId").unwrap_or(None);
+        let incident_id: Option<Uuid> = row.try_get("triggeredByIncidentId").unwrap_or(None);
+        let alert_id: Option<Uuid> = row.try_get("triggeredByAlertId").unwrap_or(None);
+        let incident_episode_id: Option<Uuid> =
+            row.try_get("triggeredByIncidentEpisodeId").unwrap_or(None);
+        let alert_episode_id: Option<Uuid> =
+            row.try_get("triggeredByAlertEpisodeId").unwrap_or(None);
+
+        if !authenticated_via_token {
+            if let Some(ref props) = session_props {
+                let allowed = props.is_root
+                    || props.is_master_admin
+                    || owner_user_id.is_some_and(|owner| {
+                        props
+                            .user_id
+                            .as_deref()
+                            .is_some_and(|caller| caller.eq_ignore_ascii_case(&owner.to_string()))
+                    });
+                if !allowed {
+                    return Err(DomainError::NotAuthorized(
+                        "You are not authorized to act on this page.".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let actor_user_id = session_props
+            .as_ref()
+            .and_then(|p| p.user_id.as_deref())
+            .and_then(|u| Uuid::parse_str(u).ok())
+            .or(owner_user_id);
+
+        match normalized.as_str() {
+            "acknowledge" => {
+                sqlx::query(
+                    r#"UPDATE "UserOnCallLogTimeline"
+                       SET "isAcknowledged" = true,
+                           "acknowledgedAt" = COALESCE("acknowledgedAt", now()),
+                           "status" = 'Acknowledged',
+                           "statusMessage" = 'Acknowledged via custom notification channel.',
+                           "version" = "version" + 1,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(timeline_uuid)
+                .execute(pool)
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+                if let Some(log_id) = user_log_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "UserOnCallLog"
+                           SET "status" = 'Acknowledged',
+                               "statusMessage" = 'Acknowledged via custom notification channel.',
+                               "acknowledgedAt" = COALESCE("acknowledgedAt", now()),
+                               "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", $2),
+                               "version" = "version" + 1,
+                               "updatedAt" = now()
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(log_id)
+                    .bind(actor_user_id)
+                    .execute(pool)
+                    .await;
+                }
+
+                // Also transition parent Incident / Alert / Episode to its acknowledged state if still open.
+                if let Some(inc_id) = incident_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "Incident" i
+                           SET "currentIncidentStateId" = ack."_id",
+                               "version" = i."version" + 1,
+                               "updatedAt" = now()
+                           FROM "IncidentState" cur, "IncidentState" ack
+                           WHERE i."_id" = $1
+                             AND i."projectId" = $2
+                             AND i."deletedAt" IS NULL
+                             AND cur."_id" = i."currentIncidentStateId"
+                             AND ack."projectId" = $2
+                             AND ack."isAcknowledgedState" = true
+                             AND ack."deletedAt" IS NULL
+                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
+                    )
+                    .bind(inc_id)
+                    .bind(project_id)
+                    .execute(pool)
+                    .await;
+                }
+                if let Some(al_id) = alert_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "Alert" a
+                           SET "currentAlertStateId" = ack."_id",
+                               "version" = a."version" + 1,
+                               "updatedAt" = now()
+                           FROM "AlertState" cur, "AlertState" ack
+                           WHERE a."_id" = $1
+                             AND a."projectId" = $2
+                             AND a."deletedAt" IS NULL
+                             AND cur."_id" = a."currentAlertStateId"
+                             AND ack."projectId" = $2
+                             AND ack."isAcknowledgedState" = true
+                             AND ack."deletedAt" IS NULL
+                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
+                    )
+                    .bind(al_id)
+                    .bind(project_id)
+                    .execute(pool)
+                    .await;
+                }
+                if let Some(ep_id) = incident_episode_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "IncidentEpisode" e
+                           SET "currentIncidentStateId" = ack."_id",
+                               "version" = e."version" + 1,
+                               "updatedAt" = now()
+                           FROM "IncidentState" cur, "IncidentState" ack
+                           WHERE e."_id" = $1
+                             AND e."projectId" = $2
+                             AND e."deletedAt" IS NULL
+                             AND cur."_id" = e."currentIncidentStateId"
+                             AND ack."projectId" = $2
+                             AND ack."isAcknowledgedState" = true
+                             AND ack."deletedAt" IS NULL
+                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
+                    )
+                    .bind(ep_id)
+                    .bind(project_id)
+                    .execute(pool)
+                    .await;
+                }
+                if let Some(ep_id) = alert_episode_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "AlertEpisode" e
+                           SET "currentAlertStateId" = ack."_id",
+                               "version" = e."version" + 1,
+                               "updatedAt" = now()
+                           FROM "AlertState" cur, "AlertState" ack
+                           WHERE e."_id" = $1
+                             AND e."projectId" = $2
+                             AND e."deletedAt" IS NULL
+                             AND cur."_id" = e."currentAlertStateId"
+                             AND ack."projectId" = $2
+                             AND ack."isAcknowledgedState" = true
+                             AND ack."deletedAt" IS NULL
+                             AND COALESCE(cur."order", 0) < COALESCE(ack."order", 0)"#,
+                    )
+                    .bind(ep_id)
+                    .bind(project_id)
+                    .execute(pool)
+                    .await;
+                }
+            }
+            "escalate" => {
+                sqlx::query(
+                    r#"UPDATE "UserOnCallLogTimeline"
+                       SET "status" = 'Passed On',
+                           "statusMessage" = 'Escalated via custom notification channel.',
+                           "version" = "version" + 1,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(timeline_uuid)
+                .execute(pool)
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+                if let Some(log_id) = user_log_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "UserOnCallLog"
+                           SET "status" = 'Passed On',
+                               "statusMessage" = 'Escalated via custom notification channel.',
+                               "version" = "version" + 1,
+                               "updatedAt" = now()
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(log_id)
+                    .execute(pool)
+                    .await;
+                }
+            }
+            _ => {
+                let _ = sqlx::query(
+                    r#"UPDATE "UserOnCallLogTimeline"
+                       SET "statusMessage" = COALESCE(NULLIF("statusMessage", ''), 'Seen via custom notification channel.'),
+                           "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(timeline_uuid)
+                .execute(pool)
+                .await;
+            }
+        }
+    }
+
     Ok(Json(json!({
         "notificationId": nid,
         "action": normalized,
@@ -2427,12 +3709,29 @@ async fn telegram_verification_info(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
-    Ok(Json(json!({
-        "itemId": rec.id,
-        "chatId": rec.chat_id,
-        "isVerified": rec.is_verified,
-        "verificationCommand": format!("/verify {}", rec.verification_token),
-    })))
+
+    let bot_username = if let Some(pool) = state.store.pg_pool() {
+        let server_cfg =
+            load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
+                raw.and_then(|s| decrypt_config_secret(&state, &s))
+            })
+            .await;
+        server_cfg.telegram.bot_username
+    } else {
+        EnvSource::from_process_env()
+            .ok()
+            .and_then(|e| e.get_non_empty("TELEGRAM_BOT_USERNAME"))
+    };
+
+    let info = build_telegram_verification_info(
+        &rec.id,
+        &rec.verification_token,
+        bot_username.as_deref(),
+        rec.is_verified,
+        (!rec.chat_id.is_empty()).then(|| rec.chat_id.clone()),
+    );
+    let val = serde_json::to_value(info).map_err(|e| DomainError::Internal(e.to_string()))?;
+    Ok(Json(val))
 }
 
 async fn telegram_resend_verification_code(
@@ -2522,6 +3821,94 @@ async fn handle_testable_channel(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let dispatcher = build_live_channel_dispatcher(&state, pool);
+        let about = NotificationAbout {
+            project_id: Uuid::parse_str(&rec.project_id).ok(),
+            user_id: Uuid::parse_str(&rec.user_id).ok(),
+            ..NotificationAbout::default()
+        };
+        let outcome = match kind {
+            "slack" => {
+                dispatcher
+                    .send_workspace_dm(
+                        "Slack",
+                        &rec.target,
+                        "OneUptime Test Notification",
+                        "This is a test notification from OneUptime.",
+                        &about,
+                    )
+                    .await
+            }
+            "microsoft-teams" => {
+                dispatcher
+                    .send_workspace_dm(
+                        "MicrosoftTeams",
+                        &rec.target,
+                        "OneUptime Test Notification",
+                        "This is a test notification from OneUptime.",
+                        &about,
+                    )
+                    .await
+            }
+            "mattermost" => {
+                dispatcher
+                    .send_workspace_dm(
+                        "Mattermost",
+                        &rec.target,
+                        "OneUptime Test Notification",
+                        "This is a test notification from OneUptime.",
+                        &about,
+                    )
+                    .await
+            }
+            "webhook" => {
+                let secret = if let Ok(row_uuid) = Uuid::parse_str(&rec.id) {
+                    sqlx::query_scalar::<_, Option<String>>(
+                        r#"SELECT "secret" FROM "UserWebhook"
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(row_uuid)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .and_then(|s| decrypt_config_secret(&state, &s))
+                } else {
+                    None
+                };
+                let test_payload = json!({
+                    "event": "test",
+                    "itemId": rec.id,
+                    "projectId": rec.project_id,
+                    "message": "This is a test notification from OneUptime.",
+                });
+                dispatcher
+                    .send_webhook(
+                        &rec.target,
+                        secret.as_deref(),
+                        Some("test"),
+                        &test_payload,
+                        &about,
+                    )
+                    .await
+            }
+            _ => {
+                return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+            }
+        };
+        return Ok(Json(json!({
+            "sent": outcome.sent,
+            "kind": kind,
+            "itemId": rec.id,
+            "target": rec.target,
+            "status": outcome.log_status,
+            "statusMessage": outcome.status_message,
+        })));
+    }
+
     Ok(Json(json!({
         "sent": true,
         "kind": kind,
@@ -2599,6 +3986,23 @@ fn read_push_project_id(payload: &serde_json::Map<String, Value>) -> Option<Stri
     }
 }
 
+fn push_device_token_matches(stored: &str, candidate: &str) -> bool {
+    let stored_trimmed = stored.trim();
+    let cand_trimmed = candidate.trim();
+    if stored_trimmed.is_empty() || cand_trimmed.is_empty() {
+        return false;
+    }
+    if timing_safe_equal(stored_trimmed, cand_trimmed) {
+        return true;
+    }
+    let stored_hash = hash_push_device_token(stored_trimmed);
+    if timing_safe_equal(&stored_hash, cand_trimmed) {
+        return true;
+    }
+    let cand_hash = hash_push_device_token(cand_trimmed);
+    timing_safe_equal(stored_trimmed, &cand_hash)
+}
+
 async fn push_register(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2649,17 +4053,21 @@ async fn push_register(
     let is_mobile = is_mobile_push_device_type(&platform);
     let stated_critical = read_stated_critical_alert_flag(payload.get("isCriticalAlertEnabled"));
 
-    // Deduplicate existing device by (userId, projectId, deviceToken) or renew `previousDeviceToken`.
+    // Deduplicate existing device by (userId, projectId, deviceToken) or renew `previousDeviceToken`/`oldDeviceToken`.
     let existing_devices = state.store.list_push_devices_for_user(&uid).await?;
     let prev_token = payload
         .get("previousDeviceToken")
+        .or_else(|| payload.get("oldDeviceToken"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != token);
+        .filter(|s| !s.is_empty() && !push_device_token_matches(s, token));
 
     if let Some(mut existing) = existing_devices
         .iter()
-        .find(|d| d.project_id.eq_ignore_ascii_case(&project_id) && d.device_token == token)
+        .find(|d| {
+            d.project_id.eq_ignore_ascii_case(&project_id)
+                && push_device_token_matches(&d.device_token, token)
+        })
         .cloned()
     {
         if is_mobile {
@@ -2689,7 +4097,8 @@ async fn push_register(
     if is_mobile {
         if let Some(old_tok) = prev_token {
             if let Some(mut renewed) = existing_devices.into_iter().find(|d| {
-                d.project_id.eq_ignore_ascii_case(&project_id) && d.device_token == old_tok
+                d.project_id.eq_ignore_ascii_case(&project_id)
+                    && push_device_token_matches(&d.device_token, old_tok)
             }) {
                 renewed.device_token = token.to_string();
                 renewed.is_verified = true;
@@ -2719,8 +4128,8 @@ async fn push_register(
         prefs.insert("deviceName".to_string(), json!(name));
     }
     if let Some(sound) = payload.get("criticalAlertSound").and_then(Value::as_str) {
-        if matches!(sound, "default" | "alarm" | "siren" | "chime" | "urgent") {
-            prefs.insert("sound".to_string(), json!(sound));
+        if is_valid_critical_alert_sound(sound) {
+            prefs.insert("sound".to_string(), json!(sound.trim()));
         }
     }
     if let Some(vol) = payload.get("criticalAlertVolume").and_then(Value::as_u64) {
@@ -2766,19 +4175,36 @@ async fn push_unregister(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
-    let device_id = parse_uuid(
-        payload
-            .get("deviceId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DomainError::BadData("deviceId is required.".to_string()))?,
-        "Invalid deviceId.",
-    )?;
-    let device = state
-        .store
-        .get_push_device(&device_id)
-        .await?
-        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
-        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    let device = if let Some(raw_id) = payload.get("deviceId").and_then(Value::as_str) {
+        let device_id = parse_uuid(raw_id, "Invalid deviceId.")?;
+        state
+            .store
+            .get_push_device(&device_id)
+            .await?
+            .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else if let Some(token) = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let project_filter = read_push_project_id(&payload);
+        state
+            .store
+            .list_push_devices_for_user(&uid)
+            .await?
+            .into_iter()
+            .find(|d| {
+                project_filter
+                    .as_deref()
+                    .is_none_or(|pid| d.project_id.eq_ignore_ascii_case(pid))
+                    && push_device_token_matches(&d.device_token, token)
+            })
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else {
+        return Err(DomainError::BadData("deviceId is required.".to_string()));
+    };
     state.store.delete_push_device(&device.id).await?;
     Ok(Json(json!({ "unregistered": true, "deviceId": device.id })))
 }
@@ -2792,23 +4218,57 @@ async fn push_subscription_change(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
-    let device_id = parse_uuid(
-        payload
-            .get("deviceId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DomainError::BadData("deviceId is required.".to_string()))?,
-        "Invalid deviceId.",
-    )?;
     let new_token = payload
         .get("newDeviceToken")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("newDeviceToken is required.".to_string()))?;
-    let mut device = state
-        .store
-        .get_push_device(&device_id)
-        .await?
-        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
-        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut device = if let Some(raw_id) = payload.get("deviceId").and_then(Value::as_str) {
+        let device_id = parse_uuid(raw_id, "Invalid deviceId.")?;
+        let Some(_tok) = new_token else {
+            return Err(DomainError::BadData(
+                "newDeviceToken is required.".to_string(),
+            ));
+        };
+        state
+            .store
+            .get_push_device(&device_id)
+            .await?
+            .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else if let Some(old_token) = payload
+        .get("oldDeviceToken")
+        .or_else(|| payload.get("previousDeviceToken"))
+        .or_else(|| payload.get("deviceToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(_tok) = new_token else {
+            return Err(DomainError::BadData(
+                "newDeviceToken is required.".to_string(),
+            ));
+        };
+        let project_filter = read_push_project_id(&payload);
+        state
+            .store
+            .list_push_devices_for_user(&uid)
+            .await?
+            .into_iter()
+            .find(|d| {
+                project_filter
+                    .as_deref()
+                    .is_none_or(|pid| d.project_id.eq_ignore_ascii_case(pid))
+                    && push_device_token_matches(&d.device_token, old_token)
+            })
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else {
+        return Err(DomainError::BadData("deviceId is required.".to_string()));
+    };
+
+    let new_token =
+        new_token.ok_or_else(|| DomainError::BadData("newDeviceToken is required.".to_string()))?;
     device.device_token = new_token.to_string();
     state.store.upsert_push_device(device.clone()).await?;
     Ok(Json(json!({ "updated": true, "deviceId": device.id })))
@@ -2829,6 +4289,107 @@ async fn push_test_notification(
         .await?
         .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
         .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+
+    if state
+        .store
+        .get_global_config()
+        .await?
+        .disable_push_notifications
+    {
+        return Err(DomainError::BadData(
+            PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let expo_token = env.get_non_empty("EXPO_ACCESS_TOKEN");
+        let relay_url = env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
+        let (expo_client, via_relay, _) =
+            build_expo_push_client(expo_token.as_deref(), relay_url.as_deref());
+        let vapid_subject = env
+            .get_non_empty("VAPID_SUBJECT")
+            .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_string());
+        let vapid_keys = load_or_create_vapid_keys_with_pool(
+            pool,
+            env.get_non_empty("VAPID_PUBLIC_KEY").as_deref(),
+            env.get_non_empty("VAPID_PRIVATE_KEY").as_deref(),
+            |plain| {
+                if state.config.encryption_secret.is_empty() {
+                    Ok(plain.to_string())
+                } else {
+                    Ok(encrypt_secret_value(plain, &state.config.encryption_secret))
+                }
+            },
+            |raw| {
+                decrypt_config_secret(&state, raw)
+                    .ok_or_else(|| "Unable to decrypt VAPID private key".to_string())
+            },
+        )
+        .await
+        .ok()
+        .flatten();
+
+        let sound = device
+            .critical_alert_preferences
+            .get("sound")
+            .or_else(|| device.critical_alert_preferences.get("criticalAlertSound"))
+            .and_then(Value::as_str)
+            .filter(|s| is_valid_critical_alert_sound(s))
+            .map(str::to_string);
+        let volume = device
+            .critical_alert_preferences
+            .get("volume")
+            .or_else(|| device.critical_alert_preferences.get("criticalAlertVolume"))
+            .and_then(Value::as_u64)
+            .filter(|v| (10..=100).contains(v))
+            .map(|v| (v as f32) / 100.0);
+
+        let level = if device.critical_alerts_enabled {
+            PushDeliveryLevel::Critical
+        } else {
+            PushDeliveryLevel::Standard
+        };
+        let mut data = BTreeMap::new();
+        data.insert("type".to_string(), "test".to_string());
+        data.insert("deviceId".to_string(), device.id.clone());
+        let msg = DevicePushMessage {
+            device_token: &device.device_token,
+            device_type: Some(&device.platform),
+            title: "OneUptime Test Notification",
+            body: "If you can see this, push notifications are working on this device.",
+            url: None,
+            level,
+            sound_name: sound.as_deref(),
+            volume,
+            category_id: None,
+            data,
+        };
+        let ssrf_policy = SsrfPolicy::default();
+        let outcome = send_push_to_device(
+            &msg,
+            &expo_client,
+            via_relay,
+            vapid_keys.as_ref(),
+            &vapid_subject,
+            true,
+            &ssrf_policy,
+        )
+        .await;
+
+        if outcome.device_gone {
+            let _ = deactivate_gone_push_device(pool, &device.device_token, None).await;
+        }
+
+        return Ok(Json(json!({
+            "sent": outcome.accepted,
+            "deviceId": device.id,
+            "platform": device.platform,
+            "isCriticalAlert": device.critical_alerts_enabled,
+            "statusMessage": outcome.status_message,
+        })));
+    }
+
     Ok(Json(json!({
         "sent": true,
         "deviceId": device.id,
@@ -2862,7 +4423,7 @@ async fn push_critical_alerts(
     let mut updated_count = 0usize;
     for mut d in devices {
         if let Some(tok) = filter_token {
-            if d.device_token != tok {
+            if !push_device_token_matches(&d.device_token, tok) {
                 continue;
             }
         }
@@ -2891,12 +4452,7 @@ async fn push_critical_alert_preferences(
         .get("sound")
         .or_else(|| payload.get("criticalAlertSound"))
     {
-        let valid = sound.as_str().is_some_and(|s| {
-            matches!(
-                s,
-                "default" | "klaxon" | "siren" | "digital" | "smoke_alarm" | "rising"
-            )
-        });
+        let valid = sound.as_str().is_some_and(is_valid_critical_alert_sound);
         if !valid {
             return Err(DomainError::BadData(
                 "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.".to_string(),
@@ -2914,9 +4470,32 @@ async fn push_critical_alert_preferences(
             ));
         }
     }
+    let filter_token = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let filter_device_id = payload
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let devices = state.store.list_push_devices_for_user(&uid).await?;
     let prefs = Value::Object(payload);
     for mut d in devices {
+        if let Some(ref tok) = filter_token {
+            if !push_device_token_matches(&d.device_token, tok) {
+                continue;
+            }
+        }
+        if let Some(ref did) = filter_device_id {
+            if !d.id.eq_ignore_ascii_case(did) {
+                continue;
+            }
+        }
         d.critical_alert_preferences = prefs.clone();
         state.store.upsert_push_device(d).await?;
     }

@@ -12,21 +12,44 @@ use crate::{
     assert_credential_can_write, assert_master_admin, assert_permitted_in_project, authenticate,
     holds_any_of, parse_json_object, parse_uuid, DomainError,
 };
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use ou_billing::{
-    BillingError, BillingProvider, InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType,
+    BillingError, BillingProvider, ChangePlanRequest, InvoiceCharge, InvoiceEmailOptions,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPlanPrice, MeteredPlanReportOptions,
+    ProductType, ServerMeteredPlan,
 };
 use ou_cache::CacheBackend;
 use ou_db_pg::PlanType;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+struct PlanChangeMeteredPlan {
+    price: MeteredPlanPrice,
+}
+
+#[async_trait]
+impl ServerMeteredPlan for PlanChangeMeteredPlan {
+    fn price(&self) -> MeteredPlanPrice {
+        self.price.clone()
+    }
+
+    async fn report_quantity_to_billing_provider(
+        &self,
+        _project_id: &str,
+        _options: MeteredPlanReportOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+}
 
 /// Exact refusal when a non-master-admin attempts to change plan with no payment method
 /// (`Errors.BillingService.NO_PAYMENTS_METHODS`).
@@ -278,14 +301,34 @@ pub async fn recharge_sms_or_call_balance(
     }
 
     let added_cents = (amount_in_usd * 100.0).round() as i64;
-    let new_balance = project
-        .sms_or_call_balance_cents
-        .saturating_add(added_cents)
-        .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-    state
-        .store
-        .set_project_balance_and_reset_flags(project_id, "SmsOrCall", new_balance, true)
-        .await?;
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "smsOrCallCurrentBalanceInUSDCents" = LEAST(2147483647, GREATEST(-2147483648, COALESCE("smsOrCallCurrentBalanceInUSDCents", 0)::bigint + $2))::int4,
+                   "lowCallAndSMSBalanceNotificationSentToOwners" = false,
+                   "failedCallAndSMSBalanceChargeNotificationSentToOwners" = false,
+                   "notEnabledSmsOrCallNotificationSentToOwners" = false,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(added_cents)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        let new_balance = project
+            .sms_or_call_balance_cents
+            .saturating_add(added_cents)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+        state
+            .store
+            .set_project_balance_and_reset_flags(project_id, "SmsOrCall", new_balance, true)
+            .await?;
+    }
     clear_auto_recharge_failed(
         state.cache.as_ref(),
         SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
@@ -401,10 +444,29 @@ async fn perform_change_plan(
     }
 
     if project.billing_marketplace.is_some() {
-        project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
-        project.plan = new_plan_type;
-        project.is_yearly = is_yearly;
-        state.store.upsert_project(project).await?;
+        if let Some(pool) = state.store.pg_pool() {
+            let pid = Uuid::parse_str(project_id)
+                .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "paymentProviderPlanId" = $2,
+                       "planName" = $3,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .bind(payment_provider_plan_id)
+            .bind(new_plan_type.as_str())
+            .execute(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        } else {
+            project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
+            project.plan = new_plan_type;
+            project.is_yearly = is_yearly;
+            state.store.upsert_project(project).await?;
+        }
         return Ok(());
     }
 
@@ -438,24 +500,153 @@ async fn perform_change_plan(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| DomainError::BadData(NO_SUBSCRIPTION_MESSAGE.to_string()))?;
 
-    let current_items = provider
-        .get_subscription_items(subscription_id)
+    // Preserve paid seats: MAX(stored_seats, distinct TeamMember count, 1) (`#14483` #5, `#14484` #5).
+    let stored_seats = u64::try_from(
+        project
+            .payment_provider_subscription_seats
+            .unwrap_or(1)
+            .max(1),
+    )
+    .unwrap_or(1);
+    let distinct_member_seats: u64 = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(DISTINCT "userId")::bigint
+               FROM "TeamMember"
+               WHERE "projectId" = $1
+                 AND "userId" IS NOT NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .fetch_one(pool)
         .await
-        .map_err(billing_error_to_domain)?;
+        .unwrap_or(1);
+        u64::try_from(count.max(1)).unwrap_or(1)
+    } else {
+        let members = state.store.list_team_members_in_project(project_id).await?;
+        let distinct: HashSet<String> = members
+            .into_iter()
+            .filter_map(|m| m.user_id.map(|u| u.to_ascii_lowercase()))
+            .collect();
+        u64::try_from(distinct.len().max(1)).unwrap_or(1)
+    };
+    let preserved_seats = stored_seats.max(distinct_member_seats).max(1);
+    let preserved_seats_i32 = i32::try_from(preserved_seats).unwrap_or(i32::MAX);
 
-    let updated = provider
-        .change_plan(subscription_id, &current_items, payment_provider_plan_id)
+    let billing_svc = state.billing_service();
+    let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
+        .into_iter()
+        .map(|pt| {
+            Arc::new(PlanChangeMeteredPlan {
+                price: billing_svc.metered_plan(pt),
+            }) as Arc<dyn ServerMeteredPlan>
+        })
+        .collect();
+    let existing_trial_end = project
+        .trial_ends_at_ms
+        .and_then(DateTime::<Utc>::from_timestamp_millis);
+
+    let (next_sub_id, next_metered_sub_id, next_status, next_trial_end_dt) = match provider
+        .change_plan_full(ChangePlanRequest {
+            project_id,
+            subscription_id,
+            metered_subscription_id: project.payment_provider_metered_subscription_id.as_deref(),
+            server_metered_plans: &metered_plans,
+            new_plan: target_plan,
+            quantity: preserved_seats,
+            is_yearly,
+            end_trial_at: existing_trial_end,
+            require_payment_method,
+        })
         .await
-        .map_err(billing_error_to_domain)?;
+    {
+        Ok(outcome) => {
+            let status = if outcome.trial_ends_at.is_some_and(|dt| dt > Utc::now()) {
+                "trialing".to_string()
+            } else {
+                project
+                    .payment_provider_subscription_status
+                    .clone()
+                    .unwrap_or_else(|| "active".to_string())
+            };
+            (
+                outcome.subscription_id,
+                Some(outcome.metered_subscription_id),
+                status,
+                outcome.trial_ends_at,
+            )
+        }
+        Err(BillingError::NotEnabled) => {
+            let current_items = provider
+                .get_subscription_items(subscription_id)
+                .await
+                .map_err(billing_error_to_domain)?;
+            let updated = provider
+                .change_plan(subscription_id, &current_items, payment_provider_plan_id)
+                .await
+                .map_err(billing_error_to_domain)?;
+            if preserved_seats > 1 {
+                provider
+                    .change_quantity(&updated.id, preserved_seats, payment_provider_plan_id)
+                    .await
+                    .map_err(billing_error_to_domain)?;
+            }
+            let trial_end_dt = updated
+                .trial_end
+                .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
+            (
+                updated.id,
+                project.payment_provider_metered_subscription_id.clone(),
+                updated.status,
+                trial_end_dt,
+            )
+        }
+        Err(err) => return Err(billing_error_to_domain(err)),
+    };
 
-    project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
-    project.plan = new_plan_type;
-    project.is_yearly = is_yearly;
-    project.payment_provider_subscription_status = Some(updated.status);
-    if let Some(trial_end) = updated.trial_end {
-        project.trial_ends_at_ms = Some(trial_end.saturating_mul(1_000));
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderPlanId" = $2,
+                   "planName" = $3,
+                   "paymentProviderSubscriptionId" = $4,
+                   "paymentProviderMeteredSubscriptionId" = COALESCE($5, "paymentProviderMeteredSubscriptionId"),
+                   "paymentProviderSubscriptionSeats" = $6,
+                   "paymentProviderSubscriptionStatus" = $7,
+                   "trialEndsAt" = COALESCE($8, "trialEndsAt"),
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(payment_provider_plan_id)
+        .bind(new_plan_type.as_str())
+        .bind(&next_sub_id)
+        .bind(next_metered_sub_id.as_deref())
+        .bind(preserved_seats_i32)
+        .bind(&next_status)
+        .bind(next_trial_end_dt)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
+        project.plan = new_plan_type;
+        project.is_yearly = is_yearly;
+        project.payment_provider_subscription_id = Some(next_sub_id);
+        if next_metered_sub_id.is_some() {
+            project.payment_provider_metered_subscription_id = next_metered_sub_id;
+        }
+        project.payment_provider_subscription_seats = Some(preserved_seats_i32);
+        project.payment_provider_subscription_status = Some(next_status);
+        if let Some(trial_end) = next_trial_end_dt {
+            project.trial_ends_at_ms = Some(trial_end.timestamp_millis());
+        }
+        state.store.upsert_project(project).await?;
     }
-    state.store.upsert_project(project).await?;
     Ok(())
 }
 
@@ -664,18 +855,43 @@ pub(crate) async fn extend_trial(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
     {
-        let _ = provider
+        provider
             .extend_trial(metered_sub_id, trial_days, now_unix)
-            .await;
+            .await
+            .map_err(billing_error_to_domain)?;
     }
 
-    project.trial_ends_at_ms = Some(new_trial_end_unix.saturating_mul(1_000));
-    project.payment_provider_subscription_status = Some("trialing".to_string());
-    if project.payment_provider_metered_subscription_id.is_some() {
-        project.payment_provider_metered_subscription_status = Some("trialing".to_string());
-    }
+    let new_trial_end_ms = new_trial_end_unix.saturating_mul(1_000);
     let customer_id = project.payment_provider_customer_id.clone();
-    state.store.upsert_project(project).await?;
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let trial_end_dt = Utc.timestamp_opt(new_trial_end_unix, 0).single();
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "trialEndsAt" = $2,
+                   "paymentProviderSubscriptionStatus" = 'trialing',
+                   "paymentProviderMeteredSubscriptionStatus" = CASE
+                       WHEN "paymentProviderMeteredSubscriptionId" IS NOT NULL THEN 'trialing'
+                       ELSE "paymentProviderMeteredSubscriptionStatus"
+                   END,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(trial_end_dt)
+        .execute(pool)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        project.trial_ends_at_ms = Some(new_trial_end_ms);
+        project.payment_provider_subscription_status = Some("trialing".to_string());
+        if project.payment_provider_metered_subscription_id.is_some() {
+            project.payment_provider_metered_subscription_status = Some("trialing".to_string());
+        }
+        state.store.upsert_project(project).await?;
+    }
 
     let mut voided_invoice_ids: Vec<String> = Vec::new();
     let mut failed_to_void: Vec<Value> = Vec::new();
@@ -688,11 +904,32 @@ pub(crate) async fn extend_trial(
                     for inv in invoices.into_iter().filter(|i| i.status == "open") {
                         match provider.void_invoice(&inv.id).await {
                             Ok(()) => {
-                                let _ = state
+                                if let Err(err) = state
                                     .store
                                     .update_billing_invoice_status(&project_id, &inv.id, "void")
-                                    .await;
-                                voided_invoice_ids.push(inv.id);
+                                    .await
+                                {
+                                    tracing::error!(
+                                        project_id = %project_id,
+                                        invoice_id = %inv.id,
+                                        error = %err,
+                                        "Stripe voided invoice but local DB status update failed"
+                                    );
+                                    let mut entry = Map::new();
+                                    entry.insert("invoiceId".to_string(), json!(inv.id));
+                                    if let Some(num) = inv.invoice_number {
+                                        entry.insert("invoiceNumber".to_string(), json!(num));
+                                    }
+                                    entry.insert(
+                                        "error".to_string(),
+                                        json!(format!(
+                                            "Invoice was voided at Stripe, but updating local status failed: {err}"
+                                        )),
+                                    );
+                                    failed_to_void.push(Value::Object(entry));
+                                } else {
+                                    voided_invoice_ids.push(inv.id);
+                                }
                             }
                             Err(err) => {
                                 let mut entry = Map::new();
@@ -815,45 +1052,140 @@ pub(crate) async fn adjust_balance(
         )));
     }
 
-    let project = state
-        .store
-        .get_project(&project_id)
-        .await?
-        .ok_or_else(|| {
-            DomainError::BadData(format!(
+    let (previous_balance, new_balance) = if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let bal_col = if balance_type == "AI" {
+            "aiCurrentBalanceInUSDCents"
+        } else {
+            "smsOrCallCurrentBalanceInUSDCents"
+        };
+        let prev_opt: Option<Option<i32>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{bal_col}" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE"#
+        )))
+        .bind(pid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let Some(prev_i32) = prev_opt else {
+            return Err(DomainError::BadData(format!(
                 "Project {project_id} is not on this server any more, so nothing was changed or charged."
-            ))
-        })?;
-
-    let previous_balance = if balance_type == "AI" {
-        project.ai_balance_cents
-    } else {
-        project.sms_or_call_balance_cents
-    };
-
-    let new_balance = match adjustment_type {
-        "Add" => previous_balance
-            .saturating_add(amount_cents)
-            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
-        "Deduct" => {
-            let next = previous_balance.saturating_sub(amount_cents);
-            if next < 0 {
-                let amt_text = format_usd_amount_text(amount_cents);
-                let bal_text = format_usd_amount_text(previous_balance);
-                return Err(DomainError::BadData(format!(
-                    "The balance was not changed: {amt_text} is more than the {bal_text} the balance holds. Deduct {bal_text} or less."
-                )));
+            )));
+        };
+        let previous_balance = i64::from(prev_i32.unwrap_or(0));
+        let next_balance = match adjustment_type {
+            "Add" => previous_balance
+                .saturating_add(amount_cents)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            "Deduct" => {
+                let next = previous_balance.saturating_sub(amount_cents);
+                if next < 0 {
+                    let amt_text = format_usd_amount_text(amount_cents);
+                    let bal_text = format_usd_amount_text(previous_balance);
+                    return Err(DomainError::BadData(format!(
+                        "The balance was not changed: {amt_text} is more than the {bal_text} the balance holds. Deduct {bal_text} or less."
+                    )));
+                }
+                next
             }
-            next
-        }
-        _ => amount_cents,
-    };
+            _ => amount_cents.clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+        };
+        let reset_flags = next_balance > previous_balance;
+        let next_i32 = i32::try_from(next_balance).unwrap_or(i32::MAX);
+        let update_sql = if balance_type == "AI" {
+            if reset_flags {
+                r#"UPDATE "Project"
+                   SET "aiCurrentBalanceInUSDCents" = $2,
+                       "lowAiBalanceNotificationSentToOwners" = false,
+                       "failedAiBalanceChargeNotificationSentToOwners" = false,
+                       "notEnabledAiNotificationSentToOwners" = false,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            } else {
+                r#"UPDATE "Project"
+                   SET "aiCurrentBalanceInUSDCents" = $2,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
+        } else if reset_flags {
+            r#"UPDATE "Project"
+               SET "smsOrCallCurrentBalanceInUSDCents" = $2,
+                   "lowCallAndSMSBalanceNotificationSentToOwners" = false,
+                   "failedCallAndSMSBalanceChargeNotificationSentToOwners" = false,
+                   "notEnabledSmsOrCallNotificationSentToOwners" = false,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        } else {
+            r#"UPDATE "Project"
+               SET "smsOrCallCurrentBalanceInUSDCents" = $2,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        };
+        sqlx::query(sqlx::AssertSqlSafe(update_sql))
+            .bind(pid)
+            .bind(next_i32)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        (previous_balance, next_balance)
+    } else {
+        let project = state
+            .store
+            .get_project(&project_id)
+            .await?
+            .ok_or_else(|| {
+                DomainError::BadData(format!(
+                    "Project {project_id} is not on this server any more, so nothing was changed or charged."
+                ))
+            })?;
 
-    let reset_flags = new_balance > previous_balance;
-    state
-        .store
-        .set_project_balance_and_reset_flags(&project_id, balance_type, new_balance, reset_flags)
-        .await?;
+        let previous_balance = if balance_type == "AI" {
+            project.ai_balance_cents
+        } else {
+            project.sms_or_call_balance_cents
+        };
+
+        let new_balance = match adjustment_type {
+            "Add" => previous_balance
+                .saturating_add(amount_cents)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            "Deduct" => {
+                let next = previous_balance.saturating_sub(amount_cents);
+                if next < 0 {
+                    let amt_text = format_usd_amount_text(amount_cents);
+                    let bal_text = format_usd_amount_text(previous_balance);
+                    return Err(DomainError::BadData(format!(
+                        "The balance was not changed: {amt_text} is more than the {bal_text} the balance holds. Deduct {bal_text} or less."
+                    )));
+                }
+                next
+            }
+            _ => amount_cents,
+        };
+
+        let reset_flags = new_balance > previous_balance;
+        state
+            .store
+            .set_project_balance_and_reset_flags(
+                &project_id,
+                balance_type,
+                new_balance,
+                reset_flags,
+            )
+            .await?;
+        (previous_balance, new_balance)
+    };
 
     tracing::info!(
         project_id = %project_id,
@@ -1043,10 +1375,10 @@ pub(crate) async fn admin_void_invoice(
         .await
         .map_err(billing_error_to_domain)?;
 
-    let _ = state
+    state
         .store
         .update_billing_invoice_status(&project_id, invoice_id, "void")
-        .await;
+        .await?;
     forget_invoice_list_cache(&state, &project_id).await;
 
     Ok(Json(json!({})))
@@ -1137,7 +1469,17 @@ pub(crate) async fn delete_project(
             .await?;
     }
 
-    project.is_deleted = true;
-    state.store.upsert_project(project).await?;
+    if let Some(pool) = state.store.pg_pool() {
+        let pid = Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
+        sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
+            .bind(pid)
+            .execute(pool)
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+    } else {
+        project.is_deleted = true;
+        state.store.upsert_project(project).await?;
+    }
     Ok(Json(json!({})))
 }

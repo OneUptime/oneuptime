@@ -1,0 +1,952 @@
+//! Live PostgreSQL integration tests for:
+//! - `#14486` Finding 6: User & TeamMember & MemberOnboarding API contracts
+//! - `#14486` Finding 7: Narrow SQL `UPDATE`s never clobber concurrent counters/balances
+//! - `#14407` #2 item 12: Billing metered `extend_trial` error propagation
+//! - `#14406` Finding 2: Generic `GET|POST /<model>/:id/usage` & `POST /<model>/usage`
+//!   across archivable value tables.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use chrono::Utc;
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_billing::{
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+};
+use ou_db_pg::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_testkit::or_skip;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const JWT_SECRET: &str = "projects-users-archivable-pg-jwt-secret";
+const ENCRYPTION_SECRET: &str = "projects-users-archivable-pg-enc-secret";
+
+const PROJECT_A: &str = "11111111-1111-4111-8111-111111111111";
+const PROJECT_B: &str = "22222222-2222-4222-8222-222222222222";
+
+const MASTER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OWNER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const EDITOR: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const SCOPED_REMOVER: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const TARGET: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const PENDING_USER: &str = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const NO_READ_USER: &str = "99999999-9999-4999-8999-999999999999";
+
+const TEAM_ALPHA: &str = "77777777-7777-4777-8777-777777777771";
+const TEAM_BETA: &str = "77777777-7777-4777-8777-777777777772";
+const TEAM_OTHER_PROJ: &str = "77777777-7777-4777-8777-777777777773";
+
+fn parse_id(s: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
+    Ok(Uuid::parse_str(s)?)
+}
+
+/// Billing stub that succeeds on flat-fee `extend_trial` and fails on the metered
+/// subscription so we can verify `#14407` #2 item 12 propagates metered errors.
+#[derive(Debug)]
+struct FailingMeteredTrialBilling;
+
+#[async_trait]
+impl BillingProvider for FailingMeteredTrialBilling {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(false)
+    }
+
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError> {
+        if subscription_id == "sub_metered_fail" {
+            return Err(BillingError::StripeApi {
+                status: 502,
+                message: "Stripe metered trial extension failed".to_string(),
+            });
+        }
+        Ok(now_unix_secs + i64::from(days) * 86_400)
+    }
+
+    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(0)
+    }
+
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Ok(SubscriptionStatus::Trialing)
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Ok(SubscriptionStatusPage {
+            subscriptions: Vec::new(),
+            has_more: false,
+        })
+    }
+
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Ok("seti_test".to_string())
+    }
+
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+}
+
+struct TestHarness {
+    app: Router,
+    master_jwt: String,
+    owner_jwt: String,
+    editor_jwt: String,
+    scoped_remover_jwt: String,
+    no_read_jwt: String,
+}
+
+async fn seed_and_build(
+    pool: &PgPool,
+    billing_provider: Option<Arc<dyn BillingProvider>>,
+) -> Result<TestHarness, Box<dyn std::error::Error>> {
+    for (uid, email, name, is_master, password) in [
+        (
+            MASTER,
+            "master@acme.test",
+            "Master Admin",
+            true,
+            Some("hash"),
+        ),
+        (OWNER, "owner@acme.test", "Olive Owner", false, Some("hash")),
+        (
+            EDITOR,
+            "editor@acme.test",
+            "Eddie Editor",
+            false,
+            Some("hash"),
+        ),
+        (
+            SCOPED_REMOVER,
+            "scoped@acme.test",
+            "Sam Scoped",
+            false,
+            Some("hash"),
+        ),
+        (
+            TARGET,
+            "target@acme.test",
+            "Taylor Target",
+            false,
+            Some("hash"),
+        ),
+        (
+            PENDING_USER,
+            "pending@acme.test",
+            "Secret Real Name",
+            false,
+            None,
+        ),
+        (
+            NO_READ_USER,
+            "noread@acme.test",
+            "Nora NoRead",
+            false,
+            Some("hash"),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "password", "isEmailVerified",
+               "isMasterAdmin", "isBlocked", "enableTwoFactorAuth", "version")
+               VALUES ($1, $2, $3, $4, $5, true, $6, false, false, 1)"#,
+        )
+        .bind(parse_id(uid)?)
+        .bind(email)
+        .bind(name)
+        .bind(format!("u-{uid}"))
+        .bind(password)
+        .bind(is_master)
+        .execute(pool)
+        .await?;
+    }
+
+    for (pid, name, slug) in [
+        (PROJECT_A, "Alpha Project", "alpha-project"),
+        (PROJECT_B, "Beta Project", "beta-project"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdByUserId", "version",
+               "incidentCounter", "smsOrCallCurrentBalanceInUSDCents",
+               "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+               "paymentProviderMeteredSubscriptionId", "paymentProviderSubscriptionStatus")
+               VALUES ($1, $2, $3, $4, 1, 42, 5000, 'cus_test', 'sub_flat_ok', 'sub_metered_fail', 'active')"#,
+        )
+        .bind(parse_id(pid)?)
+        .bind(name)
+        .bind(slug)
+        .bind(parse_id(OWNER)?)
+        .execute(pool)
+        .await?;
+    }
+
+    for (tid, pid, name, slug) in [
+        (TEAM_ALPHA, PROJECT_A, "Alpha Team", "alpha-team"),
+        (TEAM_BETA, PROJECT_A, "Beta Team", "beta-team"),
+        (TEAM_OTHER_PROJ, PROJECT_B, "Gamma Team", "gamma-team"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version")
+               VALUES ($1, $2, $3, $4, 1)"#,
+        )
+        .bind(parse_id(tid)?)
+        .bind(parse_id(pid)?)
+        .bind(name)
+        .bind(slug)
+        .execute(pool)
+        .await?;
+    }
+
+    // Seed memberships:
+    // - OWNER, EDITOR, SCOPED_REMOVER, NO_READ_USER in TEAM_ALPHA
+    // - TARGET in TEAM_ALPHA, TEAM_BETA (PROJECT_A) and TEAM_OTHER_PROJ (PROJECT_B)
+    // - PENDING_USER invited (unaccepted) to TEAM_ALPHA with inviteeName = 'Invited Friend'
+    for (pid, tid, uid) in [
+        (PROJECT_A, TEAM_ALPHA, OWNER),
+        (PROJECT_A, TEAM_ALPHA, EDITOR),
+        (PROJECT_A, TEAM_ALPHA, SCOPED_REMOVER),
+        (PROJECT_A, TEAM_ALPHA, NO_READ_USER),
+        (PROJECT_A, TEAM_ALPHA, TARGET),
+        (PROJECT_A, TEAM_BETA, TARGET),
+        (PROJECT_B, TEAM_OTHER_PROJ, TARGET),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+               VALUES ($1, $2, $3, true, 1)"#,
+        )
+        .bind(parse_id(pid)?)
+        .bind(parse_id(tid)?)
+        .bind(parse_id(uid)?)
+        .execute(pool)
+        .await?;
+    }
+
+    // Make SCOPED_REMOVER an owner of TEAM_ALPHA (and not TEAM_BETA).
+    sqlx::query(
+        r#"INSERT INTO "TeamOwnerUser" ("projectId", "ownedTeamId", "userId", "version")
+           VALUES ($1, $2, $3, 1)"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(TEAM_ALPHA)?)
+    .bind(parse_id(SCOPED_REMOVER)?)
+    .execute(pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    for pid in [PROJECT_A, PROJECT_B] {
+        resolver.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+
+    let sign = |uid: &str, is_master: bool| -> Result<String, Box<dyn std::error::Error>> {
+        resolver.set_user_global_permissions(
+            uid,
+            UserGlobalAccessPermission {
+                project_ids: vec![PROJECT_A.to_string(), PROJECT_B.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        Ok(resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            is_master_admin: is_master,
+            session_id: Some(Uuid::new_v4().to_string()),
+            exp: Some(4_102_444_800),
+        })?)
+    };
+
+    let master_jwt = sign(MASTER, true)?;
+    let owner_jwt = sign(OWNER, false)?;
+    let editor_jwt = sign(EDITOR, false)?;
+    let scoped_remover_jwt = sign(SCOPED_REMOVER, false)?;
+    let no_read_jwt = sign(NO_READ_USER, false)?;
+
+    resolver.set_user_tenant_permissions(
+        OWNER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        EDITOR,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::allow("EditProject"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        SCOPED_REMOVER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadTeam"),
+                UserPermission::allow("ReadTeamMember"),
+                UserPermission::allow("DeleteTeamMember")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(TEAM_ALPHA, Some("Alpha Team")),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        NO_READ_USER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadProjectMonitor")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET));
+    let config = CoreDomainConfig {
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        billing_enabled: billing_provider.is_some(),
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(config, resolver, store);
+    if let Some(provider) = billing_provider {
+        state.billing_provider = Some(provider);
+    }
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state)).nest(
+        "/api",
+        ou_domain_core::projects::archivable_usage_routes().with_state(state),
+    );
+
+    Ok(TestHarness {
+        app,
+        master_jwt,
+        owner_jwt,
+        editor_jwt,
+        scoped_remover_jwt,
+        no_read_jwt,
+    })
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    project_id: Option<&str>,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header("authorization", format!("Bearer {tok}"));
+    }
+    if let Some(pid) = project_id {
+        builder = builder.header(HEADER_PROJECT_ID, pid);
+    }
+    let req = if let Some(v) = body {
+        builder = builder.header("content-type", "application/json");
+        builder.body(Body::from(serde_json::to_vec(&v)?))?
+    } else {
+        builder.body(Body::empty())?
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    Ok((status, val))
+}
+
+#[tokio::test]
+async fn users_teams_onboarding_narrow_updates_and_billing_errors_on_postgres() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, Some(Arc::new(FailingMeteredTrialBilling))).await?;
+
+    // Insert a pending TeamMember + EmailLog failure for PENDING_USER.
+    let pending_tm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId",
+           "hasAcceptedInvitation", "inviteeName", "inviteeEmail", "version")
+           VALUES ($1, $2, $3, $4, false, 'Invited Friend', 'pending@acme.test', 1)"#,
+    )
+    .bind(pending_tm_id)
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(TEAM_ALPHA)?)
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "EmailLog" ("projectId", "userId", "toEmail", "subject", "templateType", "status", "statusMessage", "version")
+           VALUES ($1, $2, 'pending@acme.test', 'You have been invited to Alpha Project on OneUptime',
+                   'InviteMember', 'Error', '550 5.1.1 Mailbox does not exist', 1)"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // 1. POST /api/user/bulk-update-profiles sets isCompanyPhoneNumberAddedByAdmin = true on phone change.
+    let (st, bulk_res) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "csvText": "email,name,companyPhoneNumber,timezone,language\ntarget@acme.test,Taylor Updated,+14155550199,America/New_York,fr\nbrandnew@acme.test,Brand New,+14155550188,UTC,en\nbad-email,X,,UTC,en\n",
+            "createMissingUsers": true,
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bulk-update-profiles failed: {bulk_res}"
+    );
+    assert_eq!(bulk_res["updatedCount"], 1);
+    assert_eq!(bulk_res["createdCount"], 1);
+    assert_eq!(bulk_res["failed"].as_array().map(Vec::len), Some(1));
+
+    let (phone, added_by_admin, lang): (Option<String>, Option<bool>, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "companyPhoneNumber", "isCompanyPhoneNumberAddedByAdmin", "language"
+               FROM "User" WHERE "_id" = $1"#,
+        )
+        .bind(parse_id(TARGET)?)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(phone.as_deref(), Some("+14155550199"));
+    assert_eq!(added_by_admin, Some(true));
+    assert_eq!(lang.as_deref(), Some("fr"));
+
+    // 2. POST /api/user/:userId/projects groups by project, sorts, and paginates.
+    let (st, proj_res) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/projects?skip=0&limit=1"),
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "user projects failed: {proj_res}");
+    assert_eq!(proj_res["count"], 2);
+    assert_eq!(proj_res["limit"], 1);
+    assert_eq!(proj_res["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(proj_res["data"][0]["project"]["name"], "Alpha Project");
+    assert_eq!(proj_res["data"][0]["teamCount"], 2);
+
+    // 3. POST /api/team-member/search-members respects pending privacy (does not leak User.name).
+    let (st, leak_check) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/search-members",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "text": "Secret Real" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(leak_check["members"], json!([]));
+
+    let (st, invitee_match) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/search-members",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "text": "Invited Friend" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(invitee_match["members"][0]["userId"], PENDING_USER);
+    assert_eq!(invitee_match["members"][0]["name"], "Invited Friend");
+
+    // 4. POST /api/team-member/not-signed-up works for master admin WITHOUT a tenant header.
+    let (st, nsu) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/not-signed-up",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "teamMemberIds": [pending_tm_id.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "not-signed-up failed: {nsu}");
+    assert_eq!(nsu["teamMemberIds"], json!([pending_tm_id.to_string()]));
+
+    // 5. POST /api/team-member/invitation-emails-not-sent & -in-projects read EmailLog errors.
+    let (st, not_sent) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "userIds": [PENDING_USER] })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "invitation-emails-not-sent failed: {not_sent}"
+    );
+    assert_eq!(not_sent["people"][0]["userId"], PENDING_USER);
+    assert_eq!(
+        not_sent["people"][0]["statusMessage"],
+        "550 5.1.1 Mailbox does not exist"
+    );
+
+    let (st, not_sent_all) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent-in-projects",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "invitees": [{ "projectId": PROJECT_A, "userId": PENDING_USER }]
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "invitation-emails-not-sent-in-projects failed: {not_sent_all}"
+    );
+    assert_eq!(not_sent_all["invitees"][0]["projectId"], PROJECT_A);
+    assert_eq!(not_sent_all["invitees"][0]["userId"], PENDING_USER);
+
+    // 6. POST /api/team-member/project-removal-reach reports out-of-reach Beta Team for SCOPED_REMOVER.
+    let (st, reach) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/project-removal-reach",
+        Some(&h.scoped_remover_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "userIds": [TARGET] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "project-removal-reach failed: {reach}");
+    assert_eq!(reach["people"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reach["people"][0]["userId"], TARGET);
+    assert_eq!(reach["people"][0]["hasTeamInReach"], true);
+    assert_eq!(reach["people"][0]["teamNames"], json!(["Beta Team"]));
+
+    // 7. Member onboarding allows EditProject permission & performs narrow SQL UPDATE without
+    //    clobbering concurrent incidentCounter or smsOrCallCurrentBalanceInUSDCents (`#14486` #7).
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "incidentCounter" = 777, "smsOrCallCurrentBalanceInUSDCents" = 9876
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, ob) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/member-onboarding/config",
+        Some(&h.editor_jwt),
+        Some(PROJECT_A),
+        Some(json!({
+            "openForNewMembersOnJoin": true,
+            "phoneStepMode": "optional",
+            "customInstructionsTitle": "Hello SRE!",
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "EditProject must allow onboarding config: {ob}"
+    );
+    assert_eq!(ob["canEditConfig"], true);
+    assert_eq!(ob["config"]["customInstructionsTitle"], "Hello SRE!");
+
+    // Visibility & pins narrow UPDATEs must also preserve concurrent counters & balances.
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/visibility",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "hidden": ["logs"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/pins",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "pinned": ["incidents"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (counter, balance): (Option<i32>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "incidentCounter", "smsOrCallCurrentBalanceInUSDCents"
+           FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        counter,
+        Some(777),
+        "narrow updates must never clobber incidentCounter"
+    );
+    assert_eq!(
+        balance,
+        Some(9876),
+        "narrow updates must never clobber smsOrCallCurrentBalanceInUSDCents"
+    );
+
+    // 8. `#14407` #2 item 12: failing metered subscription `extend_trial` propagates error!
+    let future_iso = (Utc::now() + chrono::Duration::days(14)).to_rfc3339();
+    let (st, ext_err) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/project/{PROJECT_A}/extend-trial"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "data": { "trialEndsAt": future_iso } })),
+    )
+    .await?;
+    assert!(
+        st.is_client_error() || st.is_server_error(),
+        "metered extend_trial failure must propagate instead of succeeding: {st} {ext_err}"
+    );
+
+    Ok(())
+}
+
+/// `#14406` Finding 2: generic `GET|POST /<model>/:id/usage` and `POST /<model>/usage`
+/// routes across archivable value tables report Refused/Cleared/Deleted/RemovedFromList/Personal
+/// consequences accurately and enforce read permissions.
+#[tokio::test]
+async fn archivable_value_usage_routes_report_references_and_enforce_permissions() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+
+    // Seed IncidentState, two IncidentSeverities (one in use by an Incident, one unused),
+    // a Label attached to that Incident, and a MonitorStatus in use by a Monitor.
+    let state_id = Uuid::new_v4();
+    let sev_used_id = Uuid::new_v4();
+    let sev_free_id = Uuid::new_v4();
+    let label_id = Uuid::new_v4();
+    let mon_status_id = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "version")
+           VALUES ($1, $2, 'Investigating', 'inv-usage', '#e74c3c', 1, 1)"#,
+    )
+    .bind(state_id)
+    .bind(parse_id(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+
+    for (sid, name, slug, ord) in [
+        (sev_used_id, "SEV-1", "sev1-usage", 1_i32),
+        (sev_free_id, "SEV-4", "sev4-usage", 2_i32),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, $2, $3, $4, '#e74c3c', $5, 1)"#,
+        )
+        .bind(sid)
+        .bind(parse_id(PROJECT_A)?)
+        .bind(name)
+        .bind(slug)
+        .bind(ord)
+        .execute(&pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+           VALUES ($1, $2, 'Tier-1', 'tier1-usage', '#3498db', 1)"#,
+    )
+    .bind(label_id)
+    .bind(parse_id(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug",
+           "currentIncidentStateId", "incidentSeverityId", "version")
+           VALUES ($1, $2, 'Outage', 'outage-usage', $3, $4, 1)"#,
+    )
+    .bind(inc_id)
+    .bind(parse_id(PROJECT_A)?)
+    .bind(state_id)
+    .bind(sev_used_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
+           VALUES ($1, $2, 'Operational', 'op-usage', '#2ecc71', 1, 1)"#,
+    )
+    .bind(mon_status_id)
+    .bind(parse_id(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
+           "currentMonitorStatusId", "version")
+           VALUES ($1, $2, 'API', 'api-usage', 'Manual', $3, 1)"#,
+    )
+    .bind(mon_id)
+    .bind(parse_id(PROJECT_A)?)
+    .bind(mon_status_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Permission refusal for a caller without ReadIncidentSeverity.
+    let (st, _) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/incident-severity/{sev_used_id}/usage"),
+        Some(&h.no_read_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 2. GET /api/incident-severity/:id/usage returns the Incident reference in `usage[]`.
+    let (st, usage) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/incident-severity/{sev_used_id}/usage"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "GET usage failed: {usage}");
+    let items = usage["usage"].as_array().ok_or("usage array")?;
+    assert!(
+        items
+            .iter()
+            .any(|p| p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "Refused"),
+        "expected Incident Refused reference in usage: {usage}"
+    );
+
+    // 3. POST /api/incident-severity/usage with purpose="Delete" flags sev_used_id in refusedValueIds
+    //    while sev_free_id is not refused.
+    let (st, bulk_usage) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/incident-severity/usage",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({
+            "purpose": "Delete",
+            "ids": [sev_used_id.to_string(), sev_free_id.to_string()],
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "POST bulk usage failed: {bulk_usage}");
+    assert_eq!(
+        bulk_usage["refusedValueIds"],
+        json!([sev_used_id.to_string()])
+    );
+    assert!(
+        bulk_usage["refusedUsage"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|p| p["tableName"] == "Incident" && p["count"] == 1)),
+        "expected refusedUsage Incident entry: {bulk_usage}"
+    );
+
+    // 4. POST /api/label/:id/usage reports RemovedFromList on Incident.
+    let (st, label_usage) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/label/{label_id}/usage"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "POST label usage failed: {label_usage}");
+    let label_items = label_usage["usage"].as_array().ok_or("label usage array")?;
+    assert!(
+        label_items.iter().any(|p| {
+            p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "RemovedFromList"
+        }),
+        "expected Incident RemovedFromList in label usage: {label_usage}"
+    );
+
+    // 5. POST /api/monitor-status/:id/usage reports Monitor reference.
+    let (st, ms_usage) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/monitor-status/{mon_status_id}/usage"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "POST monitor-status usage failed: {ms_usage}"
+    );
+    assert!(
+        ms_usage["usage"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|p| p["tableName"] == "Monitor" && p["count"] == 1)),
+        "expected Monitor reference in monitor-status usage: {ms_usage}"
+    );
+
+    Ok(())
+}

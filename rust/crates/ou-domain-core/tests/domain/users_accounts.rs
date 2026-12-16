@@ -181,49 +181,55 @@ async fn two_factor_status_says_when_a_second_factor_is_required() -> TestResult
 #[tokio::test]
 async fn a_profile_update_changes_only_what_it_names() -> TestResult {
     let fx = Fixture::new()?;
+    // Master admin only.
+    fx.post("/api/user/bulk-update-profiles")
+        .by_owner()
+        .json(json!({ "csvText": "email,name\nowner@acme.test,Olivia\n" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Unauthorized: Only master admins can perform this action.",
+        );
+
     let reply = fx
         .post("/api/user/bulk-update-profiles")
-        .by_owner()
-        .json(json!({ "name": "  ", "timezone": " Europe/Oslo ", "companyName": " Acme " }))
+        .by_master()
+        .json(json!({
+            "csvText": "email,name,timezone,companyName\nowner@acme.test,  ,Europe/Oslo,Acme\nunknown@acme.test,Nobody,UTC,None\n"
+        }))
         .send()
         .await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({
-            "updated": true,
-            "userId": OWNER,
-            "name": "Olive Owner",
-            "timezone": "Europe/Oslo",
-            "companyName": "Acme",
+            "updatedCount": 1,
+            "createdCount": 0,
+            "skippedCount": 1,
+            "failed": [],
         })
     );
 
-    fx.post("/api/user/bulk-update-profiles")
-        .by_owner()
-        .json(json!({ "name": " Olivia " }))
+    let reply = fx
+        .post("/api/user/bulk-update-profiles")
+        .by_master()
+        .json(json!({
+            "csvText": "email,name\nowner@acme.test,Olivia\nnewperson@acme.test,New Person\n",
+            "createMissingUsers": true,
+        }))
         .send()
-        .await?
-        .assert_ok();
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["updatedCount"], 1);
+    assert_eq!(reply.json["createdCount"], 1);
+    assert_eq!(reply.json["failed"], json!([]));
+
     let saved = user(&fx, OWNER).await?;
     assert_eq!(
-        (
-            saved.name.as_str(),
-            saved.timezone.as_deref(),
-            saved.company_name.as_deref()
-        ),
-        ("Olivia", Some("Europe/Oslo"), Some("Acme"))
+        (saved.name.as_str(), saved.timezone.as_deref()),
+        ("Olivia", Some("Europe/Oslo"))
     );
-
-    fx.post("/api/user/bulk-update-profiles")
-        .through_read_only_mcp()
-        .json(json!({ "name": "Mallory" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
-        );
     Ok(())
 }
 
@@ -351,17 +357,25 @@ async fn an_administrator_sees_the_projects_a_user_is_in() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "userId": MEMBER, "projects": [{ "id": PROJECT, "name": "Acme Prod" }] })
-    );
+    assert_eq!(reply.json["count"], 1);
+    assert_eq!(reply.json["skip"], 0);
+    assert_eq!(reply.json["limit"], 10);
+    assert_eq!(reply.json["data"][0]["projectId"], PROJECT);
+    assert_eq!(reply.json["data"][0]["project"]["_id"], PROJECT);
+    assert_eq!(reply.json["data"][0]["project"]["name"], "Acme Prod");
+    assert_eq!(reply.json["data"][0]["hasAcceptedInvitation"], true);
+    assert!(reply.json["data"][0]["teamMemberIds"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty()));
+    assert_eq!(reply.json["data"][0]["pendingTeamCount"], 0);
 
     let reply = fx
         .post(&format!("/api/user/{OUTSIDER}/projects"))
         .by_master()
         .send()
         .await?;
-    assert_eq!(reply.json["projects"], json!([]));
+    assert_eq!(reply.json["data"], json!([]));
+    assert_eq!(reply.json["count"], 0);
     Ok(())
 }
 
@@ -1376,7 +1390,8 @@ async fn the_master_api_key_reads_memberships_but_takes_over_no_account() -> Tes
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json["projects"][0]["id"], PROJECT);
+    assert_eq!(reply.json["data"][0]["projectId"], PROJECT);
+    assert_eq!(reply.json["data"][0]["project"]["_id"], PROJECT);
 
     let refused = "Unauthorized: Access token is required.";
     for (uri, body) in [

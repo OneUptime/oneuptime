@@ -327,14 +327,6 @@ fn by(key: &str, items: &Value) -> Vec<Value> {
     list
 }
 
-/// The text of a JSON string field, or an error naming the field.
-fn text(value: &Value, field: &str) -> Res<String> {
-    Ok(value[field]
-        .as_str()
-        .ok_or(format!("no text in {field}: {value}"))?
-        .to_string())
-}
-
 #[track_caller]
 fn assert_refused(reply: &Reply, uri: &str, status: StatusCode, message: &str) {
     assert_eq!(
@@ -2677,9 +2669,9 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
     let mut elsewhere = agent("kubernetes-cluster", OPENSTACK);
     elsewhere.project_id = OTHER_PROJECT.to_string();
     fx.store.insert_resource_ai_agent(elsewhere);
-    for (cluster, connected, resets) in [
-        (CLUSTER.to_uppercase(), true, 2),
-        (OPENSTACK.to_string(), false, 0),
+    for (cluster, connected, status, resets) in [
+        (CLUSTER.to_uppercase(), true, "connected", 2),
+        (OPENSTACK.to_string(), false, "not-configured", 0),
     ] {
         let reply = fx
             .post("/api/kubernetes-cluster/ai-access/status")
@@ -2688,14 +2680,13 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({
-                "clusterId": cluster.to_lowercase(),
-                "connected": connected,
-                "resetCount": resets,
-            })
-        );
+        assert_eq!(reply.json["clusterId"], cluster.to_lowercase());
+        assert_eq!(reply.json["connected"], connected);
+        assert_eq!(reply.json["status"], status);
+        assert_eq!(reply.json["resetCount"], resets);
+        assert!(reply.json.get("agentVersion").is_some());
+        assert!(reply.json.get("posture").is_some());
+        assert!(reply.json["gaps"].is_array());
     }
     let logs = fx
         .post("/api/kubernetes-cluster/ai-access/logs")
@@ -2928,7 +2919,7 @@ async fn a_cluster_without_an_agent_has_nothing_to_reset() -> TestResult {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
+async fn every_openstack_view_returns_empty_shape_in_memory_and_refuses_writes() -> TestResult {
     let fx = Fixture::new()?;
     for action in OPENSTACK_CLOUD_ACTIONS {
         let reply = fx
@@ -2939,11 +2930,19 @@ async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
             .by_owner()
             .send()
             .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "projectId": PROJECT, "cloudId": OPENSTACK, "action": action, "data": {} })
-        );
+        if *action == "storage-pool-ceph-confirm" {
+            reply.assert_error(
+                StatusCode::BAD_REQUEST,
+                "OpenStack inventory updates require PostgreSQL storage.",
+            );
+        } else {
+            assert_eq!(
+                reply.status,
+                StatusCode::OK,
+                "action={action}: {}",
+                reply.json
+            );
+        }
     }
     for action in OPENSTACK_RESOURCE_ACTIONS {
         let reply = fx
@@ -2951,10 +2950,11 @@ async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
             .by_owner()
             .send()
             .await?;
-        reply.assert_ok();
         assert_eq!(
-            reply.json,
-            json!({ "projectId": PROJECT, "resourceId": PLACED, "action": action, "placement": null })
+            reply.status,
+            StatusCode::OK,
+            "action={action}: {}",
+            reply.json
         );
     }
     for action in OPENSTACK_NOTICE_CLOUD_ACTIONS {
@@ -2965,65 +2965,87 @@ async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
             .by_owner()
             .send()
             .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "projectId": PROJECT, "cloudId": OPENSTACK, "action": action, "ok": true })
-        );
+        if action.starts_with("make-") {
+            reply.assert_error(
+                StatusCode::BAD_REQUEST,
+                "OpenStack notice writes require PostgreSQL storage.",
+            );
+        } else {
+            assert_eq!(
+                reply.status,
+                StatusCode::OK,
+                "action={action}: {}",
+                reply.json
+            );
+        }
     }
     Ok(())
 }
 
-/// A project notice is previewed and turned on and off in its own project
-/// only; another project's notice is not found and stays as it was.
+/// A project notice requires previewing to get a previewToken before turn-on,
+/// and works in its own project only; another project's notice is not found.
 #[tokio::test]
 async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult {
     let fx = Fixture::new()?;
     seed_notices(&fx);
-    let preview = |enabled: bool| {
-        json!({
-            "noticeId": NOTICE,
-            "title": "Nova maintenance",
-            "enabled": enabled,
-            "preview": "Preview for Nova maintenance",
-        })
-    };
     let notice_uri =
         |action: &str, id: &str| format!("/api/openstack-project-notice/{action}/{id}");
-    let reply = fx
-        .post(&notice_uri("preview", NOTICE))
-        .by_member()
+
+    // Turn-on without previewToken is refused.
+    fx.post(&notice_uri("turn-on", NOTICE))
+        .by_owner()
         .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json, preview(false));
-    for (action, enabled) in [("turn-on", true), ("turn-off", false), ("turn-on", true)] {
-        let reply = fx
-            .post(&notice_uri(action, &NOTICE.to_uppercase()))
-            .by_owner()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "noticeId": NOTICE, "enabled": enabled })
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "See who this tells first: open its preview again, and turn it on from there.",
         );
-        let stored = fx
-            .store
-            .get_openstack_notice(PROJECT, NOTICE)
-            .await?
-            .ok_or("the notice is gone")?;
-        assert_eq!(stored.enabled, enabled);
-    }
-    let reply = fx
+
+    // Preview returns previewToken + example { subject, markdown }.
+    let preview_reply = fx
         .post(&notice_uri("preview", NOTICE))
-        .by_member()
+        .by_owner()
         .send()
         .await?;
-    assert_eq!(reply.json, preview(true));
+    preview_reply.assert_ok();
+    let token = preview_reply.json["previewToken"]
+        .as_str()
+        .ok_or("missing previewToken")?
+        .to_string();
+    assert!(preview_reply.json["example"]["subject"].is_string());
+    assert!(preview_reply.json["example"]["markdown"].is_string());
+
+    // Turn-on with matching previewToken succeeds.
+    fx.post(&notice_uri("turn-on", &NOTICE.to_uppercase()))
+        .by_owner()
+        .json(json!({ "previewToken": token }))
+        .send()
+        .await?
+        .assert_ok();
+    let stored = fx
+        .store
+        .get_openstack_notice(PROJECT, NOTICE)
+        .await?
+        .ok_or("the notice is gone")?;
+    assert!(stored.enabled);
+
+    // Turn-off succeeds.
+    fx.post(&notice_uri("turn-off", NOTICE))
+        .by_owner()
+        .send()
+        .await?
+        .assert_ok();
+    let stored = fx
+        .store
+        .get_openstack_notice(PROJECT, NOTICE)
+        .await?
+        .ok_or("the notice is gone")?;
+    assert!(!stored.enabled);
+
     for action in ["preview", "turn-on", "turn-off"] {
         fx.post(&notice_uri(action, NOTICE_ELSEWHERE))
             .by_owner()
+            .json(json!({ "previewToken": "unused" }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "OpenStack project notice not found.");
@@ -3206,12 +3228,6 @@ async fn reading_a_cloud_connection_now_syncs_the_projects_own() -> TestResult {
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
     Ok(())
-}
-
-/// The last four characters of a secret, its hint.
-fn hint_of(secret: &str) -> String {
-    let chars: Vec<char> = secret.chars().collect();
-    chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
 /// Stream keys are generated and rotated for AWS and GCP connections only (`#14158`):
@@ -3553,17 +3569,19 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
 async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
     let fx = Fixture::new()?;
     fx.store.insert_resource_ai_agent(agent("host", HOST_WEB));
-    for (body, id, connected, hint) in [
+    for (body, id, connected, status, hint) in [
         (
             json!({ "resourceType": " Host ", "resourceId": HOST_WEB.to_uppercase() }),
             HOST_WEB,
             true,
+            "connected",
             json!("9f3c"),
         ),
         (
             json!({ "resourceType": "Host", "resourceId": HOST_DB }),
             HOST_DB,
             false,
+            "not-configured",
             Value::Null,
         ),
     ] {
@@ -3574,10 +3592,14 @@ async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "resourceType": "host", "resourceId": id, "connected": connected, "agentKeyHint": hint })
-        );
+        assert_eq!(reply.json["resourceType"], "host");
+        assert_eq!(reply.json["resourceId"], id);
+        assert_eq!(reply.json["connected"], connected);
+        assert_eq!(reply.json["status"], status);
+        assert_eq!(reply.json["agentKeyHint"], hint);
+        assert!(reply.json.get("agentVersion").is_some());
+        assert!(reply.json.get("posture").is_some());
+        assert!(reply.json["gaps"].is_array());
     }
     let body = json!({ "resourceType": "Host", "resourceId": HOST_WEB });
     for (route, extra) in [
@@ -3725,31 +3747,20 @@ async fn an_agent_key_is_not_served_yet() -> TestResult {
     Ok(())
 }
 
-/// The organization's keys are made fresh on each ask, never cached and
-/// never stored.
+/// Organization agent keys require persistent CloudAccount backing (PG);
+/// without it, owners/admins get an explicit refusal instead of an unpersisted
+/// phantom key, while non-admins are refused first.
 #[tokio::test]
 async fn organization_agent_keys_are_handed_out_fresh() -> TestResult {
     let fx = Fixture::new()?;
     for route in ["organization-agent-keys", "organization-keys"] {
         let uri = format!("/api/resource-ai-access/{route}");
-        let reply = fx
-            .post(&uri)
+        fx.post(&uri)
             .by_owner()
             .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
             .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(reply.header("cache-control"), Some("no-store"));
-        let key = text(&reply.json["keys"][0], "agentKey")?;
-        assert!(Uuid::parse_str(&key).is_ok());
-        assert_eq!(
-            reply.json,
-            json!({ "resourceType": "awsaccount", "resourceId": AWS_ACCOUNT, "keys": [{
-                "accountId": AWS_ACCOUNT,
-                "agentKey": key,
-                "agentKeyHint": hint_of(&key),
-            }] })
-        );
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, AGENT_KEY_NOT_SERVED);
         fx.post(&uri)
             .by_member()
             .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))

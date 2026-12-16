@@ -187,6 +187,61 @@ pub fn register_model_hooks_with_billing(
         "TeamPermission",
         Arc::new(TeamPermissionHooks::new(permissions)),
     )?;
+    // Wire connection & credential hooks (`cloud_parity.rs`), then compose
+    // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
+    crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
+    register_delete_and_media_hooks(registry)?;
+    Ok(())
+}
+
+/// Registers table-driven "refuse while in use" delete hooks (`#14406` Finding 3),
+/// `MonitorGroup` status-page resource cleanup (`#14406` Finding 1), and
+/// `Probe`/`AIAgent` public icon hooks (`#14421` Finding 7) via `register_additional`.
+pub fn register_delete_and_media_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "HostCredentialProfile",
+        Arc::new(HostCredentialProfileDeleteHooks),
+    )?;
+    registry.register_additional(
+        "NetworkSnmpCredentialProfile",
+        Arc::new(NetworkSnmpCredentialProfileDeleteHooks),
+    )?;
+    registry.register_additional(
+        "NetworkDeviceOidTemplate",
+        Arc::new(NetworkDeviceOidTemplateDeleteHooks),
+    )?;
+    registry.register_additional(
+        "IncomingRequestSecret",
+        Arc::new(IncomingRequestSecretGuardHooks),
+    )?;
+    registry.register_additional("NetworkSiteType", Arc::new(NetworkSiteTypeDeleteHooks))?;
+    registry.register_additional("NetworkSite", Arc::new(NetworkSiteDeleteHooks))?;
+    registry.register_additional(
+        "DatabaseServerEndpoint",
+        Arc::new(DatabaseServerEndpointDeleteHooks),
+    )?;
+    registry.register_additional("CloudConnection", Arc::new(CloudConnectionDeleteHooks))?;
+    registry.register_additional("BackupRun", Arc::new(BackupRunWriteHooks))?;
+    registry.register_additional("DataCheck", Arc::new(DataCheckDeleteHooks))?;
+    registry.register_additional(
+        "DataReconciliation",
+        Arc::new(DataReconciliationDeleteHooks),
+    )?;
+    registry.register_additional("MonitorGroup", Arc::new(MonitorGroupDeleteHooks))?;
+    registry.register_additional(
+        "Probe",
+        Arc::new(PublicIconHooks {
+            table_name: "Probe",
+        }),
+    )?;
+    registry.register_additional(
+        "AIAgent",
+        Arc::new(PublicIconHooks {
+            table_name: "AIAgent",
+        }),
+    )?;
     Ok(())
 }
 
@@ -606,6 +661,61 @@ impl ModelHooks for ProjectHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
+
+        // Validate project settings and normalize fields before create (`ProjectService.onBeforeCreate`).
+        crate::project_defaults::validate_project_settings(
+            &mut create_by.data,
+            billing_enabled,
+            true,
+        )?;
+        crate::project_defaults::apply_call_voice_rules(
+            ctx.service,
+            &mut create_by.data,
+            &create_by.props,
+            billing_enabled,
+        )
+        .await?;
+        crate::project_defaults::assert_project_telemetry_retention_within_limit(
+            ctx.service,
+            ctx.table,
+            &create_by.data,
+            None,
+            create_by.props.is_root,
+        )
+        .await?;
+
+        // Match ProjectService.onBeforeCreate (#6803): a new project never had the
+        // checklist before this one, so it starts with `{ "startedWithOutcomes": true }`
+        // and no caller-provided `goals`.
+        if !create_by.props.is_root {
+            create_by.data.insert(
+                "welcomeChecklistState".to_string(),
+                json!({ "startedWithOutcomes": true }),
+            );
+            create_by.data.remove("goals");
+        } else if create_by
+            .data
+            .get("welcomeChecklistState")
+            .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "welcomeChecklistState".to_string(),
+                json!({ "startedWithOutcomes": true }),
+            );
+        }
+
+        // Refuse missing name, check creator existence & disableUserProjectCreation,
+        // refuse duplicate project name for the same creator, and copy creator contact
+        // & UTM attribution fields onto the new project.
+        crate::project_defaults::apply_creator_checks_and_contact(
+            ctx.service,
+            ctx.table,
+            &mut create_by.data,
+            &create_by.props,
+        )
+        .await?;
+
         if self.billing_enabled && !create_by.props.is_root && !create_by.props.ignore_hooks {
             let plan_id =
                 read_text_field(&create_by.data, "paymentProviderPlanId").ok_or_else(|| {
@@ -617,6 +727,10 @@ impl ModelHooks for ProjectHooks {
                 .ok_or_else(|| DbError::BadData("Invalid plan.".to_string()))?;
             if let Some(plan_type) = PlanType::parse(plan.name()) {
                 create_by.props.current_plan = Some(plan_type);
+                create_by.data.insert(
+                    "planName".to_string(),
+                    Value::String(plan.name().to_string()),
+                );
             }
             create_by.props.is_subscription_unpaid = false;
 
@@ -653,25 +767,12 @@ impl ModelHooks for ProjectHooks {
                 .await?;
             }
         }
-        // Match ProjectService.onBeforeCreate (#6803): a new project never had the
-        // checklist before this one, so it starts with `{ "startedWithOutcomes": true }`
-        // and no caller-provided `goals`.
-        if !create_by.props.is_root {
-            create_by.data.insert(
-                "welcomeChecklistState".to_string(),
-                json!({ "startedWithOutcomes": true }),
-            );
-            create_by.data.remove("goals");
-        } else if create_by
-            .data
-            .get("welcomeChecklistState")
-            .is_none_or(Value::is_null)
-        {
-            create_by.data.insert(
-                "welcomeChecklistState".to_string(),
-                json!({ "startedWithOutcomes": true }),
-            );
-        }
+
+        // Apply new-project defaults (INC-/IE-/ALT-/AE-/SM-/CASE- prefixes, 8 AI switches ON,
+        // enableSecurityRiskCases = true, securityTrustPrivateAddresses = false,
+        // requireUniqueNames = true).
+        crate::project_defaults::apply_new_project_defaults(&mut create_by.data);
+
         Ok(OnCreate::new(create_by))
     }
 
@@ -705,6 +806,72 @@ impl ModelHooks for ProjectHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
+
+        // Validate and normalize project settings on update (`ProjectService.onBeforeUpdate`).
+        crate::project_defaults::validate_project_settings(
+            &mut update_by.data,
+            billing_enabled,
+            false,
+        )?;
+        crate::project_defaults::apply_call_voice_rules(
+            ctx.service,
+            &mut update_by.data,
+            &update_by.props,
+            billing_enabled,
+        )
+        .await?;
+
+        // Three "can turn on" safety checks (public note approval, required on-call policy,
+        // required incoming request secret), plus project-owned postmortem status, next-number
+        // counter, AI hold priority, and telemetry retention maximum checks.
+        crate::project_defaults::assert_public_note_approval_can_turn_on(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        crate::project_defaults::assert_require_on_call_policy_can_turn_on(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        crate::project_defaults::assert_incoming_request_secret_can_turn_on(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        crate::project_defaults::assert_kept_postmortem_statuses_are_the_projects(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        let patch_snapshot = update_by.data.clone();
+        let is_root = update_by.props.is_root;
+        crate::project_defaults::assert_project_telemetry_retention_within_limit(
+            ctx.service,
+            ctx.table,
+            &patch_snapshot,
+            Some(&mut update_by),
+            is_root,
+        )
+        .await?;
+        crate::project_defaults::check_numbers_start_above_highest(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        crate::project_defaults::check_security_case_ai_hold_priority(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+
         if self.billing_enabled
             && !update_by.props.is_root
             && !update_by.props.ignore_hooks
@@ -842,33 +1009,54 @@ impl ModelHooks for ProjectHooks {
                         .await
                         .map_err(|err| DbError::BadData(err.to_string()))?
                         {
-                            let new_balance = current
-                                .saturating_add(added)
-                                .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-                            let mut set_data = Map::new();
-                            set_data.insert(
-                                "smsOrCallCurrentBalanceInUSDCents".to_string(),
-                                json!(new_balance),
-                            );
-                            set_data.insert(
-                                "lowCallAndSMSBalanceNotificationSentToOwners".to_string(),
-                                Value::Bool(false),
-                            );
-                            set_data.insert(
-                                "failedCallAndSMSBalanceChargeNotificationSentToOwners".to_string(),
-                                Value::Bool(false),
-                            );
-                            set_data.insert(
-                                "notEnabledSmsOrCallNotificationSentToOwners".to_string(),
-                                Value::Bool(false),
-                            );
-                            let mut q = Map::new();
-                            q.insert("_id".to_string(), Value::String(project_id.to_string()));
-                            let mut root_props = InteractionProps::root();
-                            root_props.ignore_hooks = true;
-                            let mut update = UpdateBy::new(q, set_data, root_props);
-                            update.limit = 1;
-                            ctx.service.update_by(ctx.table, update).await?;
+                            if let (Some(pool), Ok(pid)) =
+                                (ctx.service.primary_pool(), Uuid::parse_str(project_id))
+                            {
+                                sqlx::query(
+                                    r#"UPDATE "Project"
+                                       SET "smsOrCallCurrentBalanceInUSDCents" = LEAST(2147483647, GREATEST(-2147483648, COALESCE("smsOrCallCurrentBalanceInUSDCents", 0)::bigint + $2))::int4,
+                                           "lowCallAndSMSBalanceNotificationSentToOwners" = false,
+                                           "failedCallAndSMSBalanceChargeNotificationSentToOwners" = false,
+                                           "notEnabledSmsOrCallNotificationSentToOwners" = false,
+                                           "version" = "version" + 1,
+                                           "updatedAt" = now()
+                                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                                )
+                                .bind(pid)
+                                .bind(added)
+                                .execute(pool)
+                                .await
+                                .map_err(|e| DbError::Database(e.to_string()))?;
+                            } else {
+                                let new_balance = current
+                                    .saturating_add(added)
+                                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+                                let mut set_data = Map::new();
+                                set_data.insert(
+                                    "smsOrCallCurrentBalanceInUSDCents".to_string(),
+                                    json!(new_balance),
+                                );
+                                set_data.insert(
+                                    "lowCallAndSMSBalanceNotificationSentToOwners".to_string(),
+                                    Value::Bool(false),
+                                );
+                                set_data.insert(
+                                    "failedCallAndSMSBalanceChargeNotificationSentToOwners"
+                                        .to_string(),
+                                    Value::Bool(false),
+                                );
+                                set_data.insert(
+                                    "notEnabledSmsOrCallNotificationSentToOwners".to_string(),
+                                    Value::Bool(false),
+                                );
+                                let mut q = Map::new();
+                                q.insert("_id".to_string(), Value::String(project_id.to_string()));
+                                let mut root_props = InteractionProps::root();
+                                root_props.ignore_hooks = true;
+                                let mut update = UpdateBy::new(q, set_data, root_props);
+                                update.limit = 1;
+                                ctx.service.update_by(ctx.table, update).await?;
+                            }
                         }
                     }
 
@@ -903,33 +1091,53 @@ impl ModelHooks for ProjectHooks {
                         .await
                         .map_err(|err| DbError::BadData(err.to_string()))?
                         {
-                            let new_balance = current
-                                .saturating_add(added)
-                                .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-                            let mut set_data = Map::new();
-                            set_data.insert(
-                                "aiCurrentBalanceInUSDCents".to_string(),
-                                json!(new_balance),
-                            );
-                            set_data.insert(
-                                "lowAiBalanceNotificationSentToOwners".to_string(),
-                                Value::Bool(false),
-                            );
-                            set_data.insert(
-                                "failedAiBalanceChargeNotificationSentToOwners".to_string(),
-                                Value::Bool(false),
-                            );
-                            set_data.insert(
-                                "notEnabledAiNotificationSentToOwners".to_string(),
-                                Value::Bool(false),
-                            );
-                            let mut q = Map::new();
-                            q.insert("_id".to_string(), Value::String(project_id.to_string()));
-                            let mut root_props = InteractionProps::root();
-                            root_props.ignore_hooks = true;
-                            let mut update = UpdateBy::new(q, set_data, root_props);
-                            update.limit = 1;
-                            ctx.service.update_by(ctx.table, update).await?;
+                            if let (Some(pool), Ok(pid)) =
+                                (ctx.service.primary_pool(), Uuid::parse_str(project_id))
+                            {
+                                sqlx::query(
+                                    r#"UPDATE "Project"
+                                       SET "aiCurrentBalanceInUSDCents" = LEAST(2147483647, GREATEST(-2147483648, COALESCE("aiCurrentBalanceInUSDCents", 0)::bigint + $2))::int4,
+                                           "lowAiBalanceNotificationSentToOwners" = false,
+                                           "failedAiBalanceChargeNotificationSentToOwners" = false,
+                                           "notEnabledAiNotificationSentToOwners" = false,
+                                           "version" = "version" + 1,
+                                           "updatedAt" = now()
+                                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                                )
+                                .bind(pid)
+                                .bind(added)
+                                .execute(pool)
+                                .await
+                                .map_err(|e| DbError::Database(e.to_string()))?;
+                            } else {
+                                let new_balance = current
+                                    .saturating_add(added)
+                                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+                                let mut set_data = Map::new();
+                                set_data.insert(
+                                    "aiCurrentBalanceInUSDCents".to_string(),
+                                    json!(new_balance),
+                                );
+                                set_data.insert(
+                                    "lowAiBalanceNotificationSentToOwners".to_string(),
+                                    Value::Bool(false),
+                                );
+                                set_data.insert(
+                                    "failedAiBalanceChargeNotificationSentToOwners".to_string(),
+                                    Value::Bool(false),
+                                );
+                                set_data.insert(
+                                    "notEnabledAiNotificationSentToOwners".to_string(),
+                                    Value::Bool(false),
+                                );
+                                let mut q = Map::new();
+                                q.insert("_id".to_string(), Value::String(project_id.to_string()));
+                                let mut root_props = InteractionProps::root();
+                                root_props.ignore_hooks = true;
+                                let mut update = UpdateBy::new(q, set_data, root_props);
+                                update.limit = 1;
+                                ctx.service.update_by(ctx.table, update).await?;
+                            }
                         }
                     }
                 }
@@ -1159,13 +1367,29 @@ impl ModelHooks for ProjectHooks {
         }
 
         if let Some(ref project_id) = project_id {
-            crate::project_defaults::seed_project_defaults(
+            let reseller_id = created
+                .get("resellerId")
+                .and_then(ou_db_pg::relation_id::read);
+            crate::project_defaults::seed_project_defaults_with_reseller(
                 ctx.service,
                 project_id,
                 creator_id.as_deref(),
+                reseller_id.as_deref(),
                 &self.permissions,
             )
             .await?;
+
+            // Copy server-configured default incident, alert, and telemetry retention
+            // from GlobalConfig onto the new project (`ProjectService.applyServerRetentionDefaults`).
+            let retention_applied = crate::project_defaults::apply_server_retention_defaults(
+                ctx.service,
+                ctx.table,
+                project_id,
+            )
+            .await;
+            for (k, v) in retention_applied {
+                created.insert(k, v);
+            }
         }
         if let (Some(project_id), Some(creator_id)) = (project_id, creator_id) {
             if let Err(err) = seed_default_notification_settings_via_service(
@@ -1840,7 +2064,15 @@ struct TeamMemberUpdateCarry {
     became_accepted: bool,
 }
 
-struct TeamMemberDeleteCarry(Vec<(String, String)>);
+struct DeletedTeamMemberSnapshot {
+    id: String,
+    project_id: String,
+    user_id: String,
+    team_id: Option<String>,
+    has_accepted_invitation: bool,
+}
+
+struct TeamMemberDeleteCarry(Vec<DeletedTeamMemberSnapshot>);
 
 fn extract_wrapped_text(val: Option<&Value>) -> Option<String> {
     match val? {
@@ -2366,61 +2598,132 @@ impl ModelHooks for TeamMemberHooks {
         select.insert("_id".to_string(), Value::Bool(true));
         select.insert("projectId".to_string(), Value::Bool(true));
         select.insert("userId".to_string(), Value::Bool(true));
+        select.insert("teamId".to_string(), Value::Bool(true));
+        select.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
         let rows = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let pairs: Vec<(String, String)> = rows
+        let snapshots: Vec<DeletedTeamMemberSnapshot> = rows
             .into_iter()
             .filter_map(|row| {
+                let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
                 let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
                 let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
-                Some((project_id, user_id))
+                let team_id = row.get("teamId").and_then(ou_db_pg::relation_id::read);
+                let has_accepted_invitation = row
+                    .get("hasAcceptedInvitation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Some(DeletedTeamMemberSnapshot {
+                    id,
+                    project_id,
+                    user_id,
+                    team_id,
+                    has_accepted_invitation,
+                })
             })
             .collect();
-        if pairs.is_empty() {
+        if snapshots.is_empty() {
             Ok(OnDelete::new(delete_by))
         } else {
             Ok(OnDelete::with_carry_forward(
                 delete_by,
-                CarryForward::new(TeamMemberDeleteCarry(pairs)),
+                CarryForward::new(TeamMemberDeleteCarry(snapshots)),
             ))
         }
     }
 
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(TeamMemberDeleteCarry(pairs)) =
+        if let Some(TeamMemberDeleteCarry(snapshots)) =
             on_delete.carry_forward.take::<TeamMemberDeleteCarry>()
         {
+            let deleted_id_set: HashSet<String> = deleted_ids
+                .iter()
+                .map(|id| id.to_string().to_ascii_lowercase())
+                .collect();
+            let removed: Vec<&DeletedTeamMemberSnapshot> = if deleted_id_set.is_empty() {
+                snapshots.iter().collect()
+            } else {
+                snapshots
+                    .iter()
+                    .filter(|s| deleted_id_set.contains(&s.id.to_ascii_lowercase()))
+                    .collect()
+            };
+
+            // Track whether ANY deleted membership for a (project, user) was accepted
+            // (so revoked pending invitations do not rotate shared calendar feeds).
+            let mut accepted_keys: HashSet<(String, String)> = HashSet::new();
+            for item in &removed {
+                if item.has_accepted_invitation {
+                    accepted_keys.insert((
+                        item.project_id.to_ascii_lowercase(),
+                        item.user_id.to_ascii_lowercase(),
+                    ));
+                }
+            }
+
+            if let Some(pool) = ctx.service.primary_pool() {
+                for item in &removed {
+                    if let Some(team_id) = item.team_id.as_deref() {
+                        crate::project_defaults::end_on_call_time_logs_for_team(
+                            pool,
+                            &item.project_id,
+                            &item.user_id,
+                            team_id,
+                        )
+                        .await;
+                    }
+                }
+            }
+
             let mut seen: HashSet<(String, String)> = HashSet::new();
-            for (project_id, user_id) in pairs {
+            for item in &removed {
                 let key = (
-                    project_id.to_ascii_lowercase(),
-                    user_id.to_ascii_lowercase(),
+                    item.project_id.to_ascii_lowercase(),
+                    item.user_id.to_ascii_lowercase(),
                 );
-                if !seen.insert(key) {
+                if !seen.insert(key.clone()) {
                     continue;
                 }
                 if let Err(err) = self
                     .permissions
-                    .refresh_permissions_in_project(&user_id, &project_id)
+                    .refresh_permissions_in_project(&item.user_id, &item.project_id)
                     .await
                 {
                     warn!(
-                        project_id = %project_id,
-                        user_id = %user_id,
+                        project_id = %item.project_id,
+                        user_id = %item.user_id,
                         error = %err,
                         "failed to refresh permissions after TeamMember deletion"
                     );
                 }
+                if let Some(pool) = ctx.service.primary_pool() {
+                    crate::project_defaults::leave_project(
+                        pool,
+                        &item.user_id,
+                        &item.project_id,
+                        accepted_keys.contains(&key),
+                    )
+                    .await;
+                }
             }
         }
         Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 
@@ -2670,5 +2973,967 @@ impl ModelHooks for MonitorTemplateHooks {
                 .map_err(|err| DbError::BadData(err.to_string()))?;
         }
         Ok(OnUpdate::new(update_by))
+    }
+}
+
+// ============================================================================
+// Finding 3 ("Refuse While In Use" Delete Hooks), MonitorGroup Cleanup, and
+// Probe / AIAgent Public Icon Hooks (`#14406` Findings 1 & 3, `#14421` Finding 7)
+// ============================================================================
+
+/// Exact refusal when deleting the last covering incoming request secret of a
+/// project with `requireIncomingRequestSecret = true`.
+pub const LAST_INCOMING_REQUEST_SECRET_MESSAGE: &str = "This is the project's last incoming request secret that covers a monitor, and the project requires one on every incoming request, so deleting it would refuse every request to its Incoming Request monitors. Create another secret first, or turn off \"Require a secret on every request\".";
+
+/// Exact refusal when updating incoming request secrets leaves a requiring
+/// project with no covering secret.
+pub const LAST_COVERING_INCOMING_REQUEST_SECRET_MESSAGE: &str = "This change would leave the project with no incoming request secret that covers a monitor, and the project requires one on every incoming request, so every request to its Incoming Request monitors would be refused. Keep a secret for all monitors or for some, or turn off \"Require a secret on every request\" first.";
+
+/// Exact refusal when a non-root caller attempts to create, update, or delete
+/// a `BackupRun` directly (`BackupRunService.ts`).
+pub const BACKUP_RUN_WRITE_REFUSED_MESSAGE: &str = "Backups are started, restored, cancelled and deleted from Settings > Backups in the Admin Dashboard.";
+
+/// Exact refusal when a non-root caller attempts to delete a `DataCheck` that
+/// belongs to a `DataReconciliation` (`DataCheckService.ts`).
+pub const RECONCILIATION_CHECK_DELETE_REFUSAL: &str = "This check reads one side of a reconciliation, which keeps it: change or delete it from the reconciliation, under Reconciliations.";
+
+async fn count_table_rows_matching(
+    service: &ou_db_pg::PgService,
+    table_name: &str,
+    project_id: &str,
+    fk_column: &str,
+    fk_value: &str,
+) -> Result<u64, DbError> {
+    let Some(table) = find_table(table_name) else {
+        return Ok(0);
+    };
+    let mut q = Map::new();
+    q.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    q.insert(fk_column.to_string(), Value::String(fk_value.to_string()));
+    Ok(service
+        .count_by(table, q, None, &root_no_hooks(), false)
+        .await?
+        .count)
+}
+
+/// Refuses deleting a `HostCredentialProfile` while hosts still reference it
+/// (`HostCredentialProfileService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct HostCredentialProfileDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for HostCredentialProfileDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let profiles = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        for profile in &profiles {
+            let Some(id) = profile.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let Some(project_id) = profile
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+            else {
+                continue;
+            };
+            let count = count_table_rows_matching(
+                ctx.service,
+                "Host",
+                &project_id,
+                "hostCredentialProfileId",
+                &id,
+            )
+            .await?;
+            if count > 0 {
+                let label = read_text_field(profile, "name")
+                    .map(|n| format!("\"{n}\""))
+                    .unwrap_or_else(|| "This credential profile".to_string());
+                let noun = if count == 1 { "host" } else { "hosts" };
+                return Err(DbError::BadData(format!(
+                    "{label} is still used by {count} {noun}. Reassign or switch those {noun} before deleting this credential profile."
+                )));
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses deleting a `NetworkSnmpCredentialProfile` while devices or sites
+/// reference it (`NetworkSnmpCredentialProfileService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct NetworkSnmpCredentialProfileDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for NetworkSnmpCredentialProfileDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let profiles = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        for profile in &profiles {
+            let Some(id) = profile.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let Some(project_id) = profile
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+            else {
+                continue;
+            };
+            let device_count = count_table_rows_matching(
+                ctx.service,
+                "NetworkDevice",
+                &project_id,
+                "snmpCredentialProfileId",
+                &id,
+            )
+            .await?;
+            let site_count = count_table_rows_matching(
+                ctx.service,
+                "NetworkSite",
+                &project_id,
+                "snmpCredentialProfileId",
+                &id,
+            )
+            .await?;
+            if device_count > 0 || site_count > 0 {
+                return Err(DbError::BadData(format!(
+                    "This SNMP Credential Profile is used by {device_count} devices and {site_count} sites. Remove it from them first, or point them at another profile."
+                )));
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses deleting a `NetworkDeviceOidTemplate` while devices or auto-import
+/// rules still reference it (`NetworkDeviceOidTemplateService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct NetworkDeviceOidTemplateDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for NetworkDeviceOidTemplateDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let templates = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        for template in &templates {
+            let Some(id) = template.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let Some(project_id) = template
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+            else {
+                continue;
+            };
+            let label = read_text_field(template, "name")
+                .unwrap_or_else(|| "This OID Collection Template".to_string());
+            let device_count = count_table_rows_matching(
+                ctx.service,
+                "NetworkDevice",
+                &project_id,
+                "oidTemplateId",
+                &id,
+            )
+            .await?;
+            if device_count > 0 {
+                return Err(DbError::BadData(format!(
+                    "{label} is still used by {device_count} network device(s). Move those devices to another template, or clear their template first."
+                )));
+            }
+            let rule_count = count_table_rows_matching(
+                ctx.service,
+                "NetworkDeviceAutoImportRule",
+                &project_id,
+                "oidTemplateId",
+                &id,
+            )
+            .await?;
+            if rule_count > 0 {
+                return Err(DbError::BadData(format!(
+                    "{label} is still used by {rule_count} auto-import rule(s). Clear it from those rules before deleting it, or devices they import will collect nothing."
+                )));
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+fn secret_covers_some_monitor(
+    monitor_access: Option<&str>,
+    monitor_count: usize,
+    label_count: usize,
+) -> bool {
+    match monitor_access.unwrap_or("AllMonitors") {
+        "AllMonitors" => true,
+        "SelectedMonitors" => monitor_count > 0,
+        "MonitorsWithLabels" => label_count > 0,
+        _ => true,
+    }
+}
+
+async fn project_requires_incoming_request_secret(
+    service: &ou_db_pg::PgService,
+    project_id: &str,
+) -> Result<bool, DbError> {
+    let Some(project_table) = find_table("Project") else {
+        return Ok(false);
+    };
+    let mut q = Map::new();
+    q.insert("_id".to_string(), Value::String(project_id.to_string()));
+    let sel = Map::from_iter([(
+        "requireIncomingRequestSecret".to_string(),
+        Value::Bool(true),
+    )]);
+    let found = service
+        .find_by(
+            project_table,
+            q,
+            Some(&sel),
+            None,
+            0,
+            1,
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    Ok(found
+        .rows
+        .first()
+        .and_then(|r| r.get("requireIncomingRequestSecret"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
+}
+
+async fn count_covering_secrets_excluding(
+    service: &ou_db_pg::PgService,
+    project_id: &str,
+    excluded_ids: &HashSet<String>,
+) -> Result<usize, DbError> {
+    let Some(secret_table) = find_table("IncomingRequestSecret") else {
+        return Ok(0);
+    };
+    let mut q = Map::new();
+    q.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let sel = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("monitorAccess".to_string(), Value::Bool(true)),
+        ("monitors".to_string(), json!({ "_id": true })),
+        ("labels".to_string(), json!({ "_id": true })),
+    ]);
+    let found = service
+        .find_by(
+            secret_table,
+            q,
+            Some(&sel),
+            None,
+            0,
+            10_000,
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    let mut covering = 0usize;
+    for row in &found.rows {
+        let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        if excluded_ids.contains(&id.to_ascii_lowercase()) {
+            continue;
+        }
+        let access = row.get("monitorAccess").and_then(Value::as_str);
+        let mon_cnt = row
+            .get("monitors")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let lbl_cnt = row
+            .get("labels")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if secret_covers_some_monitor(access, mon_cnt, lbl_cnt) {
+            covering += 1;
+        }
+    }
+    Ok(covering)
+}
+
+/// Refuses deleting or narrowing `IncomingRequestSecret` rows when doing so
+/// leaves a project with `requireIncomingRequestSecret = true` with zero
+/// covering secrets (`IncomingRequestSecretService`).
+#[derive(Debug, Default)]
+struct IncomingRequestSecretGuardHooks;
+
+#[async_trait]
+impl ModelHooks for IncomingRequestSecretGuardHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let secrets = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        let mut by_project: HashMap<String, HashSet<String>> = HashMap::new();
+        for row in &secrets {
+            if let (Some(id), Some(pid)) = (
+                row.get("_id").and_then(ou_db_pg::relation_id::read),
+                row.get("projectId").and_then(ou_db_pg::relation_id::read),
+            ) {
+                by_project
+                    .entry(pid)
+                    .or_default()
+                    .insert(id.to_ascii_lowercase());
+            }
+        }
+        for (project_id, deleted_ids) in &by_project {
+            if !project_requires_incoming_request_secret(ctx.service, project_id).await? {
+                continue;
+            }
+            if count_covering_secrets_excluding(ctx.service, project_id, deleted_ids).await? == 0 {
+                return Err(DbError::BadData(
+                    LAST_INCOMING_REQUEST_SECRET_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let touches_coverage = update_by.data.contains_key("monitorAccess")
+            || update_by.data.contains_key("monitors")
+            || update_by.data.contains_key("labels");
+        if !touches_coverage {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+            ("monitorAccess".to_string(), Value::Bool(true)),
+            ("monitors".to_string(), json!({ "_id": true })),
+            ("labels".to_string(), json!({ "_id": true })),
+        ]);
+        let secrets = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+            .await?;
+        let mut by_project: HashMap<String, Vec<&PgRow>> = HashMap::new();
+        for row in &secrets {
+            if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                by_project.entry(pid).or_default().push(row);
+            }
+        }
+        for (project_id, proj_secrets) in by_project {
+            if !project_requires_incoming_request_secret(ctx.service, &project_id).await? {
+                continue;
+            }
+            let mut updated_ids: HashSet<String> = HashSet::new();
+            let mut updated_covering = 0usize;
+            for row in proj_secrets {
+                let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                    continue;
+                };
+                updated_ids.insert(id.to_ascii_lowercase());
+                let next_access = update_by
+                    .data
+                    .get("monitorAccess")
+                    .and_then(Value::as_str)
+                    .or_else(|| row.get("monitorAccess").and_then(Value::as_str));
+                let next_monitors = update_by
+                    .data
+                    .get("monitors")
+                    .or_else(|| row.get("monitors"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let next_labels = update_by
+                    .data
+                    .get("labels")
+                    .or_else(|| row.get("labels"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if secret_covers_some_monitor(next_access, next_monitors, next_labels) {
+                    updated_covering += 1;
+                }
+            }
+            if updated_covering == 0
+                && count_covering_secrets_excluding(ctx.service, &project_id, &updated_ids).await?
+                    == 0
+            {
+                return Err(DbError::BadData(
+                    LAST_COVERING_INCOMING_REQUEST_SECRET_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// Refuses deleting a `NetworkSiteType` while child types or network sites use
+/// it (`NetworkSiteTypeService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct NetworkSiteTypeDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for NetworkSiteTypeDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let types = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        let deleting_ids: HashSet<String> = types
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(ou_db_pg::relation_id::read))
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        if deleting_ids.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let deleting_uuids: Vec<Uuid> = deleting_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+
+        let surviving_children: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "NetworkSiteType"
+               WHERE "parentNetworkSiteTypeId" = ANY($1::uuid[])
+                 AND NOT ("_id" = ANY($1::uuid[]))"#,
+        )
+        .bind(&deleting_uuids)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if surviving_children > 0 {
+            return Err(DbError::BadData(
+                "A Network Site Type cannot be deleted while child types use it as their parent."
+                    .to_string(),
+            ));
+        }
+
+        let used_by_sites: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "NetworkSite"
+               WHERE "networkSiteTypeId" = ANY($1::uuid[])"#,
+        )
+        .bind(&deleting_uuids)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if used_by_sites > 0 {
+            return Err(DbError::BadData(
+                "A Network Site Type cannot be deleted while Network Sites use it.".to_string(),
+            ));
+        }
+
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses deleting a `NetworkSite` that still has surviving child sites
+/// (`NetworkSiteService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct NetworkSiteDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for NetworkSiteDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let sites = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        let deleting_uuids: Vec<Uuid> = sites
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(ou_db_pg::relation_id::read))
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect();
+        if deleting_uuids.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let surviving_children: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "NetworkSite"
+               WHERE "parentSiteId" = ANY($1::uuid[])
+                 AND NOT ("_id" = ANY($1::uuid[]))"#,
+        )
+        .bind(&deleting_uuids)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if surviving_children > 0 {
+            return Err(DbError::BadData(
+                "A network site with child sites cannot be deleted. Move or delete its child sites first."
+                    .to_string(),
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses non-root deletion of a primary `DatabaseServerEndpoint`
+/// (`DatabaseServerEndpointService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct DatabaseServerEndpointDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for DatabaseServerEndpointDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if delete_by.props.is_root {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("endpoint".to_string(), Value::Bool(true)),
+            ("isPrimary".to_string(), Value::Bool(true)),
+        ]);
+        let matched = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        if let Some(primary) = matched
+            .iter()
+            .find(|r| r.get("isPrimary").and_then(Value::as_bool) == Some(true))
+        {
+            let ep = read_text_field(primary, "endpoint")
+                .unwrap_or_else(|| "The primary endpoint".to_string());
+            return Err(DbError::BadData(format!(
+                "{ep} is the primary endpoint of this database and cannot be removed. Add another endpoint as an alias instead, or delete the database."
+            )));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses deleting a `CloudConnection` while it enforces the project's
+/// blocklist in any `SecurityBlockCloudWaf` (`CloudConnectionService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct CloudConnectionDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for CloudConnectionDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+            ("provider".to_string(), Value::Bool(true)),
+        ]);
+        let connections = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        for conn in &connections {
+            let Some(id) = conn.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let Some(project_id) = conn.get("projectId").and_then(ou_db_pg::relation_id::read)
+            else {
+                continue;
+            };
+            let count = count_table_rows_matching(
+                ctx.service,
+                "SecurityBlockCloudWaf",
+                &project_id,
+                "cloudConnectionId",
+                &id,
+            )
+            .await?;
+            if count > 0 {
+                let provider = conn.get("provider").and_then(Value::as_str).unwrap_or("");
+                let (one, many, rule) = match provider {
+                    "Azure" => ("a WAF policy", "WAF policies", "its rules"),
+                    "GCP" => ("a security policy", "security policies", "its rules"),
+                    _ => ("a web ACL", "web ACLs", "its rule"),
+                };
+                let msg = if count == 1 {
+                    if matches!(provider, "Azure" | "GCP") {
+                        format!(
+                            "This connection enforces your blocklist in {one}. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes {rule} out of it, then delete this connection."
+                        )
+                    } else {
+                        "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then delete this connection."
+                            .to_string()
+                    }
+                } else {
+                    format!(
+                        "This connection enforces your blocklist in {count} {many}. Remove them under Cloud WAFs on the Blocklist page first, so OneUptime takes {rule} out of each, then delete this connection."
+                    )
+                };
+                return Err(DbError::BadData(msg));
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses non-root creates, updates, and deletes on `BackupRun`
+/// (`BackupRunService.assertWrittenByOneUptime`).
+#[derive(Debug, Default)]
+struct BackupRunWriteHooks;
+
+#[async_trait]
+impl ModelHooks for BackupRunWriteHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root {
+            return Err(DbError::BadData(
+                BACKUP_RUN_WRITE_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.is_root {
+            return Err(DbError::BadData(
+                BACKUP_RUN_WRITE_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root {
+            return Err(DbError::BadData(
+                BACKUP_RUN_WRITE_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses non-root deletion of a `DataCheck` belonging to a reconciliation
+/// (`DataCheckService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct DataCheckDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for DataCheckDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if delete_by.props.is_root {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("dataReconciliationId".to_string(), Value::Bool(true)),
+        ]);
+        let checks = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        if checks.iter().any(|r| {
+            r.get("dataReconciliationId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_some()
+        }) {
+            return Err(DbError::BadData(
+                RECONCILIATION_CHECK_DELETE_REFUSAL.to_string(),
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+struct DeletedReconciliationSnapshot {
+    id: String,
+    project_id: Option<String>,
+    source_check_id: Option<String>,
+    target_check_id: Option<String>,
+    monitor_id: Option<String>,
+}
+
+struct DeletedReconciliationsCarry(Vec<DeletedReconciliationSnapshot>);
+
+/// Cleans up a deleted `DataReconciliation`'s owned checks and monitor
+/// (`DataReconciliationService.onBeforeDelete` / `onDeleteSuccess`).
+#[derive(Debug, Default)]
+struct DataReconciliationDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for DataReconciliationDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+            ("sourceDataCheckId".to_string(), Value::Bool(true)),
+            ("targetDataCheckId".to_string(), Value::Bool(true)),
+            ("monitorId".to_string(), Value::Bool(true)),
+        ]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        let snapshots: Vec<DeletedReconciliationSnapshot> = rows
+            .into_iter()
+            .filter_map(|row| {
+                Some(DeletedReconciliationSnapshot {
+                    id: row.get("_id").and_then(ou_db_pg::relation_id::read)?,
+                    project_id: row.get("projectId").and_then(ou_db_pg::relation_id::read),
+                    source_check_id: row
+                        .get("sourceDataCheckId")
+                        .and_then(ou_db_pg::relation_id::read),
+                    target_check_id: row
+                        .get("targetDataCheckId")
+                        .and_then(ou_db_pg::relation_id::read),
+                    monitor_id: row.get("monitorId").and_then(ou_db_pg::relation_id::read),
+                })
+            })
+            .collect();
+        if snapshots.is_empty() {
+            Ok(OnDelete::new(delete_by))
+        } else {
+            Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(DeletedReconciliationsCarry(snapshots)),
+            ))
+        }
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(DeletedReconciliationsCarry(snapshots)) = on_delete
+            .carry_forward
+            .take::<DeletedReconciliationsCarry>()
+        else {
+            return Ok(());
+        };
+        let deleted_set: HashSet<String> = deleted_ids
+            .iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        for rec in snapshots {
+            if !deleted_set.is_empty() && !deleted_set.contains(&rec.id.to_ascii_lowercase()) {
+                continue;
+            }
+            let Some(project_id) = rec.project_id else {
+                continue;
+            };
+            if let Some(check_table) = find_table("DataCheck") {
+                for check_id in [rec.source_check_id, rec.target_check_id]
+                    .into_iter()
+                    .flatten()
+                {
+                    let mut q = Map::new();
+                    q.insert("_id".to_string(), Value::String(check_id));
+                    q.insert("projectId".to_string(), Value::String(project_id.clone()));
+                    let mut del = DeleteBy::new(q, InteractionProps::root());
+                    del.limit = 1;
+                    let _ = ctx.service.delete_by(check_table, del).await;
+                }
+            }
+            if let (Some(mon_id), Some(mon_table)) = (rec.monitor_id, find_table("Monitor")) {
+                let mut q = Map::new();
+                q.insert("_id".to_string(), Value::String(mon_id));
+                q.insert("projectId".to_string(), Value::String(project_id));
+                let mut del = DeleteBy::new(q, InteractionProps::root());
+                del.limit = 1;
+                let _ = ctx.service.delete_by(mon_table, del).await;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Cleans up `StatusPageResource` rows referencing a deleted `MonitorGroup`
+/// (`#14406` Finding 1, `MonitorGroupService.onBeforeDelete`).
+#[derive(Debug, Default)]
+struct MonitorGroupDeleteHooks;
+
+#[async_trait]
+impl ModelHooks for MonitorGroupDeleteHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let sel = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let groups = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
+            .await?;
+        if let Some(spr_table) = find_table("StatusPageResource") {
+            for group in &groups {
+                let Some(group_id) = group.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                    continue;
+                };
+                let mut q = Map::new();
+                q.insert("monitorGroupId".to_string(), Value::String(group_id));
+                let mut del = DeleteBy::new(q, InteractionProps::root());
+                del.limit = 10_000;
+                ctx.service.delete_by(spr_table, del).await?;
+            }
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Marks `iconFileId` public (`File.isPublic = true`) whenever a `Probe` or
+/// `AIAgent` is created or updated with an icon (`#14421` Finding 7,
+/// `FileService.makeStoredIconsPublic`).
+#[derive(Debug, Clone, Copy)]
+struct PublicIconHooks {
+    table_name: &'static str,
+}
+
+async fn mark_icon_files_public(
+    service: &ou_db_pg::PgService,
+    table_name: &str,
+    record_ids: &[Uuid],
+) {
+    let Some(pool) = service.primary_pool() else {
+        return;
+    };
+    if record_ids.is_empty() {
+        return;
+    }
+    let sql = format!(
+        r#"UPDATE "File"
+           SET "isPublic" = true, "updatedAt" = now()
+           WHERE "_id" IN (
+               SELECT "iconFileId" FROM "{table_name}"
+               WHERE "_id" = ANY($1::uuid[])
+                 AND "iconFileId" IS NOT NULL
+                 AND "deletedAt" IS NULL
+           )
+             AND "isPublic" IS DISTINCT FROM true
+             AND "deletedAt" IS NULL"#
+    );
+    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(record_ids)
+        .execute(pool)
+        .await
+    {
+        warn!(
+            table = %table_name,
+            error = %err,
+            "failed to mark stored icon files public (best-effort)"
+        );
+    }
+}
+
+#[async_trait]
+impl ModelHooks for PublicIconHooks {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created_item: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(id) = created_item
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .and_then(|s| Uuid::parse_str(&s).ok())
+        {
+            mark_icon_files_public(ctx.service, self.table_name, &[id]).await;
+        }
+        Ok(created_item)
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let touches_icon = on_update.update_by.data.contains_key("iconFileId")
+            || on_update.update_by.data.contains_key("iconFile");
+        if touches_icon && !updated_ids.is_empty() {
+            mark_icon_files_public(ctx.service, self.table_name, updated_ids).await;
+        }
+        Ok(())
     }
 }
