@@ -450,8 +450,9 @@ impl WorkerRuntime {
     }
 
     /// What `/api/runtime-info` says of the workers: the queues this process
-    /// works, and the catalog's jobs it has no executor for, which it
-    /// neither schedules nor runs.
+    /// works, the catalog's jobs it neither schedules nor runs (no executor
+    /// here, or not ported: with the issue that tracks each), and those it
+    /// runs that do less than Node's did, with what each leaves out.
     pub fn runtime_info(&self) -> Value {
         let queues: Vec<&str> = self
             .driven_queues()
@@ -461,6 +462,7 @@ impl WorkerRuntime {
         json!({
             "queuesWorked": queues,
             "unportedJobs": self.unported_jobs(),
+            "partlyPortedJobs": self.partly_ported_jobs(),
         })
     }
 

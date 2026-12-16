@@ -201,3 +201,46 @@ fn a_context_made_for_a_test_is_a_first_and_only_attempt() {
     assert!(!second.is_last_attempt());
     assert!(second.with_attempt(3, 3).is_last_attempt());
 }
+
+/// A catalog job's successful run is recorded with what its executor said
+/// it did (how many records, and its summary), so its history tells a job
+/// that never finds anything to do from one that works.
+#[tokio::test]
+async fn a_catalog_runs_record_keeps_what_its_executor_did() -> TestResult {
+    let dictionary = ou_workers::cron::JobDictionary::new();
+    let (_ran, registry) = WorkerRuntime::default_in_memory_executors();
+    let queues = ou_workers::queues::read_worker_queues(None, None);
+    let _ = ou_workers::catalog::register_catalog(
+        &dictionary,
+        Arc::new(registry),
+        false,
+        false,
+        false,
+        &queues,
+        false,
+    );
+    let job = ou_workers::catalog::core_job_catalog()
+        .iter()
+        .find(|spec| dictionary.has(spec.name))
+        .ok_or("a job that runs")?;
+    let handler = dictionary.get_handler(job.name).ok_or("its handler")?;
+    let recorder = Arc::new(InMemoryRunRecorder::new());
+    execute_scheduled_job(
+        params(job.name, Duration::from_secs(60), Duration::from_secs(30)),
+        handler,
+        leases(),
+        Some(Arc::clone(&recorder) as Arc<dyn ScheduledJobRunRecorder>),
+    )
+    .await
+    .map_err(|failure| format!("{failure:?}"))?;
+    let records = recorder.records_for(job.name);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, ScheduledJobOutcome::Success);
+    let done = records[0].done.clone().ok_or("what it did is kept")?;
+    assert_eq!(done.records_processed, 1);
+    assert_eq!(
+        done.summary,
+        format!("executed {} ({})", job.name, job.domain)
+    );
+    Ok(())
+}
