@@ -118,7 +118,9 @@ fn explain_expired_secret(error: CloudError) -> CloudError {
     error
 }
 
-async fn sign_in(
+/// Signs the connection's app in to Resource Manager (Microsoft Entra ID's client credentials):
+/// a token kept until shortly before it ends. Also what a read of costs signs in with.
+pub(crate) async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     us_government: bool,
