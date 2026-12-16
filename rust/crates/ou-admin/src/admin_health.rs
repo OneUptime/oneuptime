@@ -1,24 +1,34 @@
 //! `GET /api/admin/health`, `GET /api/admin/health/doctor`, and
-//! `POST /api/admin/health/doctor` (behind `clusterkey`):
-//! instance health summary exposing PostgreSQL, ClickHouse, Valkey,
-//! migrations, durable queue backlog (`ou_jobs`), worker leases, probe fleet
-//! connectivity, host/process system metrics, and doctor-compatible findings
-//! (`Scripts/Install/ServerFindings.js` and `ou-ops` quickstart doctor).
+//! `POST /api/admin/health/doctor` (behind `clusterkey`): OneUptime Health's
+//! answer, as the Admin Dashboard (`InstallationHealthUtil.parseAnswer`),
+//! `npm run doctor` (`Scripts/Install/ServerFindings.js`) and `oneuptime
+//! doctor` (`ou-ops`) read it - `InstallationHealthAnswer`: the findings in
+//! the catalogue's words, the checks that ran and those that did not, the
+//! version, the products, whether scheduled backups are on, and how this
+//! server was installed (#14399). Beside it, what this server read of each
+//! datastore, its queues and itself, for its own pages.
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use chrono::{SecondsFormat, Utc};
+use ou_db_pg::server_products::{
+    parse_server_products_settings, parse_server_products_starting_value, preset_of,
+    server_products_off, switchable_products, ProductKey, ServerProductOffReason,
+    TELEMETRY_INGESTION_PRODUCTS,
+};
 use serde::Serialize;
+use serde_json::{json, Value};
+use sqlx::Row as _;
 use uuid::Uuid;
 
+use crate::health_catalogue::{catalogue, install_kind_name, HealthFinding, HealthUnchecked};
 use crate::health_findings::{
-    ClickHouseHealthStatus, DetailedHealthFinding, InstallationHealthReport,
-    InstallationHealthSelfHeartbeat, MigrationHealthStatus, OverallHealthStatus,
-    PostgresHealthStatus, ProbeFleetHealthStatus, QueueHealthStatus, ValkeyHealthStatus,
-    WorkerHealthStatus,
+    ClickHouseHealthStatus, InstallationHealthReport, InstallationHealthSelfHeartbeat,
+    MigrationHealthStatus, OverallHealthStatus, PostgresHealthStatus, ProbeFleetHealthStatus,
+    QueueHealthStatus, ValkeyHealthStatus, WorkerHealthStatus,
 };
-use crate::status_health::{InstallationHealthLevel, StatusHealth};
+use crate::status_health::StatusHealth;
 use crate::AdminState;
 
 /// Safe process & host metrics snapshot (no `unsafe` code).
@@ -37,119 +47,52 @@ pub struct SystemMetricsSummary {
     pub rss_bytes: Option<u64>,
 }
 
-/// A check that could not run during health evaluation (`UncheckedChecks.js`).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// The release this server runs, and the newest one the update check found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UncheckedHealthCheck {
-    pub check: String,
-    pub title: String,
-    pub sentence: String,
+pub struct HealthVersion {
+    /// The release this server runs.
+    pub current: String,
+    /// The newest release the update check found, if it ran.
+    pub latest: Option<String>,
+    /// Whether `latest` is newer than `current` (`VersionUtil.isUpdateAvailable`).
+    pub is_update_available: bool,
+    /// `DISABLE_UPDATE_CHECK`.
+    pub is_update_check_disabled: bool,
 }
 
-/// Wire representation of a health finding carrying both the structured fields
-/// (`id`, `level`, `component`, `message`) and the Node doctor fields
-/// (`title`, `sentence`, `fixSentence`, `adminPath`, `guidePath`, `details`).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DoctorHealthFinding {
-    pub id: String,
-    pub level: InstallationHealthLevel,
-    pub component: String,
-    pub message: String,
-    pub title: String,
-    pub sentence: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fix_sentence: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub admin_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub guide_path: Option<String>,
-    pub details: Vec<String>,
-}
-
-impl From<DetailedHealthFinding> for DoctorHealthFinding {
-    fn from(finding: DetailedHealthFinding) -> Self {
-        let (title, admin_path, fix_sentence) = match finding.component.as_str() {
-            "postgres" => (
-                "PostgreSQL",
-                Some("/admin/health/postgres"),
-                Some("Check PostgreSQL connectivity and logs, then run doctor again."),
-            ),
-            "clickhouse" => (
-                "ClickHouse",
-                Some("/admin/health/clickhouse"),
-                Some("Check ClickHouse connectivity and disk usage under ClickHouse."),
-            ),
-            "valkey" => (
-                "Valkey",
-                Some("/admin/health/redis"),
-                Some("Check Valkey connectivity and memory under Valkey."),
-            ),
-            "migrations" => (
-                "Migrations",
-                Some("/admin/health/migrations"),
-                Some("Inspect pending or failed migrations under Migrations."),
-            ),
-            "queues" => (
-                "Background queues",
-                Some("/admin/health/queues"),
-                Some("Inspect queued and failed jobs under Background Queues."),
-            ),
-            "workers" => (
-                "Workers",
-                Some("/admin/health/processes"),
-                Some("Check worker processes and leases under Processes."),
-            ),
-            "probes" => (
-                "Global probes",
-                Some("/admin/health/fleet"),
-                Some("Check global probe connectivity under Global Probes."),
-            ),
-            "heartbeat" => (
-                "Outside heartbeat",
-                Some("/admin/settings/self-monitoring"),
-                Some("Check SELF_HEARTBEAT_URL and outbound network connectivity under Self-Monitoring."),
-            ),
-            other => (other, None, None),
-        };
-        let title = title.to_string();
-        let sentence = finding.message.clone();
-        Self {
-            id: finding.id,
-            level: finding.level,
-            component: finding.component,
-            message: finding.message,
-            title,
-            sentence,
-            fix_sentence: fix_sentence.map(str::to_string),
-            admin_path: admin_path.map(str::to_string),
-            guide_path: Some("/docs/self-hosted/oneuptime-health".to_string()),
-            details: Vec::new(),
-        }
-    }
-}
-
-/// Complete JSON response returned by `GET /api/admin/health`,
-/// `GET /api/admin/health/doctor`, and `POST /api/admin/health/doctor`.
+/// OneUptime Health's answer (`InstallationHealthAnswer`), and what this
+/// server read on the way.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminHealthSummary {
+    /// What OneUptime Health found, in its catalogue's words.
+    pub findings: Vec<HealthFinding>,
+    /// The checks that ran (`InstallationHealthCheck`).
+    pub checked: Vec<String>,
+    /// The checks that did not run, and why: those this release does not make among them.
+    pub unchecked: Vec<HealthUnchecked>,
+    /// The release this server runs, and the newest one.
+    pub version: HealthVersion,
+    /// The products this server switches off (`InstallationHealthProducts`), or
+    /// null when they could not be read.
+    pub products: Option<Value>,
+    /// The heartbeat to whoever watches this server from outside, when one is set up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
+    /// Whether the Enterprise Edition's scheduled backups are on.
+    pub are_scheduled_backups_on: bool,
+    /// What `POST /api/admin/health/doctor` answers the doctor with, so it can
+    /// tell it reached this server; null elsewhere.
+    pub address_proof: Option<String>,
+    /// When the checks finished.
+    pub checked_at: String,
+    /// How this server was installed (`ServerInstallKind`).
+    pub install_kind: &'static str,
     /// Overall status: `"healthy"`, `"degraded"`, or `"unhealthy"`.
     pub status: OverallHealthStatus,
-    /// Status string mirrored on external `/status/health` (`"ok"`, `"degraded"`, `"unknown"`).
+    /// What `GET /status/health` says (`"ok"`, `"degraded"`, `"unknown"`).
     pub status_health: StatusHealth,
-    /// Timestamp when health was evaluated.
-    pub checked_at: chrono::DateTime<Utc>,
-    /// All active installation health findings (compatible with `ServerFindings.js` and `ou-ops`).
-    pub findings: Vec<DoctorHealthFinding>,
-    /// Names of checks evaluated on this run.
-    pub checked: Vec<String>,
-    /// Checks that could not run (empty when all checks completed).
-    pub unchecked: Vec<UncheckedHealthCheck>,
-    /// Per-call proof token included on `POST /api/admin/health/doctor` so the host
-    /// doctor can verify it reached this installation.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub address_proof: Option<String>,
     /// PostgreSQL health snapshot.
     pub postgres: PostgresHealthStatus,
     /// ClickHouse health snapshot.
@@ -164,9 +107,6 @@ pub struct AdminHealthSummary {
     pub workers: WorkerHealthStatus,
     /// Probe fleet snapshot.
     pub probes: ProbeFleetHealthStatus,
-    /// External self-heartbeat snapshot, when `SELF_HEARTBEAT_URL` is configured.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
     /// Host / process system metrics.
     pub system: SystemMetricsSummary,
 }
@@ -195,99 +135,192 @@ pub async fn build_admin_health_summary(state: &AdminState) -> AdminHealthSummar
     build_admin_health_summary_with_proof(state, false).await
 }
 
-/// Computes [`AdminHealthSummary`], optionally attaching a fresh `addressProof`
-/// token (used by `POST /api/admin/health/doctor`).
+/// What this server read of `GlobalConfig` for its answer.
+#[derive(Debug, Default)]
+struct GlobalConfigFacts {
+    latest_release_version: Option<String>,
+    server_products: Option<Value>,
+}
+
+async fn read_global_config(state: &AdminState) -> Option<GlobalConfigFacts> {
+    let pool = state.postgres_pool()?;
+    let row = sqlx::query(
+        r#"SELECT "latestReleaseVersion", "serverProducts" FROM "GlobalConfig"
+           WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    Some(match row {
+        Some(row) => GlobalConfigFacts {
+            latest_release_version: row
+                .try_get::<Option<String>, _>("latestReleaseVersion")
+                .ok()
+                .flatten()
+                .map(|version| version.trim().to_string())
+                .filter(|version| !version.is_empty()),
+            server_products: row
+                .try_get::<Option<Value>, _>("serverProducts")
+                .ok()
+                .flatten(),
+        },
+        None => GlobalConfigFacts::default(),
+    })
+}
+
+/// The Enterprise Edition's scheduled backups are on: a backup setting is
+/// saved and not switched off (`EnterpriseBackupSchedule.isOn`).
+async fn are_scheduled_backups_on(state: &AdminState) -> bool {
+    if state.health_settings().is_enterprise_edition != Some(true) {
+        return false;
+    }
+    let Some(pool) = state.postgres_pool() else {
+        return false;
+    };
+    let setting: Option<Option<bool>> = sqlx::query_scalar(
+        r#"SELECT "isEnabled" FROM "BackupSetting" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    setting.is_some_and(|is_enabled| is_enabled != Some(false))
+}
+
+/// A product as the answer names it: its key and its title.
+fn product_of(product: ProductKey) -> Value {
+    json!({ "product": product.as_str(), "title": product.title() })
+}
+
+/// The products this server switches off, as a terminal reads them
+/// (`InstallationHealthUtil.getProducts` of `ServerProducts.getAnswer`).
+fn products_answer(saved: Option<&Value>, starting_value: &str, is_stopped: bool) -> Value {
+    let starting = parse_server_products_starting_value(starting_value);
+    let saved = parse_server_products_settings(saved);
+    let switched_off: Vec<ProductKey> = saved
+        .as_ref()
+        .map_or_else(|| starting.off.clone(), |settings| settings.off.clone());
+    let off = server_products_off(saved.as_ref(), &starting.off, is_stopped);
+    let switchable: Vec<ProductKey> = switchable_products().collect();
+    let switched_off: Vec<ProductKey> = switchable
+        .iter()
+        .copied()
+        .filter(|product| switched_off.contains(product))
+        .collect();
+    let preset = preset_of(&switched_off).map(|preset| preset.as_str());
+    let catalogue = catalogue();
+    json!({
+        "switchableCount": switchable.len(),
+        "onCount": switchable.len().saturating_sub(switched_off.len()),
+        "preset": preset,
+        "presetTitle": preset.and_then(|preset| catalogue.preset_title(preset)),
+        "source": if saved.is_some() { "saved" } else { "starting-value" },
+        "switchedOff": switched_off.iter().copied().map(product_of).collect::<Vec<_>>(),
+        "unknownNames": starting.unknown_names,
+        "isTelemetryIngestionStopped": is_stopped,
+        "offByIngestion": ProductKey::ALL
+            .iter()
+            .copied()
+            .filter(|product| off.get(product) == Some(&ServerProductOffReason::TelemetryIngestionStopped))
+            .map(product_of)
+            .collect::<Vec<_>>(),
+        "shouldSuggestStoppingIngestion": !is_stopped
+            && TELEMETRY_INGESTION_PRODUCTS.iter().all(|product| off.contains_key(product)),
+    })
+}
+
+/// A version's numbers and whether it is a prerelease (`VersionUtil.parse`).
+fn parse_version(value: &str) -> Option<((u64, u64, u64), bool)> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('v')
+        .or_else(|| value.strip_prefix('V'))
+        .unwrap_or(value);
+    let head = value.split_once('+').map_or(value, |(head, _)| head);
+    let (core, prerelease) = match head.split_once('-') {
+        Some((core, prerelease)) => (core, !prerelease.is_empty()),
+        None => (head, false),
+    };
+    let mut parts = core.split('.');
+    let mut number = || -> Option<u64> {
+        let part = parts.next()?;
+        (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let numbers = (number()?, number()?, number()?);
+    parts.next().is_none().then_some((numbers, prerelease))
+}
+
+/// Whether `latest` is a release newer than `current`: never a prerelease,
+/// and never when either is not a version (`VersionUtil.isUpdateAvailable`).
+pub fn is_update_available(current: &str, latest: &str) -> bool {
+    let (Some((latest, latest_pre)), Some((current, current_pre))) =
+        (parse_version(latest), parse_version(current))
+    else {
+        return false;
+    };
+    if latest_pre {
+        return false;
+    }
+    match latest.cmp(&current) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => current_pre,
+    }
+}
+
+/// Computes [`AdminHealthSummary`], with a fresh `addressProof` for
+/// `POST /api/admin/health/doctor`.
 pub async fn build_admin_health_summary_with_proof(
     state: &AdminState,
     with_address_proof: bool,
 ) -> AdminHealthSummary {
     let report = match state.health_evaluator() {
         Some(evaluator) => evaluator.evaluate_detailed().await,
-        None => InstallationHealthReport {
-            status: OverallHealthStatus::Degraded,
-            status_health: StatusHealth::Unknown,
-            checked_at: Utc::now(),
-            findings: Vec::new(),
-            postgres: PostgresHealthStatus {
-                reachable: false,
-                latency_ms: 0,
-                active_connections: None,
-                server_version: None,
-                error: Some("PostgreSQL pool not attached".to_string()),
-            },
-            clickhouse: ClickHouseHealthStatus {
-                configured: false,
-                reachable: false,
-                latency_ms: None,
-                disks: Vec::new(),
-                error: None,
-            },
-            valkey: ValkeyHealthStatus {
-                configured: false,
-                reachable: false,
-                latency_ms: None,
-                error: None,
-            },
-            migrations: MigrationHealthStatus {
-                table_present: false,
-                applied_count: 0,
-                latest_migration: None,
-                last_migrated_version: None,
-            },
-            queues: QueueHealthStatus::default(),
-            workers: WorkerHealthStatus::default(),
-            probes: ProbeFleetHealthStatus::default(),
-            self_heartbeat: None,
-        },
+        None => unread_report(),
     };
-
-    let mut checked = vec![
-        "postgres".to_string(),
-        "migrations".to_string(),
-        "queues".to_string(),
-        "workers".to_string(),
-        "probes".to_string(),
-    ];
-    let mut unchecked = Vec::new();
-
-    if report.clickhouse.configured {
-        checked.push("clickhouse".to_string());
-    } else {
-        unchecked.push(UncheckedHealthCheck {
-            check: "clickhouse".to_string(),
-            title: "ClickHouse".to_string(),
-            sentence: "ClickHouse is not configured on this server.".to_string(),
-        });
-    }
-
-    if report.valkey.configured {
-        checked.push("valkey".to_string());
-    } else {
-        unchecked.push(UncheckedHealthCheck {
-            check: "valkey".to_string(),
-            title: "Valkey".to_string(),
-            sentence: "Valkey is not configured on this server.".to_string(),
-        });
-    }
-
-    let address_proof = if with_address_proof {
-        Some(Uuid::new_v4().simple().to_string())
+    let settings = state.health_settings();
+    let config = if report.postgres.reachable {
+        read_global_config(state).await
     } else {
         None
     };
+    let current = state.app_version().to_string();
+    let latest = config
+        .as_ref()
+        .and_then(|config| config.latest_release_version.clone());
+    let products = config.as_ref().map(|config| {
+        products_answer(
+            config.server_products.as_ref(),
+            &settings.server_products,
+            settings.is_telemetry_ingestion_stopped,
+        )
+    });
+    let are_scheduled_backups_on = are_scheduled_backups_on(state).await;
 
     AdminHealthSummary {
+        findings: report.findings,
+        checked: report.checked,
+        unchecked: report.unchecked,
+        version: HealthVersion {
+            is_update_available: latest
+                .as_deref()
+                .is_some_and(|latest| is_update_available(&current, latest)),
+            current,
+            latest,
+            is_update_check_disabled: settings.is_update_check_disabled,
+        },
+        products,
+        self_heartbeat: report.self_heartbeat,
+        are_scheduled_backups_on,
+        address_proof: with_address_proof.then(|| Uuid::new_v4().simple().to_string()),
+        checked_at: report
+            .checked_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+        install_kind: install_kind_name(settings.install_kind),
         status: report.status,
         status_health: report.status_health,
-        checked_at: report.checked_at,
-        findings: report
-            .findings
-            .into_iter()
-            .map(DoctorHealthFinding::from)
-            .collect(),
-        checked,
-        unchecked,
-        address_proof,
         postgres: report.postgres,
         clickhouse: report.clickhouse,
         valkey: report.valkey,
@@ -295,8 +328,54 @@ pub async fn build_admin_health_summary_with_proof(
         queues: report.queues,
         workers: report.workers,
         probes: report.probes,
-        self_heartbeat: report.self_heartbeat,
         system: collect_system_metrics(state),
+    }
+}
+
+/// The answer of a server with no PostgreSQL attached: nothing could be checked.
+fn unread_report() -> InstallationHealthReport {
+    use crate::health_catalogue::{unchecked, UncheckedReason};
+    InstallationHealthReport {
+        status: OverallHealthStatus::Degraded,
+        status_health: StatusHealth::Unknown,
+        checked_at: Utc::now(),
+        findings: Vec::new(),
+        checked: Vec::new(),
+        unchecked: catalogue()
+            .checks
+            .iter()
+            .map(|entry| {
+                unchecked(
+                    &entry.check,
+                    &UncheckedReason::Failed("this server has no PostgreSQL to read".to_string()),
+                )
+            })
+            .collect(),
+        postgres: PostgresHealthStatus {
+            reachable: false,
+            latency_ms: 0,
+            active_connections: None,
+            server_version: None,
+            error: Some("PostgreSQL pool not attached".to_string()),
+        },
+        clickhouse: ClickHouseHealthStatus {
+            configured: false,
+            reachable: false,
+            latency_ms: None,
+            disks: Vec::new(),
+            error: None,
+        },
+        valkey: ValkeyHealthStatus {
+            configured: false,
+            reachable: false,
+            latency_ms: None,
+            error: None,
+        },
+        migrations: MigrationHealthStatus::default(),
+        queues: QueueHealthStatus::default(),
+        workers: WorkerHealthStatus::default(),
+        probes: ProbeFleetHealthStatus::default(),
+        self_heartbeat: None,
     }
 }
 
@@ -322,4 +401,247 @@ pub(crate) async fn handle_get_health(State(state): State<AdminState>) -> Respon
 pub(crate) async fn handle_post_doctor(State(state): State<AdminState>) -> Response {
     let summary = build_admin_health_summary_with_proof(&state, true).await;
     json_no_store_response(&summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_release_is_an_update_and_a_prerelease_never_is() {
+        assert!(is_update_available("18.8.0", "18.9.0"));
+        assert!(is_update_available("18.8.0", "v19.0.0"));
+        assert!(is_update_available("18.8.0-rc.1", "18.8.0"));
+        assert!(!is_update_available("18.8.0", "18.8.0"));
+        assert!(!is_update_available("18.9.0", "18.8.0"));
+        assert!(!is_update_available("18.8.0", "18.9.0-rc.1"));
+        assert!(!is_update_available("18.8.0", "not a version"));
+        assert!(!is_update_available("unknown", "18.9.0"));
+    }
+
+    #[test]
+    fn the_products_read_as_a_terminal_reads_them() {
+        let everything = products_answer(None, "", false);
+        assert_eq!(everything["source"], "starting-value");
+        assert_eq!(everything["preset"], "everything");
+        assert_eq!(everything["presetTitle"], "Everything");
+        assert_eq!(everything["switchedOff"], json!([]));
+        assert_eq!(everything["switchableCount"], everything["onCount"]);
+
+        let saved = json!({ "off": ["logs", "users", "not-a-product"] });
+        let answer = products_answer(Some(&saved), "monitors", true);
+        assert_eq!(answer["source"], "saved");
+        assert_eq!(
+            answer["switchedOff"],
+            json!([{ "product": "logs", "title": "Logs" }])
+        );
+        assert_eq!(answer["isTelemetryIngestionStopped"], true);
+        assert!(answer["offByIngestion"]
+            .as_array()
+            .is_some_and(|off| off.iter().any(|p| p["product"] == "traces")));
+        assert_eq!(answer["shouldSuggestStoppingIngestion"], false);
+
+        let typo = products_answer(None, "monitors,not-a-thing", false);
+        assert_eq!(typo["unknownNames"], json!(["not-a-thing"]));
+    }
+
+    /// An answer of every kind of finding this release words, held in
+    /// `tests/fixtures/health_answer.json`, which
+    /// `Common/Tests/Types/InstallationHealth/RustHealthAnswer.test.ts` reads
+    /// with the Admin Dashboard's own parser: a change to the answer's shape
+    /// fails here until the file is written again
+    /// (`UPDATE_HEALTH_ANSWER_FIXTURE=1 cargo nextest run -p ou-admin --lib`),
+    /// and there if the page would drop what it says.
+    #[test]
+    fn the_answer_is_held_to_what_the_admin_dashboard_reads(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::health_catalogue::{
+            finding, unchecked, HealthAction, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+        };
+        use crate::status_health::InstallationHealthLevel;
+        use ou_config::setup::InstallKind;
+        use std::collections::BTreeMap;
+
+        let at =
+            chrono::DateTime::parse_from_rfc3339("2026-12-16T09:30:00.000Z")?.with_timezone(&Utc);
+        let catalogue = catalogue();
+        let mut report = unread_report();
+        report.checked_at = at;
+        report.findings = vec![
+            finding(
+                "postgres",
+                InstallationHealthLevel::Fix,
+                InstallKind::Unknown,
+            )
+            .admin_path(catalogue.admin_path("postgres"))
+            .build(),
+            finding(
+                "clickhouse-disk",
+                InstallationHealthLevel::Warn,
+                InstallKind::DockerCompose,
+            )
+            .fix(&catalogue.clickhouse_disk_fix_of(InstallKind::DockerCompose))
+            .value("disk", "default")
+            .value("free", "9.5\u{A0}GB")
+            .value("total", "100\u{A0}GB")
+            .admin_path(catalogue.admin_path("clickhouse"))
+            .action(HealthAction::new(
+                "enable-clickhouse-pruning",
+                BTreeMap::new(),
+            ))
+            .build(),
+            finding(
+                "no-queue-workers",
+                InstallationHealthLevel::Fix,
+                InstallKind::DockerCompose,
+            )
+            .words(catalogue.word("noQueueWorkers.paging"))
+            .value("queues", "WorkerCritical, Worker")
+            .admin_path(catalogue.admin_path("queues"))
+            .guide_path(catalogue.guide("queueWorkers"))
+            .build(),
+            finding(
+                "scheduled-jobs-overdue",
+                InstallationHealthLevel::Warn,
+                InstallKind::DockerCompose,
+            )
+            .value("queue", "Worker")
+            .plural("jobs", catalogue.plural("scheduledJobs", 3))
+            .admin_path(catalogue.admin_path("queues"))
+            .guide_path(catalogue.guide("queueWorkers"))
+            .build(),
+            finding(
+                "background-jobs-failing",
+                InstallationHealthLevel::Warn,
+                InstallKind::Unknown,
+            )
+            .words(catalogue.word("backgroundJobsFailing.several"))
+            .value("queue", "Worker")
+            .value("queues", "WorkerNotifications")
+            .value("job", "Monitor:CheckSsl")
+            .value("reason", "connect ECONNREFUSED")
+            .plural("failures", catalogue.plural("queueJobFailures", 12))
+            .admin_path(catalogue.admin_path("queues"))
+            .guide_path(catalogue.guide("backgroundJobsFailing"))
+            .action(HealthAction::new(
+                "retry-failed-jobs",
+                BTreeMap::from([("queue".to_string(), "Worker".to_string())]),
+            ))
+            .build(),
+            finding(
+                "migrations-pending",
+                InstallationHealthLevel::Warn,
+                InstallKind::Kubernetes,
+            )
+            .value("count", "2")
+            .admin_path(catalogue.admin_path("migrations"))
+            .guide_path(catalogue.guide("runMigrationsAgain"))
+            .build(),
+            finding(
+                "database-newer-than-app",
+                InstallationHealthLevel::Warn,
+                InstallKind::Unknown,
+            )
+            .plural("migrations", catalogue.plural("migrations", 1))
+            .admin_path(catalogue.admin_path("migrations"))
+            .guide_path(catalogue.guide("upgrading"))
+            .build(),
+            finding(
+                "global-probe-disconnected-6a0f4c2e-0000-4000-8000-000000000001",
+                InstallationHealthLevel::Fix,
+                InstallKind::Unknown,
+            )
+            .value("probe", "Europe")
+            .time("time", at)
+            .plural(
+                "unchecked",
+                catalogue.plural("monitorsCheckedByNoOtherProbe", 4),
+            )
+            .plural(
+                "fewer",
+                catalogue.plural("monitorsCheckedFromFewerProbes", 1),
+            )
+            .admin_path(catalogue.admin_path("globalProbes"))
+            .build(),
+            finding(
+                "self-heartbeat-not-taken",
+                InstallationHealthLevel::Warn,
+                InstallKind::Kubernetes,
+            )
+            .words(catalogue.sentence("selfHeartbeatRefused"))
+            .value("status", "503")
+            .time("time", at)
+            .guide_path(catalogue.guide("selfHeartbeatOnKubernetes"))
+            .build(),
+        ];
+        report.checked = vec!["postgres".to_string(), "queues".to_string()];
+        report.unchecked = vec![
+            unchecked("migrations", &UncheckedReason::DatastoreDown("postgres")),
+            unchecked(
+                "tls-certificates",
+                &UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+            ),
+        ];
+        let summary = AdminHealthSummary {
+            findings: report.findings,
+            checked: report.checked,
+            unchecked: report.unchecked,
+            version: HealthVersion {
+                current: "18.8.0".to_string(),
+                latest: Some("18.9.0".to_string()),
+                is_update_available: true,
+                is_update_check_disabled: false,
+            },
+            products: Some(products_answer(None, "", false)),
+            self_heartbeat: None,
+            are_scheduled_backups_on: false,
+            address_proof: None,
+            checked_at: at.to_rfc3339_opts(SecondsFormat::Millis, true),
+            install_kind: "docker-compose",
+            status: report.status,
+            status_health: report.status_health,
+            postgres: report.postgres,
+            clickhouse: report.clickhouse,
+            valkey: report.valkey,
+            migrations: report.migrations,
+            queues: report.queues,
+            workers: report.workers,
+            probes: report.probes,
+            system: SystemMetricsSummary {
+                host: "oneuptime.example.com".to_string(),
+                pid: 1,
+                uptime_seconds: 1,
+                cpu_count: 1,
+                rss_bytes: None,
+            },
+        };
+        let mut answer = serde_json::to_value(&summary)?;
+        // This server's own readings are its pages', not OneUptime Health's answer.
+        if let Some(fields) = answer.as_object_mut() {
+            for key in [
+                "status",
+                "statusHealth",
+                "postgres",
+                "clickhouse",
+                "valkey",
+                "migrations",
+                "queues",
+                "workers",
+                "probes",
+                "system",
+            ] {
+                fields.remove(key);
+            }
+        }
+        let text = format!("{}\n", serde_json::to_string_pretty(&answer)?);
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/health_answer.json"
+        );
+        if std::env::var("UPDATE_HEALTH_ANSWER_FIXTURE").as_deref() == Ok("1") {
+            std::fs::write(path, &text)?;
+        }
+        assert_eq!(std::fs::read_to_string(path)?, text);
+        Ok(())
+    }
 }

@@ -1,15 +1,23 @@
-//! Live PostgreSQL, ClickHouse, Valkey, Migration, Queue, Worker, and Probe
-//! installation health evaluator ([`PgInstallationHealthFindings`]), implementing
-//! [`InstallationHealthFindings`] for `GET /status/health` and backing
+//! OneUptime Health's checks, as this release makes them
+//! ([`PgInstallationHealthFindings`]): PostgreSQL, ClickHouse and its disks,
+//! Valkey, the migrations, the background queues and who works them, the
+//! jobs that keep failing, the global probes and the heartbeat to whoever
+//! watches this server from outside. Each finding has the id and the words
+//! of OneUptime Health's catalogue (`health_catalogue`), as the Admin
+//! Dashboard and `npm run doctor` read them (#14399); each check this
+//! release does not make is said as one that did not run, and why.
+//!
+//! It answers `GET /status/health` ([`InstallationHealthFindings`]) and
 //! `GET /api/admin/health`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
+use ou_config::setup::InstallKind;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{
     PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
@@ -17,33 +25,51 @@ use ou_jobs::{
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row as _};
 use url::Url;
+use uuid::Uuid;
 
+use crate::health_catalogue::{
+    catalogue, finding, format_bytes, unchecked, HealthAction, HealthFinding, HealthUnchecked,
+    UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+};
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
     InstallationHealthLevel, StatusHealth,
 };
 
-/// Default queued job backlog threshold that raises a `Warn` finding.
-pub const DEFAULT_QUEUE_BACKLOG_WARN_THRESHOLD: u64 = 1_000;
-/// Default queued job backlog threshold that raises a critical `Fix` finding.
-pub const DEFAULT_QUEUE_BACKLOG_FIX_THRESHOLD: u64 = 10_000;
-/// Default dead-lettered job count (last hour) that raises a critical `Fix` finding.
-pub const DEFAULT_DEAD_LETTER_FIX_THRESHOLD: u64 = 100;
-/// Default ClickHouse disk fullness % that raises a `Warn` finding.
-pub const DEFAULT_DISK_WARN_PERCENT: f64 = 80.0;
-/// Default ClickHouse disk fullness % that raises a critical `Fix` finding.
-pub const DEFAULT_DISK_FIX_PERCENT: f64 = 90.0;
 /// Alive window for global probes before considered disconnected (5 minutes).
 pub const GLOBAL_PROBE_ALIVE_WINDOW_SECS: i64 = 300;
 /// Cache key storing the latest `SelfHeartbeat:Send` attempt JSON.
 pub const SELF_HEARTBEAT_CACHE_KEY: &str = "self-heartbeat-last-attempt";
-/// Canonical queue naming order (`QueueWorkersHealth.ts`).
+/// The queue on-call paging runs on (`PAGING_QUEUE`).
+pub const PAGING_QUEUE: &str = "WorkerCritical";
+/// The queue notifications are sent from (`NOTIFICATIONS_QUEUE`).
+pub const NOTIFICATIONS_QUEUE: &str = "WorkerNotifications";
+/// The queues, the ones a stop hurts most first (`QUEUE_NAMING_ORDER`).
 const QUEUE_PRIORITY_ORDER: &[&str] = &[
-    "WorkerCritical",
-    "WorkerNotifications",
+    PAGING_QUEUE,
+    NOTIFICATIONS_QUEUE,
     "Worker",
     "RecordCreatedFollowUp",
     "MonitorIngest",
+];
+
+/// The longest reason of a failed job a finding quotes.
+const MAX_REASON_LENGTH: usize = 300;
+
+/// The checks this release makes: the rest of OneUptime Health's checks are
+/// said as not made (`InstallationHealthCheck`).
+pub const CHECKS_MADE: &[&str] = &[
+    "postgres",
+    "clickhouse",
+    "valkey",
+    "queue-valkey",
+    "migrations",
+    "clickhouse-disk",
+    "queues",
+    "queue-workers",
+    "queue-job-failures",
+    "self-heartbeat",
+    "global-probes",
 ];
 
 /// Cached record of the latest `SelfHeartbeat:Send` attempt (`SelfHeartbeatHealth.ts`).
@@ -114,32 +140,31 @@ pub fn is_self_heartbeat_taken(attempt: &SelfHeartbeatAttemptSummary) -> bool {
         .is_some_and(|code| (200..300).contains(&code))
 }
 
-/// Threshold configuration for [`PgInstallationHealthFindings`].
+/// The limits [`PgInstallationHealthFindings`] judges by: OneUptime Health's
+/// own (`health_catalogue.json`'s `limits`), unless a test sets its own.
 #[derive(Debug, Clone)]
 pub struct HealthThresholds {
-    /// Queued job backlog warning threshold.
-    pub queue_backlog_warn: u64,
-    /// Queued job backlog critical (`Fix`) threshold.
-    pub queue_backlog_fix: u64,
-    /// Dead-lettered jobs in last hour critical (`Fix`) threshold.
-    pub dead_letter_fix: u64,
-    /// ClickHouse disk usage % warning threshold.
-    pub disk_warn_percent: f64,
-    /// ClickHouse disk usage % critical (`Fix`) threshold.
-    pub disk_fix_percent: f64,
-    /// Optional expected release/migration version to compare with `"GlobalConfig"."lastMigratedVersion"`.
-    pub expected_migrated_version: Option<String>,
+    /// More jobs than this waiting in one queue is a backlog (`QUEUE_BACKLOG_LIMIT`).
+    pub queue_backlog: u64,
+    /// Jobs of one queue that failed in the last 15 minutes that make it failing
+    /// (`QUEUE_JOB_FAILURES_FAILING_COUNT`).
+    pub queue_job_failures: u64,
+    /// Free room on a ClickHouse disk below which it is worth a look
+    /// (`CLICKHOUSE_DISK_WARN_FREE_PERCENT`).
+    pub disk_warn_free_percent: f64,
+    /// Free room on a ClickHouse disk below which it is something to fix
+    /// (`CLICKHOUSE_DISK_FIX_FREE_PERCENT`).
+    pub disk_fix_free_percent: f64,
 }
 
 impl Default for HealthThresholds {
     fn default() -> Self {
+        let limits = &catalogue().limits;
         Self {
-            queue_backlog_warn: DEFAULT_QUEUE_BACKLOG_WARN_THRESHOLD,
-            queue_backlog_fix: DEFAULT_QUEUE_BACKLOG_FIX_THRESHOLD,
-            dead_letter_fix: DEFAULT_DEAD_LETTER_FIX_THRESHOLD,
-            disk_warn_percent: DEFAULT_DISK_WARN_PERCENT,
-            disk_fix_percent: DEFAULT_DISK_FIX_PERCENT,
-            expected_migrated_version: None,
+            queue_backlog: limits.queue_backlog,
+            queue_job_failures: limits.queue_job_failures_failing_count,
+            disk_warn_free_percent: limits.clickhouse_disk_warn_free_percent,
+            disk_fix_free_percent: limits.clickhouse_disk_fix_free_percent,
         }
     }
 }
@@ -154,20 +179,6 @@ pub enum OverallHealthStatus {
     Degraded,
     /// Critical `Fix` findings present (unreachable datastore, critical backlog/disk, etc.).
     Unhealthy,
-}
-
-/// Detailed installation health finding returned on `/api/admin/health`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetailedHealthFinding {
-    /// Stable kebab-case finding ID.
-    pub id: String,
-    /// Severity level (`fix`, `warn`, `info`).
-    pub level: InstallationHealthLevel,
-    /// Subsystem component (`postgres`, `clickhouse`, `valkey`, `migrations`, `queues`, `probes`).
-    pub component: String,
-    /// Human-readable description of the finding.
-    pub message: String,
 }
 
 /// ClickHouse disk usage entry from `system.disks`.
@@ -231,7 +242,7 @@ pub struct ValkeyHealthStatus {
 }
 
 /// Migration status snapshot.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationHealthStatus {
     /// Whether the migrations table exists in PostgreSQL.
@@ -305,18 +316,22 @@ pub struct ProbeFleetHealthStatus {
     pub project_connected: u64,
 }
 
-/// Complete structured health report returned by [`PgInstallationHealthFindings::evaluate_detailed`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What [`PgInstallationHealthFindings::evaluate_detailed`] found.
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallationHealthReport {
     /// Overall health classification (`healthy`, `degraded`, `unhealthy`).
     pub status: OverallHealthStatus,
     /// External monitor summary status (`ok` / `degraded`).
     pub status_health: StatusHealth,
-    /// Timestamp when the evaluation completed.
+    /// When the checks finished.
     pub checked_at: DateTime<Utc>,
-    /// All evaluated findings.
-    pub findings: Vec<DetailedHealthFinding>,
+    /// What OneUptime Health found, in its catalogue's words.
+    pub findings: Vec<HealthFinding>,
+    /// The checks that ran (`InstallationHealthCheck`), in the catalogue's order.
+    pub checked: Vec<String>,
+    /// The checks that did not run, and why, in the catalogue's order.
+    pub unchecked: Vec<HealthUnchecked>,
     /// PostgreSQL status.
     pub postgres: PostgresHealthStatus,
     /// ClickHouse status.
@@ -348,10 +363,44 @@ impl InstallationHealthReport {
             })
             .collect()
     }
+
+    /// Whether every check ran, and the datastores answered.
+    pub fn is_complete(&self) -> bool {
+        self.unchecked.is_empty()
+    }
 }
 
-/// Real installation health evaluator inspecting PostgreSQL, ClickHouse, Valkey,
-/// migrations, `ou_jobs` queue backlog / dead letters, worker leases, and probes.
+/// What the checks found, and which ran, while they run.
+#[derive(Debug, Default)]
+struct Checks {
+    findings: Vec<HealthFinding>,
+    not_run: BTreeMap<&'static str, UncheckedReason>,
+}
+
+impl Checks {
+    fn push(&mut self, finding: HealthFinding) {
+        self.findings.push(finding);
+    }
+
+    fn not_run(&mut self, check: &'static str, reason: UncheckedReason) {
+        self.not_run.entry(check).or_insert(reason);
+    }
+
+    fn failed(&mut self, check: &'static str, error: impl std::fmt::Display) {
+        self.not_run(
+            check,
+            UncheckedReason::Failed(first_line(&error.to_string())),
+        );
+    }
+}
+
+/// The first line of what failed, as a check that did not run says it.
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    line.chars().take(MAX_REASON_LENGTH).collect()
+}
+
+/// OneUptime Health's checks, against this server's datastores.
 #[derive(Clone)]
 pub struct PgInstallationHealthFindings {
     pool: PgPool,
@@ -360,6 +409,9 @@ pub struct PgInstallationHealthFindings {
     thresholds: HealthThresholds,
     monitored_queues: Vec<String>,
     self_heartbeat_host: Option<String>,
+    install_kind: InstallKind,
+    known_migrations: Option<Arc<BTreeSet<String>>>,
+    is_enterprise_edition: Option<bool>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -370,6 +422,7 @@ impl std::fmt::Debug for PgInstallationHealthFindings {
             .field("thresholds", &self.thresholds)
             .field("monitored_queues", &self.monitored_queues)
             .field("self_heartbeat_host", &self.self_heartbeat_host)
+            .field("install_kind", &self.install_kind)
             .finish_non_exhaustive()
     }
 }
@@ -384,6 +437,9 @@ impl PgInstallationHealthFindings {
             thresholds: HealthThresholds::default(),
             monitored_queues: Vec::new(),
             self_heartbeat_host: None,
+            install_kind: InstallKind::Unknown,
+            known_migrations: baseline_migrations(),
+            is_enterprise_edition: None,
         }
     }
 
@@ -399,7 +455,7 @@ impl PgInstallationHealthFindings {
         self
     }
 
-    /// Customizes warning and critical (`Fix`) thresholds.
+    /// Customizes the limits the checks judge by.
     pub fn with_thresholds(mut self, thresholds: HealthThresholds) -> Self {
         self.thresholds = thresholds;
         self
@@ -423,11 +479,30 @@ impl PgInstallationHealthFindings {
         self
     }
 
-    /// Runs all health probes concurrently and builds a full [`InstallationHealthReport`].
-    pub async fn evaluate_detailed(&self) -> InstallationHealthReport {
-        let mut findings = Vec::new();
+    /// How this server was installed: its findings' fixes and guides are this install's.
+    pub fn with_install_kind(mut self, install_kind: InstallKind) -> Self {
+        self.install_kind = install_kind;
+        self
+    }
 
-        // 1. PostgreSQL connectivity & basic telemetry
+    /// The migrations this release's database holds (the baseline's TypeORM
+    /// migrations): the migrations check compares the database's with them.
+    pub fn with_known_migrations(mut self, migrations: Option<Arc<BTreeSet<String>>>) -> Self {
+        self.known_migrations = migrations;
+        self
+    }
+
+    /// Whether this is the Enterprise Edition: the queue pages a finding links to are its.
+    pub fn with_enterprise_edition(mut self, is_enterprise_edition: Option<bool>) -> Self {
+        self.is_enterprise_edition = is_enterprise_edition;
+        self
+    }
+
+    /// Runs every check this release makes, and says the others did not run.
+    pub async fn evaluate_detailed(&self) -> InstallationHealthReport {
+        let mut checks = Checks::default();
+
+        // PostgreSQL: every check but the other datastores' reads it.
         let pg_start = Instant::now();
         let pg_ping = sqlx::query_scalar::<_, i32>("SELECT 1")
             .fetch_one(&self.pool)
@@ -454,12 +529,11 @@ impl PgInstallationHealthFindings {
                 }
             }
             Err(err) => {
-                findings.push(DetailedHealthFinding {
-                    id: "postgres-unreachable".to_string(),
-                    level: InstallationHealthLevel::Fix,
-                    component: "postgres".to_string(),
-                    message: format!("PostgreSQL did not answer ping: {err}"),
-                });
+                checks.push(
+                    finding("postgres", InstallationHealthLevel::Fix, self.install_kind)
+                        .admin_path(catalogue().admin_path("postgres"))
+                        .build(),
+                );
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -470,35 +544,49 @@ impl PgInstallationHealthFindings {
             }
         };
 
-        // 2. ClickHouse connectivity & disk fullness
-        let clickhouse = self.check_clickhouse(&mut findings).await;
+        let clickhouse = self.check_clickhouse(&mut checks).await;
+        let valkey = self.check_valkey(&mut checks).await;
 
-        // 3. Valkey connectivity
-        let valkey = self.check_valkey(&mut findings).await;
-
-        // 4. Migrations, queues, workers, probes (only if Postgres is reachable)
         let (migrations, queues, workers, probes) = if postgres.reachable {
-            let migrations = self.check_migrations(&mut findings).await;
-            let queues = self.check_queues(&mut findings).await;
+            let migrations = self.check_migrations(&mut checks).await;
+            let queues = self.check_queues(&mut checks).await;
             let workers = self.check_workers().await;
-            let probes = self.check_probes(&mut findings).await;
+            let probes = self.check_probes(&mut checks).await;
             (migrations, queues, workers, probes)
         } else {
+            for check in [
+                "migrations",
+                "queues",
+                "queue-workers",
+                "queue-job-failures",
+                "global-probes",
+            ] {
+                checks.not_run(check, UncheckedReason::DatastoreDown("postgres"));
+            }
             (
-                MigrationHealthStatus {
-                    table_present: false,
-                    applied_count: 0,
-                    latest_migration: None,
-                    last_migrated_version: None,
-                },
+                MigrationHealthStatus::default(),
                 QueueHealthStatus::default(),
                 WorkerHealthStatus::default(),
                 ProbeFleetHealthStatus::default(),
             )
         };
 
-        // 5. External self-heartbeat check (if SELF_HEARTBEAT_URL is configured)
-        let self_heartbeat = self.check_self_heartbeat(&mut findings).await;
+        let self_heartbeat = self.check_self_heartbeat(&mut checks).await;
+
+        let Checks { findings, not_run } = checks;
+        let mut checked = Vec::new();
+        let mut unchecked_checks = Vec::new();
+        for entry in &catalogue().checks {
+            let check = entry.check.as_str();
+            match not_run.get(check) {
+                Some(reason) => unchecked_checks.push(unchecked(check, reason)),
+                None if CHECKS_MADE.contains(&check) => checked.push(check.to_string()),
+                None => unchecked_checks.push(unchecked(
+                    check,
+                    &UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+                )),
+            }
+        }
 
         let status_findings: Vec<InstallationHealthFinding> = findings
             .iter()
@@ -527,6 +615,8 @@ impl PgInstallationHealthFindings {
             status_health,
             checked_at: Utc::now(),
             findings,
+            checked,
+            unchecked: unchecked_checks,
             postgres,
             clickhouse,
             valkey,
@@ -538,39 +628,50 @@ impl PgInstallationHealthFindings {
         }
     }
 
+    /// The heartbeat URL that did not take the last heartbeat
+    /// (`selfHeartbeatFindings`): worth a look.
     async fn check_self_heartbeat(
         &self,
-        findings: &mut Vec<DetailedHealthFinding>,
+        checks: &mut Checks,
     ) -> Option<InstallationHealthSelfHeartbeat> {
         let host = self.self_heartbeat_host.as_ref()?;
         let last_attempt = match self.cache.as_ref() {
-            Some(cache) => cache
-                .get(SELF_HEARTBEAT_CACHE_KEY)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|raw| parse_self_heartbeat_attempt(&raw)),
+            Some(cache) => match cache.get(SELF_HEARTBEAT_CACHE_KEY).await {
+                Ok(raw) => raw.and_then(|raw| parse_self_heartbeat_attempt(&raw)),
+                Err(err) => {
+                    checks.failed("self-heartbeat", err);
+                    None
+                }
+            },
             None => None,
         };
-        if let Some(ref attempt) = last_attempt {
-            if !is_self_heartbeat_taken(attempt) {
-                let message = match attempt.status_code {
-                    Some(code) => format!(
-                        "The heartbeat URL answered {code} at {}, so whoever watches this server from outside does not hear from it.",
-                        attempt.at
-                    ),
-                    None => format!(
-                        "The heartbeat URL did not answer at {}, so whoever watches this server from outside does not hear from it.",
-                        attempt.at
-                    ),
-                };
-                findings.push(DetailedHealthFinding {
-                    id: "self-heartbeat-not-taken".to_string(),
-                    level: InstallationHealthLevel::Warn,
-                    component: "heartbeat".to_string(),
-                    message,
-                });
+        if let Some(attempt) = last_attempt
+            .as_ref()
+            .filter(|a| !is_self_heartbeat_taken(a))
+        {
+            let catalogue = catalogue();
+            let mut built = finding(
+                "self-heartbeat-not-taken",
+                InstallationHealthLevel::Warn,
+                self.install_kind,
+            )
+            .guide_path(if self.install_kind == InstallKind::Kubernetes {
+                catalogue.guide("selfHeartbeatOnKubernetes")
+            } else {
+                catalogue.guide("selfHeartbeat")
+            });
+            if let Some(code) = attempt.status_code {
+                built = built
+                    .words(catalogue.sentence("selfHeartbeatRefused"))
+                    .value("status", code.to_string());
             }
+            if let Some(at) = DateTime::parse_from_rfc3339(&attempt.at)
+                .ok()
+                .map(|at| at.with_timezone(&Utc))
+            {
+                built = built.time("time", at);
+            }
+            checks.push(built.build());
         }
         Some(InstallationHealthSelfHeartbeat {
             host: host.clone(),
@@ -578,11 +679,12 @@ impl PgInstallationHealthFindings {
         })
     }
 
-    async fn check_clickhouse(
-        &self,
-        findings: &mut Vec<DetailedHealthFinding>,
-    ) -> ClickHouseHealthStatus {
+    /// ClickHouse, and its fullest disk when it is short of room (`diskFindings`).
+    async fn check_clickhouse(&self, checks: &mut Checks) -> ClickHouseHealthStatus {
         let Some(ref ch) = self.clickhouse else {
+            for check in ["clickhouse", "clickhouse-disk"] {
+                checks.failed(check, "ClickHouse is not set up on this server");
+            }
             return ClickHouseHealthStatus {
                 configured: false,
                 reachable: false,
@@ -610,49 +712,40 @@ impl PgInstallationHealthFindings {
                         .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
                         .unwrap_or(0)
                 };
-                if let Ok(rows) = ch
+                match ch
                     .query_json_rows::<DiskRow>(
                         "SELECT name, free_space, total_space FROM system.disks",
                     )
                     .await
                 {
-                    for row in rows {
-                        let free = parse_u64(&row.free_space);
-                        let total = parse_u64(&row.total_space);
-                        let used_percent = if total > 0 {
-                            let used = total.saturating_sub(free);
-                            ((used as f64) / (total as f64)) * 100.0
-                        } else {
-                            0.0
-                        };
-                        if used_percent >= self.thresholds.disk_fix_percent {
-                            findings.push(DetailedHealthFinding {
-                                id: "clickhouse-disk-critical".to_string(),
-                                level: InstallationHealthLevel::Fix,
-                                component: "clickhouse".to_string(),
-                                message: format!(
-                                    "ClickHouse disk `{}` is {:.1}% full (threshold {:.0}%).",
-                                    row.name, used_percent, self.thresholds.disk_fix_percent
-                                ),
-                            });
-                        } else if used_percent >= self.thresholds.disk_warn_percent {
-                            findings.push(DetailedHealthFinding {
-                                id: "clickhouse-disk-warning".to_string(),
-                                level: InstallationHealthLevel::Warn,
-                                component: "clickhouse".to_string(),
-                                message: format!(
-                                    "ClickHouse disk `{}` is {:.1}% full (warning threshold {:.0}%).",
-                                    row.name, used_percent, self.thresholds.disk_warn_percent
-                                ),
+                    Ok(rows) => {
+                        for row in rows {
+                            let free = parse_u64(&row.free_space);
+                            let total = parse_u64(&row.total_space);
+                            let used_percent = if total > 0 {
+                                ((total.saturating_sub(free) as f64) / (total as f64)) * 100.0
+                            } else {
+                                0.0
+                            };
+                            disks.push(ClickHouseDiskStatus {
+                                name: row.name,
+                                free_bytes: free,
+                                total_bytes: total,
+                                used_percent: (used_percent * 10.0).round() / 10.0,
                             });
                         }
-                        disks.push(ClickHouseDiskStatus {
-                            name: row.name,
-                            free_bytes: free,
-                            total_bytes: total,
-                            used_percent: (used_percent * 10.0).round() / 10.0,
-                        });
+                        if let Some(mut found) = self.fullest_disk_finding(&disks) {
+                            // Its fix is offered when automatic pruning is off.
+                            if self.is_clickhouse_pruning_off().await {
+                                found.action = Some(HealthAction::new(
+                                    "enable-clickhouse-pruning",
+                                    std::collections::BTreeMap::new(),
+                                ));
+                            }
+                            checks.push(found);
+                        }
                     }
+                    Err(err) => checks.failed("clickhouse-disk", err),
                 }
                 ClickHouseHealthStatus {
                     configured: true,
@@ -664,12 +757,19 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-                findings.push(DetailedHealthFinding {
-                    id: "clickhouse-unreachable".to_string(),
-                    level: InstallationHealthLevel::Fix,
-                    component: "clickhouse".to_string(),
-                    message: format!("ClickHouse did not answer ping: {err}"),
-                });
+                checks.push(
+                    finding(
+                        "clickhouse",
+                        InstallationHealthLevel::Fix,
+                        self.install_kind,
+                    )
+                    .admin_path(catalogue().admin_path("clickhouse"))
+                    .build(),
+                );
+                checks.not_run(
+                    "clickhouse-disk",
+                    UncheckedReason::DatastoreDown("clickhouse"),
+                );
                 ClickHouseHealthStatus {
                     configured: true,
                     reachable: false,
@@ -681,8 +781,51 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    async fn check_valkey(&self, findings: &mut Vec<DetailedHealthFinding>) -> ValkeyHealthStatus {
+    /// Whether automatic pruning of ClickHouse is off, as the server's
+    /// settings say (`isClickhousePruningOn`): not when they cannot be read.
+    async fn is_clickhouse_pruning_off(&self) -> bool {
+        sqlx::query_scalar::<_, Option<bool>>(
+            r#"SELECT "clickhouseDataPruningEnabled" FROM "GlobalConfig"
+               WHERE "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .is_ok_and(|enabled| enabled.flatten() != Some(true))
+    }
+
+    /// The fullest disk, when less of it is free than the limits allow.
+    fn fullest_disk_finding(&self, disks: &[ClickHouseDiskStatus]) -> Option<HealthFinding> {
+        let (disk, free_percent) = disks
+            .iter()
+            .filter(|disk| disk.total_bytes > 0)
+            .map(|disk| {
+                let free_percent = (disk.free_bytes as f64 / disk.total_bytes as f64) * 100.0;
+                (disk, free_percent)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if free_percent >= self.thresholds.disk_warn_free_percent {
+            return None;
+        }
+        let level = if free_percent < self.thresholds.disk_fix_free_percent {
+            InstallationHealthLevel::Fix
+        } else {
+            InstallationHealthLevel::Warn
+        };
+        Some(
+            finding("clickhouse-disk", level, self.install_kind)
+                .fix(&catalogue().clickhouse_disk_fix_of(self.install_kind))
+                .value("disk", disk.name.clone())
+                .value("free", format_bytes(disk.free_bytes))
+                .value("total", format_bytes(disk.total_bytes))
+                .admin_path(catalogue().admin_path("clickhouse"))
+                .build(),
+        )
+    }
+
+    /// Valkey, which live updates and the caches read.
+    async fn check_valkey(&self, checks: &mut Checks) -> ValkeyHealthStatus {
         let Some(ref cache) = self.cache else {
+            checks.failed("valkey", "Valkey is not set up on this server");
             return ValkeyHealthStatus {
                 configured: false,
                 reachable: false,
@@ -700,12 +843,11 @@ impl PgInstallationHealthFindings {
                 error: None,
             },
             Err(err) => {
-                findings.push(DetailedHealthFinding {
-                    id: "valkey-unreachable".to_string(),
-                    level: InstallationHealthLevel::Fix,
-                    component: "valkey".to_string(),
-                    message: format!("Valkey did not answer health probe: {err}"),
-                });
+                checks.push(
+                    finding("valkey", InstallationHealthLevel::Fix, self.install_kind)
+                        .admin_path(catalogue().admin_path("redis"))
+                        .build(),
+                );
                 ValkeyHealthStatus {
                     configured: true,
                     reachable: false,
@@ -716,10 +858,10 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    async fn check_migrations(
-        &self,
-        findings: &mut Vec<DetailedHealthFinding>,
-    ) -> MigrationHealthStatus {
+    /// The migrations: those this release holds that the database has not
+    /// applied, and those the database has that this release does not know -
+    /// a newer release migrated it (`migrationFindings`, `upgradeFindings`).
+    async fn check_migrations(&self, checks: &mut Checks) -> MigrationHealthStatus {
         let last_migrated_version: Option<String> = sqlx::query_scalar(
             r#"
             SELECT "lastMigratedVersion"
@@ -734,134 +876,98 @@ impl PgInstallationHealthFindings {
         .ok()
         .flatten();
 
-        let table_name: Option<String> = sqlx::query_scalar(
-            r#"
-            SELECT table_name
-            FROM information_schema.tables
-            WHERE table_schema = 'public'
-              AND table_name IN ('ou_schema_migrations', 'migrations', 'typeorm_migrations', '_sqlx_migrations')
-            ORDER BY CASE table_name
-                WHEN 'ou_schema_migrations' THEN 1
-                WHEN 'migrations' THEN 2
-                WHEN 'typeorm_migrations' THEN 3
-                ELSE 4
-            END
-            LIMIT 1
-            "#,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
+        let applied: Result<Vec<String>, sqlx::Error> =
+            sqlx::query_scalar(r#"SELECT "name" FROM "migrations" ORDER BY "id" ASC"#)
+                .fetch_all(&self.pool)
+                .await;
+        let own_count: u64 =
+            sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "ou_schema_migrations""#)
+                .fetch_one(&self.pool)
+                .await
+                .ok()
+                .and_then(|count| u64::try_from(count).ok())
+                .unwrap_or(0);
 
-        let (table_present, applied_count, latest_migration) = match table_name.as_deref() {
-            Some("ou_schema_migrations") => {
-                let count =
-                    sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "ou_schema_migrations""#)
-                        .fetch_one(&self.pool)
-                        .await
-                        .unwrap_or(0);
-                let latest = sqlx::query_scalar::<_, String>(
-                    r#"SELECT "version"::text FROM "ou_schema_migrations" ORDER BY "applied_at" DESC, "version" DESC LIMIT 1"#,
-                )
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-                (true, u64::try_from(count.max(0)).unwrap_or(0), latest)
+        let applied = match applied {
+            Ok(applied) => applied,
+            Err(err) => {
+                checks.failed("migrations", err);
+                return MigrationHealthStatus {
+                    last_migrated_version,
+                    ..MigrationHealthStatus::default()
+                };
             }
-            Some("migrations") => {
-                let count = sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "migrations""#)
-                    .fetch_one(&self.pool)
-                    .await
-                    .unwrap_or(0);
-                let latest = sqlx::query_scalar::<_, String>(
-                    r#"SELECT "name" FROM "migrations" ORDER BY "id" DESC LIMIT 1"#,
-                )
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-                (true, u64::try_from(count.max(0)).unwrap_or(0), latest)
-            }
-            Some("typeorm_migrations") => {
-                let count =
-                    sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "typeorm_migrations""#)
-                        .fetch_one(&self.pool)
-                        .await
-                        .unwrap_or(0);
-                let latest = sqlx::query_scalar::<_, String>(
-                    r#"SELECT "name" FROM "typeorm_migrations" ORDER BY "id" DESC LIMIT 1"#,
-                )
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-                (true, u64::try_from(count.max(0)).unwrap_or(0), latest)
-            }
-            Some("_sqlx_migrations") => {
-                let count =
-                    sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "_sqlx_migrations""#)
-                        .fetch_one(&self.pool)
-                        .await
-                        .unwrap_or(0);
-                let latest = sqlx::query_scalar::<_, String>(
-                    r#"SELECT "description" FROM "_sqlx_migrations" ORDER BY "version" DESC LIMIT 1"#,
-                )
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-                (true, u64::try_from(count.max(0)).unwrap_or(0), latest)
-            }
-            _ => (false, 0, None),
         };
 
-        if let Some(ref expected) = self.thresholds.expected_migrated_version {
-            if last_migrated_version.as_deref() != Some(expected.as_str()) {
-                findings.push(DetailedHealthFinding {
-                    id: "postgres-migrations-pending".to_string(),
-                    level: InstallationHealthLevel::Fix,
-                    component: "migrations".to_string(),
-                    message: format!(
-                        "Database lastMigratedVersion is {}, expected {expected}.",
-                        last_migrated_version.as_deref().unwrap_or("unset")
-                    ),
-                });
+        match self.known_migrations.as_ref() {
+            Some(known) => {
+                let applied_set: BTreeSet<&str> = applied.iter().map(String::as_str).collect();
+                let pending = known
+                    .iter()
+                    .filter(|name| !applied_set.contains(name.as_str()))
+                    .count();
+                let ahead = applied
+                    .iter()
+                    .filter(|name| !known.contains(name.as_str()))
+                    .count();
+                let catalogue = catalogue();
+                if pending > 0 {
+                    checks.push(
+                        finding(
+                            "migrations-pending",
+                            InstallationHealthLevel::Warn,
+                            self.install_kind,
+                        )
+                        .value("count", pending.to_string())
+                        .admin_path(catalogue.admin_path("migrations"))
+                        .guide_path(catalogue.guide("runMigrationsAgain"))
+                        .build(),
+                    );
+                }
+                if ahead > 0 {
+                    checks.push(
+                        finding(
+                            "database-newer-than-app",
+                            InstallationHealthLevel::Warn,
+                            self.install_kind,
+                        )
+                        .plural(
+                            "migrations",
+                            catalogue.plural("migrations", u64::try_from(ahead).unwrap_or(0)),
+                        )
+                        .admin_path(catalogue.admin_path("migrations"))
+                        .guide_path(catalogue.guide("upgrading"))
+                        .build(),
+                    );
+                }
             }
+            None => checks.failed(
+                "migrations",
+                "this server was not told which migrations its release holds",
+            ),
         }
 
         MigrationHealthStatus {
-            table_present,
-            applied_count,
-            latest_migration,
+            table_present: true,
+            applied_count: u64::try_from(applied.len())
+                .unwrap_or(0)
+                .saturating_add(own_count),
+            latest_migration: applied.last().cloned(),
             last_migrated_version,
         }
     }
 
-    async fn check_queues(&self, findings: &mut Vec<DetailedHealthFinding>) -> QueueHealthStatus {
-        let has_ou_jobs: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM information_schema.tables
-                WHERE table_schema = 'public' AND table_name = 'ou_jobs'
-            )
-            "#,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(false);
-
-        if !has_ou_jobs {
-            return QueueHealthStatus::default();
-        }
-
+    /// The queues: the one furthest behind (`queueFindings`), the queues no
+    /// server works and the one with the most scheduled jobs overdue
+    /// (`queueWorkerFindings`), and the queue whose jobs keep failing
+    /// (`queueJobFailureFindings`).
+    async fn check_queues(&self, checks: &mut Checks) -> QueueHealthStatus {
         let mut status = QueueHealthStatus {
             table_present: true,
             ..QueueHealthStatus::default()
         };
 
-        if let Ok(rows) = sqlx::query(
+        match sqlx::query(
             r#"
             SELECT "queue",
                    COUNT(*) FILTER (WHERE "status" = 'queued') AS queued_cnt,
@@ -873,232 +979,267 @@ impl PgInstallationHealthFindings {
         .fetch_all(&self.pool)
         .await
         {
-            for row in rows {
-                let queue: String = row.try_get("queue").unwrap_or_default();
-                let queued = u64::try_from(row.try_get::<i64, _>("queued_cnt").unwrap_or(0).max(0))
-                    .unwrap_or(0);
-                let running =
-                    u64::try_from(row.try_get::<i64, _>("running_cnt").unwrap_or(0).max(0))
-                        .unwrap_or(0);
-                status.queued = status.queued.saturating_add(queued);
-                status.running = status.running.saturating_add(running);
-                status.by_queue.insert(
-                    queue,
-                    QueueBacklogEntry {
-                        queued,
-                        running,
-                        dead_lettered_last_hour: 0,
-                        workers: None,
-                        worker_releases: Vec::new(),
-                        overdue: None,
-                    },
-                );
-            }
-        }
-
-        let has_dlq: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM information_schema.tables
-                WHERE table_schema = 'public' AND table_name = 'ou_job_dead_letters'
-            )
-            "#,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(false);
-
-        if has_dlq {
-            if let Ok(rows) = sqlx::query(
-                r#"
-                SELECT "queue", COUNT(*) AS dlq_cnt
-                FROM "ou_job_dead_letters"
-                WHERE "failed_at" >= NOW() - INTERVAL '1 hour'
-                GROUP BY "queue"
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await
-            {
+            Ok(rows) => {
                 for row in rows {
                     let queue: String = row.try_get("queue").unwrap_or_default();
-                    let dlq = u64::try_from(row.try_get::<i64, _>("dlq_cnt").unwrap_or(0).max(0))
-                        .unwrap_or(0);
-                    status.dead_lettered_last_hour =
-                        status.dead_lettered_last_hour.saturating_add(dlq);
-                    status
-                        .by_queue
-                        .entry(queue)
-                        .or_default()
-                        .dead_lettered_last_hour = dlq;
+                    let queued =
+                        u64::try_from(row.try_get::<i64, _>("queued_cnt").unwrap_or(0).max(0))
+                            .unwrap_or(0);
+                    let running =
+                        u64::try_from(row.try_get::<i64, _>("running_cnt").unwrap_or(0).max(0))
+                            .unwrap_or(0);
+                    status.queued = status.queued.saturating_add(queued);
+                    status.running = status.running.saturating_add(running);
+                    status.by_queue.insert(
+                        queue,
+                        QueueBacklogEntry {
+                            queued,
+                            running,
+                            ..QueueBacklogEntry::default()
+                        },
+                    );
                 }
             }
-        }
-
-        if status.queued >= self.thresholds.queue_backlog_fix {
-            findings.push(DetailedHealthFinding {
-                id: "queue-backlog-critical".to_string(),
-                level: InstallationHealthLevel::Fix,
-                component: "queues".to_string(),
-                message: format!(
-                    "Background job queue backlog is {} (critical threshold {}).",
-                    status.queued, self.thresholds.queue_backlog_fix
-                ),
-            });
-        } else if status.queued >= self.thresholds.queue_backlog_warn {
-            findings.push(DetailedHealthFinding {
-                id: "queue-backlog-high".to_string(),
-                level: InstallationHealthLevel::Warn,
-                component: "queues".to_string(),
-                message: format!(
-                    "Background job queue backlog is {} (warning threshold {}).",
-                    status.queued, self.thresholds.queue_backlog_warn
-                ),
-            });
-        }
-
-        if status.dead_lettered_last_hour >= self.thresholds.dead_letter_fix {
-            findings.push(DetailedHealthFinding {
-                id: "queue-dead-letters-critical".to_string(),
-                level: InstallationHealthLevel::Fix,
-                component: "queues".to_string(),
-                message: format!(
-                    "{} background jobs dead-lettered in the last hour (critical threshold {}).",
-                    status.dead_lettered_last_hour, self.thresholds.dead_letter_fix
-                ),
-            });
-        } else if status.dead_lettered_last_hour > 0 {
-            findings.push(DetailedHealthFinding {
-                id: "queue-dead-letters".to_string(),
-                level: InstallationHealthLevel::Warn,
-                component: "queues".to_string(),
-                message: format!(
-                    "{} background jobs dead-lettered in the last hour.",
-                    status.dead_lettered_last_hour
-                ),
-            });
-        }
-
-        let has_cron_leases: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM information_schema.tables
-                WHERE table_schema = 'public' AND table_name = 'ou_cron_leases'
-            )
-            "#,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .unwrap_or(false);
-
-        if has_cron_leases {
-            let mut liveness_queues: BTreeSet<String> =
-                self.monitored_queues.iter().cloned().collect();
-            for q in status.by_queue.keys() {
-                liveness_queues.insert(q.clone());
-            }
-            if !liveness_queues.is_empty() {
-                let ordered: Vec<String> = liveness_queues.into_iter().collect();
-                let refs: Vec<&str> = ordered.iter().map(String::as_str).collect();
-                if let Ok(snapshots) = PgJobQueue::new(self.pool.clone())
-                    .queue_liveness(&refs, Utc::now(), OVERDUE_SCHEDULED_JOB_AFTER)
-                    .await
-                {
-                    let mut without_workers: Vec<String> = Vec::new();
-                    let mut worst_overdue: Option<(String, u64)> = None;
-                    for snap in snapshots {
-                        let entry = status.by_queue.entry(snap.queue.clone()).or_default();
-                        entry.workers = snap.workers;
-                        entry.worker_releases = snap.releases;
-                        entry.overdue = snap.overdue;
-
-                        let is_monitored = self.monitored_queues.contains(&snap.queue);
-                        if is_monitored && snap.workers == Some(0) {
-                            without_workers.push(snap.queue);
-                        } else if snap.workers != Some(0) {
-                            let overdue = snap.overdue.unwrap_or(0);
-                            if overdue > 0
-                                && worst_overdue
-                                    .as_ref()
-                                    .is_none_or(|(_, best)| overdue > *best)
-                            {
-                                worst_overdue = Some((snap.queue, overdue));
-                            }
-                        }
-                    }
-
-                    if !without_workers.is_empty() {
-                        without_workers.sort_by_key(|name| {
-                            QUEUE_PRIORITY_ORDER
-                                .iter()
-                                .position(|p| p == name)
-                                .unwrap_or(QUEUE_PRIORITY_ORDER.len())
-                        });
-                        let has_critical = without_workers.iter().any(|q| q == "WorkerCritical");
-                        let has_notifications =
-                            without_workers.iter().any(|q| q == "WorkerNotifications");
-                        let level = if has_critical || has_notifications {
-                            InstallationHealthLevel::Fix
-                        } else {
-                            InstallationHealthLevel::Warn
-                        };
-                        let joined = without_workers.join(", ");
-                        let detail = if has_critical {
-                            "On-call paging, escalations and heartbeat checks are not running."
-                        } else if has_notifications {
-                            "Subscriber notifications, reports and digests are not sent."
-                        } else {
-                            "Their jobs wait, and none runs."
-                        };
-                        findings.push(DetailedHealthFinding {
-                            id: "no-queue-workers".to_string(),
-                            level,
-                            component: "queues".to_string(),
-                            message: format!(
-                                "No server takes jobs from these queues: {joined}. {detail}"
-                            ),
-                        });
-                    }
-
-                    if let Some((queue, count)) = worst_overdue {
-                        let noun = if count == 1 {
-                            "scheduled job"
-                        } else {
-                            "scheduled jobs"
-                        };
-                        findings.push(DetailedHealthFinding {
-                            id: "scheduled-jobs-overdue".to_string(),
-                            level: InstallationHealthLevel::Warn,
-                            component: "queues".to_string(),
-                            message: format!(
-                                "The {queue} queue has {count} {noun} due more than five minutes ago, so no server is taking its jobs."
-                            ),
-                        });
-                    }
+            Err(err) => {
+                status.table_present = false;
+                for check in ["queues", "queue-workers", "queue-job-failures"] {
+                    checks.failed(check, &err);
                 }
+                return status;
             }
+        }
+
+        let failing = self.read_job_failures(&mut status, checks).await;
+        let without_workers = self.read_queue_liveness(&mut status, checks).await;
+
+        // The queue furthest behind, of those a server works.
+        let behind = status
+            .by_queue
+            .iter()
+            .filter(|(queue, entry)| {
+                entry.queued > self.thresholds.queue_backlog && !without_workers.contains(*queue)
+            })
+            .max_by_key(|(_, entry)| entry.queued);
+        if let Some((queue, entry)) = behind {
+            let catalogue = catalogue();
+            checks.push(
+                finding(
+                    "queue-backlog",
+                    InstallationHealthLevel::Warn,
+                    self.install_kind,
+                )
+                .value("count", entry.queued.to_string())
+                .value("queue", queue.clone())
+                .admin_path(self.queues_admin_path(catalogue.admin_path("capacity")))
+                .guide_path(catalogue.guide("queueWorkers"))
+                .build(),
+            );
+        }
+
+        if let Some(found) = failing {
+            checks.push(found);
         }
 
         status
     }
 
-    async fn check_workers(&self) -> WorkerHealthStatus {
-        let has_cron_leases: bool = sqlx::query_scalar(
+    /// Background Queues, on the Enterprise Edition; the page of every
+    /// edition `community` names elsewhere (`getQueuesAdminPath`).
+    fn queues_admin_path<'a>(&self, community: &'a str) -> &'a str {
+        if self.is_enterprise_edition == Some(false) {
+            community
+        } else {
+            catalogue().admin_path("queues")
+        }
+    }
+
+    /// The jobs that failed for good in each queue, and the finding of the
+    /// queue whose jobs keep failing now: as many failed in the last 15
+    /// minutes as OneUptime Health's limit, or more. A job that fails is
+    /// tried again here before it fails for good, so only those count.
+    async fn read_job_failures(
+        &self,
+        status: &mut QueueHealthStatus,
+        checks: &mut Checks,
+    ) -> Option<HealthFinding> {
+        let recent_ms = i64::try_from(catalogue().limits.queue_job_failures_recent_ms)
+            .unwrap_or(15 * 60 * 1000);
+        let rows = match sqlx::query(
             r#"
-            SELECT EXISTS(
-                SELECT 1 FROM information_schema.tables
-                WHERE table_schema = 'public' AND table_name = 'ou_cron_leases'
-            )
+            SELECT "queue",
+                   COUNT(*) FILTER (WHERE "failed_at" >= NOW() - INTERVAL '1 hour') AS last_hour,
+                   COUNT(*) FILTER (WHERE "failed_at" >= NOW() - ($1::bigint * INTERVAL '1 millisecond')) AS recent,
+                   (ARRAY_AGG(COALESCE("payload"->>'jobName', "payload"->>'type') ORDER BY "failed_at" DESC))[1] AS job,
+                   (ARRAY_AGG("last_error" ORDER BY "failed_at" DESC))[1] AS reason
+            FROM "ou_job_dead_letters"
+            WHERE "failed_at" >= NOW() - INTERVAL '1 hour'
+            GROUP BY "queue"
             "#,
         )
-        .fetch_one(&self.pool)
+        .bind(recent_ms)
+        .fetch_all(&self.pool)
         .await
-        .unwrap_or(false);
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                checks.failed("queue-job-failures", err);
+                return None;
+            }
+        };
 
-        if !has_cron_leases {
-            return WorkerHealthStatus::default();
+        let mut failing: Vec<(String, u64, String, String)> = Vec::new();
+        for row in rows {
+            let queue: String = row.try_get("queue").unwrap_or_default();
+            let last_hour =
+                u64::try_from(row.try_get::<i64, _>("last_hour").unwrap_or(0).max(0)).unwrap_or(0);
+            let recent =
+                u64::try_from(row.try_get::<i64, _>("recent").unwrap_or(0).max(0)).unwrap_or(0);
+            status.dead_lettered_last_hour =
+                status.dead_lettered_last_hour.saturating_add(last_hour);
+            status
+                .by_queue
+                .entry(queue.clone())
+                .or_default()
+                .dead_lettered_last_hour = last_hour;
+            if recent >= self.thresholds.queue_job_failures.max(1) {
+                let job: Option<String> = row.try_get("job").ok().flatten();
+                let reason: Option<String> = row.try_get("reason").ok().flatten();
+                failing.push((
+                    queue,
+                    recent,
+                    job.filter(|job| !job.trim().is_empty())
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    reason
+                        .map(|reason| first_line(&reason))
+                        .filter(|reason| !reason.is_empty())
+                        .unwrap_or_else(|| "-".to_string()),
+                ));
+            }
+        }
+        failing.sort_by_key(|f| std::cmp::Reverse(f.1));
+        let (queue, count, job, reason) = failing.first()?.clone();
+        let catalogue = catalogue();
+        let others: Vec<&str> = failing.iter().skip(1).map(|f| f.0.as_str()).collect();
+        let mut built = finding(
+            "background-jobs-failing",
+            InstallationHealthLevel::Warn,
+            self.install_kind,
+        )
+        .words(catalogue.word(if others.is_empty() {
+            "backgroundJobsFailing.one"
+        } else {
+            "backgroundJobsFailing.several"
+        }))
+        .value("queue", queue.clone())
+        .value("job", job)
+        .value("reason", reason)
+        .plural("failures", catalogue.plural("queueJobFailures", count))
+        .admin_path(catalogue.admin_path("queues"))
+        .guide_path(catalogue.guide("backgroundJobsFailing"))
+        // The jobs that failed for good are kept: retrying them runs them again.
+        .action(HealthAction::new(
+            "retry-failed-jobs",
+            BTreeMap::from([("queue".to_string(), queue)]),
+        ));
+        if !others.is_empty() {
+            built = built.value("queues", others.join(", "));
+        }
+        Some(built.build())
+    }
+
+    /// Who works each queue, and the scheduled jobs overdue: the
+    /// `no-queue-workers` and `scheduled-jobs-overdue` findings. Answers the
+    /// monitored queues no server works.
+    async fn read_queue_liveness(
+        &self,
+        status: &mut QueueHealthStatus,
+        checks: &mut Checks,
+    ) -> BTreeSet<String> {
+        let mut without_workers: Vec<String> = Vec::new();
+        let mut liveness_queues: BTreeSet<String> = self.monitored_queues.iter().cloned().collect();
+        liveness_queues.extend(status.by_queue.keys().cloned());
+        if liveness_queues.is_empty() {
+            return BTreeSet::new();
+        }
+        let ordered: Vec<String> = liveness_queues.into_iter().collect();
+        let refs: Vec<&str> = ordered.iter().map(String::as_str).collect();
+        let snapshots = match PgJobQueue::new(self.pool.clone())
+            .queue_liveness(&refs, Utc::now(), OVERDUE_SCHEDULED_JOB_AFTER)
+            .await
+        {
+            Ok(snapshots) => snapshots,
+            Err(err) => {
+                checks.failed("queue-workers", err);
+                return BTreeSet::new();
+            }
+        };
+
+        let mut worst_overdue: Option<(String, u64)> = None;
+        for snap in snapshots {
+            let entry = status.by_queue.entry(snap.queue.clone()).or_default();
+            entry.workers = snap.workers;
+            entry.worker_releases = snap.releases;
+            entry.overdue = snap.overdue;
+
+            let is_monitored = self.monitored_queues.contains(&snap.queue);
+            if is_monitored && snap.workers == Some(0) {
+                without_workers.push(snap.queue);
+            } else if snap.workers != Some(0) {
+                let overdue = snap.overdue.unwrap_or(0);
+                if overdue > 0
+                    && worst_overdue
+                        .as_ref()
+                        .is_none_or(|(_, best)| overdue > *best)
+                {
+                    worst_overdue = Some((snap.queue, overdue));
+                }
+            }
         }
 
+        let catalogue = catalogue();
+        if !without_workers.is_empty() {
+            without_workers.sort_by_key(|name| {
+                QUEUE_PRIORITY_ORDER
+                    .iter()
+                    .position(|p| p == name)
+                    .unwrap_or(QUEUE_PRIORITY_ORDER.len())
+            });
+            let (words, level) = if without_workers.iter().any(|q| q == PAGING_QUEUE) {
+                ("noQueueWorkers.paging", InstallationHealthLevel::Fix)
+            } else if without_workers.iter().any(|q| q == NOTIFICATIONS_QUEUE) {
+                ("noQueueWorkers.notifications", InstallationHealthLevel::Fix)
+            } else {
+                ("noQueueWorkers.other", InstallationHealthLevel::Warn)
+            };
+            checks.push(
+                finding("no-queue-workers", level, self.install_kind)
+                    .words(catalogue.word(words))
+                    .value("queues", without_workers.join(", "))
+                    .admin_path(catalogue.admin_path("queues"))
+                    .guide_path(catalogue.guide("queueWorkers"))
+                    .build(),
+            );
+        }
+
+        if let Some((queue, count)) = worst_overdue {
+            checks.push(
+                finding(
+                    "scheduled-jobs-overdue",
+                    InstallationHealthLevel::Warn,
+                    self.install_kind,
+                )
+                .value("queue", queue)
+                .plural("jobs", catalogue.plural("scheduledJobs", count))
+                .admin_path(catalogue.admin_path("queues"))
+                .guide_path(catalogue.guide("queueWorkers"))
+                .build(),
+            );
+        }
+
+        without_workers.into_iter().collect()
+    }
+
+    async fn check_workers(&self) -> WorkerHealthStatus {
         let active_cron_leases = sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*) FROM "ou_cron_leases"
                WHERE "lease_expires_at" > NOW()
@@ -1127,84 +1268,223 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    async fn check_probes(
-        &self,
-        findings: &mut Vec<DetailedHealthFinding>,
-    ) -> ProbeFleetHealthStatus {
+    /// The global probes, and each that stopped reporting while another
+    /// still reports, the one stopped longest first, with what it leaves of
+    /// its monitors (`globalProbeDisconnectedFindings`). While none reports,
+    /// the server setup checklist says so, as it always did.
+    async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
         let cutoff = Utc::now() - ChronoDuration::seconds(GLOBAL_PROBE_ALIVE_WINDOW_SECS);
-        let row = sqlx::query(
+        let rows = match sqlx::query(
             r#"
-            SELECT
-                COUNT(*) FILTER (WHERE "isGlobalProbe" = true) AS global_total,
-                COUNT(*) FILTER (
-                    WHERE "isGlobalProbe" = true
-                      AND LOWER(COALESCE("connectionStatus", '')) = 'connected'
-                      AND ("lastAlive" IS NULL OR "lastAlive" >= $1)
-                ) AS global_connected,
-                COUNT(*) FILTER (WHERE "isGlobalProbe" = false) AS project_total,
-                COUNT(*) FILTER (
-                    WHERE "isGlobalProbe" = false
-                      AND LOWER(COALESCE("connectionStatus", '')) = 'connected'
-                ) AS project_connected
+            SELECT "_id", COALESCE("name", '') AS "name", "isGlobalProbe",
+                   LOWER(COALESCE("connectionStatus", '')) AS "connectionStatus", "lastAlive"
             FROM "Probe"
             WHERE "deletedAt" IS NULL
             "#,
         )
-        .bind(cutoff)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await
-        .ok()
-        .flatten();
-
-        let Some(row) = row else {
-            return ProbeFleetHealthStatus::default();
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                checks.failed("global-probes", err);
+                return ProbeFleetHealthStatus::default();
+            }
         };
 
-        let global_total =
-            u64::try_from(row.try_get::<i64, _>("global_total").unwrap_or(0).max(0)).unwrap_or(0);
-        let global_connected = u64::try_from(
-            row.try_get::<i64, _>("global_connected")
-                .unwrap_or(0)
-                .max(0),
-        )
-        .unwrap_or(0);
-        let project_total =
-            u64::try_from(row.try_get::<i64, _>("project_total").unwrap_or(0).max(0)).unwrap_or(0);
-        let project_connected = u64::try_from(
-            row.try_get::<i64, _>("project_connected")
-                .unwrap_or(0)
-                .max(0),
-        )
-        .unwrap_or(0);
-
-        if global_total > 0 && global_connected == 0 {
-            findings.push(DetailedHealthFinding {
-                id: "global-probes-disconnected".to_string(),
-                level: InstallationHealthLevel::Fix,
-                component: "probes".to_string(),
-                message: format!("All {global_total} global probe(s) are disconnected or silent."),
-            });
-        } else if global_total > global_connected {
-            findings.push(DetailedHealthFinding {
-                id: "global-probe-disconnected".to_string(),
-                level: InstallationHealthLevel::Warn,
-                component: "probes".to_string(),
-                message: format!(
-                    "{} of {} global probe(s) are disconnected.",
-                    global_total - global_connected,
-                    global_total
-                ),
-            });
+        let mut fleet = ProbeFleetHealthStatus::default();
+        let mut reporting = 0_u64;
+        let mut stopped: Vec<(Uuid, String, DateTime<Utc>)> = Vec::new();
+        for row in rows {
+            let id: Option<Uuid> = row.try_get("_id").ok();
+            let name: String = row.try_get("name").unwrap_or_default();
+            let is_global: bool = row.try_get("isGlobalProbe").unwrap_or(false);
+            let connection: String = row.try_get("connectionStatus").unwrap_or_default();
+            let last_alive: Option<DateTime<Utc>> = row.try_get("lastAlive").ok().flatten();
+            if !is_global {
+                fleet.project_total += 1;
+                if connection == "connected" {
+                    fleet.project_connected += 1;
+                }
+                continue;
+            }
+            fleet.global_total += 1;
+            if connection == "connected" {
+                reporting += 1;
+                if last_alive.is_none_or(|at| at >= cutoff) {
+                    fleet.global_connected += 1;
+                }
+            } else if connection == "disconnected" {
+                if let (Some(id), Some(at)) = (id, last_alive) {
+                    stopped.push((id, name, at));
+                }
+            }
         }
 
-        ProbeFleetHealthStatus {
-            global_total,
-            global_connected,
-            project_total,
-            project_connected,
+        if reporting == 0 || stopped.is_empty() {
+            return fleet;
         }
+
+        let counts = match self.monitors_of_stopped_probes(&stopped).await {
+            Ok(counts) => counts,
+            Err(err) => {
+                checks.failed("global-probes", err);
+                return fleet;
+            }
+        };
+        let left_behind_after = ChronoDuration::milliseconds(
+            i64::try_from(catalogue().limits.global_probe_left_behind_after_ms).unwrap_or(i64::MAX),
+        );
+        let now = Utc::now();
+        stopped.sort_by_key(|(_, _, at)| *at);
+        let catalogue = catalogue();
+        for (id, name, last_alive) in stopped {
+            let (monitors, unchecked_count) = counts.get(&id).copied().unwrap_or((0, 0));
+            let unchecked_count = unchecked_count.min(monitors);
+            if monitors == 0 && now - last_alive > left_behind_after {
+                continue;
+            }
+            let fewer = monitors.saturating_sub(unchecked_count);
+            let words = match (unchecked_count > 0, fewer > 0) {
+                (true, true) => None,
+                (true, false) => Some("globalProbeDisconnected.unchecked"),
+                (false, true) => Some("globalProbeDisconnected.fewer"),
+                (false, false) => Some("globalProbeDisconnected.unused"),
+            };
+            let level = if unchecked_count > 0 {
+                InstallationHealthLevel::Fix
+            } else {
+                InstallationHealthLevel::Warn
+            };
+            let probe_name = if name.trim().is_empty() {
+                id.to_string()
+            } else {
+                name.trim().to_string()
+            };
+            let mut built = finding(
+                &format!("global-probe-disconnected-{id}"),
+                level,
+                self.install_kind,
+            )
+            .value("probe", probe_name)
+            .time("time", last_alive)
+            .admin_path(catalogue.admin_path("globalProbes"));
+            if let Some(words) = words {
+                built = built.words(catalogue.word(words));
+            }
+            if unchecked_count == 0 && fewer == 0 {
+                built = built.fix(catalogue.sentence("unusedGlobalProbeFix"));
+            }
+            if unchecked_count > 0 {
+                built = built.plural(
+                    "unchecked",
+                    catalogue.plural("monitorsCheckedByNoOtherProbe", unchecked_count),
+                );
+            }
+            if fewer > 0 {
+                built = built.plural(
+                    "fewer",
+                    catalogue.plural("monitorsCheckedFromFewerProbes", fewer),
+                );
+            }
+            checks.push(built.build());
+        }
+
+        fleet
+    }
+
+    /// How many monitors each stopped global probe checks, and how many of
+    /// them no other connected probe checks (`GLOBAL_PROBES_DISCONNECTED_STATEMENT`).
+    async fn monitors_of_stopped_probes(
+        &self,
+        stopped: &[(Uuid, String, DateTime<Utc>)],
+    ) -> Result<BTreeMap<Uuid, (u64, u64)>, sqlx::Error> {
+        let ids: Vec<Uuid> = stopped.iter().map(|(id, _, _)| *id).collect();
+        let statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let rows = sqlx::query(
+            r#"
+            SELECT
+              "monitorsOfProbe"."probeId" AS "probeId",
+              COUNT(*)::int8 AS "monitors",
+              COUNT(*) FILTER (WHERE "monitorsOfProbe"."isUnchecked")::int8 AS "unchecked"
+            FROM (
+              SELECT DISTINCT
+                mp."probeId",
+                mp."monitorId",
+                NOT EXISTS (
+                  SELECT 1
+                  FROM "MonitorProbe" other_row
+                  INNER JOIN "Probe" other_probe
+                    ON other_probe."_id" = other_row."probeId"
+                  WHERE other_row."monitorId" = mp."monitorId"
+                    AND other_row."probeId" <> mp."probeId"
+                    AND other_row."isEnabled" = true
+                    AND other_row."deletedAt" IS NULL
+                    AND other_probe."deletedAt" IS NULL
+                    AND other_probe."connectionStatus" = 'connected'
+                ) AS "isUnchecked"
+              FROM "MonitorProbe" mp
+              INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+              INNER JOIN "Project" p ON mp."projectId" = p."_id"
+              WHERE mp."probeId" = ANY($1::uuid[])
+                AND mp."isEnabled" = true
+                AND mp."deletedAt" IS NULL
+                AND m."isArchived" = false
+                AND m."disableActiveMonitoring" = false
+                AND m."disableActiveMonitoringBecauseOfManualIncident" = false
+                AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
+                AND m."deletedAt" IS NULL
+                AND p."deletedAt" IS NULL
+                AND p."isBlocked" = false
+                AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
+                AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))
+            ) AS "monitorsOfProbe"
+            GROUP BY "monitorsOfProbe"."probeId"
+            "#,
+        )
+        .bind(&ids)
+        .bind(&statuses)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut counts = BTreeMap::new();
+        for row in rows {
+            let id: Uuid = row.try_get("probeId")?;
+            let monitors = u64::try_from(row.try_get::<i64, _>("monitors")?.max(0)).unwrap_or(0);
+            let unchecked_count =
+                u64::try_from(row.try_get::<i64, _>("unchecked")?.max(0)).unwrap_or(0);
+            counts.insert(id, (monitors, unchecked_count));
+        }
+        Ok(counts)
     }
 }
+
+/// The TypeORM migrations this release's baseline holds: what a database
+/// this release migrated has applied (`ou_db_pg::Baseline`).
+fn baseline_migrations() -> Option<Arc<BTreeSet<String>>> {
+    static KNOWN: OnceLock<Option<Arc<BTreeSet<String>>>> = OnceLock::new();
+    KNOWN
+        .get_or_init(|| match ou_db_pg::Baseline::embedded() {
+            Ok(baseline) => Some(Arc::new(
+                baseline
+                    .typeorm_migrations()
+                    .iter()
+                    .map(|migration| migration.name.clone())
+                    .collect(),
+            )),
+            Err(err) => {
+                tracing::error!(error = %err, "The migrations this release holds could not be read: OneUptime Health says its migrations check did not run.");
+                None
+            }
+        })
+        .clone()
+}
+
+/// The subscription statuses a project's monitors are checked in
+/// (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`).
+const ACTIVE_SUBSCRIPTION_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 
 #[async_trait]
 impl InstallationHealthFindings for PgInstallationHealthFindings {

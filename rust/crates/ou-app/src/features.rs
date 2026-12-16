@@ -32,7 +32,7 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
-use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -1043,6 +1043,10 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
     .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
+    .with_health_settings(HealthSettings::from_env(
+        env,
+        context.edition.is_enterprise(),
+    ))
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
