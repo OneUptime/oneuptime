@@ -305,6 +305,10 @@ pub struct ResolvedPrimaryEntity {
     pub retain_telemetry_data_for_days: Option<i64>,
     /// Optional per-pillar / per-severity / per-status JSON retention config.
     pub telemetry_retention_config: Option<Value>,
+    /// Every infrastructure resource the resource's attributes name, found or created and
+    /// kept connected, by kind: its row id (Node's `autoDiscover*` results, which the
+    /// inventory writers key their rows on). Empty for RUM clients.
+    pub infra_ids: std::collections::BTreeMap<NonServiceResourceKind, String>,
 }
 
 /// Non-service resource kinds auto-discovered from OTLP resource attributes.
@@ -1461,6 +1465,7 @@ impl TelemetryServiceResolver {
                         entity_name: Some(app_id.to_string()),
                         retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
                         telemetry_retention_config: res.telemetry_retention_config,
+                        infra_ids: std::collections::BTreeMap::new(),
                     });
                 }
             }
@@ -1472,6 +1477,7 @@ impl TelemetryServiceResolver {
                 entity_name: None,
                 retain_telemetry_data_for_days: None,
                 telemetry_retention_config: None,
+                infra_ids: std::collections::BTreeMap::new(),
             });
         }
 
@@ -1491,9 +1497,12 @@ impl TelemetryServiceResolver {
                     .touch_service_maintenance(project_id, &resolution.service_id, &labels)
                     .await;
             }
-            let _ = self
+            let infra_ids = self
                 .discover_and_heartbeat_all_infra_resources(project_id, attributes, &labels, signal)
-                .await;
+                .await
+                .into_iter()
+                .map(|(kind, (id, _))| (kind, id))
+                .collect();
             return Ok(ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
@@ -1502,6 +1511,7 @@ impl TelemetryServiceResolver {
                 entity_name: Some(truncated_name),
                 retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
                 telemetry_retention_config: resolution.telemetry_retention_config,
+                infra_ids,
             });
         }
 
@@ -1509,6 +1519,7 @@ impl TelemetryServiceResolver {
         // attributes, and select the highest-precedence one as primary entity.
         let all_specs = detect_all_infra_resources(attributes);
         let mut primary_non_service: Option<ResolvedPrimaryEntity> = None;
+        let mut infra_ids = std::collections::BTreeMap::new();
         for spec in all_specs {
             if let Some(res) = self.resolve_non_service_resource(project_id, &spec).await {
                 if self
@@ -1525,6 +1536,9 @@ impl TelemetryServiceResolver {
                         )
                         .await;
                 }
+                infra_ids
+                    .entry(spec.kind)
+                    .or_insert_with(|| res.service_id.clone());
                 if primary_non_service.is_none() {
                     primary_non_service = Some(ResolvedPrimaryEntity {
                         entity: PrimaryEntity {
@@ -1534,11 +1548,13 @@ impl TelemetryServiceResolver {
                         entity_name: Some(spec.identifier.to_string()),
                         retain_telemetry_data_for_days: res.retain_telemetry_data_for_days,
                         telemetry_retention_config: res.telemetry_retention_config,
+                        infra_ids: std::collections::BTreeMap::new(),
                     });
                 }
             }
         }
-        if let Some(resolved) = primary_non_service {
+        if let Some(mut resolved) = primary_non_service {
+            resolved.infra_ids = infra_ids;
             return Ok(resolved);
         }
 
@@ -1550,6 +1566,7 @@ impl TelemetryServiceResolver {
             entity_name: None,
             retain_telemetry_data_for_days: None,
             telemetry_retention_config: None,
+            infra_ids,
         })
     }
 
