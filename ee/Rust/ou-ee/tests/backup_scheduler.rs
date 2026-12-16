@@ -14,17 +14,22 @@ use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use fred::prelude::ClientLike;
 use http_body_util::BodyExt;
 use identity::Identities;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::backup_scheduler::{BackupScheduler, BACKUP_LOCK_KEY, BACKUP_LOCK_NAMESPACE};
-use ou_ee::governance::{build_pg_backup_router, PgGovernanceApiState, BACKUP_POSTGRES_BIN_DIR_ENV};
-use ou_ee::license::{InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing};
+use ou_ee::governance::{
+    build_pg_backup_router, PgGovernanceApiState, BACKUP_POSTGRES_BIN_DIR_ENV,
+};
+use ou_ee::license::{
+    InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
+};
 use ou_ee::pg_governance::{
-    PgAuditLogRecorder, PgGovernanceStore, BACKUP_CANCELLED_MESSAGE,
-    BACKUP_LICENSE_REQUIRED_MESSAGE,
+    backup_cancelled_message, backups_not_set_up_message, PgAuditLogRecorder, PgGovernanceStore,
+    BACKUP_CANCELLED_MESSAGE, BACKUP_LICENSE_REQUIRED_MESSAGE,
 };
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
@@ -216,7 +221,10 @@ async fn tick(worker: &Worker) -> Result<JobExecutionResult, Box<dyn std::error:
         .iter()
         .find(|spec| spec.name == "Backup:RunBackups")
         .ok_or("no Backup:RunBackups")?;
-    assert!(spec.timeout_ms <= 4 * 60 * 1000, "a tick never holds a backup");
+    assert!(
+        spec.timeout_ms <= 4 * 60 * 1000,
+        "a tick never holds a backup"
+    );
     let ctx = WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
     Ok(worker.executor.execute(spec, &ctx).await?)
 }
@@ -241,11 +249,9 @@ async fn run_row(pool: &PgPool, run_id: Uuid) -> Result<RunRow, sqlx::Error> {
 }
 
 async fn backup_runs(pool: &PgPool) -> Result<Vec<(Uuid, String, String, String)>, sqlx::Error> {
-    sqlx::query_as(
-        r#"SELECT _id, kind, trigger, status FROM "BackupRun" ORDER BY "createdAt" ASC"#,
-    )
-    .fetch_all(pool)
-    .await
+    sqlx::query_as(r#"SELECT _id, kind, trigger, status FROM "BackupRun" ORDER BY "createdAt" ASC"#)
+        .fetch_all(pool)
+        .await
 }
 
 #[tokio::test]
@@ -268,7 +274,11 @@ async fn a_due_scheduled_backup_runs_in_the_background_and_its_files_reach_the_d
 
     // The tick queues the scheduled backup, starts it and returns while it runs.
     let ticked = tick(&worker).await?;
-    assert!(ticked.summary.contains("queued the scheduled backup"), "{}", ticked.summary);
+    assert!(
+        ticked.summary.contains("queued the scheduled backup"),
+        "{}",
+        ticked.summary
+    );
     assert!(ticked.summary.contains("started run"), "{}", ticked.summary);
     let runs = backup_runs(&pool).await?;
     assert_eq!(runs.len(), 1);
@@ -279,7 +289,11 @@ async fn a_due_scheduled_backup_runs_in_the_background_and_its_files_reach_the_d
 
     // The next tick, while it runs, leaves it alone; it says it is alive.
     let busy = tick(&worker).await?;
-    assert!(busy.summary.contains("a run is going on in this worker"), "{}", busy.summary);
+    assert!(
+        busy.summary.contains("a run is going on in this worker"),
+        "{}",
+        busy.summary
+    );
     let (_, _, _, started_at, _, _) = run_row(&pool, run_id).await?;
     let mut alive = false;
     for _ in 0..40 {
@@ -300,7 +314,9 @@ async fn a_due_scheduled_backup_runs_in_the_background_and_its_files_reach_the_d
     let manifest_key = format!("oneuptime/{name}/manifest.json");
     {
         let stored = objects.read();
-        let dump = stored.get(&dump_key).ok_or("the dump is at the destination")?;
+        let dump = stored
+            .get(&dump_key)
+            .ok_or("the dump is at the destination")?;
         assert!(dump.starts_with(b"PGDMP"));
         assert!(String::from_utf8_lossy(dump).contains("scheduled-backup-payload"));
         let manifest: Value =
@@ -387,11 +403,19 @@ async fn without_a_license_that_includes_backups_none_is_queued_or_started() -> 
     .execute(&pool)
     .await?;
     // The trial ended long ago, and no license was installed.
-    let worker = worker(&pool, &EnvSource::new(), license(now - ChronoDuration::days(60)))?;
+    let worker = worker(
+        &pool,
+        &EnvSource::new(),
+        license(now - ChronoDuration::days(60)),
+    )?;
     let ticked = tick(&worker).await?;
     assert!(ticked.started_nothing(), "{}", ticked.summary);
     let runs = backup_runs(&pool).await?;
-    assert_eq!(runs.len(), 1, "the scheduled backup is not queued: {runs:?}");
+    assert_eq!(
+        runs.len(),
+        1,
+        "the scheduled backup is not queued: {runs:?}"
+    );
     let (status, _, _, _, _, error) = run_row(&pool, manual).await?;
     assert_eq!(status, "failed");
     assert_eq!(error.as_deref(), Some(BACKUP_LICENSE_REQUIRED_MESSAGE));
@@ -424,13 +448,26 @@ async fn a_backup_whose_worker_stopped_is_failed_and_runs_again_ten_minutes_late
     objects
         .write()
         .insert(format!("oneuptime/{name}/postgres.dump"), b"half".to_vec());
-    let worker = worker(&pool, &EnvSource::new(), license(now - ChronoDuration::days(1)))?;
+    let worker = worker(
+        &pool,
+        &EnvSource::new(),
+        license(now - ChronoDuration::days(1)),
+    )?;
     let ticked = tick(&worker).await?;
-    assert!(ticked.summary.contains("failed 1 run(s) whose worker stopped"), "{}", ticked.summary);
+    assert!(
+        ticked
+            .summary
+            .contains("failed 1 run(s) whose worker stopped"),
+        "{}",
+        ticked.summary
+    );
     let (status, _, _, _, _, error) = run_row(&pool, stale).await?;
     assert_eq!(status, "failed");
     let error = error.ok_or("it says why")?;
-    assert!(error.contains("What it had written was deleted."), "{error}");
+    assert!(
+        error.contains("What it had written was deleted."),
+        "{error}"
+    );
     assert!(error.contains("It runs again at"), "{error}");
     assert!(objects.read().is_empty(), "the half-written backup is gone");
     let retry_at: Option<DateTime<Utc>> =
@@ -439,7 +476,9 @@ async fn a_backup_whose_worker_stopped_is_failed_and_runs_again_ten_minutes_late
             .fetch_one(&pool)
             .await?;
     let retry_at = retry_at.ok_or("a retry is set")?;
-    assert!(retry_at > now + ChronoDuration::minutes(9) && retry_at < now + ChronoDuration::minutes(11));
+    assert!(
+        retry_at > now + ChronoDuration::minutes(9) && retry_at < now + ChronoDuration::minutes(11)
+    );
 
     // The retry comes: it is queued as a retry, which a second restart would not retry again.
     sqlx::query(r#"UPDATE "BackupSetting" SET "retryBackupAt" = $2 WHERE _id = $1"#)
@@ -476,13 +515,23 @@ async fn another_worker_holding_the_backup_lock_runs_the_tick() -> TestResult {
     let endpoint = serve_s3(Arc::clone(&objects)).await?;
     let now = Utc::now();
     insert_setting(&pool, &endpoint, Some(now - ChronoDuration::minutes(1))).await?;
-    let worker = worker(&pool, &EnvSource::new(), license(now - ChronoDuration::days(1)))?;
+    let worker = worker(
+        &pool,
+        &EnvSource::new(),
+        license(now - ChronoDuration::days(1)),
+    )?;
     let held = worker
         .semaphore
         .lock(LockRequest::new(BACKUP_LOCK_NAMESPACE, BACKUP_LOCK_KEY))
         .await?;
     let ticked = tick(&worker).await?;
-    assert!(ticked.summary.contains("another worker holds the backup lock"), "{}", ticked.summary);
+    assert!(
+        ticked
+            .summary
+            .contains("another worker holds the backup lock"),
+        "{}",
+        ticked.summary
+    );
     assert!(backup_runs(&pool).await?.is_empty());
     worker.semaphore.release(&held).await?;
     Ok(())
@@ -503,7 +552,10 @@ async fn send(
     let response = app.clone().oneshot(request).await?;
     let status = response.status();
     let bytes = response.into_body().collect().await?.to_bytes();
-    Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
 }
 
 #[tokio::test]
@@ -526,7 +578,10 @@ async fn a_master_admin_cancels_a_running_backup_and_nothing_it_wrote_is_kept() 
     let worker = worker(&pool, &env, Arc::clone(&lic))?;
     let ticked = tick(&worker).await?;
     assert!(ticked.summary.contains("started run"), "{}", ticked.summary);
-    let run_id = worker.scheduler.current_run_id().ok_or("a run is going on")?;
+    let run_id = worker
+        .scheduler
+        .current_run_id()
+        .ok_or("a run is going on")?;
 
     let ids = Identities::new();
     let router = build_pg_backup_router(
@@ -551,7 +606,10 @@ async fn a_master_admin_cancels_a_running_backup_and_nothing_it_wrote_is_kept() 
 
     let started = std::time::Instant::now();
     worker.scheduler.wait_for_current_run().await;
-    assert!(started.elapsed() < Duration::from_secs(30), "the cancel stops the dump");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the cancel stops the dump"
+    );
     let (status, name, _, _, _, error) = run_row(&pool, run_id).await?;
     assert_eq!(status, "cancelled");
     assert_eq!(error.as_deref(), Some(BACKUP_CANCELLED_MESSAGE));
@@ -604,5 +662,313 @@ async fn a_master_admin_cancels_a_running_backup_and_nothing_it_wrote_is_kept() 
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_weekly_restore_drill_follows_the_backups_and_restores_the_newest() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let objects: Objects = Arc::new(RwLock::new(BTreeMap::new()));
+    let endpoint = serve_s3(Arc::clone(&objects)).await?;
+    let tools = tempfile::TempDir::new()?;
+    postgres_tools(tools.path(), 0)?;
+    let env = EnvSource::from_pairs([(
+        BACKUP_POSTGRES_BIN_DIR_ENV,
+        tools.path().to_str().ok_or("tools dir")?,
+    )]);
+    let now = Utc::now();
+    let setting = insert_setting(&pool, &endpoint, Some(now + ChronoDuration::hours(6))).await?;
+    sqlx::query(r#"UPDATE "BackupSetting" SET "isDrillEnabled" = true WHERE _id = $1"#)
+        .bind(setting)
+        .execute(&pool)
+        .await?;
+    let worker = worker(&pool, &env, license(now - ChronoDuration::days(1)))?;
+    assert!(format!("{:?}", worker.scheduler).contains("BackupScheduler"));
+    let next_drill = || async {
+        sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+            r#"SELECT "nextDrillAt" FROM "BackupSetting" WHERE _id = $1"#,
+        )
+        .bind(setting)
+        .fetch_one(&pool)
+        .await
+    };
+    // Drills turned on: the first drill is set for the schedule's day and time.
+    tick(&worker).await?;
+    assert!(next_drill().await?.is_some_and(|at| at > now));
+    let due = |at: DateTime<Utc>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(r#"UPDATE "BackupSetting" SET "nextDrillAt" = $2 WHERE _id = $1"#)
+                .bind(setting)
+                .bind(at)
+                .execute(&pool)
+                .await
+        }
+    };
+    // Due while a run is queued: it waits for it.
+    due(now - ChronoDuration::minutes(1)).await?;
+    let other = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "startedAt", "heartbeatAt")
+           VALUES ($1, 1, 'backup', 'manual', 'running', now(), now())"#,
+    )
+    .bind(other)
+    .execute(&pool)
+    .await?;
+    let waiting = tick(&worker).await?;
+    assert!(
+        !waiting.summary.contains("restore drill"),
+        "{}",
+        waiting.summary
+    );
+    assert!(
+        waiting.started_nothing(),
+        "another worker's run is going on"
+    );
+    sqlx::query(r#"UPDATE "BackupRun" SET status = 'failed' WHERE _id = $1"#)
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    // Due with no backup at the destination: skipped, the next drill a week on.
+    let skipped = tick(&worker).await?;
+    assert!(
+        !skipped.summary.contains("restore drill"),
+        "{}",
+        skipped.summary
+    );
+    assert!(next_drill().await?.is_some_and(|at| at > now));
+    // A backup is made; the drill due then restores it.
+    sqlx::query(r#"UPDATE "BackupSetting" SET "nextBackupAt" = $2 WHERE _id = $1"#)
+        .bind(setting)
+        .bind(now - ChronoDuration::minutes(1))
+        .execute(&pool)
+        .await?;
+    tick(&worker).await?;
+    worker.scheduler.wait_for_current_run().await;
+    due(now - ChronoDuration::minutes(1)).await?;
+    let drilled = tick(&worker).await?;
+    assert!(
+        drilled.summary.contains("queued the weekly restore drill"),
+        "{}",
+        drilled.summary
+    );
+    worker.scheduler.wait_for_current_run().await;
+    let drill: (String, String) =
+        sqlx::query_as(r#"SELECT status, trigger FROM "BackupRun" WHERE kind = 'drill'"#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(drill, ("succeeded".to_string(), "scheduled".to_string()));
+    // Drills turned off: the next drill's time is forgotten.
+    sqlx::query(r#"UPDATE "BackupSetting" SET "isDrillEnabled" = false WHERE _id = $1"#)
+        .bind(setting)
+        .execute(&pool)
+        .await?;
+    tick(&worker).await?;
+    assert_eq!(next_drill().await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn backups_turned_off_drop_the_retry_and_queued_runs_go_as_their_master_admin_asked(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let objects: Objects = Arc::new(RwLock::new(BTreeMap::new()));
+    let endpoint = serve_s3(Arc::clone(&objects)).await?;
+    let tools = tempfile::TempDir::new()?;
+    postgres_tools(tools.path(), 0)?;
+    let env = EnvSource::from_pairs([(
+        BACKUP_POSTGRES_BIN_DIR_ENV,
+        tools.path().to_str().ok_or("tools dir")?,
+    )]);
+    let now = Utc::now();
+    let setting = insert_setting(&pool, &endpoint, Some(now - ChronoDuration::minutes(1))).await?;
+    sqlx::query(
+        r#"UPDATE "BackupSetting" SET "isEnabled" = false, "retryBackupAt" = $2 WHERE _id = $1"#,
+    )
+    .bind(setting)
+    .bind(now - ChronoDuration::minutes(1))
+    .execute(&pool)
+    .await?;
+    // One cancelled while it waited, one a master admin queued with Back up now.
+    let cancelled = Uuid::new_v4();
+    let manual = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "cancelRequestedAt", "createdAt")
+           VALUES ($1, 1, 'backup', 'manual', 'queued', now(), now() - interval '2 minutes'),
+                  ($2, 1, 'backup', 'manual', 'queued', NULL, now() - interval '1 minute')"#,
+    )
+    .bind(cancelled)
+    .bind(manual)
+    .execute(&pool)
+    .await?;
+    let worker = worker(&pool, &env, license(now - ChronoDuration::days(1)))?;
+    let ticked = tick(&worker).await?;
+    assert!(
+        ticked.summary.contains("refused 1 queued run(s)"),
+        "{}",
+        ticked.summary
+    );
+    assert!(
+        !ticked.summary.contains("queued the scheduled backup"),
+        "backups are off"
+    );
+    let retry: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "retryBackupAt" FROM "BackupSetting" WHERE _id = $1"#)
+            .bind(setting)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        retry, None,
+        "turning backups on starts the schedule from then"
+    );
+    let (status, _, _, _, _, error) = run_row(&pool, cancelled).await?;
+    assert_eq!(status, "cancelled");
+    assert_eq!(
+        error.as_deref(),
+        Some("Cancelled by a master admin before it started.")
+    );
+    worker.scheduler.wait_for_current_run().await;
+    assert_eq!(run_row(&pool, manual).await?.0, "succeeded");
+
+    // Turned on again and due while a backup waits to start: that backup stands for it.
+    sqlx::query(r#"UPDATE "BackupSetting" SET "isEnabled" = true WHERE _id = $1"#)
+        .bind(setting)
+        .execute(&pool)
+        .await?;
+    let waiting = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status) VALUES ($1, 1, 'backup', 'manual', 'queued')"#,
+    )
+    .bind(waiting)
+    .execute(&pool)
+    .await?;
+    let stood_for = tick(&worker).await?;
+    assert!(
+        !stood_for.summary.contains("queued the scheduled backup"),
+        "{}",
+        stood_for.summary
+    );
+    worker.scheduler.wait_for_current_run().await;
+    assert_eq!(run_row(&pool, waiting).await?.0, "succeeded");
+    let scheduled: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "BackupRun" WHERE trigger = 'scheduled'"#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(scheduled, 0);
+
+    // With no backup settings at all, a queued backup fails saying so.
+    sqlx::query(r#"DELETE FROM "BackupSetting""#)
+        .execute(&pool)
+        .await?;
+    let unset = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status) VALUES ($1, 1, 'backup', 'manual', 'queued')"#,
+    )
+    .bind(unset)
+    .execute(&pool)
+    .await?;
+    tick(&worker).await?;
+    worker.scheduler.wait_for_current_run().await;
+    let (status, _, _, _, _, error) = run_row(&pool, unset).await?;
+    assert_eq!(status, "failed");
+    assert_eq!(error.as_deref(), Some(backups_not_set_up_message("backup")));
+    assert_ne!(
+        backups_not_set_up_message("restore"),
+        backups_not_set_up_message("backup")
+    );
+    assert_ne!(
+        backup_cancelled_message("drill"),
+        backup_cancelled_message("backup")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restore_or_drill_whose_worker_stopped_is_failed_saying_what_it_may_have_left(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    for kind in ["restore", "drill"] {
+        sqlx::query(
+            r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "startedAt")
+               VALUES ($1, 1, $2, 'manual', 'running', $3)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(kind)
+        .bind(now - ChronoDuration::minutes(10))
+        .execute(&pool)
+        .await?;
+    }
+    let worker = worker(
+        &pool,
+        &EnvSource::new(),
+        license(now - ChronoDuration::days(1)),
+    )?;
+    let ticked = tick(&worker).await?;
+    assert!(
+        ticked.summary.contains("failed 2 run(s)"),
+        "{}",
+        ticked.summary
+    );
+    let errors: Vec<String> = sqlx::query_scalar(
+        r#"SELECT error FROM "BackupRun" WHERE status = 'failed' ORDER BY kind"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert!(errors[0].contains("restore drill"), "{errors:?}");
+    assert!(
+        errors[1].contains("It may have restored part of the backup"),
+        "{errors:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tick_whose_lock_or_database_cannot_be_asked_fails_its_run() -> TestResult {
+    let Some(url) = std::env::var("OU_TEST_VALKEY_URL").ok() else {
+        return Ok(());
+    };
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Valkey not reached: no stale run was failed, nothing queued or started.
+    let client = fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = Duration::from_millis(300);
+        })
+        .build()?;
+    client.init().await?;
+    client.quit().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch.clone(), None));
+    let unreachable = BackupScheduler::new(Arc::clone(&store), Arc::new(Semaphore::new(client)));
+    let failed = unreachable.tick(&EnvSource::new(), true, Utc::now()).await;
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|err| err.contains("could not take the backup lock")),
+        "{failed:?}"
+    );
+    // The database not reached: the tick fails, and gives the lock back.
+    let closed = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+    closed.close().await;
+    let semaphore = Arc::new(Semaphore::in_process());
+    let broken = BackupScheduler::new(
+        Arc::new(PgGovernanceStore::new(closed, ch, None)),
+        Arc::clone(&semaphore),
+    );
+    let failed = broken.tick(&EnvSource::new(), true, Utc::now()).await;
+    assert!(failed.is_err_and(|err| err.contains("the tick failed")));
+    let lock = semaphore
+        .lock(LockRequest::new(BACKUP_LOCK_NAMESPACE, BACKUP_LOCK_KEY))
+        .await?;
+    semaphore.release(&lock).await?;
     Ok(())
 }

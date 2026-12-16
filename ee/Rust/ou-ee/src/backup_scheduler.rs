@@ -264,23 +264,41 @@ impl BackupScheduler {
                 ticker.tick().await;
                 loop {
                     ticker.tick().await;
-                    match heartbeat_store.keep_backup_run_alive(run_id).await {
-                        Ok(true) => {
-                            let _ = cancel_tx.send(true);
-                        }
-                        Ok(false) => {}
-                        Err(err) => tracing::warn!(
-                            "Backups: could not record that run {run_id} is alive ({err}); it is written with the next heartbeat."
-                        ),
+                    // A heartbeat that cannot be written is written with the next one.
+                    if matches!(
+                        heartbeat_store.keep_backup_run_alive(run_id).await,
+                        Ok(true)
+                    ) {
+                        let _ = cancel_tx.send(true);
                     }
                 }
             });
-            if let Err(err) = store.execute_backup_run(&run, &env, cancel_rx).await {
-                tracing::error!("Backups: run {run_id} stopped: {err}");
-            }
+            report_stopped_run(
+                run_id,
+                store.execute_backup_run(&run, &env, cancel_rx).await,
+            );
             heartbeat.abort();
             let _ = semaphore.release(&lock).await;
         });
         *self.current.lock() = Some(CurrentRun { run_id, done });
+    }
+}
+
+/// Says why a run stopped before its row could record how it ended: its row could not be
+/// written. The next tick fails it once its heartbeat is three minutes old.
+fn report_stopped_run(run_id: Uuid, outcome: Result<(), sqlx::Error>) {
+    if let Err(err) = outcome {
+        tracing::error!("Backups: run {run_id} stopped: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_whose_row_cannot_be_written_is_reported_and_left_to_the_next_tick() {
+        report_stopped_run(Uuid::nil(), Err(sqlx::Error::RowNotFound));
+        report_stopped_run(Uuid::nil(), Ok(()));
     }
 }

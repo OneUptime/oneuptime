@@ -73,7 +73,6 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -83,6 +82,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use tokio::sync::watch;
 use url::Url;
 use uuid::Uuid;
 
@@ -1571,6 +1571,24 @@ pub const BACKUP_CANCELLED_MESSAGE: &str = "The backup was cancelled. Nothing it
 /// Marks, in a scheduled backup's `runnerState`, the retry of one a restart cut short.
 pub const SCHEDULED_RETRY_STATE_KEY: &str = "isScheduledRetry";
 
+/// Why a run failed before it started: there are no backup settings (Node's runners' words).
+pub fn backups_not_set_up_message(kind: &str) -> &'static str {
+    if kind == "restore" {
+        "Backups are not set up: set the destination the backup is at in Settings > Backups."
+    } else {
+        "Backups are not set up. Set a destination in Settings > Backups."
+    }
+}
+
+/// What a running backup or restore drill a master admin cancelled says.
+pub fn backup_cancelled_message(kind: &str) -> &'static str {
+    if kind == "drill" {
+        "The restore drill was cancelled. Nothing OneUptime uses was changed."
+    } else {
+        BACKUP_CANCELLED_MESSAGE
+    }
+}
+
 impl PgGovernanceStore {
     /// Creates a new governance store over PostgreSQL, ClickHouse, and optional Valkey cache.
     pub fn new(
@@ -2658,7 +2676,13 @@ impl PgGovernanceStore {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(
-            |(destination_type, config_val, secrets_raw, retention_in_days, includes_clickhouse)| {
+            |(
+                destination_type,
+                config_val,
+                secrets_raw,
+                retention_in_days,
+                includes_clickhouse,
+            )| {
                 PgBackupSettingRecord {
                     destination_type,
                     config: config_val
@@ -2721,19 +2745,30 @@ impl PgGovernanceStore {
 
         let mut recovered = 0u64;
         for (run_id, kind, trigger, runner_state, name, destination_type) in stale {
-            let mut message = match kind.as_str() {
+            let stopped = match kind.as_str() {
                 "restore" => "OneUptime stopped while this restore ran (it may have been restarted). It may have restored part of the backup: check the data, and restore again.".to_string(),
                 "drill" => "OneUptime stopped while this restore drill ran (it may have been restarted).".to_string(),
-                _ => self
-                    .clean_up_interrupted_backup(name.as_deref(), destination_type.as_deref())
-                    .await,
+                _ => match self
+                    .delete_interrupted_backup(name.as_deref(), destination_type.as_deref())
+                    .await
+                {
+                    Some(()) => "OneUptime stopped while this backup ran (it may have been restarted). What it had written was deleted.".to_string(),
+                    None => "OneUptime stopped while this backup ran (it may have been restarted).".to_string(),
+                },
             };
-            if kind == "backup" {
+            let message = if kind == "backup" {
                 let retry = self
-                    .retry_interrupted_backup(&trigger, runner_state.as_ref(), is_backups_active, now)
+                    .retry_interrupted_backup(
+                        &trigger,
+                        runner_state.as_ref(),
+                        is_backups_active,
+                        now,
+                    )
                     .await?;
-                message = format!("{message} {retry}");
-            }
+                format!("{stopped} {retry}")
+            } else {
+                stopped
+            };
             let failed = sqlx::query(
                 r#"UPDATE "BackupRun"
                    SET status = $2, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
@@ -2755,40 +2790,35 @@ impl PgGovernanceStore {
     }
 
     /// Deletes what a backup a restart cut short had written, when it wrote it to the
-    /// destination the settings name now. Never fails: says what it did, for the run's error.
-    async fn clean_up_interrupted_backup(
+    /// destination the settings name now. `None` when there was nothing it could delete there.
+    async fn delete_interrupted_backup(
         &self,
         name: Option<&str>,
         destination_type: Option<&str>,
-    ) -> String {
-        let stopped = "OneUptime stopped while this backup ran (it may have been restarted).";
-        let (Some(name), Some(destination_type)) = (name, destination_type) else {
-            return stopped.to_string();
-        };
-        let Ok(Some(setting)) = self.load_backup_setting().await else {
-            return stopped.to_string();
-        };
-        if setting.destination_type != destination_type {
-            return stopped.to_string();
-        }
-        let env = self.backup_env();
-        let Ok((backend, _)) = self.build_storage_for_setting(&setting, &env) else {
-            return stopped.to_string();
-        };
-        match backend
-            .delete_prefix(&format!("{}{name}/", backend.folder_prefix()))
+    ) -> Option<()> {
+        let (name, destination_type) = (name?, destination_type?);
+        let setting = self.load_backup_setting().await.ok()??;
+        (setting.destination_type == destination_type).then_some(())?;
+        self.delete_backup_folder(&setting, &self.backup_env(), name)
             .await
-        {
-            Ok(_) => format!("{stopped} What it had written was deleted."),
-            Err(err) => format!(
-                "{stopped} Cleaning up after it failed: {err}."
-            ),
-        }
+    }
+
+    /// Deletes a backup's folder at the destination of `setting`.
+    async fn delete_backup_folder(
+        &self,
+        setting: &PgBackupSettingRecord,
+        env: &EnvSource,
+        name: &str,
+    ) -> Option<()> {
+        let (backend, _) = self.build_storage_for_setting(setting, env).ok()?;
+        let prefix = format!("{}{name}/", backend.folder_prefix());
+        backend.delete_prefix(&prefix).await.ok().map(|_| ())
     }
 
     /// A scheduled backup a restart cut short runs again, once, about ten minutes later (Node's
-    /// `retryInterruptedBackup`): a retry cut short again, or one the schedule comes before,
-    /// waits for the schedule. Says when the next backup runs, for the run's error.
+    /// `retryInterruptedBackup`): a retry cut short again, one while backups are off or the
+    /// license does not include them, or one the schedule comes before, waits for the schedule.
+    /// Says when the next backup runs, for the run's error.
     async fn retry_interrupted_backup(
         &self,
         trigger: &str,
@@ -2796,22 +2826,19 @@ impl PgGovernanceStore {
         is_backups_active: bool,
         now: DateTime<Utc>,
     ) -> Result<String, sqlx::Error> {
-        let on_schedule = "The next backup runs on the schedule.".to_string();
         let is_retry = runner_state.and_then(|state| state.get(SCHEDULED_RETRY_STATE_KEY))
             == Some(&Value::Bool(true));
-        if trigger != "scheduled" || is_retry || !is_backups_active {
-            return Ok(on_schedule);
-        }
-        let Some(setting) = self.load_backup_schedule().await? else {
-            return Ok(on_schedule);
-        };
-        if !setting.1 {
-            return Ok(on_schedule);
-        }
         let retry_at = now + ChronoDuration::seconds(BACKUP_RETRY_DELAY_SECS);
-        if setting.5.is_some_and(|next| next <= retry_at) {
-            return Ok(on_schedule);
-        }
+        let setting = self.load_backup_schedule().await?.filter(|setting| {
+            trigger == "scheduled"
+                && !is_retry
+                && is_backups_active
+                && setting.1
+                && setting.5.is_none_or(|next| next > retry_at)
+        });
+        let Some(setting) = setting else {
+            return Ok("The next backup runs on the schedule.".to_string());
+        };
         sqlx::query(r#"UPDATE "BackupSetting" SET "retryBackupAt" = $2 WHERE _id = $1"#)
             .bind(setting.0)
             .bind(retry_at)
@@ -2861,14 +2888,8 @@ impl PgGovernanceStore {
         if !is_backups_active {
             return Ok(None);
         }
-        let next_after_now = || {
-            compute_next_backup_at(
-                Some(&frequency),
-                Some(&time_of_day),
-                Some(day_of_week),
-                now,
-            )
-        };
+        let next_after_now =
+            || compute_next_backup_at(Some(&frequency), Some(&time_of_day), Some(day_of_week), now);
         let Some(next_backup_at) = next_backup_at else {
             sqlx::query(r#"UPDATE "BackupSetting" SET "nextBackupAt" = $2 WHERE _id = $1"#)
                 .bind(setting_id)
@@ -2904,9 +2925,8 @@ impl PgGovernanceStore {
         .execute(&self.pool)
         .await?;
         if waiting > 0 {
-            tracing::info!(
-                "Backups: the scheduled backup is due while another backup waits to start; that backup stands for it."
-            );
+            let message = "Backups: the scheduled backup is due while another backup waits to start; that backup stands for it.";
+            tracing::info!("{message}");
             return Ok(None);
         }
         let run_id = Uuid::new_v4();
@@ -3001,9 +3021,8 @@ impl PgGovernanceStore {
         .fetch_optional(&self.pool)
         .await?;
         let Some((_, includes_clickhouse)) = backup else {
-            tracing::info!(
-                "Backups: the weekly restore drill is due, and there is no backup at the destination to restore yet; the next drill is in a week."
-            );
+            let message = "Backups: the weekly restore drill is due, and there is no backup at the destination to restore yet; the next drill is in a week.";
+            tracing::info!("{message}");
             return Ok(None);
         };
         let run_id = Uuid::new_v4();
@@ -3021,9 +3040,9 @@ impl PgGovernanceStore {
     }
 
     /// The oldest queued run, unless one is running, marked running (Node's `claimNextRun` and
-    /// the run's start). A queued run a master admin cancelled is cancelled, and a queued backup
-    /// or restore drill the license no longer allows is failed, saying so; how many were
-    /// refused is the second answer.
+    /// the run's start). Queued runs a master admin cancelled are cancelled first, and queued
+    /// backups and restore drills the license no longer allows are failed, saying so; how many
+    /// were refused is the second answer. A restore never needs the license.
     pub async fn claim_next_backup_run(
         &self,
         is_backups_active: bool,
@@ -3038,75 +3057,65 @@ impl PgGovernanceStore {
         if running > 0 {
             return Ok((None, 0));
         }
-        let mut refused = 0u64;
-        loop {
-            type QueuedRow = (Uuid, String, String, Option<Uuid>, Option<DateTime<Utc>>);
-            let next: Option<QueuedRow> = sqlx::query_as(
-                r#"SELECT _id, kind, trigger, "restoredBackupRunId", "cancelRequestedAt"
-                   FROM "BackupRun"
-                   WHERE status = $1 AND "deletedAt" IS NULL
+        let cancelled = sqlx::query(
+            r#"UPDATE "BackupRun"
+               SET status = $1, "finishedAt" = $2, error = $3, "updatedAt" = NOW()
+               WHERE status = $4 AND "deletedAt" IS NULL AND "cancelRequestedAt" IS NOT NULL"#,
+        )
+        .bind(BACKUP_STATUS_CANCELLED)
+        .bind(now)
+        .bind(BACKUP_CANCELLED_BEFORE_START_MESSAGE)
+        .bind(BACKUP_STATUS_QUEUED)
+        .execute(&self.pool)
+        .await?;
+        let unlicensed = sqlx::query(
+            r#"UPDATE "BackupRun"
+               SET status = $1, "finishedAt" = $2, error = $3, "updatedAt" = NOW()
+               WHERE status = $4 AND "deletedAt" IS NULL AND NOT $5
+                 AND kind IN ('backup', 'drill')"#,
+        )
+        .bind(BACKUP_STATUS_FAILED)
+        .bind(now)
+        .bind(BACKUP_LICENSE_REQUIRED_MESSAGE)
+        .bind(BACKUP_STATUS_QUEUED)
+        .bind(is_backups_active)
+        .execute(&self.pool)
+        .await?;
+        let refused = cancelled.rows_affected() + unlicensed.rows_affected();
+        // A backup's name: when it started, and its id's first eight hex digits.
+        let claimed: Option<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
+            r#"UPDATE "BackupRun"
+               SET status = $1, "startedAt" = $2, "heartbeatAt" = $2,
+                   name = CASE WHEN kind = 'backup'
+                               THEN $3 || '-' || left(replace(_id::text, '-', ''), 8)
+                               ELSE name END,
+                   "updatedAt" = NOW()
+               WHERE _id = (
+                   SELECT _id FROM "BackupRun"
+                   WHERE status = $4 AND "deletedAt" IS NULL
                    ORDER BY "createdAt" ASC, _id ASC
-                   LIMIT 1"#,
-            )
-            .bind(BACKUP_STATUS_QUEUED)
-            .fetch_optional(&self.pool)
-            .await?;
-            let Some((run_id, kind, trigger, restored_backup_run_id, cancel_requested_at)) = next
-            else {
-                return Ok((None, refused));
-            };
-            // A restore drill needs the license as a backup does; a restore never does.
-            let refusal = if cancel_requested_at.is_some() {
-                Some((BACKUP_STATUS_CANCELLED, BACKUP_CANCELLED_BEFORE_START_MESSAGE))
-            } else if matches!(kind.as_str(), "backup" | "drill") && !is_backups_active {
-                Some((BACKUP_STATUS_FAILED, BACKUP_LICENSE_REQUIRED_MESSAGE))
-            } else {
-                None
-            };
-            if let Some((status, error)) = refusal {
-                sqlx::query(
-                    r#"UPDATE "BackupRun"
-                       SET status = $2, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
-                       WHERE _id = $1 AND status = $5"#,
-                )
-                .bind(run_id)
-                .bind(status)
-                .bind(now)
-                .bind(error)
-                .bind(BACKUP_STATUS_QUEUED)
-                .execute(&self.pool)
-                .await?;
-                refused += 1;
-                continue;
-            }
-            let name = (kind == "backup").then(|| format_backup_name(now, run_id));
-            let started = sqlx::query(
-                r#"UPDATE "BackupRun"
-                   SET status = $2, "startedAt" = $3, "heartbeatAt" = $3,
-                       name = COALESCE($4, name), "updatedAt" = NOW()
-                   WHERE _id = $1 AND status = $5"#,
-            )
-            .bind(run_id)
-            .bind(BACKUP_STATUS_RUNNING)
-            .bind(now)
-            .bind(name.as_deref())
-            .bind(BACKUP_STATUS_QUEUED)
-            .execute(&self.pool)
-            .await?;
-            if started.rows_affected() == 0 {
-                continue;
-            }
-            return Ok((
-                Some(ClaimedBackupRun {
+                   LIMIT 1
+               ) AND status = $4
+               RETURNING _id, kind, trigger, "restoredBackupRunId""#,
+        )
+        .bind(BACKUP_STATUS_RUNNING)
+        .bind(now)
+        .bind(now.format("%Y%m%dT%H%M%SZ").to_string())
+        .bind(BACKUP_STATUS_QUEUED)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok((
+            claimed.map(
+                |(run_id, kind, trigger, restored_backup_run_id)| ClaimedBackupRun {
                     id: run_id,
                     kind,
                     trigger,
                     restored_backup_run_id,
                     started_at: now,
-                }),
-                refused,
-            ));
-        }
+                },
+            ),
+            refused,
+        ))
     }
 
     /// Says the worker running `run_id` is alive (`heartbeatAt`), and answers whether a master
@@ -3135,12 +3144,9 @@ impl PgGovernanceStore {
         mut cancel: watch::Receiver<bool>,
     ) -> Result<(), sqlx::Error> {
         let Some(setting) = self.load_backup_setting().await? else {
-            let message = if run.kind == "restore" {
-                "Backups are not set up: set the destination the backup is at in Settings > Backups."
-            } else {
-                "Backups are not set up. Set a destination in Settings > Backups."
-            };
-            return self.finish_failed_backup_run(run.id, message).await;
+            return self
+                .finish_failed_backup_run(run.id, backups_not_set_up_message(&run.kind))
+                .await;
         };
         if run.kind == "backup" {
             sqlx::query(r#"UPDATE "BackupRun" SET "destinationType" = $2 WHERE _id = $1"#)
@@ -3205,21 +3211,11 @@ impl PgGovernanceStore {
             None => {
                 // The tools were stopped with the work; what a backup wrote goes, so the
                 // destination only ever holds whole backups.
-                let _ = tokio::fs::remove_dir_all(
-                    std::env::temp_dir().join(format!("oneuptime-backup-stage-{}", run.id)),
-                )
-                .await;
-                let message = if run.kind == "backup" {
-                    if let Ok((backend, _)) = self.build_storage_for_setting(&setting, env) {
-                        let name = format_backup_name(run.started_at, run.id);
-                        let _ = backend
-                            .delete_prefix(&format!("{}{name}/", backend.folder_prefix()))
-                            .await;
-                    }
-                    BACKUP_CANCELLED_MESSAGE
-                } else {
-                    "Cancelled by a master admin."
-                };
+                let stage = std::env::temp_dir().join(format!("oneuptime-backup-stage-{}", run.id));
+                let _ = tokio::fs::remove_dir_all(stage).await;
+                let name = format_backup_name(run.started_at, run.id);
+                let _ = self.delete_backup_folder(&setting, env, &name).await;
+                let message = backup_cancelled_message(&run.kind);
                 sqlx::query(
                     r#"UPDATE "BackupRun"
                        SET status = $2, "finishedAt" = $3, "heartbeatAt" = $3, error = $4,
@@ -3237,7 +3233,11 @@ impl PgGovernanceStore {
         }
     }
 
-    async fn finish_failed_backup_run(&self, run_id: Uuid, message: &str) -> Result<(), sqlx::Error> {
+    async fn finish_failed_backup_run(
+        &self,
+        run_id: Uuid,
+        message: &str,
+    ) -> Result<(), sqlx::Error> {
         let finished = Utc::now();
         sqlx::query(
             r#"UPDATE "BackupRun"
