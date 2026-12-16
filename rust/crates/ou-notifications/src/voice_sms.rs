@@ -1827,11 +1827,8 @@ fn node_fs_error(error: &io::Error, syscall: &str, path: Option<&Path>) -> Strin
 }
 
 /// The errors Node names (`util.getSystemErrorMap()`, on Linux): each one's
-/// errno, code, and what libuv says of it. The few that macOS and the BSDs
-/// do not have are left out there, so the server builds on them too
-/// (`cargo build` on a Mac): such an error is said by its number, as Node
-/// says an error it has no name for.
-const NODE_ERRNO_WORDS: &[(Errno, &str, &str)] = &[
+/// errno, code, and what libuv says of it.
+const NODE_ERRNO_WORDS: [(Errno, &str, &str); 67] = [
     (Errno::PERM, "EPERM", "operation not permitted"),
     (Errno::NOENT, "ENOENT", "no such file or directory"),
     (Errno::SRCH, "ESRCH", "no such process"),
@@ -1871,16 +1868,8 @@ const NODE_ERRNO_WORDS: &[(Errno, &str, &str)] = &[
     (Errno::NOSYS, "ENOSYS", "function not implemented"),
     (Errno::NOTEMPTY, "ENOTEMPTY", "directory not empty"),
     (Errno::LOOP, "ELOOP", "too many symbolic links encountered"),
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     (Errno::UNATCH, "EUNATCH", "protocol driver not attached"),
-    #[cfg(not(any(
-        target_os = "freebsd",
-        target_os = "dragonfly",
-        target_os = "openbsd",
-        windows
-    )))]
     (Errno::NODATA, "ENODATA", "no data available"),
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     (Errno::NONET, "ENONET", "machine is not on the network"),
     (Errno::PROTO, "EPROTO", "protocol error"),
     (
@@ -1949,7 +1938,6 @@ const NODE_ERRNO_WORDS: &[(Errno, &str, &str)] = &[
     (Errno::HOSTDOWN, "EHOSTDOWN", "host is down"),
     (Errno::HOSTUNREACH, "EHOSTUNREACH", "host is unreachable"),
     (Errno::ALREADY, "EALREADY", "connection already in progress"),
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     (Errno::REMOTEIO, "EREMOTEIO", "remote I/O error"),
     (Errno::CANCELED, "ECANCELED", "operation canceled"),
 ];
