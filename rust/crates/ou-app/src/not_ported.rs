@@ -600,13 +600,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused runs while AI is off, linked the incidents and alerts a run names, numbered code-fix tasks, and showed people only code-fix runs or their own, never those of private incidents.",
     },
     NotPortedHook {
-        table: "ApiKeyPermission",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Refused grants the person does not hold themselves, permissions API keys may never have and allow and block label clashes, locked role-copied rows, and refreshed the key's permissions at once.",
-    },
-    NotPortedHook {
         table: "CephClusterOwnerTeam",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
