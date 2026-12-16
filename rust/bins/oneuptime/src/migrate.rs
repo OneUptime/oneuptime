@@ -202,9 +202,7 @@ async fn run_migrate_with(
     {
         tracing::warn!(key = warning.key.as_str(), "{}", warning.message);
     }
-    let version = env
-        .get_non_empty("APP_VERSION")
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let version = env.app_version();
     let backup = BackupOptions::new(&backup, &version);
     let allow_major_skip =
         options.allow_major_skip || is_major_skip_allowed(env.get("ONEUPTIME_ALLOW_MAJOR_SKIP"));
