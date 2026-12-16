@@ -4,8 +4,9 @@
 //! create is permitted, since no caller may write it.
 
 use super::common::SecurityDataHookDeps;
+use super::data_rows::refuse_server_set_columns;
 use async_trait::async_trait;
-use ou_db_pg::{relation_id, DbError, HookContext, ModelHooks, OnCreate};
+use ou_db_pg::{relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -80,6 +81,16 @@ impl DataIssueReportHooks {
 
 #[async_trait]
 impl ModelHooks for DataIssueReportHooks {
+    /// Whether OneUptime caught it first is the server's to say.
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        refuse_server_set_columns(&create_by, ctx.table, &["wasCaughtFirst"])?;
+        Ok(OnCreate::new(create_by))
+    }
+
     /// No caller may write whether OneUptime caught it first, so it is written once the create
     /// is permitted: written before, it would be held against the reporter's column
     /// permissions.

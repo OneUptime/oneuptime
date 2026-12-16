@@ -15,7 +15,7 @@ use super::compliance_catalog::{
     is_kubernetes_compliance_requirement, is_kubernetes_namespace_name, is_kubernetes_object_name,
     is_requirement_of, KUBERNETES_COMPLIANCE_OBJECT_KINDS,
 };
-use super::data_rows::{any_of, root};
+use super::data_rows::{any_of, refuse_server_set_columns, root};
 use crate::data_observability::js::js_trim;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -270,6 +270,8 @@ impl ModelHooks for DataSecurityComplianceSettingHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        // Who turned it off, and when, are OneUptime's to write.
+        refuse_server_set_columns(&create_by, ctx.table, &["turnedOffAt"])?;
         let tenant = create_by.props.normalized_tenant_id();
         let data = &mut create_by.data;
         let resource_type = data

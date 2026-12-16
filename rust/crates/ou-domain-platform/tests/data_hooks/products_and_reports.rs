@@ -97,6 +97,18 @@ async fn a_product_promises_freshness_and_takes_its_monitor_and_slo_with_it() ->
         &[&slo, PROJECT],
     )
     .await?;
+    // Its monitor and SLO are the products' sync's to make, never a caller's to name.
+    assert_eq!(
+        refusal(
+            h.create(
+                PRODUCTS,
+                json!({"name": "Orders", "maxDataAgeInMinutes": 60, "monitorId": monitor}),
+                &admin(),
+            )
+            .await
+        ),
+        "User is not allowed to create on monitorId column of Data Product. No permission allows it: the column is set by the server, not by a request."
+    );
     h.exec(
         r#"UPDATE "DataProduct" SET "monitorId" = $2::uuid, "serviceLevelObjectiveId" = $3::uuid WHERE "_id" = $1::uuid"#,
         &[&id, &monitor, &slo],
@@ -187,6 +199,18 @@ async fn a_report_is_caught_first_when_an_alert_is_open_on_its_table_or_upstream
     // A resolved alert on the table, and one in a state after Resolved, open nothing.
     alert_on(orders.clone(), resolved.clone()).await?;
     alert_on(orders.clone(), closed.clone()).await?;
+    // Whether OneUptime caught it first is not the reporter's to say.
+    assert_eq!(
+        refusal(
+            h.create(
+                "DataIssueReport",
+                json!({"dataAssetId": orders, "note": "The numbers look off", "wasCaughtFirst": true}),
+                &admin(),
+            )
+            .await
+        ),
+        "User is not allowed to create on wasCaughtFirst column of Data Issue Report. No permission allows it: the column is set by the server, not by a request."
+    );
     let missed = report(&h, &orders).await?;
     assert_eq!(
         h.row("DataIssueReport", &missed).await?["wasCaughtFirst"],

@@ -285,6 +285,17 @@ async fn a_compliance_setting_names_what_it_turns_off_and_who_turned_it_off() ->
     ] {
         assert_eq!(refusal(h.create(SETTINGS, data, &admin()).await), expected);
     }
+    assert_eq!(
+        refusal(
+            h.create(
+                SETTINGS,
+                setting(json!({"framework": "GDPR", "isEnabled": true, "turnedOffAt": "2026-01-01T00:00:00Z"})),
+                &admin(),
+            )
+            .await
+        ),
+        "User is not allowed to create on turnedOffAt column of Compliance Setting. No permission allows it: the column is set by the server, not by a request."
+    );
     assert_eq!(h.count(SETTINGS).await?, 0);
     // Made off: turned off now, by whoever made it, and the cluster's summary due.
     let gdpr = h

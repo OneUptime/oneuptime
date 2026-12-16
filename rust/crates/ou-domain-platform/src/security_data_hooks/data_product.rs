@@ -5,7 +5,7 @@
 //! sync, and deleted with it.
 
 use super::common::{id_of, select, table};
-use super::data_rows::{root, rows_deleted};
+use super::data_rows::{refuse_server_set_columns, root, rows_deleted};
 use crate::data_observability::js::{js_string, js_trim};
 use crate::data_observability::product_freshness::parse_time_of_day;
 use async_trait::async_trait;
@@ -103,6 +103,14 @@ pub fn data_product_sla_error(
     None
 }
 
+/// What only OneUptime writes of a product: its monitor and SLO, under both of their names.
+const SERVER_SET_COLUMNS: [&str; 4] = [
+    "monitorId",
+    "monitor",
+    "serviceLevelObjectiveId",
+    "serviceLevelObjective",
+];
+
 /// `formatTimeOfDay`: minutes after midnight as `07:00`.
 pub fn format_time_of_day(minute_of_day: i64) -> String {
     let minutes = minute_of_day.rem_euclid(MINUTES_PER_DAY);
@@ -170,9 +178,11 @@ async fn delete_of_project(
 impl ModelHooks for DataProductHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        // The product's monitor and SLO are the products' sync's to make.
+        refuse_server_set_columns(&create_by, ctx.table, &SERVER_SET_COLUMNS)?;
         let data = &mut create_by.data;
         refuse_sla(
             data.get("freshByTimeOfDay"),
