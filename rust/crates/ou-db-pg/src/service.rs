@@ -5829,7 +5829,7 @@ impl PgService {
         let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
         let branches = narrowed(checked.branches, &narrowing);
         let rows = self
-            .read_rows_of_write(table, branches, select, (0, 1), props)
+            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
             .await?;
         Ok(rows.into_iter().next())
     }
@@ -5856,7 +5856,7 @@ impl PgService {
         let narrowing = privacy_narrowing(table, props, ServiceRequest::Delete);
         let branches = narrowed(checked.branches, &narrowing);
         let rows = self
-            .read_rows_of_write(table, branches, select, (0, 1), props)
+            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
             .await?;
         Ok(rows.into_iter().next())
     }
