@@ -2084,5 +2084,185 @@
   }
  ],
  "customRoleNotReadable": "You can't give a custom role you can't see. Ask someone who can read the project's custom roles, such as a Project Admin.",
- "apiKeyAlreadyHasRole": "This API key already has this role."
+ "apiKeyAlreadyHasRole": "This API key already has this role.",
+ "scopeNotApplicable": [
+  "BillingAdmin",
+  "BillingMember",
+  "BillingViewer",
+  "ProjectAdmin",
+  "ProjectOwner",
+  "SettingsAdmin",
+  "SettingsMember",
+  "SettingsViewer"
+ ],
+ "customRolePermissionProblems": [
+  {
+   "permission": "IncidentMember",
+   "scope": "All",
+   "labelCount": 0,
+   "problem": null
+  },
+  {
+   "permission": "IncidentMember",
+   "scope": null,
+   "labelCount": 0,
+   "problem": null
+  },
+  {
+   "permission": "IncidentMember",
+   "scope": "Labels",
+   "labelCount": 2,
+   "problem": null
+  },
+  {
+   "permission": "IncidentMember",
+   "scope": "Labels",
+   "labelCount": 0,
+   "problem": "Pick at least one label for the scope Labels, or pick All."
+  },
+  {
+   "permission": "IncidentMember",
+   "scope": "Owned",
+   "labelCount": 1,
+   "problem": "Labels limit a permission only with the scope Labels. Pick the scope Labels, or leave the labels out."
+  },
+  {
+   "permission": "IncidentMember",
+   "scope": "All",
+   "labelCount": 1,
+   "problem": "Labels limit a permission only with the scope Labels. Pick the scope Labels, or leave the labels out."
+  },
+  {
+   "permission": "IncidentMember",
+   "scope": "Everything",
+   "labelCount": 0,
+   "problem": "The scope of a permission is All, Owned or Labels."
+  },
+  {
+   "permission": "ProjectAdmin",
+   "scope": "Labels",
+   "labelCount": 1,
+   "problem": "Project Admin reaches the whole project and can't be limited. Pick the scope All."
+  },
+  {
+   "permission": "ProjectAdmin",
+   "scope": "All",
+   "labelCount": 0,
+   "problem": null
+  },
+  {
+   "permission": "ProjectOwner",
+   "scope": "All",
+   "labelCount": 0,
+   "problem": "Project Owner can't be part of a custom role. Add people to the Owners team to make them Project Owners."
+  },
+  {
+   "permission": "CustomerSupport",
+   "scope": "All",
+   "labelCount": 0,
+   "problem": "Customer Support can't be given to a team, so it can't be part of a custom role."
+  },
+  {
+   "permission": "",
+   "scope": "All",
+   "labelCount": 0,
+   "problem": "Pick a permission."
+  },
+  {
+   "permission": {
+    "read": true
+   },
+   "scope": "All",
+   "labelCount": 0,
+   "problem": "Pick a permission."
+  }
+ ],
+ "permissionGrantRefused": [
+  {
+   "permission": "IncidentMember",
+   "isWorkflow": false,
+   "message": "You cannot grant Incident Member because your own access does not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "IncidentMember",
+   "isWorkflow": true,
+   "message": "This workflow cannot grant Incident Member because the permissions it runs with do not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "ProjectAdmin",
+   "isWorkflow": false,
+   "message": "You cannot grant Project Admin because your own access does not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "ProjectAdmin",
+   "isWorkflow": true,
+   "message": "This workflow cannot grant Project Admin because the permissions it runs with do not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "MonitorViewer",
+   "isWorkflow": false,
+   "message": "You cannot grant Monitor Viewer because your own access does not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "MonitorViewer",
+   "isWorkflow": true,
+   "message": "This workflow cannot grant Monitor Viewer because the permissions it runs with do not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "NoSuchPermission",
+   "isWorkflow": false,
+   "message": "You cannot grant NoSuchPermission because your own access does not include that permission at an equal or broader scope."
+  },
+  {
+   "permission": "NoSuchPermission",
+   "isWorkflow": true,
+   "message": "This workflow cannot grant NoSuchPermission because the permissions it runs with do not include that permission at an equal or broader scope."
+  }
+ ],
+ "teamRoleCopyChangeRefused": [
+  {
+   "roleName": "Deploy Reporter",
+   "permission": "IncidentMember",
+   "message": "Incident Member comes with the custom role Deploy Reporter. Change the role, or take the role away from the team."
+  },
+  {
+   "roleName": null,
+   "permission": "ProjectAdmin",
+   "message": "Project Admin comes with a custom role. Change the role, or take the role away from the team."
+  },
+  {
+   "roleName": null,
+   "permission": "MonitorViewer",
+   "message": "Monitor Viewer comes with a custom role. Change the role, or take the role away from the team."
+  },
+  {
+   "roleName": "Readers",
+   "permission": "NoSuchPermission",
+   "message": "NoSuchPermission comes with the custom role Readers. Change the role, or take the role away from the team."
+  }
+ ],
+ "customRoleDuplicatePermission": [
+  {
+   "roleName": "Deploy Reporter",
+   "permission": "IncidentMember",
+   "message": "Deploy Reporter already has Incident Member."
+  },
+  {
+   "roleName": "This role",
+   "permission": "ProjectAdmin",
+   "message": "This role already has Project Admin."
+  },
+  {
+   "roleName": "This role",
+   "permission": "MonitorViewer",
+   "message": "This role already has Monitor Viewer."
+  },
+  {
+   "roleName": "Readers",
+   "permission": "NoSuchPermission",
+   "message": "Readers already has NoSuchPermission."
+  }
+ ],
+ "teamAlreadyHasRole": "This team already has this role.",
+ "teamNotEditableForRoles": "This team's permissions can't be changed, so it can't be given a custom role. Create a team of your own and give the role to it."
 }
