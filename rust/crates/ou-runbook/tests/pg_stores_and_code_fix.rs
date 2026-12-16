@@ -886,8 +886,10 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     let runner_handle = tokio::spawn(runtime.run_until(shutdown_rx));
 
     // Wait for heartbeat + code-fix poll + clone, agent, push and pull request + Completed
-    // report, and for the runner loop to increment `completed_jobs` after reporting it.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    // report, and for the runner loop to increment `completed_jobs` after reporting it:
+    // a second on an idle machine, minutes on a loaded one, and short of nextest's
+    // five-minute limit, so that a run that never completes says so here.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(240);
     loop {
         let completed = mock_state
             .status_updates
@@ -935,9 +937,9 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     .await?;
     assert_eq!(q_resp["queueSize"], 3);
 
-    // Clean shutdown.
+    // Clean shutdown, in time however loaded the machine is.
     let _ = shutdown_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(5), runner_handle).await?;
+    let _ = tokio::time::timeout(Duration::from_secs(30), runner_handle).await?;
     assert!(mock_state.disconnected.load(Ordering::SeqCst));
     mock_handle.abort();
 

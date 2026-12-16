@@ -2873,11 +2873,6 @@ sessionReplay:
   # Vercel. Name it only when your edge always writes it itself. Empty
   # records no country.
   trustedGeoHeader: ""
-  # Chunks up to this many bytes ride in the queue job; a larger one waits in
-  # Valkey until a worker stores it.
-  inlineStagingMaxBytes: 65536
-  # Chunks one pod decodes and stores at once.
-  workerConcurrency: 20
 
 # The products every project on this server offers, as the server starts
 # (SERVER_PRODUCTS): everything, monitoring-and-status-pages,
@@ -3492,8 +3487,6 @@ probes:
 testServer:
   replicaCount: 1
   enabled: false
-  disableTelemetryCollection: false
-  enableProfiling: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override. Any key omitted
   # here inherits the global `autoscaling:` block. Only takes effect when the
@@ -4234,24 +4227,18 @@ app:
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
   # Rows buffered per table before a flush is forced.
   telemetryFanInMaxBatchRows: 100000
-  # Per-table row cap for session replay chunks (RumSessionChunkV1). Each row
-  # carries a decompressed rrweb payload, so this stays two orders of magnitude
-  # below telemetryFanInMaxBatchRows.
-  telemetryFanInMaxBatchRowsSessionReplay: 2000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
   # is replicas x this value — keep that product under ~60% of ClickHouse
   # max_concurrent_queries (see docs/production-checklist.md).
   telemetryFanInMaxConcurrentInserts: 4
-  # Backpressure cap: ingestion jobs block once this many rows are queued.
-  telemetryFanInMaxPendingRows: 200000
-  # Byte caps paired with the row caps above (32 MiB per batch, 128 MiB pending)
-  # to bound pod memory under wide log, span or replay rows.
+  # Byte caps (32 MiB per batch, 128 MiB pending) that bound pod memory under
+  # wide log, span or replay rows: ingestion waits once the pending cap is
+  # reached.
   telemetryFanInMaxBatchBytes: 33554432
   telemetryFanInMaxPendingBytes: 134217728
-  # Retry budget for failed inserts: attempts + exponential backoff bounds (ms).
-  telemetryFanInRetryMaxAttempts: 6
+  # Exponential backoff bounds (ms) for retrying an insert ClickHouse refused.
   telemetryFanInRetryBaseDelayMs: 250
   telemetryFanInRetryMaxDelayMs: 10000
   # Per-pod ClickHouse connection pool ceilings. The ingest pool (used by the
@@ -4405,24 +4392,18 @@ worker:
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
   # Rows buffered per table before a flush is forced.
   telemetryFanInMaxBatchRows: 100000
-  # Per-table row cap for session replay chunks (RumSessionChunkV1). Each row
-  # carries a decompressed rrweb payload, so this stays two orders of magnitude
-  # below telemetryFanInMaxBatchRows.
-  telemetryFanInMaxBatchRowsSessionReplay: 2000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
   # is replicas x this value — keep that product under ~60% of ClickHouse
   # max_concurrent_queries (see docs/production-checklist.md).
   telemetryFanInMaxConcurrentInserts: 4
-  # Backpressure cap: ingestion jobs block once this many rows are queued.
-  telemetryFanInMaxPendingRows: 200000
-  # Byte caps paired with the row caps above (32 MiB per batch, 128 MiB pending)
-  # to bound pod memory under wide log, span or replay rows.
+  # Byte caps (32 MiB per batch, 128 MiB pending) that bound pod memory under
+  # wide log, span or replay rows: ingestion waits once the pending cap is
+  # reached.
   telemetryFanInMaxBatchBytes: 33554432
   telemetryFanInMaxPendingBytes: 134217728
-  # Retry budget for failed inserts: attempts + exponential backoff bounds (ms).
-  telemetryFanInRetryMaxAttempts: 6
+  # Exponential backoff bounds (ms) for retrying an insert ClickHouse refused.
   telemetryFanInRetryBaseDelayMs: 250
   telemetryFanInRetryMaxDelayMs: 10000
   # Per-pod ClickHouse connection pool ceilings. The ingest pool (used by the
@@ -4649,23 +4630,20 @@ telemetryWriter:
   # This is what bounds writer-pod memory: each admitted request holds one
   # shipped token group (a per-signal chunk, ~500-1000 rows by default) in
   # memory until it is buffered and inserted, on top of the fan-in buffer
-  # capped by telemetryFanInMaxPendingRows. Raise resources together with
+  # capped by telemetryFanInMaxPendingBytes. Raise resources together with
   # this.
   maxInflightRequests: 100
   # Fan-in telemetry writer (per pod) — same knobs as worker/app, but here they
   # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the code
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
   telemetryFanInMaxBatchRows: 100000
-  telemetryFanInMaxBatchRowsSessionReplay: 2000
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Total telemetry insert
   # concurrency = replicaCount x this value — keep it under ~60% of ClickHouse
   # max_concurrent_queries.
   telemetryFanInMaxConcurrentInserts: 4
-  telemetryFanInMaxPendingRows: 200000
   telemetryFanInMaxBatchBytes: 33554432
   telemetryFanInMaxPendingBytes: 134217728
-  telemetryFanInRetryMaxAttempts: 6
   telemetryFanInRetryBaseDelayMs: 250
   telemetryFanInRetryMaxDelayMs: 10000
   # Per-pod ClickHouse connection pool ceilings. The ingest pool (used by the
@@ -5493,8 +5471,6 @@ cloudMarketplace:
 # Required for Incoming Email Monitor feature
 # See documentation: https://oneuptime.com/docs/self-hosted/sendgrid-inbound-email
 inboundEmail:
-  # Email provider type (currently only SendGrid is supported)
-  provider: SendGrid
   # The domain configured for inbound email (e.g., inbound.yourdomain.com)
   # Required for the Incoming Email Monitor feature to work
   domain:

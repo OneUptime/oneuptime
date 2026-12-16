@@ -77,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` 儲存金鑰時不會向 OneUptime 詢問它。`--check` 會詢問：它顯示金鑰所屬的專案、你的 OneUptime 的版本和 CLI 的版本，以及兩者不同時應安裝什麼。如果 OneUptime 拒絕該金鑰，請參閱 [疑難排解](/docs/cli/authentication#疑難排解)。
+`login` 會先向 OneUptime 驗證金鑰，再儲存它。`--check` 會詢問：它顯示金鑰所屬的專案、你的 OneUptime 的版本和 CLI 的版本，以及兩者不同時應安裝什麼。如果 OneUptime 拒絕該金鑰，請參閱 [疑難排解](/docs/cli/authentication#疑難排解)。
 
 ### 列出你的事件
 
