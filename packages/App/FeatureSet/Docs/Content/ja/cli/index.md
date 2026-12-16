@@ -27,7 +27,7 @@ OneUptime の API のリソースはすべてコマンドになっており、�
 ## はじめる前に
 
 - **Node.js と npm**: CLI をインストールするための、現在の LTS リリース。
-- **CLI がビルドされているコンピューター**: glibc 2.38 以降の x64 または arm64 の Linux(Ubuntu 24.04、Debian 13、Fedora 39、RHEL 10 以降など)、Intel または Apple シリコンの macOS、x64 の Windows。Alpine Linux など glibc のない Linux はまだサポートされていません。
+- **CLI がビルドされているコンピューター**: x64 または arm64 の Linux(ディストリビューションを問わず、Alpine、Debian 12、Ubuntu 22.04 を含む)、Intel または Apple シリコンの macOS、x64 または arm64 の Windows。
 - **プロジェクトの API キー。** **プロジェクト設定 → 詳細 → API キー** で **API キーを作成** から作成します。[API キーを作成する](/docs/api-reference/api-reference#api-キーを作成する)を参照してください。
 - **OneUptime Cloud では Growth プラン以上。** プロジェクトの API キーはこのプランでのみ動作します。[プラン未満の API キーと SCIM](/docs/api-reference/api-reference#プラン未満の-api-キーと-scim)を参照してください。
 
