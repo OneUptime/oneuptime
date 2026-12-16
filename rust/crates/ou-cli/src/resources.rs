@@ -1111,30 +1111,10 @@ fn assert_cli_ids(
     Ok(())
 }
 
+/// `new Date(raw.trim()).toISOString()`, or `None` for an empty or invalid date.
 fn parse_js_iso_date(raw: &str) -> Option<String> {
-    let trimmed = ou_config::js::trim(raw);
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
-        return Some(
-            dt.with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        );
-    }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        let dt = date.and_hms_opt(0, 0, 0)?.and_utc();
-        return Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-    }
-    for fmt in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"] {
-        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Some(
-                ndt.and_utc()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            );
-        }
-    }
-    None
+    crate::js_date::parse(ou_config::js::trim(raw))
+        .map(|instant| crate::js_date::to_iso_string(&instant))
 }
 
 /// Parses a CLI field flag value using Node's exact `parseCliFieldValue` rules and error messages.

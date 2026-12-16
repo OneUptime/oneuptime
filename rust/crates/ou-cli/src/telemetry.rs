@@ -56,27 +56,37 @@ pub fn normalize_log_severity(raw: &str) -> Result<&'static str, CliError> {
     }
 }
 
-/// Parses `--since` duration (`10s`, `15m`, `1h`, `7d`) or ISO-8601 timestamp into UTC `DateTime`.
+/// `parseSinceDuration`: a duration (`10s`, `15m`, `1H`, `7d`, the unit in either case) back
+/// from `now`, else the date `new Date(raw)` reads (`2026-12-10`, `2026-12-10T08:00`).
 pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, CliError> {
-    let trimmed = raw.trim();
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
-    }
-    since_duration_ago(trimmed, now).ok_or_else(|| {
+    let trimmed = ou_config::js::trim(raw);
+    let refused = || {
         CliError::new(format!(
-            "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
+            "Invalid --since value \"{raw}\". Use a relative duration like 15m, 1h, 24h, 7d, or an ISO-8601 timestamp."
         ))
-    })
+    };
+    if is_relative_duration(trimmed) {
+        return since_duration_ago(trimmed, now).ok_or_else(refused);
+    }
+    crate::js_date::parse(trimmed).ok_or_else(refused)
+}
+
+/// `/^(\d+)(s|m|h|d)$/i`.
+fn is_relative_duration(text: &str) -> bool {
+    let Some(unit) = text.chars().last() else {
+        return false;
+    };
+    let count = &text[..text.len() - unit.len_utf8()];
+    matches!(unit.to_ascii_lowercase(), 's' | 'm' | 'h' | 'd')
+        && !count.is_empty()
+        && count.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `now` minus a `<count><s|m|h|d>` duration; `None` when `text` is not one, or when the
 /// duration or the time it points at is out of range (so `100000000d` is refused, not a panic).
 fn since_duration_ago(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let unit = text.chars().last()?;
-    let count: i64 = text[..text.len() - unit.len_utf8()]
-        .parse()
-        .ok()
-        .filter(|n| *n >= 0)?;
+    let unit = text.chars().last()?.to_ascii_lowercase();
+    let count: i64 = text[..text.len() - 1].parse().ok().filter(|n| *n >= 0)?;
     let delta = match unit {
         's' => TimeDelta::try_seconds(count),
         'm' => TimeDelta::try_minutes(count),
@@ -570,7 +580,7 @@ mod tests {
 
     fn since_error(raw: &str) -> String {
         format!(
-            "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
+            "Invalid --since value \"{raw}\". Use a relative duration like 15m, 1h, 24h, 7d, or an ISO-8601 timestamp."
         )
     }
 
@@ -599,6 +609,26 @@ mod tests {
             let err = parse_since(raw, now).err().ok_or("not a duration")?;
             assert_eq!(err.message, since_error(raw));
         }
+        Ok(())
+    }
+
+    /// REGRESSION (#14472, finding 12): `--since 2026-12-10` and `--since 1H` were refused,
+    /// where Node read a date as `new Date` does and a unit in either case.
+    #[test]
+    fn since_takes_a_date_and_a_unit_in_either_case() -> TestResult {
+        let now = noon()?;
+        assert_eq!(
+            parse_since("1H", now)?,
+            DateTime::parse_from_rfc3339("2026-12-11T11:00:00Z")?
+        );
+        assert_eq!(
+            parse_since(" 2026-12-10 ", now)?,
+            DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")?
+        );
+        assert_eq!(
+            parse_since("2026-12-10T08:00:00+01:00", now)?,
+            DateTime::parse_from_rfc3339("2026-12-10T07:00:00Z")?
+        );
         Ok(())
     }
 

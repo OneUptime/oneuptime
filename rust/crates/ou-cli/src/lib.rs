@@ -12,6 +12,7 @@ pub mod commands;
 pub mod config;
 pub mod dsym;
 pub mod error;
+pub mod js_date;
 pub mod log_follow;
 pub mod output;
 pub mod prompt;
