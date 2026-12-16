@@ -4,7 +4,12 @@ import "@testing-library/jest-dom";
 import { describe, expect, jest, test } from "@jest/globals";
 import { fireEvent, render, screen } from "@testing-library/react";
 import React, { ReactElement } from "react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import {
+  Location,
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import NavBar from "../../../../App/FeatureSet/StatusPage/src/Components/NavBar/NavBar";
 import { JSONObject } from "../../../Types/JSON";
 import StatusPageInTab from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageInTab";
@@ -44,7 +49,9 @@ function StatusPageNav(props: {
   preview?: boolean;
   links?: Array<JSONObject>;
 }): ReactElement {
-  Navigation.setLocation(useLocation());
+  const location: Location = useLocation();
+  window.history.replaceState({}, "", location.pathname + location.search);
+  Navigation.setLocation(location);
   Navigation.setNavigateHook(useNavigate());
 
   return (
