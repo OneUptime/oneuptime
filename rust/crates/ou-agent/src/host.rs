@@ -2579,10 +2579,18 @@ impl Collector for HostCollector {
                 KeyVerificationOutcome::Accepted(w) => {
                     break w;
                 }
+                // The Go agent's words, which the server monitor docs'
+                // troubleshooting quotes (`server-monitor.md`).
                 KeyVerificationOutcome::Refused(reason) => {
+                    error!(
+                        reason = %reason,
+                        "Secret key is invalid. If you are sure that the secret key is correct, please check the OneUptime URL ({}) and Proxy URL ({}) and try again.",
+                        host_cfg.oneuptime_url,
+                        host_cfg.proxy_url
+                    );
                     return Err(AgentError::Config(ConfigError::InvalidValue {
                         key: "secret_key".to_string(),
-                        reason: format!("secret key verification refused: {reason}"),
+                        reason: format!("Secret key is invalid: verification refused ({reason})"),
                     }));
                 }
                 KeyVerificationOutcome::NotVerified {
@@ -2592,7 +2600,12 @@ impl Collector for HostCollector {
                     let next = next_key_verification_retry(retry_wait);
                     retry_wait = Some(next);
                     let sleep_for = retry_after.unwrap_or_default().max(next);
-                    warn!(reason = %reason, wait_secs = sleep_for.as_secs(), "key verification transient failure; retrying");
+                    warn!(
+                        reason = %reason,
+                        wait_secs = sleep_for.as_secs(),
+                        "The secret key could not be verified with OneUptime yet; asking again in {}s",
+                        sleep_for.as_secs()
+                    );
                     tokio::select! {
                         _ = tokio::time::sleep(sleep_for) => {}
                         _ = shutdown.changed() => return Ok(()),
@@ -2665,8 +2678,9 @@ impl Collector for HostCollector {
                             backoff.record_success();
                             ctx.health.set_last_export_error(None);
                             info!(
+                                status = 200,
                                 endpoint = %format!("{}/server-monitor/response/ingest/{REDACTED_PLACEHOLDER}", host_cfg.oneuptime_url),
-                                "pushed host server monitor report"
+                                "Metrics successfully pushed to OneUptime server"
                             );
                         }
                         Ok((status, ra)) => {
@@ -3845,8 +3859,9 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let run = tokio::spawn(async move { HostCollector::new().run(ctx, rx).await });
         wait_until(|| {
-            logs.text()
-                .is_ok_and(|text| text.contains("key verification transient failure"))
+            logs.text().is_ok_and(|text| {
+                text.contains("The secret key could not be verified with OneUptime yet")
+            })
         })
         .await?;
         tx.send(true)?;
