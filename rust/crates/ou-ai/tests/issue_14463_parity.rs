@@ -19,6 +19,41 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+/// `AiService` on the test database: the project's or the global provider, credits, limits and
+/// LLM logs, as the server resolves them.
+fn ai_service_on(pool: &sqlx::PgPool, llm: Arc<dyn LlmCompletionBackend>) -> Arc<dyn ProjectLlm> {
+    let crud = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig {
+            encryption_secret: ["ai", "parity", "tests"].join("-"),
+            hooks: ou_db_pg::PgHookRegistry::new(),
+            ..ou_db_pg::PgServiceConfig::default()
+        },
+    ));
+    let store = Arc::new(ou_ai::store::pg::PgAiStore::new(pool.clone(), crud));
+    let usage = ou_ai::usage::AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
+        true,
+    );
+    let billing = ou_ai::billing::AiBilling::new(
+        store.clone(),
+        ou_ai::billing::RechargeGuard::without_valkey(),
+        true,
+        None,
+    );
+    Arc::new(AiService::new(
+        store.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+        llm,
+    ))
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Scripted LLM backend that first requests a real observability tool, then produces a root cause report.
@@ -522,18 +557,21 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .bind(incident_id)
     .fetch_one(&pool)
     .await?;
+    // The run asks the project's provider through `AiService`, which finds none.
     let err_res = execute_queued_ai_run(
         &pool,
         None,
-        Arc::new(ToolCallingLlm::calling("query_monitors")),
-        None,
-        None,
+        ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
         Some(no_prov_run),
         None,
         None,
     )
     .await;
-    assert!(err_res.is_err());
+    let err_message = err_res.err().ok_or("a run with no provider must fail")?;
+    assert!(
+        err_message.contains("LLM provider"),
+        "the run says why it failed: {err_message}"
+    );
     let failed_status: String =
         sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE "_id" = $1"#)
             .bind(no_prov_run)
