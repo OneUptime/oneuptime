@@ -8,14 +8,17 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use common::contents::{date, iso, new_id, oid, page, seed_announcements, Announcements};
 use common::{send, TestResult};
 use ou_domain_platform::state::{
     PlatformStore, StatusPageRecord, StoredFile, CONTENTS_IN_POSTGRES_ONLY,
 };
+use ou_domain_platform::status_page_uptime::compute_uptime_history;
 use ou_domain_platform::testing::postgres;
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use uuid::Uuid;
 
 fn listed_resources(world: &Announcements) -> Value {
     json!([
@@ -1036,6 +1039,145 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
         .await?;
         assert_eq!(scoped_att.status, StatusCode::NOT_FOUND);
 
+        Ok(())
+    })
+    .await
+}
+
+/// The days a status page shows when read in `zone` (`?timezone=...`), as
+/// `(bucketStart, bucketEnd, daySeconds)`.
+type Days = Vec<(String, String, f64)>;
+
+/// A status page read in British Columbia (`?timezone=America/Vancouver`) starts each day at
+/// 07:00 UTC, midnight there, after 2026-11-01 too, and that day is 24 hours long: the zone
+/// stays on UTC-7 from then (tzdata 2026b; #9999, #14528). With the 2025b data the server
+/// had, 2026-11-01 was 25 hours and the days after it started at 08:00 UTC, as Los Angeles's
+/// still do.
+#[tokio::test]
+async fn a_status_page_read_in_british_columbia_starts_its_days_at_its_midnight() -> TestResult {
+    postgres(async {
+        let (_state, store) = common::twin_platform();
+        let pool = store.pool().ok_or("a PostgreSQL run")?.clone();
+        let (project, operational, monitor) = (new_id(), new_id(), new_id());
+        store
+            .seed_row(
+                "MonitorStatus",
+                json!({
+                    "_id": operational, "projectId": project, "name": "Operational",
+                    "color": "#2ecc71", "priority": 1, "isOperationalState": true,
+                    "isOfflineState": false,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "Monitor",
+                json!({
+                    "_id": monitor, "projectId": project, "name": "API",
+                    "monitorType": "Manual", "currentMonitorStatusId": operational,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "MonitorStatusTimeline",
+                json!({
+                    "projectId": project, "monitorId": monitor, "monitorStatusId": operational,
+                    "startsAt": "2026-10-01T00:00:00.000Z", "isMonitoringOff": false,
+                }),
+            )
+            .await?;
+
+        let days = |zone: &'static str, start: &'static str, end: &'static str| {
+            let pool = pool.clone();
+            let (monitor, operational) = (monitor.clone(), operational.clone());
+            async move {
+                let history = compute_uptime_history(
+                    &pool,
+                    &[Uuid::parse_str(&monitor)?],
+                    &[],
+                    &HashSet::new(),
+                    &[Uuid::parse_str(&operational)?],
+                    &HashSet::new(),
+                    DateTime::parse_from_rfc3339(start)?.with_timezone(&Utc),
+                    DateTime::parse_from_rfc3339(end)?.with_timezone(&Utc),
+                    Some(zone),
+                )
+                .await?;
+                let aggregate = history.uptime_daily_aggregate;
+                assert_eq!(aggregate["timezone"], zone);
+                let days: Days = aggregate["monitors"][0]["buckets"]
+                    .as_array()
+                    .ok_or("no days")?
+                    .iter()
+                    .map(|day| {
+                        (
+                            day["bucketStart"].as_str().unwrap_or_default().to_string(),
+                            day["bucketEnd"].as_str().unwrap_or_default().to_string(),
+                            day["daySeconds"].as_f64().unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                // Up all day, every day.
+                assert!(aggregate["monitors"][0]["buckets"]
+                    .as_array()
+                    .is_some_and(|all| all
+                        .iter()
+                        .all(|day| day["coveredSeconds"] == day["daySeconds"])));
+                Ok::<Days, Box<dyn std::error::Error + Send + Sync>>(days)
+            }
+        };
+        let day =
+            |start: &str, end: &str, seconds: f64| (start.to_string(), end.to_string(), seconds);
+
+        for zone in ["America/Vancouver", "Canada/Pacific"] {
+            assert_eq!(
+                days(zone, "2026-10-31T07:00:00Z", "2026-11-03T07:00:00Z").await?,
+                vec![
+                    day(
+                        "2026-10-31T07:00:00.000Z",
+                        "2026-11-01T07:00:00.000Z",
+                        86_400.0
+                    ),
+                    day(
+                        "2026-11-01T07:00:00.000Z",
+                        "2026-11-02T07:00:00.000Z",
+                        86_400.0
+                    ),
+                    day(
+                        "2026-11-02T07:00:00.000Z",
+                        "2026-11-03T07:00:00.000Z",
+                        86_400.0
+                    ),
+                ],
+                "{zone}"
+            );
+        }
+        assert_eq!(
+            days(
+                "America/Los_Angeles",
+                "2026-10-31T07:00:00Z",
+                "2026-11-03T08:00:00Z"
+            )
+            .await?,
+            vec![
+                day(
+                    "2026-10-31T07:00:00.000Z",
+                    "2026-11-01T07:00:00.000Z",
+                    86_400.0
+                ),
+                day(
+                    "2026-11-01T07:00:00.000Z",
+                    "2026-11-02T08:00:00.000Z",
+                    90_000.0
+                ),
+                day(
+                    "2026-11-02T08:00:00.000Z",
+                    "2026-11-03T08:00:00.000Z",
+                    86_400.0
+                ),
+            ]
+        );
         Ok(())
     })
     .await
