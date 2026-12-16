@@ -54,6 +54,11 @@ pub async fn in_memory(test: impl Future<Output = TwinResult>) -> TwinResult {
 /// test database is configured (`OU_TEST_PG_URL`).
 pub async fn postgres(test: impl Future<Output = TwinResult>) -> TwinResult {
     let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::raw_sql(include_str!(
+        "../../ou-db-pg/migrations/1809353779101-AddStatusPageNavigationViews.sql"
+    ))
+    .execute(&pool)
+    .await?;
     let outcome = POSTGRES.scope(Some(pool.clone()), test).await;
     pool.close().await;
     drop(database);
@@ -447,16 +452,23 @@ impl TwinStore {
             sqlx::query(
                 r#"INSERT INTO "StatusPageHeaderLink" (
                        "_id", "projectId", "statusPageId", "title", "link", "order",
+                       "navigationPath", "isHidden",
                        "version", "createdByActorType", "createdAt", "updatedAt"
                    )
-                   VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())"#,
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, now(), now())"#,
             )
             .bind(uuid(&link.id)?)
             .bind(project)
             .bind(id)
             .bind(&link.title)
-            .bind(&link.link)
+            .bind(if link.link.is_empty() {
+                None
+            } else {
+                Some(&link.link)
+            })
             .bind(link.order.unwrap_or(0))
+            .bind(&link.navigation_path)
+            .bind(link.is_hidden)
             .bind(SYSTEM_ACTOR)
             .execute(pool)
             .await?;
