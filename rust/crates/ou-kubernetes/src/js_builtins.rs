@@ -245,8 +245,9 @@ pub fn value_to_time(value: Option<&Value>) -> Option<i64> {
 }
 
 /// JavaScript's `String(number)` (`Number::toString`, radix 10): the shortest
-/// digits that read back as `value`, in full from 1e-6 up to 1e21 and with an
-/// exponent (`1e+21`, `1.5e-7`) beyond.
+/// digits that read back as `value` - of two that do, the closer to it, and of two as
+/// close the even one (`964595762081444.2`, where Rust's `{:e}` writes `...4.3`) -
+/// in full from 1e-6 up to 1e21 and with an exponent (`1e+21`, `1.5e-7`) beyond.
 pub fn number_to_string(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_string();
@@ -259,7 +260,21 @@ pub fn number_to_string(value: f64) -> String {
         return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
     }
     let sign = if value < 0.0 { "-" } else { "" };
-    let scientific = format!("{:e}", value.abs());
+    let magnitude = value.abs();
+    // `{:e}` finds how few digits read back as the value; written to that many, the
+    // exact value rounds to the nearest, a tie to the even digit.
+    let shortest = format!("{magnitude:e}");
+    let length = shortest
+        .split_once('e')
+        .map_or(shortest.len(), |(mantissa, _)| {
+            mantissa.chars().filter(char::is_ascii_digit).count()
+        });
+    let closest = format!("{magnitude:.*e}", length.saturating_sub(1));
+    let scientific = if closest.parse::<f64>() == Ok(magnitude) {
+        closest
+    } else {
+        shortest
+    };
     let (mantissa, exponent) = scientific
         .split_once('e')
         .unwrap_or((scientific.as_str(), "0"));
@@ -341,13 +356,18 @@ pub fn to_fixed(value: f64, digits: u32) -> String {
 }
 
 /// JavaScript's `Math.round`: to the nearest whole number, a half up
-/// (`Math.round(-2.5)` is -2).
+/// (`Math.round(-2.5)` is -2), and from -0.5 up to 0 to -0.
 pub fn math_round(value: f64) -> f64 {
     let floor = value.floor();
-    if value - floor >= 0.5 {
+    let rounded = if value - floor >= 0.5 {
         floor + 1.0
     } else {
         floor
+    };
+    if rounded == 0.0 && value.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
     }
 }
 
@@ -533,6 +553,21 @@ mod tests {
         assert_eq!(number_to_string(-42.0), "-42");
         assert_eq!(number_to_string(f64::NAN), "NaN");
         assert_eq!(number_to_string(f64::INFINITY), "Infinity");
+        // Two shortest spellings as close to the value (each sum is exact): the even
+        // one, as V8 writes it.
+        assert_eq!(
+            number_to_string(964_595_762_081_444.0 + 0.25),
+            "964595762081444.2"
+        );
+        assert_eq!(
+            number_to_string(-(1_791_199_423_665.0 + 0.531_25)),
+            "-1791199423665.5312"
+        );
+        assert_eq!(
+            number_to_string(-(2.0_f64.powi(-25))),
+            "-2.9802322387695312e-8"
+        );
+        assert_eq!(number_to_string(123_456.789), "123456.789");
     }
 
     #[test]
@@ -563,6 +598,13 @@ mod tests {
         assert_eq!(math_round(0.499_999_999_999_999_94), 0.0);
         assert_eq!(math_round(7.4), 7.0);
         assert!(math_round(f64::NAN).is_nan());
+        // -0.5 up to 0 rounds to -0, as V8's does.
+        for negative in [-0.5, -0.4, -1e-300, -0.0] {
+            assert!(math_round(negative).is_sign_negative(), "{negative}");
+            assert_eq!(math_round(negative), 0.0);
+        }
+        assert!(math_round(0.4).is_sign_positive());
+        assert_eq!(math_round(-0.500_000_000_000_000_1), -1.0);
     }
 
     #[test]
