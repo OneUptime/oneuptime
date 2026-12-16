@@ -24,7 +24,6 @@ use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, CancellationProbe, LlmCompletionBackend,
     ObservabilityToolExecutor, ToolExecutionOutcome, MAX_TOOL_RESULT_CHARS,
 };
-use crate::governance::{AIAgentRunLimits, AIRunTimeLimitSource};
 use crate::llm::{
     is_js_white_space, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LlmError,
     StopReason, THINKING_ROOM_TOKENS,
@@ -33,6 +32,7 @@ use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::tokens::{count, AiTokenUsageSum};
 
@@ -72,8 +72,6 @@ const TRUNCATED_ANSWER_NOTE: &str = "\n\n_[Answer truncated by the output token 
 const TITLE_SYSTEM_PROMPT: &str = "You title conversations. Reply with ONLY a concise 3-8 word title for the conversation — no quotes, no trailing punctuation, no explanation.";
 /// A failure the server keeps to itself, as the person reads it.
 const SERVER_ERROR: &str = "Server Error";
-/// The longest a project's time limit per run is, in minutes (`MAX_AI_RUN_TIME_LIMIT_IN_MINUTES`).
-const MAX_AI_RUN_TIME_LIMIT_IN_MINUTES: i32 = 24 * 60;
 
 // A tool result's frame (`frameToolResult`), which the model cites it by.
 const TOOL_RESULT_FRAME_START: &str = "<tool_result source=\"untrusted_telemetry_data\" citation=\"";
@@ -93,8 +91,9 @@ pub struct TurnDeps {
     pub llm: Arc<dyn ProjectLlm>,
     /// The tools that read the project's records.
     pub tools: Arc<dyn ObservabilityToolExecutor>,
-    /// The Dashboard's address, for the link under an answer a project's limit stopped.
-    pub dashboard_url: Option<String>,
+    /// The project's limits per run, read when the turn starts (`AIRunLimitsReader`), with the
+    /// link under an answer a project's limit stopped.
+    pub run_limits: Option<Arc<dyn AiRunLimitsSource>>,
 }
 
 /// One turn: who asked, in which conversation, and the rows it fills in.
@@ -505,42 +504,6 @@ impl CancellationProbe for TurnCancellation {
     }
 }
 
-/// The project's limits per run (`AIAgentRunLimitsHelper.fromSettings`): each cap a whole
-/// number of at least one, or none; the time limit the project's, held to a day, or the
-/// default.
-pub fn run_limits_of(settings: &ProjectAiSettings) -> AIAgentRunLimits {
-    let cap = |value: Option<i32>| {
-        value
-            .filter(|value| *value >= 1)
-            .and_then(|value| u64::try_from(value).ok())
-    };
-    let mut limits = AIAgentRunLimits {
-        max_llm_calls: cap(settings.max_model_calls),
-        max_tool_calls: cap(settings.max_tool_calls),
-        max_tokens: cap(settings.max_tokens),
-        ..AIAgentRunLimits::default()
-    };
-    if let Some(minutes) = settings
-        .time_limit_in_minutes
-        .filter(|minutes| *minutes > 0)
-        .map(|minutes| minutes.clamp(1, MAX_AI_RUN_TIME_LIMIT_IN_MINUTES))
-        .and_then(|minutes| u64::try_from(minutes).ok())
-    {
-        limits.max_wall_clock_ms = minutes * 60_000;
-        limits.time_limit_source = AIRunTimeLimitSource::Project;
-    }
-    limits
-}
-
-/// The Dashboard page of the project's limits per run, at its card (`getSettingsUrl`).
-fn limits_settings_url(dashboard_url: Option<&str>, project_id: Uuid) -> Option<String> {
-    let base = dashboard_url?.trim_end_matches('/');
-    let has_host = url::Url::parse(base)
-        .ok()
-        .is_some_and(|url| url.host_str().is_some_and(|host| !host.is_empty()));
-    has_host.then(|| format!("{base}/{project_id}/settings/ai-features#LimitsPerRun"))
-}
-
 /// The page a turn is about (`resolvePageContext`): the one the question was asked on, kept on
 /// the conversation for the questions after it; else the one the conversation keeps. A failure
 /// here leaves the turn with what the question carried.
@@ -676,9 +639,6 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
     step.enable_observability_toolbox = !request.offered_tools.is_empty();
     step.allowed_toolbox_tool_names = Some(request.offered_tools.clone());
     step.inject_observability_instructions = false;
-    step.run_limits = Some(run_limits_of(&settings));
-    step.limits_settings_url =
-        limits_settings_url(turn.deps.dashboard_url.as_deref(), request.project_id);
     step.is_cancelled = Some(Arc::new(TurnCancellation {
         turn: Arc::clone(turn),
     }));
@@ -691,7 +651,7 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
     // Conversations are personal; the AI Log is readable by the whole project.
     context.store_content_previews = false;
     context.conversation_id = Some(request.conversation_id.to_string());
-    let runner = AgenticStepRunner::new(
+    let mut runner = AgenticStepRunner::new(
         Arc::new(TurnLlm {
             turn: Arc::clone(turn),
             context,
@@ -700,6 +660,10 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
             turn: Arc::clone(turn),
         }),
     );
+    // The project's limits per run, read as every run's are when it starts.
+    if let Some(source) = &turn.deps.run_limits {
+        runner = runner.with_run_limits_source(Arc::clone(source));
+    }
     let result = match runner.run(&step).await {
         Ok(result) => result,
         Err(error) => {
@@ -961,38 +925,5 @@ mod tests {
         assert!(text.ends_with(TRUNCATED_RESULT));
         assert!(frame("C1", 1, &text).encode_utf16().count() <= MAX_TOOL_RESULT_CHARS);
         assert_eq!(fit_to_frame("short", "C1", 1), ("short".to_string(), false));
-    }
-
-    #[test]
-    fn the_projects_limits_are_read_as_node_reads_them() {
-        let limits = run_limits_of(&ProjectAiSettings {
-            max_model_calls: Some(5),
-            max_tool_calls: Some(0),
-            max_tokens: None,
-            time_limit_in_minutes: Some(5_000),
-            ai_context: None,
-        });
-        assert_eq!(limits.max_llm_calls, Some(5));
-        assert_eq!(limits.max_tool_calls, None);
-        assert_eq!(limits.max_tokens, None);
-        assert_eq!(limits.max_wall_clock_ms, 1_440 * 60_000);
-        assert_eq!(limits.time_limit_source, AIRunTimeLimitSource::Project);
-        assert_eq!(
-            run_limits_of(&ProjectAiSettings::default()),
-            AIAgentRunLimits::default()
-        );
-    }
-
-    #[test]
-    fn the_limits_link_needs_the_dashboards_host() {
-        let project = Uuid::nil();
-        assert_eq!(
-            limits_settings_url(Some("https://oneuptime.example/dashboard/"), project),
-            Some(format!(
-                "https://oneuptime.example/dashboard/{project}/settings/ai-features#LimitsPerRun"
-            ))
-        );
-        assert_eq!(limits_settings_url(Some("/dashboard"), project), None);
-        assert_eq!(limits_settings_url(None, project), None);
     }
 }

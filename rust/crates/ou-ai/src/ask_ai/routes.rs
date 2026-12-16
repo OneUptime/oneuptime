@@ -393,7 +393,7 @@ async fn send(
             store,
             llm,
             tools: Arc::clone(&state.observability_executor),
-            dashboard_url: state.dashboard_url_text().map(str::to_string),
+            run_limits: state.run_limits_source(),
         },
         TurnRequest {
             project_id,

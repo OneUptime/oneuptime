@@ -73,19 +73,11 @@ pub struct MessageRow {
     pub widgets: Vec<Value>,
 }
 
-/// What a turn reads of its project.
+/// What a turn reads of its project (its limits per run are the runner's to read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectAiSettings {
     /// What the project's team wrote for OneUptime AI (`Project.aiContext`).
     pub ai_context: Option<String>,
-    /// The project's cap on model calls per run.
-    pub max_model_calls: Option<i32>,
-    /// The project's cap on tool calls per run.
-    pub max_tool_calls: Option<i32>,
-    /// The project's cap on tokens per run.
-    pub max_tokens: Option<i32>,
-    /// The project's time limit per run.
-    pub time_limit_in_minutes: Option<i32>,
 }
 
 /// What a run has done so far, as its row counts it.
@@ -155,12 +147,10 @@ impl AskAiStore {
         Ok(row.map(|row| row.try_get::<Option<bool>, _>("enableAi").ok().flatten()))
     }
 
-    /// The project's AI context and run limits.
+    /// The project's AI context.
     pub async fn project_ai_settings(&self, project_id: Uuid) -> Result<ProjectAiSettings, DbError> {
         let row = sqlx::query(
-            r#"SELECT "aiContext", "aiRunMaxModelCalls", "aiRunMaxToolCalls", "aiRunMaxTokens",
-                      "aiRunTimeLimitInMinutes"
-               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            r#"SELECT "aiContext" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
         .fetch_optional(&self.pool)
@@ -168,10 +158,6 @@ impl AskAiStore {
         .map_err(failed("Project"))?;
         Ok(row.map_or_else(ProjectAiSettings::default, |row| ProjectAiSettings {
             ai_context: row.try_get("aiContext").ok().flatten(),
-            max_model_calls: row.try_get("aiRunMaxModelCalls").ok().flatten(),
-            max_tool_calls: row.try_get("aiRunMaxToolCalls").ok().flatten(),
-            max_tokens: row.try_get("aiRunMaxTokens").ok().flatten(),
-            time_limit_in_minutes: row.try_get("aiRunTimeLimitInMinutes").ok().flatten(),
         }))
     }
 
