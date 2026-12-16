@@ -296,7 +296,9 @@ impl World {
 
     fn parent(&self, kind: CustomDomainKind) -> (&'static str, &'static str, Uuid) {
         match kind {
-            CustomDomainKind::StatusPage => ("StatusPageDomain", "statusPageId", self.status_page_id),
+            CustomDomainKind::StatusPage => {
+                ("StatusPageDomain", "statusPageId", self.status_page_id)
+            }
             CustomDomainKind::Dashboard => ("DashboardDomain", "dashboardId", self.dashboard_id),
             CustomDomainKind::Form => ("FormDomain", "formId", self.form_id),
         }
@@ -357,17 +359,25 @@ impl World {
 
     /// The domain answers its verification address on this installation, over http.
     fn reaches(&self, kind: CustomDomainKind, full_domain: &str, id: Uuid) {
-        self.reach
-            .answer(&verification_url(kind, "http", full_domain, &token(id)), 200);
+        self.reach.answer(
+            &verification_url(kind, "http", full_domain, &token(id)),
+            200,
+        );
     }
 
     /// The domain serves its certificate: its verification address answers over HTTPS.
     fn serves(&self, kind: CustomDomainKind, full_domain: &str, id: Uuid) {
-        self.reach
-            .answer(&verification_url(kind, "https", full_domain, &token(id)), 200);
+        self.reach.answer(
+            &verification_url(kind, "https", full_domain, &token(id)),
+            200,
+        );
     }
 
-    async fn run(&self, kind: CustomDomainKind, step: CertificateStep) -> Result<String, Box<dyn std::error::Error>> {
+    async fn run(
+        &self,
+        kind: CustomDomainKind,
+        step: CertificateStep,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
         jobs::register_executors(&mut registry, &self.certs);
         let name = step.job_name(kind);
@@ -454,12 +464,18 @@ async fn the_cname_sweep_verifies_due_domains_orders_their_certificates_and_writ
     let recently = now - Duration::minutes(5);
 
     // Its record went live: found through DNS.
-    let live = world.add_domain(kind, "live.acme.test", Flags::default(), recently).await?;
+    let live = world
+        .add_domain(kind, "live.acme.test", Flags::default(), recently)
+        .await?;
     world.dns.point("live.acme.test", TARGET);
     // Its record is not there yet.
-    let missing = world.add_domain(kind, "missing.acme.test", Flags::default(), recently).await?;
+    let missing = world
+        .add_domain(kind, "missing.acme.test", Flags::default(), recently)
+        .await?;
     // Found, but not due a check: looked for since long ago, in another hour.
-    let not_due = world.add_domain(kind, "later.acme.test", Flags::default(), long_ago()).await?;
+    let not_due = world
+        .add_domain(kind, "later.acme.test", Flags::default(), long_ago())
+        .await?;
     world.dns.point("later.acme.test", TARGET);
     // Recorded as ordered once, and its record is gone.
     let lost = world
@@ -489,11 +505,16 @@ async fn the_cname_sweep_verifies_due_domains_orders_their_certificates_and_writ
     world.reaches(kind, "uploaded.acme.test", uploaded);
 
     let summary = world.run(kind, CertificateStep::VerifyCname).await?;
-    assert!(summary.contains("4 unverified status page domain(s): 2 verified now"), "{summary}");
+    assert!(
+        summary.contains("4 unverified status page domain(s): 2 verified now"),
+        "{summary}"
+    );
 
     let live_row = world.row(kind, live).await?;
     assert!(live_row.verified && live_row.ordered, "{live_row:?}");
-    assert!(certificate_of(&world.pool, "live.acme.test").await?.is_some());
+    assert!(certificate_of(&world.pool, "live.acme.test")
+        .await?
+        .is_some());
     assert_eq!(world.ca.ordered(), vec!["live.acme.test".to_string()]);
 
     // A check that finds the record missing again writes nothing.
@@ -501,16 +522,28 @@ async fn the_cname_sweep_verifies_due_domains_orders_their_certificates_and_writ
     assert!(!world.row(kind, missing).await?.verified);
     // Not due: not even asked.
     let asked = world.reach.asked();
-    assert!(!asked.iter().any(|url| url.contains("later.acme.test")), "{asked:?}");
+    assert!(
+        !asked.iter().any(|url| url.contains("later.acme.test")),
+        "{asked:?}"
+    );
     assert!(!world.row(kind, not_due).await?.verified);
     // A record gone from a domain recorded as ordered: its certificate unrecorded.
     let lost_row = world.row(kind, lost).await?;
-    assert!(!lost_row.verified && !lost_row.ordered && !lost_row.provisioned, "{lost_row:?}");
+    assert!(
+        !lost_row.verified && !lost_row.ordered && !lost_row.provisioned,
+        "{lost_row:?}"
+    );
     // The uploaded one: verified, and nothing ordered for it.
     let uploaded_row = world.row(kind, uploaded).await?;
-    assert!(uploaded_row.verified && !uploaded_row.ordered, "{uploaded_row:?}");
+    assert!(
+        uploaded_row.verified && !uploaded_row.ordered,
+        "{uploaded_row:?}"
+    );
     // The order placed right after the check did not check the record again.
-    let live_requests = asked.iter().filter(|url| url.contains("live.acme.test")).count();
+    let live_requests = asked
+        .iter()
+        .filter(|url| url.contains("live.acme.test"))
+        .count();
     assert_eq!(live_requests, 2, "{asked:?}");
     Ok(())
 }
@@ -520,8 +553,7 @@ async fn the_cname_sweep_verifies_due_domains_orders_their_certificates_and_writ
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_order_sweep_orders_five_records_issued_ones_and_shares_its_window(
-) -> TestResult {
+async fn the_order_sweep_orders_five_records_issued_ones_and_shares_its_window() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = World::new(pool, targets(TARGET)).await?;
     let kind = CustomDomainKind::StatusPage;
@@ -537,10 +569,20 @@ async fn the_order_sweep_orders_five_records_issued_ones_and_shares_its_window(
         waiting_ids.push((name, id));
     }
     // Verified again after a blip, its certificate still good: only recorded as ordered.
-    let issued = world.add_domain(kind, "issued.acme.test", verified, Utc::now()).await?;
-    store_certificate(&world.pool, "issued.acme.test", Utc::now(), Utc::now() + Duration::days(60)).await?;
+    let issued = world
+        .add_domain(kind, "issued.acme.test", verified, Utc::now())
+        .await?;
+    store_certificate(
+        &world.pool,
+        "issued.acme.test",
+        Utc::now(),
+        Utc::now() + Duration::days(60),
+    )
+    .await?;
     // Its last order failed a moment ago: it waits.
-    let backing_off = world.add_domain(kind, "backoff.acme.test", verified, Utc::now()).await?;
+    let backing_off = world
+        .add_domain(kind, "backoff.acme.test", verified, Utc::now())
+        .await?;
     world.reaches(kind, "backoff.acme.test", backing_off);
     record_failure(
         world.cache.as_ref(),
@@ -566,7 +608,11 @@ async fn the_order_sweep_orders_five_records_issued_ones_and_shares_its_window(
         let row = world.row(kind, *id).await?;
         assert!(row.verified && row.ordered, "{name}: {row:?}");
         // Checked once more before the order: the sweep did not just verify it.
-        assert!(world.reach.asked().iter().any(|url| url.contains(name.as_str())));
+        assert!(world
+            .reach
+            .asked()
+            .iter()
+            .any(|url| url.contains(name.as_str())));
     }
     assert!(world.row(kind, issued).await?.ordered);
     assert!(!world.row(kind, backing_off).await?.ordered);
@@ -588,8 +634,8 @@ async fn the_order_sweep_orders_five_records_issued_ones_and_shares_its_window(
 }
 
 #[tokio::test]
-async fn a_failed_order_is_kept_with_its_cause_and_its_domain_waits_before_the_next(
-) -> TestResult {
+async fn a_failed_order_is_kept_with_its_cause_and_its_domain_waits_before_the_next() -> TestResult
+{
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = World::new(pool, targets(TARGET)).await?;
     let kind = CustomDomainKind::Form;
@@ -608,18 +654,24 @@ async fn a_failed_order_is_kept_with_its_cause_and_its_domain_waits_before_the_n
     world.ca.failing.lock().insert(
         "caa.acme.test".to_string(),
         CertificateOrderError {
-            message: "A CAA DNS record on caa.acme.test forbids Let's Encrypt from issuing.".to_string(),
+            message: "A CAA DNS record on caa.acme.test forbids Let's Encrypt from issuing."
+                .to_string(),
             cause: CertificateOrderFailureCause::Caa,
         },
     );
 
     world.run(kind, CertificateStep::OrderSsl).await?;
     let failures = failures_of(world.cache.as_ref(), &["caa.acme.test".to_string()]).await;
-    let failure = failures.get("caa.acme.test").ok_or("the failure was not kept")?;
+    let failure = failures
+        .get("caa.acme.test")
+        .ok_or("the failure was not kept")?;
     assert_eq!(failure.cause.as_deref(), Some("caa"));
     assert_eq!(failure.failures, 1);
     assert!(failure.error.contains("forbids Let's Encrypt"));
-    assert_eq!(failure.first_failed_at.as_deref(), Some(failure.failed_at.as_str()));
+    assert_eq!(
+        failure.first_failed_at.as_deref(),
+        Some(failure.failed_at.as_str())
+    );
     assert!(!world.row(kind, id).await?.ordered);
 
     // The next run waits out the domain's back-off: no second order.
@@ -628,7 +680,10 @@ async fn a_failed_order_is_kept_with_its_cause_and_its_domain_waits_before_the_n
 
     // Once an order succeeds, the failure is forgotten.
     world.ca.failing.lock().clear();
-    world.cache.delete("CustomDomainCertificateOrderFailure-caa.acme.test").await?;
+    world
+        .cache
+        .delete("CustomDomainCertificateOrderFailure-caa.acme.test")
+        .await?;
     world.run(kind, CertificateStep::OrderSsl).await?;
     assert!(world.row(kind, id).await?.ordered);
     let failures = failures_of(world.cache.as_ref(), &["caa.acme.test".to_string()]).await;
@@ -653,14 +708,17 @@ async fn without_an_account_key_nothing_is_ordered_and_why_is_kept() -> TestResu
         )
         .await?;
     world.reaches(kind, "nokey.acme.test", id);
-    *world.ca.refusal.lock() = Some("No Let's Encrypt account key found in environment variables.".to_string());
+    *world.ca.refusal.lock() =
+        Some("No Let's Encrypt account key found in environment variables.".to_string());
     let window = window_index(Utc::now());
 
     world.run(kind, CertificateStep::OrderSsl).await?;
 
     assert!(world.ca.ordered().is_empty());
     let failures = failures_of(world.cache.as_ref(), &["nokey.acme.test".to_string()]).await;
-    let failure = failures.get("nokey.acme.test").ok_or("the refusal was not kept")?;
+    let failure = failures
+        .get("nokey.acme.test")
+        .ok_or("the refusal was not kept")?;
     assert!(failure.error.starts_with("No Let's Encrypt account key"));
     assert_eq!(failure.cause.as_deref(), Some("other"));
     if window_index(Utc::now()) == window {
@@ -716,14 +774,22 @@ async fn renewals_may_use_the_whole_window_and_new_certificates_only_part_of_it(
     for _ in 0..12 {
         assert!(
             orders
-                .take_allowance(CertificateOrderReason::FirstCertificate, now, "new.acme.test")
+                .take_allowance(
+                    CertificateOrderReason::FirstCertificate,
+                    now,
+                    "new.acme.test"
+                )
                 .await
         );
     }
     // New certificates have used theirs; a refusal adds nothing to the count.
     assert!(
         !orders
-            .take_allowance(CertificateOrderReason::FirstCertificate, now, "new.acme.test")
+            .take_allowance(
+                CertificateOrderReason::FirstCertificate,
+                now,
+                "new.acme.test"
+            )
             .await
     );
     let allowance = format!("{ALLOWANCE_NAMESPACE}-window-{window}");
@@ -759,13 +825,25 @@ async fn the_order_status_sweep_reorders_a_missing_certificate_and_never_one_tha
         ordered: true,
         ..Flags::default()
     };
-    let has_one = world.add_domain(kind, "has.acme.test", ordered, Utc::now()).await?;
+    let has_one = world
+        .add_domain(kind, "has.acme.test", ordered, Utc::now())
+        .await?;
     world.reaches(kind, "has.acme.test", has_one);
-    store_certificate(&world.pool, "has.acme.test", Utc::now(), Utc::now() + Duration::days(70)).await?;
-    let lost_one = world.add_domain(kind, "gone.acme.test", ordered, Utc::now()).await?;
+    store_certificate(
+        &world.pool,
+        "has.acme.test",
+        Utc::now(),
+        Utc::now() + Duration::days(70),
+    )
+    .await?;
+    let lost_one = world
+        .add_domain(kind, "gone.acme.test", ordered, Utc::now())
+        .await?;
     world.reaches(kind, "gone.acme.test", lost_one);
     // Its certificate is gone and so is its record: the re-order checks it, and records it.
-    let unpointed = world.add_domain(kind, "unpointed.acme.test", ordered, Utc::now()).await?;
+    let unpointed = world
+        .add_domain(kind, "unpointed.acme.test", ordered, Utc::now())
+        .await?;
     // Uploaded: never re-ordered.
     world
         .add_domain(
@@ -782,9 +860,14 @@ async fn the_order_status_sweep_reorders_a_missing_certificate_and_never_one_tha
     world.run(kind, CertificateStep::CheckOrderStatus).await?;
 
     assert_eq!(world.ca.ordered(), vec!["gone.acme.test".to_string()]);
-    assert!(certificate_of(&world.pool, "gone.acme.test").await?.is_some());
+    assert!(certificate_of(&world.pool, "gone.acme.test")
+        .await?
+        .is_some());
     let unpointed_row = world.row(kind, unpointed).await?;
-    assert!(!unpointed_row.verified && !unpointed_row.ordered, "{unpointed_row:?}");
+    assert!(
+        !unpointed_row.verified && !unpointed_row.ordered,
+        "{unpointed_row:?}"
+    );
     assert!(world.row(kind, has_one).await?.ordered);
     Ok(())
 }
@@ -804,7 +887,9 @@ async fn the_provisioning_sweep_records_served_certificates_and_unverifies_a_rem
         ordered: true,
         ..Flags::default()
     };
-    let served = world.add_domain(kind, "served.acme.test", ordered, Utc::now()).await?;
+    let served = world
+        .add_domain(kind, "served.acme.test", ordered, Utc::now())
+        .await?;
     world.serves(kind, "served.acme.test", served);
     // Was served; is not now, but its record still points here.
     let lapsed = world
@@ -820,18 +905,28 @@ async fn the_provisioning_sweep_records_served_certificates_and_unverifies_a_rem
         .await?;
     world.dns.point("lapsed.acme.test", TARGET);
     // Not served, and its record is gone.
-    let removed = world.add_domain(kind, "removed.acme.test", ordered, Utc::now()).await?;
+    let removed = world
+        .add_domain(kind, "removed.acme.test", ordered, Utc::now())
+        .await?;
     world.dns.remove("removed.acme.test");
 
-    let summary = world.run(kind, CertificateStep::CheckSslProvisioningStatus).await?;
+    let summary = world
+        .run(kind, CertificateStep::CheckSslProvisioningStatus)
+        .await?;
     assert!(summary.contains("3 ordered form domain(s)"), "{summary}");
 
     let served_row = world.row(kind, served).await?;
     assert!(served_row.provisioned && served_row.verified && served_row.ordered);
     let lapsed_row = world.row(kind, lapsed).await?;
-    assert!(!lapsed_row.provisioned && lapsed_row.verified && lapsed_row.ordered, "{lapsed_row:?}");
+    assert!(
+        !lapsed_row.provisioned && lapsed_row.verified && lapsed_row.ordered,
+        "{lapsed_row:?}"
+    );
     let removed_row = world.row(kind, removed).await?;
-    assert!(!removed_row.provisioned && !removed_row.verified && !removed_row.ordered, "{removed_row:?}");
+    assert!(
+        !removed_row.provisioned && !removed_row.verified && !removed_row.ordered,
+        "{removed_row:?}"
+    );
     // The form's own verification address, over HTTPS.
     let asked = world.reach.asked();
     assert!(
@@ -863,54 +958,105 @@ async fn the_renewal_run_renews_its_own_due_certificates_and_keeps_or_removes_on
         provisioned: true,
         custom: false,
     };
-    let due = |days: i64| (now + Duration::days(days) - Duration::days(90), now + Duration::days(days));
+    let due = |days: i64| {
+        (
+            now + Duration::days(days) - Duration::days(90),
+            now + Duration::days(days),
+        )
+    };
 
     // Due, its record in place: renewed.
-    let renewing = world.add_domain(kind, "renew.acme.test", ordered, now).await?;
+    let renewing = world
+        .add_domain(kind, "renew.acme.test", ordered, now)
+        .await?;
     world.reaches(kind, "renew.acme.test", renewing);
     let (issued, expires) = due(5);
     store_certificate(&world.pool, "renew.acme.test", issued, expires).await?;
     // Due, its record gone, still serving: kept, and the failure kept as cname-removed.
-    world.add_domain(kind, "blip.acme.test", ordered, now).await?;
+    world
+        .add_domain(kind, "blip.acme.test", ordered, now)
+        .await?;
     store_certificate(&world.pool, "blip.acme.test", issued, expires).await?;
     // Expired, its record gone: removed, and the domain no longer ordered.
-    let dead = world.add_domain(kind, "dead.acme.test", ordered, now).await?;
+    let dead = world
+        .add_domain(kind, "dead.acme.test", ordered, now)
+        .await?;
     let (issued_long_ago, expired) = due(-2);
     store_certificate(&world.pool, "dead.acme.test", issued_long_ago, expired).await?;
     // Not due yet.
-    let fresh = world.add_domain(kind, "fresh.acme.test", ordered, now).await?;
+    let fresh = world
+        .add_domain(kind, "fresh.acme.test", ordered, now)
+        .await?;
     world.reaches(kind, "fresh.acme.test", fresh);
     let (issued_recently, expires_later) = due(60);
-    store_certificate(&world.pool, "fresh.acme.test", issued_recently, expires_later).await?;
+    store_certificate(
+        &world.pool,
+        "fresh.acme.test",
+        issued_recently,
+        expires_later,
+    )
+    .await?;
     // A dashboard's certificate, due: not this run's.
-    let board = world.add_domain(CustomDomainKind::Dashboard, "board.acme.test", ordered, now).await?;
+    let board = world
+        .add_domain(CustomDomainKind::Dashboard, "board.acme.test", ordered, now)
+        .await?;
     world.reaches(CustomDomainKind::Dashboard, "board.acme.test", board);
     store_certificate(&world.pool, "board.acme.test", issued, expires).await?;
     // The ACME account's own record: no domain's.
-    store_certificate(&world.pool, "__oneuptime_acme_account_key__", issued_long_ago, expired).await?;
+    store_certificate(
+        &world.pool,
+        "__oneuptime_acme_account_key__",
+        issued_long_ago,
+        expired,
+    )
+    .await?;
 
     world.run(kind, CertificateStep::RenewCerts).await?;
 
     assert_eq!(world.ca.ordered(), vec!["renew.acme.test".to_string()]);
-    let renewed_until = certificate_of(&world.pool, "renew.acme.test").await?.ok_or("renewed away")?;
+    let renewed_until = certificate_of(&world.pool, "renew.acme.test")
+        .await?
+        .ok_or("renewed away")?;
     assert!(renewed_until > now + Duration::days(80));
 
-    assert_eq!(certificate_of(&world.pool, "blip.acme.test").await?, Some(expires));
+    assert_eq!(
+        certificate_of(&world.pool, "blip.acme.test").await?,
+        Some(expires)
+    );
     let failures = failures_of(world.cache.as_ref(), &["blip.acme.test".to_string()]).await;
-    let blip = failures.get("blip.acme.test").ok_or("the CNAME failure was not kept")?;
+    let blip = failures
+        .get("blip.acme.test")
+        .ok_or("the CNAME failure was not kept")?;
     assert_eq!(blip.cause.as_deref(), Some("cname-removed"));
-    assert!(blip.error.contains("because its CNAME record could not be verified"));
+    assert!(blip
+        .error
+        .contains("because its CNAME record could not be verified"));
 
     assert_eq!(certificate_of(&world.pool, "dead.acme.test").await?, None);
     let dead_row = world.row(kind, dead).await?;
-    assert!(!dead_row.ordered && !dead_row.provisioned && dead_row.verified, "{dead_row:?}");
+    assert!(
+        !dead_row.ordered && !dead_row.provisioned && dead_row.verified,
+        "{dead_row:?}"
+    );
 
-    assert_eq!(certificate_of(&world.pool, "fresh.acme.test").await?, Some(expires_later));
-    assert_eq!(certificate_of(&world.pool, "board.acme.test").await?, Some(expires));
-    assert!(certificate_of(&world.pool, "__oneuptime_acme_account_key__").await?.is_some());
+    assert_eq!(
+        certificate_of(&world.pool, "fresh.acme.test").await?,
+        Some(expires_later)
+    );
+    assert_eq!(
+        certificate_of(&world.pool, "board.acme.test").await?,
+        Some(expires)
+    );
+    assert!(
+        certificate_of(&world.pool, "__oneuptime_acme_account_key__")
+            .await?
+            .is_some()
+    );
 
     // The dashboards' run renews the dashboard's.
-    world.run(CustomDomainKind::Dashboard, CertificateStep::RenewCerts).await?;
+    world
+        .run(CustomDomainKind::Dashboard, CertificateStep::RenewCerts)
+        .await?;
     assert!(world.ca.ordered().contains(&"board.acme.test".to_string()));
     Ok(())
 }
@@ -938,7 +1084,10 @@ async fn a_dashboards_jobs_do_nothing_without_its_cname_record() -> TestResult {
     world.reaches(kind, "off.acme.test", id);
     for step in CertificateStep::ALL {
         let summary = world.run(kind, step).await?;
-        assert!(summary.contains("DASHBOARD_CNAME_RECORD is not set"), "{summary}");
+        assert!(
+            summary.contains("DASHBOARD_CNAME_RECORD is not set"),
+            "{summary}"
+        );
     }
     assert!(world.ca.ordered().is_empty());
     assert!(world.reach.asked().is_empty());
@@ -1045,7 +1194,11 @@ mod notices {
         Ok(user)
     }
 
-    async fn notice_of(world: &World, kind: CustomDomainKind, id: Uuid) -> Result<Option<Value>, sqlx::Error> {
+    async fn notice_of(
+        world: &World,
+        kind: CustomDomainKind,
+        id: Uuid,
+    ) -> Result<Option<Value>, sqlx::Error> {
         let (table, _, _) = world.parent(kind);
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "certificateNotice" FROM "{table}" WHERE "_id" = $1"#
@@ -1112,46 +1265,120 @@ mod notices {
         };
 
         // A free certificate whose renewal has failed for two days, over a CAA record: ten days left.
-        let failing = world.add_domain(CustomDomainKind::StatusPage, "failing.acme.test", ordered, since).await?;
-        store_certificate(&world.pool, "failing.acme.test", now - Duration::days(80), now + Duration::days(10)).await?;
-        record_failure(world.cache.as_ref(), "failing.acme.test", "A CAA record on failing.acme.test leaves Let's Encrypt out.", Some(CertificateOrderFailureCause::Caa), now - Duration::days(2)).await;
-        record_failure(world.cache.as_ref(), "failing.acme.test", "A CAA record on failing.acme.test leaves Let's Encrypt out.", Some(CertificateOrderFailureCause::Caa), now - Duration::hours(1)).await;
+        let failing = world
+            .add_domain(
+                CustomDomainKind::StatusPage,
+                "failing.acme.test",
+                ordered,
+                since,
+            )
+            .await?;
+        store_certificate(
+            &world.pool,
+            "failing.acme.test",
+            now - Duration::days(80),
+            now + Duration::days(10),
+        )
+        .await?;
+        record_failure(
+            world.cache.as_ref(),
+            "failing.acme.test",
+            "A CAA record on failing.acme.test leaves Let's Encrypt out.",
+            Some(CertificateOrderFailureCause::Caa),
+            now - Duration::days(2),
+        )
+        .await;
+        record_failure(
+            world.cache.as_ref(),
+            "failing.acme.test",
+            "A CAA record on failing.acme.test leaves Let's Encrypt out.",
+            Some(CertificateOrderFailureCause::Caa),
+            now - Duration::hours(1),
+        )
+        .await;
         // A certificate its owner uploaded, expiring in 20 days.
         let uploaded = world
             .add_domain(
                 CustomDomainKind::Form,
                 "uploaded.acme.test",
-                Flags { custom: true, verified: true, ..Flags::default() },
+                Flags {
+                    custom: true,
+                    verified: true,
+                    ..Flags::default()
+                },
                 since,
             )
             .await?;
-        sqlx::query(r#"UPDATE "FormDomain" SET "customCertificateExpiresAt" = $1 WHERE "_id" = $2"#)
-            .bind(now + Duration::days(20))
-            .bind(uploaded)
-            .execute(&world.pool)
-            .await?;
+        sqlx::query(
+            r#"UPDATE "FormDomain" SET "customCertificateExpiresAt" = $1 WHERE "_id" = $2"#,
+        )
+        .bind(now + Duration::days(20))
+        .bind(uploaded)
+        .execute(&world.pool)
+        .await?;
         // Port 80 closed for two domains: the server's, not a project's.
         for name in ["closed-a.acme.test", "closed-b.acme.test"] {
-            world.add_domain(CustomDomainKind::StatusPage, name, ordered, since).await?;
-            store_certificate(&world.pool, name, now - Duration::days(80), now + Duration::days(10)).await?;
-            record_failure(world.cache.as_ref(), name, "Let's Encrypt could not connect to port 80.", Some(CertificateOrderFailureCause::Connection), now - Duration::days(3)).await;
+            world
+                .add_domain(CustomDomainKind::StatusPage, name, ordered, since)
+                .await?;
+            store_certificate(
+                &world.pool,
+                name,
+                now - Duration::days(80),
+                now + Duration::days(10),
+            )
+            .await?;
+            record_failure(
+                world.cache.as_ref(),
+                name,
+                "Let's Encrypt could not connect to port 80.",
+                Some(CertificateOrderFailureCause::Connection),
+                now - Duration::days(3),
+            )
+            .await;
         }
         // Healthy.
-        let healthy = world.add_domain(CustomDomainKind::Dashboard, "healthy.acme.test", ordered, since).await?;
-        store_certificate(&world.pool, "healthy.acme.test", now - Duration::days(10), now + Duration::days(80)).await?;
+        let healthy = world
+            .add_domain(
+                CustomDomainKind::Dashboard,
+                "healthy.acme.test",
+                ordered,
+                since,
+            )
+            .await?;
+        store_certificate(
+            &world.pool,
+            "healthy.acme.test",
+            now - Duration::days(10),
+            now + Duration::days(80),
+        )
+        .await?;
 
         let outbox = Arc::new(Outbox::default());
         let summary = notify(&world, &outbox, settings(true)).await?;
-        assert!(summary.contains("2 certificate notices kept, 2 domains told to the owners of 1 projects"), "{summary}");
+        assert!(
+            summary
+                .contains("2 certificate notices kept, 2 domains told to the owners of 1 projects"),
+            "{summary}"
+        );
 
         // One email to the owner, naming both domains.
         let sent = outbox.0.lock().clone();
         assert_eq!(sent.len(), 1, "{sent:?}");
         let email = sent.first().ok_or("no email")?;
         assert_eq!(email.to, "olive@acme.test");
-        assert_eq!(email.subject, "2 custom domains of Acme stop opening over HTTPS soon");
+        assert_eq!(
+            email.subject,
+            "2 custom domains of Acme stop opening over HTTPS soon"
+        );
         assert!(email.html.contains("failing.acme.test"), "{}", email.html);
-        assert!(email.html.contains("Its certificate has failed to renew for more than a day: A CAA record"), "{}", email.html);
+        assert!(
+            email
+                .html
+                .contains("Its certificate has failed to renew for more than a day: A CAA record"),
+            "{}",
+            email.html
+        );
         assert!(email.html.contains("uploaded.acme.test"));
         assert!(email.html.contains(&format!(
             "https://oneuptime.acme.test/dashboard/{}/status-pages/{}/domains",
@@ -1160,23 +1387,40 @@ mod notices {
         assert!(!email.html.contains("closed-a.acme.test"));
 
         // Each told domain's row keeps the notice, told; its updatedAt is left as it was.
-        let kept = notice_of(&world, CustomDomainKind::StatusPage, failing).await?.ok_or("no notice kept")?;
+        let kept = notice_of(&world, CustomDomainKind::StatusPage, failing)
+            .await?
+            .ok_or("no notice kept")?;
         assert_eq!(kept["state"], "renewal-failing");
         assert!(kept["toldAt"].is_string(), "{kept}");
-        assert_eq!(world.row(CustomDomainKind::StatusPage, failing).await?.updated_at, since);
-        let kept_upload = notice_of(&world, CustomDomainKind::Form, uploaded).await?.ok_or("no notice kept")?;
+        assert_eq!(
+            world
+                .row(CustomDomainKind::StatusPage, failing)
+                .await?
+                .updated_at,
+            since
+        );
+        let kept_upload = notice_of(&world, CustomDomainKind::Form, uploaded)
+            .await?
+            .ok_or("no notice kept")?;
         assert_eq!(kept_upload["state"], "uploaded-expires-soon");
-        assert_eq!(notice_of(&world, CustomDomainKind::Dashboard, healthy).await?, None);
+        assert_eq!(
+            notice_of(&world, CustomDomainKind::Dashboard, healthy).await?,
+            None
+        );
 
         // The next run finds the same: nobody is told again.
         let again = notify(&world, &outbox, settings(true)).await?;
-        assert!(again.contains("0 certificate notices kept, 0 domains told"), "{again}");
+        assert!(
+            again.contains("0 certificate notices kept, 0 domains told"),
+            "{again}"
+        );
         assert_eq!(outbox.0.lock().len(), 1);
         Ok(())
     }
 
     #[tokio::test]
-    async fn with_the_emails_off_the_rows_keep_what_was_found_and_nobody_is_emailed() -> TestResult {
+    async fn with_the_emails_off_the_rows_keep_what_was_found_and_nobody_is_emailed() -> TestResult
+    {
         let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let world = World::new(pool, targets(TARGET)).await?;
         owner(&world, "olive@acme.test").await?;
@@ -1185,17 +1429,29 @@ mod notices {
             .add_domain(
                 CustomDomainKind::Dashboard,
                 "removed.acme.test",
-                Flags { verified: true, ordered: true, ..Flags::default() },
+                Flags {
+                    verified: true,
+                    ordered: true,
+                    ..Flags::default()
+                },
                 now - Duration::days(5),
             )
             .await?;
-        store_certificate(&world.pool, "removed.acme.test", now - Duration::days(60), now + Duration::days(30)).await?;
+        store_certificate(
+            &world.pool,
+            "removed.acme.test",
+            now - Duration::days(60),
+            now + Duration::days(30),
+        )
+        .await?;
         record_failure(world.cache.as_ref(), "removed.acme.test", "We could not renew the certificate of removed.acme.test because its CNAME record could not be verified.", Some(CertificateOrderFailureCause::CnameRemoved), now - Duration::days(2)).await;
 
         let outbox = Arc::new(Outbox::default());
         notify(&world, &outbox, settings(false)).await?;
         assert!(outbox.0.lock().is_empty());
-        let kept = notice_of(&world, CustomDomainKind::Dashboard, removed).await?.ok_or("no notice kept")?;
+        let kept = notice_of(&world, CustomDomainKind::Dashboard, removed)
+            .await?
+            .ok_or("no notice kept")?;
         assert_eq!(kept["state"], "cname-removed");
         assert!(kept["toldAt"].is_null(), "{kept}");
         Ok(())

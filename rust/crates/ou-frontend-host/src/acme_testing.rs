@@ -218,7 +218,11 @@ fn thumbprint(jwk: &Value) -> Option<String> {
             text("x")?,
             text("y")?
         ),
-        "RSA" => format!(r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#, text("e")?, text("n")?),
+        "RSA" => format!(
+            r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
+            text("e")?,
+            text("n")?
+        ),
         _ => return None,
     };
     Some(BASE64_URL.encode(Sha256::digest(canonical.as_bytes())))
@@ -248,7 +252,12 @@ async fn new_account(State(state): State<Arc<MockState>>, Json(body): Json<Value
     if let Ok(location) = HeaderValue::from_str(&state.url("/acct/1")) {
         headers.insert(header::LOCATION, location);
     }
-    (StatusCode::CREATED, headers, Json(json!({ "status": "valid" }))).into_response()
+    (
+        StatusCode::CREATED,
+        headers,
+        Json(json!({ "status": "valid" })),
+    )
+        .into_response()
 }
 
 async fn new_order(State(state): State<Arc<MockState>>, Json(body): Json<Value>) -> Response {
@@ -407,8 +416,12 @@ async fn finalize(
             .into_response();
     }
     let now = Utc::now();
-    let Some(pem) = issue(&order.domain, &spki, now - ChronoDuration::hours(1), now + lifetime)
-    else {
+    let Some(pem) = issue(
+        &order.domain,
+        &spki,
+        now - ChronoDuration::hours(1),
+        now + lifetime,
+    ) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, headers).into_response();
     };
     order.certificate = Some(pem);
@@ -548,9 +561,13 @@ fn issue(
     let mut serial = [0u8; 16];
     rng.fill(&mut serial).ok()?;
     serial[0] = (serial[0] & 0x7f).max(1);
-    let ecdsa_with_sha256 = sequence(&[tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])]);
+    let ecdsa_with_sha256 =
+        sequence(&[tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])]);
     let name = |oid: &[u8], value: &str| {
-        tlv(0x31, &sequence(&[tlv(0x06, oid), tlv(0x0c, value.as_bytes())]))
+        tlv(
+            0x31,
+            &sequence(&[tlv(0x06, oid), tlv(0x0c, value.as_bytes())]),
+        )
     };
     let issuer = sequence(&[
         name(&[0x55, 0x04, 0x0a], "OneUptime Test CA"),

@@ -622,14 +622,13 @@ impl CertificateOrders {
             ),
         };
         let Some(counters) = self.counters.as_ref() else {
-            tracing::error!("Could not read the certificate order budget {budget}: not ordering now: no Valkey");
+            tracing::error!(
+                "Could not read the certificate order budget {budget}: not ordering now: no Valkey"
+            );
             return false;
         };
         let key = format!("{SHARE_NAMESPACE}-{budget}-{}", window_index(now));
-        match counters
-            .increment_with_expiry(&key, two_windows())
-            .await
-        {
+        match counters.increment_with_expiry(&key, two_windows()).await {
             Ok(taken) => taken <= max_per_window,
             Err(err) => {
                 tracing::error!(
@@ -741,9 +740,7 @@ impl CertificateOrders {
             None => {
                 // Another ACME server's orders take none of Let's Encrypt's allowance.
                 if self.authority.is_lets_encrypt()
-                    && !self
-                        .take_allowance(order.reason, Utc::now(), domain)
-                        .await
+                    && !self.take_allowance(order.reason, Utc::now(), domain).await
                 {
                     return Ok(CertificateOrderOutcome::LimitReached);
                 }
@@ -840,7 +837,8 @@ impl CertificateOrders {
 
 /// The 15-minute window `now` falls in, the same on every replica (`getWindowIndex`).
 pub fn window_index(now: DateTime<Utc>) -> i64 {
-    now.timestamp_millis().div_euclid(WINDOW_IN_MINUTES * MINUTE_IN_MS)
+    now.timestamp_millis()
+        .div_euclid(WINDOW_IN_MINUTES * MINUTE_IN_MS)
 }
 
 /// Two windows: long enough for every replica's clock.
@@ -919,7 +917,9 @@ pub fn parse_failure(value: &str) -> Option<CertificateOrderFailure> {
         .filter(|count| count.is_finite() && *count > 0.0)
         .map_or(1, |count| {
             // A count of failures in a row is small; a larger one reads as the largest.
-            u32::try_from(count.floor() as i64).unwrap_or(u32::MAX).max(1)
+            u32::try_from(count.floor() as i64)
+                .unwrap_or(u32::MAX)
+                .max(1)
         });
     let cause = object
         .get("cause")
@@ -967,14 +967,15 @@ pub async fn record_failure(
         "" => DEFAULT_FAILURE_ERROR.to_string(),
         error => error.to_string(),
     };
-    let first_failed_at = previous
-        .as_ref()
-        .map_or_else(|| iso(now), |previous| {
+    let first_failed_at = previous.as_ref().map_or_else(
+        || iso(now),
+        |previous| {
             previous
                 .first_failed_at
                 .clone()
                 .unwrap_or_else(|| previous.failed_at.clone())
-        });
+        },
+    );
     let failures = previous
         .as_ref()
         .map_or(0, |previous| previous.failures)
@@ -1164,8 +1165,7 @@ pub fn is_due_for_renewal(certificate: &StoredCertificate, now: DateTime<Utc>) -
     if certificate.domain.is_empty() {
         return false;
     }
-    let lead_time =
-        (renewal_lead_time_in_days(&certificate.domain) * DAY_IN_MS) as f64;
+    let lead_time = (renewal_lead_time_in_days(&certificate.domain) * DAY_IN_MS) as f64;
     let lead = lead_time_in_ms(lead_time, certificate.issued_at, certificate.expires_at);
     // `new Date(expiresAt - lead)` drops what is under a millisecond.
     let renew_at_ms = (certificate.expires_at.timestamp_millis() as f64 - lead).trunc() as i64;
@@ -1316,7 +1316,10 @@ mod tests {
         assert_eq!(format_duration(Duration::from_millis(12_400)), "12s");
         assert_eq!(format_duration(Duration::from_secs(90)), "1m 30s");
         assert_eq!(format_duration(Duration::from_secs(120)), "2m");
-        assert_eq!(format_duration(Duration::from_secs(2 * 3600 + 300)), "2h 5m");
+        assert_eq!(
+            format_duration(Duration::from_secs(2 * 3600 + 300)),
+            "2h 5m"
+        );
         assert_eq!(format_duration(Duration::from_secs(3600)), "1h");
     }
 
@@ -1398,13 +1401,17 @@ mod tests {
             })
         );
         // A record kept before causes and first failures were: it reads, with one failure.
-        let old = parse_failure(r#"{"error":"x","failedAt":"2026-12-16T10:00:00Z","cause":"what"}"#);
+        let old =
+            parse_failure(r#"{"error":"x","failedAt":"2026-12-16T10:00:00Z","cause":"what"}"#);
         assert_eq!(
             old.map(|failure| (failure.failures, failure.cause, failure.first_failed_at)),
             Some((1, None, None))
         );
         assert_eq!(parse_failure(r#"{"error":"x","failedAt":"never"}"#), None);
-        assert_eq!(parse_failure(r#"{"error":7,"failedAt":"2026-12-16T10:00:00Z"}"#), None);
+        assert_eq!(
+            parse_failure(r#"{"error":7,"failedAt":"2026-12-16T10:00:00Z"}"#),
+            None
+        );
         assert_eq!(parse_failure("not json"), None);
     }
 
@@ -1419,8 +1426,14 @@ mod tests {
             failures: 2,
         };
         // Two failures in a row: 30 minutes, less two of grace.
-        assert!(is_waiting_to_retry(Some(&failure), failed + ChronoDuration::minutes(27)));
-        assert!(!is_waiting_to_retry(Some(&failure), failed + ChronoDuration::minutes(28)));
+        assert!(is_waiting_to_retry(
+            Some(&failure),
+            failed + ChronoDuration::minutes(27)
+        ));
+        assert!(!is_waiting_to_retry(
+            Some(&failure),
+            failed + ChronoDuration::minutes(28)
+        ));
         assert!(!is_waiting_to_retry(None, failed));
     }
 
@@ -1429,13 +1442,23 @@ mod tests {
         let items: Vec<String> = (0..40).map(|i| format!("d{i}.example.com")).collect();
         let now = at_ms(1_800_000_000_000);
         let first = pick_for_this_run(items.clone(), 5, now, Clone::clone);
-        let again = pick_for_this_run(items.clone(), 5, now + ChronoDuration::minutes(1), Clone::clone);
+        let again = pick_for_this_run(
+            items.clone(),
+            5,
+            now + ChronoDuration::minutes(1),
+            Clone::clone,
+        );
         assert_eq!(first.len(), 5);
         // Within one window (the same 15 minutes), the same pick.
         if window_index(now) == window_index(now + ChronoDuration::minutes(1)) {
             assert_eq!(first, again);
         }
-        let later = pick_for_this_run(items.clone(), 5, now + ChronoDuration::minutes(15), Clone::clone);
+        let later = pick_for_this_run(
+            items.clone(),
+            5,
+            now + ChronoDuration::minutes(15),
+            Clone::clone,
+        );
         assert_ne!(first, later);
         // No shuffle when everything fits: by key.
         let few = vec!["b".to_string(), "a".to_string()];
@@ -1453,9 +1476,18 @@ mod tests {
             issued_at: Some(expires_at - ChronoDuration::days(90)),
             expires_at,
         };
-        assert!(!is_due_for_renewal(&ninety_days(now + ChronoDuration::days(lead) + ChronoDuration::hours(1)), now));
-        assert!(is_due_for_renewal(&ninety_days(now + ChronoDuration::days(lead) - ChronoDuration::hours(1)), now));
-        assert!(is_due_for_renewal(&ninety_days(now - ChronoDuration::days(1)), now));
+        assert!(!is_due_for_renewal(
+            &ninety_days(now + ChronoDuration::days(lead) + ChronoDuration::hours(1)),
+            now
+        ));
+        assert!(is_due_for_renewal(
+            &ninety_days(now + ChronoDuration::days(lead) - ChronoDuration::hours(1)),
+            now
+        ));
+        assert!(is_due_for_renewal(
+            &ninety_days(now - ChronoDuration::days(1)),
+            now
+        ));
         let _ = issued_at;
         // A day-long certificate is due at the same share of its own life.
         let day_long = StoredCertificate {
@@ -1463,11 +1495,16 @@ mod tests {
             issued_at: Some(now - ChronoDuration::hours(1)),
             expires_at: now + ChronoDuration::hours(23),
         };
-        let share_ms = lead_time_in_ms((lead * DAY_IN_MS) as f64, day_long.issued_at, day_long.expires_at);
+        let share_ms = lead_time_in_ms(
+            (lead * DAY_IN_MS) as f64,
+            day_long.issued_at,
+            day_long.expires_at,
+        );
         assert!(share_ms < (DAY_IN_MS as f64));
         assert_eq!(
             is_due_for_renewal(&day_long, now),
-            (day_long.expires_at.timestamp_millis() as f64 - share_ms) <= now.timestamp_millis() as f64
+            (day_long.expires_at.timestamp_millis() as f64 - share_ms)
+                <= now.timestamp_millis() as f64
         );
     }
 

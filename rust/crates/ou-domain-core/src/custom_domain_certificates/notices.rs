@@ -86,7 +86,10 @@ impl NoticeState {
 
     /// About a certificate its owner uploaded, rather than a free one.
     pub const fn is_uploaded(self) -> bool {
-        matches!(self, Self::UploadedExpiresSoon | Self::UploadedExpiresThisWeek)
+        matches!(
+            self,
+            Self::UploadedExpiresSoon | Self::UploadedExpiresThisWeek
+        )
     }
 }
 
@@ -198,7 +201,11 @@ pub fn sides_of(
         Cause::RejectedName,
         Cause::NameRateLimit,
     ];
-    let reachability = [Cause::Connection, Cause::IncorrectResponse, Cause::SelfCheck];
+    let reachability = [
+        Cause::Connection,
+        Cause::IncorrectResponse,
+        Cause::SelfCheck,
+    ];
     let reaching: Vec<&(String, Cause, bool)> = failing
         .iter()
         .filter(|(_, cause, _)| reachability.contains(cause))
@@ -498,7 +505,10 @@ pub async fn read_rows(pool: &PgPool) -> Result<Vec<NoticeRow>, sqlx::Error> {
                ORDER BY d."createdAt" DESC"#,
             kind.table()
         );
-        for row in sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(pool).await? {
+        for row in sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(pool)
+            .await?
+        {
             let domain = normalize_dns_name(
                 &row.try_get::<Option<String>, _>("fullDomain")?
                     .unwrap_or_default(),
@@ -919,9 +929,15 @@ mod tests {
             order_failure: None,
             order_failure_side: None,
         };
-        assert_eq!(find_problem(&uploaded("2027-02-01T00:00:00.000Z"), now), None);
+        assert_eq!(
+            find_problem(&uploaded("2027-02-01T00:00:00.000Z"), now),
+            None
+        );
         let soon = find_problem(&uploaded("2027-01-10T00:00:00.000Z"), now);
-        assert_eq!(soon.as_ref().map(|p| p.state), Some(NoticeState::UploadedExpiresSoon));
+        assert_eq!(
+            soon.as_ref().map(|p| p.state),
+            Some(NoticeState::UploadedExpiresSoon)
+        );
         assert_eq!(
             soon.map(|p| p.reason),
             Some("The certificate uploaded for own.acme.test expires on 2027-01-10 00:00 UTC. Upload a renewed certificate on its Custom Domains page before then.".to_string())
@@ -930,7 +946,10 @@ mod tests {
             find_problem(&uploaded("2026-12-20T00:00:00.000Z"), now).map(|p| p.state),
             Some(NoticeState::UploadedExpiresThisWeek)
         );
-        assert_eq!(find_problem(&uploaded("2026-12-01T00:00:00.000Z"), now), None);
+        assert_eq!(
+            find_problem(&uploaded("2026-12-01T00:00:00.000Z"), now),
+            None
+        );
     }
 
     #[test]
@@ -952,7 +971,10 @@ mod tests {
             order_failure_side: None,
         };
         // Its failure record lost with Valkey: kept, told already.
-        assert_eq!(next(Some(&kept), None, &facts, now, true).notice, Some(kept.clone()));
+        assert_eq!(
+            next(Some(&kept), None, &facts, now, true).notice,
+            Some(kept.clone())
+        );
         // Renewed: a new certificate, the notice is gone.
         let renewed = Facts {
             certificate_expires_at: Some(at("2027-03-01T00:00:00.000Z")),
@@ -990,12 +1012,20 @@ mod tests {
             subject(Some("Acme"), &told),
             "board.acme.test stops opening over HTTPS on 2026-12-24 10:00 UTC"
         );
-        let body = html(Some("https://oneuptime.acme.test/dashboard"), project, &told);
-        assert!(body.contains("<b>board.acme.test</b> (dashboard Ops &lt;Board&gt;)"), "{body}");
+        let body = html(
+            Some("https://oneuptime.acme.test/dashboard"),
+            project,
+            &told,
+        );
+        assert!(
+            body.contains("<b>board.acme.test</b> (dashboard Ops &lt;Board&gt;)"),
+            "{body}"
+        );
         assert!(body.contains(&format!(
             "https://oneuptime.acme.test/dashboard/{project}/dashboards/{}/custom-domains",
             Uuid::nil()
         )));
-        assert!(html(None, project, &told).contains("Open the Custom Domains page of the dashboard Ops &lt;Board&gt;."));
+        assert!(html(None, project, &told)
+            .contains("Open the Custom Domains page of the dashboard Ops &lt;Board&gt;."));
     }
 }

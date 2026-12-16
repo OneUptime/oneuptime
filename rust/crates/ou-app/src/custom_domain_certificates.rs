@@ -20,8 +20,8 @@ use ou_domain_core::custom_domain_certificates::orders::{
 use ou_domain_core::custom_domain_certificates::reach::LiveDomainReach;
 use ou_domain_core::LiveDnsResolver;
 use ou_frontend_host::acme::{
-    AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions,
-    CertificateOrderFailureCause as AcmeCause, PgAcmeStorage,
+    AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, CertificateOrderFailureCause as AcmeCause,
+    PgAcmeStorage,
 };
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -42,8 +42,7 @@ fn free_certificates_refusal(env: &EnvSource) -> Option<String> {
 }
 
 /// How an order's ACME client is made: from the installation's settings, or a test's.
-pub type ExecutorOf =
-    Arc<dyn Fn(&EnvSource) -> Result<AcmeOrderExecutor, String> + Send + Sync>;
+pub type ExecutorOf = Arc<dyn Fn(&EnvSource) -> Result<AcmeOrderExecutor, String> + Send + Sync>;
 
 /// The ACME server the custom domains' certificates are ordered from, and the certificate
 /// table they are kept in.
@@ -249,13 +248,19 @@ mod tests {
         let other = AcmeOrderError::Tls(TlsError::Acme(
             "timed out waiting for ACME authorization for a.test".to_string(),
         ));
-        assert_eq!(order_error(&other).cause, CertificateOrderFailureCause::Other);
+        assert_eq!(
+            order_error(&other).cause,
+            CertificateOrderFailureCause::Other
+        );
     }
 
     #[test]
     fn no_order_is_placed_without_an_account_key_to_place_it_with() {
         let mut env = EnvSource::new();
-        assert_eq!(free_certificates_refusal(&env).as_deref(), Some(NO_ACCOUNT_KEY));
+        assert_eq!(
+            free_certificates_refusal(&env).as_deref(),
+            Some(NO_ACCOUNT_KEY)
+        );
         env.set("CUSTOM_DOMAIN_CERTIFICATES", " LetsEncrypt ");
         assert_eq!(free_certificates_refusal(&env), None);
         let mut provisioned = EnvSource::new();
@@ -263,7 +268,10 @@ mod tests {
         assert_eq!(free_certificates_refusal(&provisioned), None);
         // Exactly true, as Node reads it.
         provisioned.set("PROVISION_SSL", "TRUE");
-        assert_eq!(free_certificates_refusal(&provisioned).as_deref(), Some(NO_ACCOUNT_KEY));
+        assert_eq!(
+            free_certificates_refusal(&provisioned).as_deref(),
+            Some(NO_ACCOUNT_KEY)
+        );
         let mut keyed = EnvSource::new();
         keyed.set("LETS_ENCRYPT_ACCOUNT_KEY", "LS0tLS1CRUdJTg==");
         assert_eq!(free_certificates_refusal(&keyed), None);

@@ -226,7 +226,12 @@ impl NoticeSettings {
     /// The settings as `env` sets them.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        let may_tell = env.parse_bool("CUSTOM_DOMAIN_CERTIFICATE_EMAILS", true, false, &mut warnings);
+        let may_tell = env.parse_bool(
+            "CUSTOM_DOMAIN_CERTIFICATE_EMAILS",
+            true,
+            false,
+            &mut warnings,
+        );
         for warning in warnings {
             tracing::warn!("{warning}");
         }

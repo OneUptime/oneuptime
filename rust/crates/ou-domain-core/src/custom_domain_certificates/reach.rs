@@ -195,7 +195,10 @@ pub struct ReachAnswer {
 
 /// Whether a request to the domain reaches this OneUptime: its verification address over http,
 /// then over https (`reachesOneUptime`).
-pub async fn reaches_oneuptime(reach: &dyn DomainReach, request: &CnameCheckRequest<'_>) -> ReachAnswer {
+pub async fn reaches_oneuptime(
+    reach: &dyn DomainReach,
+    request: &CnameCheckRequest<'_>,
+) -> ReachAnswer {
     let mut http_status = None;
     for (protocol, url) in [("http", request.http_url), ("https", request.https_url)] {
         match reach.get(url, request.target_label).await {
@@ -310,8 +313,7 @@ pub async fn check_cname(
         return check;
     }
 
-    let (chain, reaches_target, first_hop_failure) =
-        follow_cname_chain(dns, &name, &target).await;
+    let (chain, reaches_target, first_hop_failure) = follow_cname_chain(dns, &name, &target).await;
     let has_chain = !chain.is_empty();
     check.found_values = chain;
     if reaches_target || reached.reached {
@@ -440,7 +442,10 @@ mod tests {
             .insert("alias.acme.test".to_string(), cname("OneUptime.Test."));
         let check = check_cname(&answers, &answers, &request("oneuptime.test"), Utc::now()).await;
         assert_eq!(check.outcome, DnsRecordCheckOutcome::Found);
-        assert_eq!(check.found_values, vec!["alias.acme.test", "oneuptime.test"]);
+        assert_eq!(
+            check.found_values,
+            vec!["alias.acme.test", "oneuptime.test"]
+        );
         assert_eq!(check.reached_oneuptime, Some(false));
     }
 
@@ -497,7 +502,9 @@ mod tests {
         ] {
             let refused = reach.get(url, "Status page domain").await;
             assert!(
-                refused.as_ref().is_err_and(|why| why.contains("is not allowed")),
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("is not allowed")),
                 "{url}: {refused:?}"
             );
         }

@@ -359,7 +359,12 @@ impl<'a> Domains<'a> {
         let token = match token {
             Ok(Some(token)) => token,
             Ok(None) => {
-                return unchecked(full_domain, target, DnsRecordCheckOutcome::NotFound, Utc::now())
+                return unchecked(
+                    full_domain,
+                    target,
+                    DnsRecordCheckOutcome::NotFound,
+                    Utc::now(),
+                )
             }
             Err(err) => {
                 tracing::debug!(full_domain = %full_domain, "Failed checking for CNAME {full_domain}: {err}");
@@ -395,7 +400,10 @@ impl<'a> Domains<'a> {
         .await;
         tracing::debug!(full_domain = %full_domain, "CNAME check of {full_domain}: {:?}", check.outcome);
         if options.record_result {
-            if let Err(err) = self.update_cname_status(full_domain, check.is_found()).await {
+            if let Err(err) = self
+                .update_cname_status(full_domain, check.is_found())
+                .await
+            {
                 tracing::error!(full_domain = %full_domain, "Could not record the CNAME of {full_domain}: {err}");
                 return unchecked(
                     full_domain,
@@ -515,8 +523,9 @@ impl<'a> Domains<'a> {
         let certificates = find_certificates_by_domain(self.certs.orders.pool(), &names)
             .await
             .map_err(|err| err.to_string())?;
-        let has_certificate =
-            |domain: &DomainRow| certificates.contains_key(&normalize_dns_name(&domain.full_domain));
+        let has_certificate = |domain: &DomainRow| {
+            certificates.contains_key(&normalize_dns_name(&domain.full_domain))
+        };
         let to_record: Vec<Uuid> = domains
             .iter()
             .filter(|domain| has_certificate(domain) && !domain.is_ssl_ordered)
@@ -564,7 +573,12 @@ impl<'a> Domains<'a> {
                 .await
             {
                 Ok(outcome) => {
-                    tracing::info!("Finished {} ({}/{total}): {}.", domain.full_domain, index + 1, outcome.as_str());
+                    tracing::info!(
+                        "Finished {} ({}/{total}): {}.",
+                        domain.full_domain,
+                        index + 1,
+                        outcome.as_str()
+                    );
                     count.count(outcome);
                 }
                 Err(err) => {
@@ -683,7 +697,10 @@ impl<'a> Domains<'a> {
                 tracing::info!("Time limit reached after re-ordering {index}/{total} {words} domain(s); next run will continue.");
                 break;
             }
-            match self.order_cert_if_missing(domain, true, false, deadline).await {
+            match self
+                .order_cert_if_missing(domain, true, false, deadline)
+                .await
+            {
                 Ok(outcome) => count.count(outcome),
                 Err(err) => {
                     tracing::error!(full_domain = %domain.full_domain, "Cannot order cert for domain: {}: {err}", domain.full_domain);
@@ -1003,7 +1020,10 @@ impl Domains<'_> {
                 is_due_for_renewal(certificate, now) && due_names.insert(certificate.domain.clone())
             })
             .collect();
-        let names: Vec<String> = due.iter().map(|certificate| certificate.domain.clone()).collect();
+        let names: Vec<String> = due
+            .iter()
+            .map(|certificate| certificate.domain.clone())
+            .collect();
         let owned: std::collections::HashSet<String> =
             self.owned_domains(&names).await?.into_iter().collect();
         let owned_due: Vec<StoredCertificate> = due
@@ -1025,9 +1045,12 @@ impl Domains<'_> {
         let mut batch: Vec<StoredCertificate> =
             still_valid.into_iter().take(RENEW_MAX_PER_RUN).collect();
         let room = RENEW_MAX_PER_RUN.saturating_sub(batch.len());
-        batch.extend(pick_for_this_run(expired, room, now, |certificate: &StoredCertificate| {
-            certificate.domain.clone()
-        }));
+        batch.extend(pick_for_this_run(
+            expired,
+            room,
+            now,
+            |certificate: &StoredCertificate| certificate.domain.clone(),
+        ));
         tracing::info!(
             "Found {owned_count} owned {words} certificates due for renewal ({waiting} waiting in backoff); renewing batch of {}.",
             batch.len()
@@ -1044,7 +1067,10 @@ impl Domains<'_> {
                     return;
                 }
                 attempted.fetch_add(1, Ordering::SeqCst);
-                if self.renew_cert_for_domain(&certificate.domain, deadline).await {
+                if self
+                    .renew_cert_for_domain(&certificate.domain, deadline)
+                    .await
+                {
                     renewed.fetch_add(1, Ordering::SeqCst);
                 }
             }
@@ -1091,10 +1117,9 @@ impl Domains<'_> {
     ) -> Result<Option<CertificateOrderOutcome>, String> {
         let orders = &self.certs.orders;
         let now = Utc::now();
-        let certificates =
-            find_certificates_by_domain(orders.pool(), &[lock.domain().to_string()])
-                .await
-                .map_err(|err| err.to_string())?;
+        let certificates = find_certificates_by_domain(orders.pool(), &[lock.domain().to_string()])
+            .await
+            .map_err(|err| err.to_string())?;
         let Some(certificate) = certificates.get(lock.domain()) else {
             tracing::debug!(full_domain = %domain, "Not renewing the certificate of {domain}: it is gone. The domain's owner re-orders a missing certificate.");
             return Ok(None);
@@ -1281,7 +1306,9 @@ struct RecordOne<'a> {
 #[async_trait]
 impl RecordAsOrdered for RecordOne<'_> {
     async fn record_as_ordered(&self) -> Result<(), String> {
-        self.domains.record_certificates_as_ordered(&[self.id]).await
+        self.domains
+            .record_certificates_as_ordered(&[self.id])
+            .await
     }
 }
 
@@ -1299,7 +1326,7 @@ mod tests {
     #[test]
     fn the_schedule_checks_hourly_daily_then_weekly() {
         let since = at(2026, 12, 1, 10, 5); // a Tuesday
-        // The first hour: every run.
+                                            // The first hour: every run.
         assert!(is_cname_check_due(since, at(2026, 12, 1, 10, 50)));
         // The first day: only the first run of an hour.
         assert!(!is_cname_check_due(since, at(2026, 12, 1, 14, 30)));

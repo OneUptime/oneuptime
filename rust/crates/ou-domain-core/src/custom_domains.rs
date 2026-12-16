@@ -1219,8 +1219,14 @@ pub async fn record_certificate_order_failure(state: &CoreDomainState, domain: &
     if normalize_dns_name(domain).is_empty() {
         return;
     }
-    orders::record_failure(cache.as_ref(), domain, error, None, orders::at_ms(state.now_ms()))
-        .await;
+    orders::record_failure(
+        cache.as_ref(),
+        domain,
+        error,
+        None,
+        orders::at_ms(state.now_ms()),
+    )
+    .await;
 }
 
 /// Clears any stored failed certificate order after an order succeeds.

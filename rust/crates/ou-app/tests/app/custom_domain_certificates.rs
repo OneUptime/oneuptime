@@ -50,7 +50,12 @@ struct Reaching {
 #[async_trait]
 impl DomainReach for Reaching {
     async fn get(&self, url: &str, _target_label: &str) -> Result<u16, String> {
-        if self.answering.lock().iter().any(|answering| answering == url) {
+        if self
+            .answering
+            .lock()
+            .iter()
+            .any(|answering| answering == url)
+        {
             Ok(200)
         } else {
             Err("connect ECONNREFUSED".to_string())
@@ -183,8 +188,7 @@ impl Installation {
     }
 
     async fn run(&self, step: CertificateStep) -> TestResult {
-        let mut registry =
-            DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
+        let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
         jobs::register_executors(&mut registry, &self.certs);
         let name = step.job_name(CustomDomainKind::StatusPage);
         let spec = core_job_catalog()
@@ -202,10 +206,12 @@ impl Installation {
     }
 
     async fn flags(&self, id: Uuid) -> Result<(bool, bool), sqlx::Error> {
-        sqlx::query_as(r#"SELECT "isCnameVerified", "isSslOrdered" FROM "StatusPageDomain" WHERE "_id" = $1"#)
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
+        sqlx::query_as(
+            r#"SELECT "isCnameVerified", "isSslOrdered" FROM "StatusPageDomain" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
     }
 
     async fn challenges_left(&self) -> Result<i64, sqlx::Error> {
@@ -239,10 +245,11 @@ async fn a_verified_domain_is_ordered_its_certificate_and_it_is_kept_where_the_i
     let certificate = kept.certificate.ok_or("the certificate is empty")?;
     let key = kept.key.ok_or("the key is empty")?;
     compile_certified_key(&certificate, &key)?;
-    let expires_at: DateTime<Utc> =
-        sqlx::query_scalar(r#"SELECT "expiresAt" FROM "AcmeCertificate" WHERE "domain" = 'shop.acme.test'"#)
-            .fetch_one(&pool)
-            .await?;
+    let expires_at: DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "expiresAt" FROM "AcmeCertificate" WHERE "domain" = 'shop.acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
     assert!(expires_at > Utc::now() + Duration::days(89), "{expires_at}");
     // The domain is ordered, and the challenge is gone.
     assert_eq!(installation.flags(id).await?, (true, true));
@@ -272,12 +279,16 @@ async fn an_order_the_ca_refuses_is_kept_with_its_reason_and_cause_and_nothing_i
 
     assert_eq!(ca.ordered_domains(), vec!["caa.acme.test".to_string()]);
     let failures = failures_of(installation.cache.as_ref(), &["caa.acme.test".to_string()]).await;
-    let failure = failures.get("caa.acme.test").ok_or("the failure was not kept")?;
+    let failure = failures
+        .get("caa.acme.test")
+        .ok_or("the failure was not kept")?;
     assert_eq!(failure.cause.as_deref(), Some("caa"));
     assert!(failure.error.contains("CAA"), "{}", failure.error);
-    let kept: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AcmeCertificate" WHERE "domain" = 'caa.acme.test'"#)
-        .fetch_one(&pool)
-        .await?;
+    let kept: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AcmeCertificate" WHERE "domain" = 'caa.acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
     assert_eq!(kept, 0);
     assert_eq!(installation.flags(id).await?, (true, false));
     assert_eq!(installation.challenges_left().await?, 0);
