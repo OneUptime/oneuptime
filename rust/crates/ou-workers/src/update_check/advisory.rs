@@ -982,9 +982,15 @@ mod tests {
             Some("a\u{a0} b")
         );
         assert_eq!(parse_text(Some("   "), 300), None);
+        // `text.substring(0, max - 1).trimEnd()` and the ellipsis: `max` in all.
         let long = parse_text(Some(&"x ".repeat(400)), 300).unwrap_or_default();
-        assert_eq!(js::utf16_len(&long), 299);
+        assert_eq!(js::utf16_len(&long), 300);
         assert!(long.ends_with("x…"));
+        // A cut that ends in a space drops it.
+        let spaced = format!("{} {}", "a".repeat(298), "b".repeat(10));
+        let spaced = parse_text(Some(&spaced), 300).unwrap_or_default();
+        assert_eq!(js::utf16_len(&spaced), 299);
+        assert!(spaced.ends_with("a…"));
     }
 
     #[test]

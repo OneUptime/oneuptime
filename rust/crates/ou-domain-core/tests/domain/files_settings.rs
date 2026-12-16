@@ -1517,7 +1517,7 @@ fn unchecked_status(state: &str, is_update_check_disabled: bool) -> Value {
         "isMajorUpgrade": false,
         "breakingChanges": [],
         "breakingChangeCount": 0,
-        "areBreakingChangesKnown": true,
+        "areBreakingChangesKnown": false,
         "newerReleaseSince": null,
         "recommendedVersion": null,
         "advisories": [],
@@ -1549,7 +1549,8 @@ async fn a_master_admin_hears_whether_to_upgrade() -> TestResult {
         .by_member()
         .send()
         .await?;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    // Node's NotAuthorizedException.
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     let reply = cloud
         .get("/api/global-config/license")
         .by_master()
