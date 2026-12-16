@@ -646,3 +646,6 @@ pub const CIS_NOT_SCORED: [CisNotScoredGroup; 17] = [
 pub fn get_cis_not_scored_control_count() -> u64 {
     CIS_NOT_SCORED.iter().map(|group| group.control_count).sum()
 }
+
+#[cfg(test)]
+mod tests;
