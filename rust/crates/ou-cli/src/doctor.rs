@@ -1220,6 +1220,13 @@ mod tests {
                     "",
                     "Error from server (NotFound): configmaps \"ou-chart-findings\" not found\n",
                 ),
+                // No gateway Service (nginx.enabled: false): no OTLP over gRPC port to check.
+                (
+                    "--context prod -n ou get service ou-nginx -o json",
+                    1,
+                    "",
+                    "Error from server (NotFound): services \"ou-nginx\" not found\n",
+                ),
             ]);
             fake_program(bin.path(), "kubectl", "", &answers)?;
             let (runtime, _) = runtime_with(bin.path(), home.path())?;
@@ -1344,6 +1351,13 @@ mod tests {
                     "",
                     "error: unable to upgrade connection: container not found (\"ou-app\")\n",
                 ),
+                // No gateway Service (nginx.enabled: false): no OTLP over gRPC port to check.
+                (
+                    "--context prod -n ou get service ou-nginx -o json",
+                    1,
+                    "",
+                    "Error from server (NotFound): services \"ou-nginx\" not found\n",
+                ),
             ]);
             fake_program(bin.path(), "kubectl", "", &answers)?;
             let (runtime, _) = runtime_with(bin.path(), home.path())?;
@@ -1467,6 +1481,13 @@ mod tests {
                     0,
                     answer.as_str(),
                     "",
+                ),
+                // No gateway Service (nginx.enabled: false): no OTLP over gRPC port to check.
+                (
+                    "--context prod -n ou get service ou-nginx -o json",
+                    1,
+                    "",
+                    "Error from server (NotFound): services \"ou-nginx\" not found\n",
                 ),
             ]);
             fake_program(bin.path(), "kubectl", "", &answers)?;

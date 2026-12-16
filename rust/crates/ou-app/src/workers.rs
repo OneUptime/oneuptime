@@ -442,6 +442,10 @@ pub async fn start_with_auth(
             composition.datastores.clickhouse.database(),
         ),
         ai_service as Arc<dyn ProjectLlm>,
+        Arc::new(
+            ou_ai::PgAiRunLimitsReader::new(pool.clone())
+                .with_dashboard_url(Some(format!("{}/dashboard", composition.config.base_url()))),
+        ),
     );
 
     // Start the local 1-minute `ServerAlerts:Standby` failover timer outside
@@ -906,6 +910,7 @@ pub fn register_live_ai_investigation_consumer(
     pool: PgPool,
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     project_llm: Arc<dyn ProjectLlm>,
+    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
 ) {
     let ai_timeout = u64::try_from(
         QueueName::AIInvestigation
@@ -918,6 +923,7 @@ pub fn register_live_ai_investigation_consumer(
         pool,
         clickhouse,
         project_llm,
+        run_limits,
         shutdown_begun: runtime.shutdown_begun(),
     });
     let dict = runtime.dictionary();
@@ -935,6 +941,8 @@ struct LiveAiInvestigationConsumer {
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     /// Every model call of a queued run goes through the project's AI service (#14462).
     project_llm: Arc<dyn ProjectLlm>,
+    /// Each run keeps to its project's limits per run (#14466).
+    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
     shutdown_begun: watch::Receiver<bool>,
 }
 
@@ -1144,6 +1152,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                         &self.pool,
                         self.clickhouse.clone(),
                         Arc::clone(&self.project_llm),
+                        Arc::clone(&self.run_limits),
                         Some(rid),
                         security_case_id,
                         project_id_hint,
@@ -1162,6 +1171,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 &self.pool,
                 self.clickhouse.clone(),
                 Arc::clone(&self.project_llm),
+                Arc::clone(&self.run_limits),
                 Some(rid),
                 security_case_id,
                 project_id_hint,
@@ -1195,6 +1205,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 &self.pool,
                 self.clickhouse.clone(),
                 Arc::clone(&self.project_llm),
+                Arc::clone(&self.run_limits),
                 None,
                 Some(sc_id),
                 project_id_hint,

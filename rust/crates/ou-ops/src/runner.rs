@@ -2,9 +2,18 @@
 //! tests replace, so that no test runs Docker against a real install.
 
 use std::fs::File;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// What [`Finished::error`] says of a command stopped at its time limit.
+pub const TIMED_OUT: &str = "timed-out";
+
+/// How long a command stopped at its time limit has to let go of its output.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// What a command reads on its standard input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +52,8 @@ pub struct Command {
     pub stdin: Input,
     /// Its standard output.
     pub stdout: Output,
+    /// How long it may run before it is stopped, as spawnSync's `timeout`; `None` for no limit.
+    pub timeout: Option<Duration>,
 }
 
 impl Command {
@@ -59,6 +70,7 @@ impl Command {
             cwd: None,
             stdin: Input::Nothing,
             stdout: Output::Capture,
+            timeout: None,
         }
     }
 
@@ -89,6 +101,12 @@ impl Command {
     /// Writing its output to `output`.
     pub fn stdout(mut self, output: Output) -> Self {
         self.stdout = output;
+        self
+    }
+
+    /// Stopped once it has run for `limit`: it then ends as [`Finished::timed_out`].
+    pub fn timeout(mut self, limit: Duration) -> Self {
+        self.timeout = Some(limit);
         self
     }
 
@@ -130,6 +148,21 @@ impl Finished {
             error: Some(reason.to_string()),
             ..Self::default()
         }
+    }
+
+    /// A command stopped at its time limit, having printed `stdout` and `stderr` until then.
+    pub fn timed_out(stdout: &str, stderr: &str) -> Self {
+        Self {
+            status: None,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            error: Some(TIMED_OUT.to_string()),
+        }
+    }
+
+    /// Whether it was stopped at its time limit (spawnSync's `ETIMEDOUT`).
+    pub fn did_time_out(&self) -> bool {
+        self.error.as_deref() == Some(TIMED_OUT)
     }
 
     /// Whether it ran and exited with 0.
@@ -217,9 +250,99 @@ fn run_on_this_server(command: &Command) -> Finished {
         // A command that stops reading early is told so by its exit status.
         let _ = stdin.write_all(bytes);
     }
-    child
-        .wait_with_output()
-        .map_or_else(not_run_because, finished_of)
+    match command.timeout {
+        Some(limit) => wait_at_most(child, limit),
+        None => child
+            .wait_with_output()
+            .map_or_else(not_run_because, finished_of),
+    }
+}
+
+/// What a pipe of a child gave, read on a thread of its own so that neither
+/// pipe fills and stops the child.
+struct Drained {
+    read: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Drained {
+    fn of<R: Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let reader = pipe.map(|mut pipe| {
+            let kept = Arc::clone(&read);
+            std::thread::spawn(move || {
+                let mut chunk = [0_u8; 8192];
+                while let Ok(count) = pipe.read(&mut chunk) {
+                    if count == 0 {
+                        break;
+                    }
+                    if let Ok(mut read) = kept.lock() {
+                        read.extend_from_slice(&chunk[..count]);
+                    }
+                }
+            })
+        });
+        Self { read, reader }
+    }
+
+    /// What it read, once the pipe closed or `until` passed: a program the
+    /// child started may hold the pipe open after the child ended.
+    fn text(mut self, until: Instant) -> String {
+        if let Some(reader) = self.reader.take() {
+            while !reader.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
+        }
+        let read = self
+            .read
+            .lock()
+            .map(|read| read.clone())
+            .unwrap_or_default();
+        String::from_utf8_lossy(&read).into_owned()
+    }
+}
+
+/// Waits for `child` at most `limit`, as spawnSync's `timeout` does: past it
+/// the child is killed, and ends as [`Finished::timed_out`] with what it
+/// printed until then.
+fn wait_at_most(mut child: Child, limit: Duration) -> Finished {
+    let stdout = Drained::of(child.stdout.take());
+    let stderr = Drained::of(child.stderr.take());
+    let until = Instant::now() + limit;
+    let mut pause = Duration::from_millis(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= until => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => {
+                std::thread::sleep(pause.min(until.saturating_duration_since(Instant::now())));
+                pause = (pause * 2).min(Duration::from_millis(100));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return not_run_because(error);
+            }
+        }
+    };
+    let read_until = Instant::now() + OUTPUT_GRACE;
+    let (stdout, stderr) = (stdout.text(read_until), stderr.text(read_until));
+    match status {
+        Some(status) => Finished {
+            status: status.code(),
+            stdout,
+            stderr,
+            error: None,
+        },
+        None => Finished::timed_out(&stdout, &stderr),
+    }
 }
 
 fn finished_of(output: std::process::Output) -> Finished {

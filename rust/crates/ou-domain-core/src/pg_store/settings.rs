@@ -1009,32 +1009,65 @@ impl SettingsStore for PgCoreStore {
         &self,
         project_id: &str,
         code_repository_id: &str,
-        _command_type: &str,
-        _surface: &str,
-        _conversation_number: u64,
-        _instruction: &str,
+        command_type: &str,
+        surface: &str,
+        conversation_number: u64,
+        instruction: &str,
     ) -> Result<String, DomainError> {
         let (Some(pid), Some(repo_id)) = (id_of(project_id), id_of(code_repository_id)) else {
             return Err(DomainError::BadData(
                 "Invalid project or repository ID.".into(),
             ));
         };
+        let task_type = crate::github::github_task_type_for(command_type, surface)?;
+        let number = i64::try_from(conversation_number).map_err(|_| {
+            DomainError::BadData("The issue or pull request number is out of range.".into())
+        })?;
+        let number_key = if surface == "PullRequest" {
+            "pullRequestNumber"
+        } else {
+            "issueNumber"
+        };
+        // The run carries what the person asked, where, and how to answer them
+        // (`taskContext.github`, Node's `GitHubTaskContext`): a Runner takes it by its recipe.
         let run_id = Uuid::new_v4();
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"INSERT INTO "AIRun"
-               ("_id", "projectId", "codeRepositoryId", "runType", "status",
-                "attemptCount", "autoRetryCount", "handedBackCount", "needsUserInput",
-                "codeFixRecommendation", "createdByActorType", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, 'CodeFix', 'Queued', 0, 0, 0, false, 'NotRecommended',
-                       $4, 1, now(), now())"#,
+               ("_id", "projectId", "codeRepositoryId", "runType", "status", "codeFixTaskType",
+                "taskContext", "attemptCount", "autoRetryCount", "handedBackCount",
+                "needsUserInput", "codeFixRecommendation", "createdByActorType", "version",
+                "createdAt", "updatedAt")
+               SELECT $1, $2, cr."_id", 'CodeFix', 'Queued', $5,
+                      jsonb_build_object('github', jsonb_build_object(
+                          'codeRepositoryId', cr."_id"::text,
+                          'installationId', cr."gitHubAppInstallationId",
+                          'organizationName', cr."organizationName",
+                          'repositoryName', cr."repositoryName",
+                          'commandType', $6::text,
+                          'instruction', $7::text,
+                          $8::text, $9::bigint
+                      )),
+                      0, 0, 0, false, 'NotRecommended', $4, 1, now(), now()
+               FROM "CodeRepository" cr
+               WHERE cr."_id" = $3 AND cr."projectId" = $2 AND cr."deletedAt" IS NULL"#,
         )
         .bind(run_id)
         .bind(pid)
         .bind(repo_id)
         .bind(SYSTEM_ACTOR)
+        .bind(task_type)
+        .bind(command_type)
+        .bind(instruction)
+        .bind(number_key)
+        .bind(number)
         .execute(self.pool())
         .await
         .map_err(failed)?;
+        if inserted.rows_affected() == 0 {
+            return Err(DomainError::BadData(
+                "The repository for this task is no longer connected.".into(),
+            ));
+        }
         Ok(run_id.to_string())
     }
 
