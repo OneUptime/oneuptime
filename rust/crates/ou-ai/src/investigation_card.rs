@@ -1773,7 +1773,7 @@ struct InvestigationToQueue {
 /// an incident's first.
 async fn first_monitor_id(pool: &PgPool, kind: SubjectKind, subject_id: Uuid) -> Option<Uuid> {
     match kind {
-        SubjectKind::Incident => sqlx::query_scalar(
+        SubjectKind::Incident => sqlx::query_scalar::<_, Uuid>(
             r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1 LIMIT 1"#,
         )
         .bind(subject_id)
@@ -1781,15 +1781,15 @@ async fn first_monitor_id(pool: &PgPool, kind: SubjectKind, subject_id: Uuid) ->
         .await
         .ok()
         .flatten(),
-        SubjectKind::Alert => {
-            sqlx::query_scalar(r#"SELECT "monitorId" FROM "Alert" WHERE "_id" = $1"#)
-                .bind(subject_id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-        }
+        SubjectKind::Alert => sqlx::query_scalar::<_, Option<Uuid>>(
+            r#"SELECT "monitorId" FROM "Alert" WHERE "_id" = $1"#,
+        )
+        .bind(subject_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten(),
     }
 }
 
