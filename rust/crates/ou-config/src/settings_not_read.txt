@@ -68,7 +68,6 @@ INCOMING_REQUEST_INGEST_COALESCE_ENABLED	18.7.0	OneUptime queues each request an
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
-INGEST_SNAPSHOT_THROTTLE_MS	18.7.0	OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET	18.7.0	OneUptime does not create message queues from the spans it receives yet (#14440).
 MESSAGE_QUEUE_MIN_SPANS	18.7.0	OneUptime does not create message queues from the spans it receives yet (#14440).
 MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS	18.7.0	OneUptime does not space out the writes of an unchanged probe result yet (#14693).
