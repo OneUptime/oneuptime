@@ -28,6 +28,7 @@ pub mod record_on_call;
 pub mod rules;
 pub mod schedule_layers_save;
 pub mod schedule_math;
+pub mod setup_health;
 pub mod sla;
 pub mod sla_breach_notice;
 pub mod sla_note_reminder;
