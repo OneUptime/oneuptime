@@ -1055,8 +1055,11 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     .await?;
     assert_eq!(st, StatusCode::OK);
     let dbt_sum: Value = serde_json::from_slice(&b)?;
-    assert_eq!(dbt_sum["modelsMatched"], 1);
-    assert_eq!(dbt_sum["resultsRecorded"], 1);
+    // `DbtIngestSummary`: nodes without a unique id and a name are no tables of dbt's.
+    assert_eq!(dbt_sum["projectName"], "analytics");
+    assert_eq!(dbt_sum["tables"], 0);
+    assert_eq!(dbt_sum["tests"], 0);
+    assert_eq!(dbt_sum["testResults"], 0);
     assert_eq!(
         send(
             &app,
