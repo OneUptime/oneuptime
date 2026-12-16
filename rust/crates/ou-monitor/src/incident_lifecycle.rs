@@ -82,7 +82,7 @@ impl IncidentLifecycles {
                 let key = result
                     .key(target_criteria, target_id)
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("{step_index}:{target_id}"));
+                    .unwrap_or_else(|| format!("{step_index}:action:{target_id}"));
                 result
                     .keys
                     .insert((criteria_id.clone(), (*id).to_string()), key.clone());
