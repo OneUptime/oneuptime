@@ -6,6 +6,7 @@
 //! 5. `Telemetry` (staged gzip Valkey `bodyKey` -> live ClickHouse `LogItemV3` + `bodyKey` reclaim; ClickHouse refusal preserves `bodyKey` and sets backpressure)
 //! 6. `SessionReplay` (staged gzip Valkey `bodyKey` -> live ClickHouse `RumSessionChunkV1` + `bodyKey` reclaim)
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -38,7 +39,8 @@ use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDisp
 use ou_workers::queues::QueueName;
 use ou_workers::{
     register_queue_consumers, DriverSettings, ExecutorDeps, JobProcessOutcome, NamedJobRequest,
-    PgQueueBackend, WorkerConfig, WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
+    PgQueueBackend, RecordOnCallPolicyStarter, WorkerConfig, WorkerRuntime,
+    TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -506,11 +508,36 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let valkey = ou_testkit::or_skip!(connect_valkey().await?);
 
+    struct RecordingOnCallStarter {
+        calls: Mutex<Vec<(String, Uuid, Uuid)>>,
+    }
+
+    #[async_trait]
+    impl RecordOnCallPolicyStarter for RecordingOnCallStarter {
+        async fn start_policies_for_record(
+            &self,
+            record_type: &str,
+            project_id: Uuid,
+            record_id: Uuid,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .push((record_type.to_string(), project_id, record_id));
+            Ok(())
+        }
+    }
+
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
     let (deps, _cache) = make_deps(&pool, env.clone());
-    let deps = deps.with_valkey(Arc::clone(&valkey));
+    let starter = Arc::new(RecordingOnCallStarter {
+        calls: Mutex::new(Vec::new()),
+    });
+    let deps_without_starter = deps.clone().with_valkey(Arc::clone(&valkey));
+    let deps = deps
+        .with_valkey(Arc::clone(&valkey))
+        .with_on_call_policy_starter(Arc::clone(&starter) as Arc<dyn RecordOnCallPolicyStarter>);
     let runtime = make_runtime(Some(&pool), &env).await?;
-    register_queue_consumers(&runtime, &deps);
+    register_queue_consumers(&runtime, &deps_without_starter);
 
     let project_id = seed_project(&pool).await?;
     let inc_state_id = Uuid::new_v4();
@@ -582,13 +609,41 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     .await?;
     assert_eq!(created_feeds, 1);
 
+    // Without a wired on-call starter, the consumer must NOT falsely stamp
+    // `onCallPoliciesStartedAt` (#14413).
     let started_at_present: bool = sqlx::query_scalar(
         r#"SELECT "onCallPoliciesStartedAt" IS NOT NULL FROM "Incident" WHERE "_id" = $1"#,
     )
     .bind(incident_id)
     .fetch_one(&pool)
     .await?;
-    assert!(started_at_present);
+    assert!(!started_at_present);
+
+    // Once the on-call policy starter is wired, RecordCreatedFollowUp invokes it
+    // with the real `(record_type, project_id, record_id)`.
+    register_queue_consumers(&runtime, &deps);
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::RecordCreatedFollowUp,
+            RECORD_CREATED_FOLLOW_UP_JOB,
+            json!({ "recordType": "Incident", "recordId": incident_id.to_string() }),
+        ))
+        .await?;
+    let o1b = runtime
+        .process_next_job(QueueName::RecordCreatedFollowUp)
+        .await?
+        .ok_or("expected second RecordCreatedFollowUp job")?;
+    assert!(matches!(
+        o1b,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+    assert_eq!(
+        *starter.calls.lock(),
+        vec![("Incident".to_string(), project_id, incident_id)]
+    );
 
     // 2. RecordStateChangeFollowUp
     runtime

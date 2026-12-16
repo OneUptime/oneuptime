@@ -132,6 +132,97 @@ pub fn quote_table_ident(table_name: &str) -> Result<String, DbError> {
     quote_ident(pg_table_sql_name(table_name))
 }
 
+/// Returns `true` when `(table_name, col_name)` is one of Node's TypeORM `@VirtualColumn`
+/// computed columns (present in `schema-ir` for API/UI projection and filtering, but computed via
+/// SQL rather than stored as a physical PostgreSQL column, `#14404`).
+pub fn is_virtual_column(table_name: &str, col_name: &str) -> bool {
+    matches!(
+        (table_name, col_name),
+        ("LlmProvider", "hasAdditionalParams")
+            | ("ExternalMcpServer", "headerNames")
+            | (
+                "InventoryItem",
+                "inventoryStatus"
+                    | "securityPatchStatus"
+                    | "agentPermissionsStatus"
+                    | "placementCluster"
+                    | "placementHost"
+                    | "placementDatacenter"
+            )
+    )
+}
+
+/// PostgreSQL expression for Node's TypeORM `@VirtualColumn`s on `table_name` aliased as `alias`.
+/// Returns `None` for ordinary stored columns.
+pub fn virtual_column_sql(table_name: &str, col_name: &str, alias: &str) -> Option<String> {
+    // Matches `TRIMMED_CHARACTERS_SQL` in `Common/Utils/Inventory/InventoryItemPlacement.ts`.
+    const TRIMMED_CHARS_SQL: &str = "chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32) || chr(160) || chr(5760) || chr(8192) || chr(8193) || chr(8194) || chr(8195) || chr(8196) || chr(8197) || chr(8198) || chr(8199) || chr(8200) || chr(8201) || chr(8202) || chr(8232) || chr(8233) || chr(8239) || chr(8287) || chr(12288) || chr(65279)";
+    let read_attr = |col: &str, key: &str| {
+        format!(
+            "NULLIF(BTRIM(CASE WHEN jsonb_typeof({alias}.\"{col}\" -> '{key}') = 'string' THEN {alias}.\"{col}\" ->> '{key}' END, {TRIMMED_CHARS_SQL}), '')"
+        )
+    };
+    let coalesce_attr = |key: &str| {
+        format!(
+            "COALESCE({}, {})",
+            read_attr("descriptiveAttributes", key),
+            read_attr("identifyingAttributes", key)
+        )
+    };
+
+    match (table_name, col_name) {
+        ("LlmProvider", "hasAdditionalParams") => Some(format!(
+            "COALESCE({alias}.\"additionalParams\" NOT IN ('null'::jsonb, '{{}}'::jsonb, '[]'::jsonb, '\"\"'::jsonb), false)"
+        )),
+        ("ExternalMcpServer", "headerNames") => Some(format!(
+            "CASE WHEN jsonb_typeof({alias}.\"headers\") = 'object' THEN (SELECT string_agg(\"headerName\", ', ' ORDER BY \"headerName\") FROM jsonb_object_keys({alias}.\"headers\") AS \"headerName\") END"
+        )),
+        ("InventoryItem", "inventoryStatus") => Some(format!(
+            "CASE WHEN {alias}.\"source\" IS DISTINCT FROM 'discovered' AND ({alias}.\"source\" IS DISTINCT FROM 'inventory' OR {alias}.\"resourceType\" IS DISTINCT FROM 'ManagedDevice') THEN 'not-tracked' WHEN {alias}.\"lastSeenAt\" IS NULL THEN 'never' WHEN {alias}.\"lastSeenAt\" > CURRENT_TIMESTAMP - INTERVAL '31 minutes' THEN 'live' WHEN {alias}.\"lastSeenAt\" > CURRENT_TIMESTAMP - INTERVAL '1441 minutes' THEN 'recent' ELSE 'stale' END"
+        )),
+        ("InventoryItem", "securityPatchStatus") => Some(format!(
+            "CASE WHEN ({alias}.\"descriptiveAttributes\" ->> 'android.os.security_patch') ~ '^[0-9]{{4}}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$' THEN CASE WHEN ({alias}.\"descriptiveAttributes\" ->> 'android.os.security_patch') < to_char((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 90, 'YYYY-MM-DD') THEN 'outOfDate' ELSE 'upToDate' END ELSE NULL END"
+        )),
+        ("InventoryItem", "agentPermissionsStatus") => Some(format!(
+            "CASE WHEN btrim({alias}.\"descriptiveAttributes\" ->> 'oneuptime.agent.permissions.missing') = 'none' THEN 'granted' WHEN btrim({alias}.\"descriptiveAttributes\" ->> 'oneuptime.agent.permissions.missing') ~ '^(READ_LOGS|READ_DROPBOX_DATA|GET_USAGE_STATS)( (READ_LOGS|READ_DROPBOX_DATA|GET_USAGE_STATS))*$' THEN 'missing' ELSE NULL END"
+        )),
+        ("InventoryItem", "placementCluster") => Some(format!(
+            "(CASE WHEN {alias}.\"entityType\" IN ('vmware.vm', 'vmware.host') THEN {} WHEN {alias}.\"entityType\" IN ('proxmox.node', 'proxmox.guest') THEN {} WHEN {alias}.\"entityType\" IN ('k8s.namespace', 'k8s.node', 'k8s.pod', 'k8s.deployment') THEN {} ELSE NULL END)",
+            coalesce_attr("vcenter.cluster.name"),
+            coalesce_attr("proxmox.cluster.name"),
+            coalesce_attr("k8s.cluster.name"),
+        )),
+        ("InventoryItem", "placementHost") => Some(format!(
+            "(CASE WHEN {alias}.\"entityType\" IN ('vmware.vm') THEN {} WHEN {alias}.\"entityType\" IN ('openstack.instance') THEN {} ELSE NULL END)",
+            coalesce_attr("vcenter.host.name"),
+            coalesce_attr("openstack.hypervisor.name"),
+        )),
+        ("InventoryItem", "placementDatacenter") => Some(format!(
+            "(CASE WHEN {alias}.\"entityType\" IN ('vmware.vm', 'vmware.host', 'vmware.cluster', 'vmware.datastore') THEN {} ELSE NULL END)",
+            coalesce_attr("vcenter.datacenter.name"),
+        )),
+        _ => None,
+    }
+}
+
+/// Formats a column for a `SELECT` projection list (`({virtual_sql}) AS "col"` or `alias."col"`).
+pub fn select_column_sql(table_name: &str, col_name: &str, alias: &str) -> Result<String, DbError> {
+    let qcol = quote_ident(col_name)?;
+    Ok(match virtual_column_sql(table_name, col_name, alias) {
+        Some(expr) => format!("({expr}) AS {qcol}"),
+        None => format!("{alias}.{qcol}"),
+    })
+}
+
+/// Formats a column for `WHERE`, `ORDER BY`, or `GROUP BY` (`({virtual_sql})` or `alias."col"`).
+pub fn column_expr_sql(table_name: &str, col_name: &str, alias: &str) -> Result<String, DbError> {
+    let qcol = quote_ident(col_name)?;
+    Ok(match virtual_column_sql(table_name, col_name, alias) {
+        Some(expr) => format!("({expr})"),
+        None => format!("{alias}.{qcol}"),
+    })
+}
+
 /// Validates and double-quotes a PostgreSQL identifier (`"col"`).
 pub fn quote_ident(name: &str) -> Result<String, DbError> {
     let mut chars = name.chars();
@@ -632,8 +723,8 @@ pub fn compile_sort_with_order(
 
     let mut parts = Vec::with_capacity(items.len());
     for item in &items {
-        let qcol = quote_ident(&item.column)?;
-        parts.push(format!("{alias}.{qcol} {}", item.direction.as_sql()));
+        let expr = column_expr_sql(table.table_name, &item.column, alias)?;
+        parts.push(format!("{expr} {}", item.direction.as_sql()));
     }
     Ok((items, parts.join(", ")))
 }
@@ -1109,7 +1200,7 @@ fn compile_field_predicate(
         }
     }
 
-    compile_scalar_column_filter(alias, col, val, binder)
+    compile_scalar_column_filter(table.table_name, alias, col, val, binder)
 }
 
 /// The key a filter of owners, of linked records or of several groups goes under.
@@ -1237,7 +1328,7 @@ fn compile_held_relation_filter(
                 .as_object()
                 .is_some_and(|m| m.get("_type").and_then(Value::as_str).is_some())
         {
-            return compile_scalar_column_filter(alias, fk_col, val, binder);
+            return compile_scalar_column_filter(table.table_name, alias, fk_col, val, binder);
         }
         // Nested relation object filter: EXISTS subquery (no row duplication)
         let nested_map = val.as_object().ok_or_else(|| {
@@ -1946,13 +2037,13 @@ fn compile_jsonb_key_predicate(
 }
 
 fn compile_scalar_column_filter(
+    table_name: &str,
     alias: &str,
     col: &PgColumnDescriptor,
     val: &Value,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let qcol = quote_ident(col.name)?;
-    let col_ref = format!("{alias}.{qcol}");
+    let col_ref = column_expr_sql(table_name, col.name, alias)?;
 
     if val.is_null() {
         return Ok(format!("{col_ref} IS NULL"));
@@ -2639,8 +2730,7 @@ pub fn compile_paged_find_with_sort_keys(
 
     let mut select_exprs = Vec::with_capacity(select_plan.scalar_columns.len());
     for col_name in &select_plan.scalar_columns {
-        let qcol = quote_ident(col_name)?;
-        select_exprs.push(format!("t0.{qcol}"));
+        select_exprs.push(select_column_sql(table.table_name, col_name, "t0")?);
     }
 
     let where_sql =
@@ -2723,9 +2813,10 @@ pub fn compile_count_by_group(
         )));
     }
     let mut seen = BTreeSet::new();
-    let mut group_cols = Vec::with_capacity(group_by.len());
+    let mut select_group_cols = Vec::with_capacity(group_by.len());
+    let mut group_by_cols = Vec::with_capacity(group_by.len());
     for col_name in group_by {
-        let qcol = quote_ident(col_name)?;
+        let _ = quote_ident(col_name)?;
         if !seen.insert(col_name.as_str()) {
             return Err(DbError::BadData(format!(
                 "The column \"{col_name}\" is named twice in groupBy. Name each column once."
@@ -2743,7 +2834,8 @@ pub fn compile_count_by_group(
                 table.table_name
             )));
         }
-        group_cols.push(format!("t0.{qcol}"));
+        select_group_cols.push(select_column_sql(table.table_name, col_name, "t0")?);
+        group_by_cols.push(column_expr_sql(table.table_name, col_name, "t0")?);
     }
 
     let mut binder = ParamBinder::new();
@@ -2751,10 +2843,11 @@ pub fn compile_count_by_group(
     let where_sql =
         compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
     let p_limit = binder.push(SqlParam::I64((COUNT_BY_GROUP_MAX_GROUPS + 1) as i64));
-    let cols_csv = group_cols.join(", ");
+    let select_csv = select_group_cols.join(", ");
+    let group_csv = group_by_cols.join(", ");
 
     let sql = format!(
-        "SELECT {cols_csv}, COUNT(*)::bigint AS \"_count\" FROM {q_table} t0 WHERE {where_sql} GROUP BY {cols_csv} ORDER BY \"_count\" DESC LIMIT {p_limit}"
+        "SELECT {select_csv}, COUNT(*)::bigint AS \"_count\" FROM {q_table} t0 WHERE {where_sql} GROUP BY {group_csv} ORDER BY \"_count\" DESC LIMIT {p_limit}"
     );
 
     Ok(CompiledSql {
@@ -2777,6 +2870,9 @@ pub fn compile_insert(
         let Some(col) = find_column(table, key) else {
             continue;
         };
+        if is_virtual_column(table.table_name, col.name) {
+            continue;
+        }
         cols.push(quote_ident(col.name)?);
         placeholders.push(bind_column_value(col, val, &mut binder)?);
     }
@@ -2820,6 +2916,9 @@ pub fn compile_update(
         let Some(col) = find_column(table, key) else {
             continue;
         };
+        if is_virtual_column(table.table_name, col.name) {
+            continue;
+        }
         let qcol = quote_ident(col.name)?;
         let p = bind_column_value(col, val, &mut binder)?;
         sets.push(format!("{qcol} = {p}"));
@@ -4510,6 +4609,156 @@ mod tests {
                 "expected BadData for {bad_val}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_columns_compile_to_sql_on_read_filter_sort_group_and_skip_writes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let props = InteractionProps::root();
+        let unscoped = |query: Map<String, Value>| ScopedQueryBranch {
+            query,
+            scope_predicates: Vec::new(),
+        };
+
+        // 1. LlmProvider.hasAdditionalParams
+        let llm = find_pg_table("LlmProvider").ok_or("LlmProvider")?;
+        let sort_map = json!({ "hasAdditionalParams": "DESC" })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?;
+        let plan = compile_paged_find(
+            llm,
+            &[unscoped(
+                json!({ "hasAdditionalParams": true })
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+            )],
+            None,
+            Some(&sort_map),
+            0,
+            10,
+            &props,
+            false,
+        )?;
+        assert!(
+            plan.primary_sql
+                .sql
+                .contains("COALESCE(t0.\"additionalParams\" NOT IN"),
+            "{}",
+            plan.primary_sql.sql
+        );
+        assert!(
+            !plan.primary_sql.sql.contains("t0.\"hasAdditionalParams\""),
+            "must never select non-existent physical column: {}",
+            plan.primary_sql.sql
+        );
+
+        // 2. ExternalMcpServer.headerNames
+        let mcp = find_pg_table("ExternalMcpServer").ok_or("ExternalMcpServer")?;
+        let mcp_plan = compile_paged_find(
+            mcp,
+            &[unscoped(Map::new())],
+            None,
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )?;
+        assert!(
+            mcp_plan
+                .primary_sql
+                .sql
+                .contains("jsonb_object_keys(t0.\"headers\")"),
+            "{}",
+            mcp_plan.primary_sql.sql
+        );
+        assert!(
+            !mcp_plan.primary_sql.sql.contains("t0.\"headerNames\""),
+            "{}",
+            mcp_plan.primary_sql.sql
+        );
+
+        // 3. All 6 InventoryItem virtual columns work in SELECT, GROUP BY, and skip INSERT/UPDATE.
+        let inv = find_pg_table("InventoryItem").ok_or("InventoryItem")?;
+        let inv_plan = compile_paged_find(
+            inv,
+            &[unscoped(Map::new())],
+            None,
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )?;
+        for vcol in [
+            "inventoryStatus",
+            "securityPatchStatus",
+            "agentPermissionsStatus",
+            "placementCluster",
+            "placementHost",
+            "placementDatacenter",
+        ] {
+            assert!(is_virtual_column("InventoryItem", vcol));
+            assert!(
+                !inv_plan.primary_sql.sql.contains(&format!("t0.\"{vcol}\"")),
+                "must not select physical t0.\"{vcol}\": {}",
+                inv_plan.primary_sql.sql
+            );
+            assert!(
+                inv_plan.primary_sql.sql.contains(&format!("AS \"{vcol}\"")),
+                "must alias computed \"{vcol}\": {}",
+                inv_plan.primary_sql.sql
+            );
+        }
+
+        let grouped = compile_count_by_group(
+            inv,
+            &[unscoped(Map::new())],
+            &[
+                "placementCluster".to_string(),
+                "inventoryStatus".to_string(),
+            ],
+            &props,
+            false,
+        )?;
+        assert!(
+            !grouped.sql.contains("t0.\"placementCluster\"")
+                && !grouped.sql.contains("t0.\"inventoryStatus\""),
+            "{}",
+            grouped.sql
+        );
+
+        let ins = compile_insert(
+            inv,
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "entityKey": "k1",
+                "inventoryStatus": "live",
+                "placementCluster": "c1",
+            })
+            .as_object()
+            .ok_or("obj")?,
+        )?;
+        assert!(!ins.sql.contains("inventoryStatus"));
+        assert!(!ins.sql.contains("placementCluster"));
+
+        let upd = compile_update(
+            inv,
+            &[unscoped(Map::new())],
+            json!({
+                "name": "node-1",
+                "inventoryStatus": "stale",
+                "placementHost": "esx-1",
+            })
+            .as_object()
+            .ok_or("obj")?,
+            &props,
+        )?;
+        assert!(!upd.sql.contains("inventoryStatus"));
+        assert!(!upd.sql.contains("placementHost"));
         Ok(())
     }
 }

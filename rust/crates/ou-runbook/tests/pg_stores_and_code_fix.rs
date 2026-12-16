@@ -19,7 +19,7 @@ use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, RUNBOOK_QUEUE_NAME,
+    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -992,6 +992,93 @@ async fn pg_runbook_store_encrypts_and_decrypts_webhook_secret_key() -> TestResu
     assert_eq!(
         reloaded.webhook_secret_key.as_deref(),
         Some(rotated.as_str())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_default(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners") VALUES (1, 'Global Runner Test', $1, TRUE) RETURNING _id"#,
+    )
+    .bind(format!("gr-test-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    // Without any Runner at all, JavaScript step is refused with no global Runner message.
+    let no_global = store
+        .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+        .await?;
+    assert!(
+        matches!(no_global, StepRunnerResolution::Refused(ref msg) if msg.contains("no global Runner")),
+        "expected no-global refusal, got {no_global:?}"
+    );
+
+    // Seed a global Runner capable of running runbooks.
+    let global_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, 'Global Runner', $2, 'k-global', TRUE, TRUE)"#,
+    )
+    .bind(global_id)
+    .bind(format!("global-{}", global_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // With useGlobalRunners = TRUE, JavaScript resolves to Global while Bash is refused.
+    assert_eq!(
+        store
+            .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+            .await?,
+        StepRunnerResolution::Global
+    );
+    let bash_refused = store
+        .resolve_step_runner(project_id, RunbookStepType::Bash, None)
+        .await?;
+    assert!(
+        matches!(bash_refused, StepRunnerResolution::Refused(ref msg) if msg.contains("global Runners run JavaScript steps only")),
+        "expected bash refusal, got {bash_refused:?}"
+    );
+
+    // Turning Project.useGlobalRunners OFF refuses JavaScript steps with no Runner.
+    sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let disabled = store
+        .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+        .await?;
+    assert!(
+        matches!(disabled, StepRunnerResolution::Refused(ref msg) if msg.contains("does not use global Runners")),
+        "expected useGlobalRunners refusal, got {disabled:?}"
+    );
+
+    // Adding a project default Runner lets both JavaScript and Bash run on it even with useGlobalRunners = FALSE.
+    let default_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Project Default', $3, 'k-def', FALSE, TRUE, TRUE)"#,
+    )
+    .bind(default_id)
+    .bind(project_id)
+    .bind(format!("default-{}", default_id.simple()))
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        store
+            .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+            .await?,
+        StepRunnerResolution::Custom(default_id)
+    );
+    assert_eq!(
+        store
+            .resolve_step_runner(project_id, RunbookStepType::Bash, None)
+            .await?,
+        StepRunnerResolution::Custom(default_id)
     );
     Ok(())
 }

@@ -619,7 +619,11 @@ fn csv_response(csv_text: String) -> Response {
 pub fn route_error_answer(err: &DbError, request_id: Option<&str>) -> WireErrorResponse {
     match err {
         DbError::Database(detail) => {
-            tracing::error!(error = %detail, "a request failed in the database");
+            tracing::error!(
+                request_id = request_id.unwrap_or(""),
+                error = %detail,
+                "a request failed in the database"
+            );
             build_error_response(
                 ExceptionCode::ServerException,
                 "",

@@ -28,6 +28,8 @@ use ou_cache::{CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
+use ou_domain_incidents::escalation::TriggeredRecordKind;
+use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
     MetricDefinition, MetricRowsWriter, MetricWriteError,
@@ -49,10 +51,7 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_runbook::{
-    DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RunbookJobExecutor,
-    ServerSecurityConfig,
-};
+use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::{GateState, StartupGate};
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -68,7 +67,8 @@ use ou_workers::queues::QueueName;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
-    ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerRunReport, WorkerRuntime,
+    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerRunReport,
+    WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
@@ -296,9 +296,16 @@ pub async fn start_with_auth(
         crate::keys::encryption_secret(&composition.env),
         composition.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
     ));
+    let runbook_signing_key = crate::keys::token_signing_key(&pool, env)
+        .await
+        .map_err(|err| format!("the background jobs cannot start: {err}"))?;
+    let runbook_step_executor = crate::features::build_runbook_step_executor_for_composition(
+        composition,
+        &runbook_signing_key,
+    );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
-        Arc::new(DefaultWorkerStepExecutor::default()),
+        runbook_step_executor,
         ServerSecurityConfig::default(),
         Some(auth_resolver),
         Some(runbook_limits),
@@ -436,7 +443,10 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_branding(branding)
     .with_env(composition.env.clone())
     .with_billing_enabled(crate::billing_enabled(&composition.env))
-    .with_mail_service(mail_service);
+    .with_mail_service(mail_service)
+    .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
+        composition.datastores.postgres.clone(),
+    )));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
@@ -444,6 +454,33 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
         deps
+    }
+}
+
+/// Starts real on-call policy executions for `RecordCreatedFollowUp` jobs
+/// (`Incident`, `Alert`, `IncidentEpisode`, `AlertEpisode`) via `ou-domain-incidents`
+/// before `onCallPoliciesStartedAt` is stamped (#14413).
+struct DomainRecordOnCallPolicyStarter(PgPool);
+
+#[async_trait]
+impl RecordOnCallPolicyStarter for DomainRecordOnCallPolicyStarter {
+    async fn start_policies_for_record(
+        &self,
+        record_type: &str,
+        project_id: Uuid,
+        record_id: Uuid,
+    ) -> Result<(), String> {
+        let kind = match record_type {
+            "Incident" => TriggeredRecordKind::Incident,
+            "Alert" => TriggeredRecordKind::Alert,
+            "IncidentEpisode" => TriggeredRecordKind::IncidentEpisode,
+            "AlertEpisode" => TriggeredRecordKind::AlertEpisode,
+            _ => return Ok(()),
+        };
+        schedule_on_call_policies_for_record(&self.0, kind, project_id, record_id)
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string())
     }
 }
 

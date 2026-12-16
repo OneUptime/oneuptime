@@ -84,13 +84,16 @@ pub enum Command {
     Ops(ou_ops::OpsCommand),
 }
 
-/// Resolves the optional bind address for the native OTLP/gRPC listener (`:4317`)
-/// when `FeatureSet::Telemetry` is enabled.
+/// Resolves the bind address for the native OTLP/gRPC listener (`:4317`)
+/// when `FeatureSet::Telemetry` is enabled (`#14435`).
 ///
 /// Honors `RECEIVES_INGRESS_TRAFFIC=false` (disabling the listener, matching
-/// Node's `TelemetryListeners`) and reads `OTLP_GRPC_PORT` (falling back to
-/// `ONEUPTIME_OTLP_GRPC_PORT`). Unset, blank, `"off"`, or `"false"` disables
-/// the listener so processes without an explicit gRPC port never collide.
+/// Node's `TelemetryListeners`) and reads `OTLP_GRPC_PORT`. When unset or blank,
+/// defaults to [`ou_telemetry::otlp_grpc::DEFAULT_OTLP_GRPC_PORT`] (`4317`) on
+/// `config.bind_host`, matching Node's `GrpcServer.ts` so OTLP/gRPC exporters
+/// work out of the box with Compose and Helm. Setting `OTLP_GRPC_PORT` to
+/// `"off"` or `"false"` disables the listener. Deliberately ignores
+/// `ONEUPTIME_OTLP_GRPC_PORT`, which Compose uses for the ingress host binding.
 pub fn otlp_grpc_bind_addr(
     config: &AppConfig,
     env: &EnvSource,
@@ -107,11 +110,17 @@ pub fn otlp_grpc_bind_addr(
         );
         return Ok(None);
     }
-    let Some(raw) = env
-        .get_non_empty("OTLP_GRPC_PORT")
-        .or_else(|| env.get_non_empty("ONEUPTIME_OTLP_GRPC_PORT"))
-    else {
-        return Ok(None);
+    let ip = config.bind_host.parse::<IpAddr>().map_err(|e| {
+        format!(
+            "invalid BIND_HOST '{}' for OTLP gRPC listener: {e}",
+            config.bind_host
+        )
+    })?;
+    let Some(raw) = env.get_non_empty("OTLP_GRPC_PORT") else {
+        return Ok(Some(SocketAddr::new(
+            ip,
+            ou_telemetry::otlp_grpc::DEFAULT_OTLP_GRPC_PORT,
+        )));
     };
     if raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("false") {
         return Ok(None);
@@ -120,12 +129,6 @@ pub fn otlp_grpc_bind_addr(
         return Ok(Some(addr));
     }
     if let Ok(port) = raw.parse::<u16>() {
-        let ip = config.bind_host.parse::<IpAddr>().map_err(|e| {
-            format!(
-                "invalid BIND_HOST '{}' for OTLP gRPC listener: {e}",
-                config.bind_host
-            )
-        })?;
         return Ok(Some(SocketAddr::new(ip, port)));
     }
     Err(format!("invalid OTLP gRPC port '{raw}'"))
@@ -1251,9 +1254,26 @@ mod tests {
         let api_cfg = AppConfig::from_env(&api_env, Some(AppRole::Api), None)?;
         assert_eq!(otlp_grpc_bind_addr(&api_cfg, &api_env)?, None);
 
-        // Unset / empty / off / false leaves OTLP gRPC closed.
-        for val in ["", "off", "false", "FALSE"] {
-            let env = EnvSource::from_pairs([("ONEUPTIME_OTLP_GRPC_PORT", val)]);
+        // Default (unset or blank) binds port 4317 on BIND_HOST for Telemetry roles (#14435),
+        // and ignores ONEUPTIME_OTLP_GRPC_PORT (the ingress host port setting).
+        for env in [
+            EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]),
+            EnvSource::from_pairs([("BIND_HOST", "127.0.0.1"), ("OTLP_GRPC_PORT", "")]),
+            EnvSource::from_pairs([
+                ("BIND_HOST", "127.0.0.1"),
+                ("ONEUPTIME_OTLP_GRPC_PORT", "127.0.0.1:9999"),
+            ]),
+        ] {
+            let cfg = AppConfig::from_env(&env, Some(AppRole::Ingest), None)?;
+            assert_eq!(
+                otlp_grpc_bind_addr(&cfg, &env)?,
+                Some("127.0.0.1:4317".parse()?)
+            );
+        }
+
+        // Explicit off / false disables OTLP gRPC.
+        for val in ["off", "OFF", "false", "FALSE"] {
+            let env = EnvSource::from_pairs([("OTLP_GRPC_PORT", val)]);
             let cfg = AppConfig::from_env(&env, Some(AppRole::Ingest), None)?;
             assert_eq!(otlp_grpc_bind_addr(&cfg, &env)?, None);
         }
@@ -1261,27 +1281,22 @@ mod tests {
         // RECEIVES_INGRESS_TRAFFIC=false disables OTLP gRPC listener.
         let no_ingress = EnvSource::from_pairs([
             ("RECEIVES_INGRESS_TRAFFIC", "false"),
-            ("ONEUPTIME_OTLP_GRPC_PORT", "4317"),
+            ("OTLP_GRPC_PORT", "4317"),
         ]);
         let no_ingress_cfg = AppConfig::from_env(&no_ingress, Some(AppRole::Ingest), None)?;
         assert_eq!(otlp_grpc_bind_addr(&no_ingress_cfg, &no_ingress)?, None);
 
         // Numeric port combines with BIND_HOST.
-        let port_env = EnvSource::from_pairs([
-            ("BIND_HOST", "127.0.0.1"),
-            ("ONEUPTIME_OTLP_GRPC_PORT", "4317"),
-        ]);
+        let port_env =
+            EnvSource::from_pairs([("BIND_HOST", "127.0.0.1"), ("OTLP_GRPC_PORT", "4319")]);
         let port_cfg = AppConfig::from_env(&port_env, Some(AppRole::Ingest), None)?;
         assert_eq!(
             otlp_grpc_bind_addr(&port_cfg, &port_env)?,
-            Some("127.0.0.1:4317".parse()?)
+            Some("127.0.0.1:4319".parse()?)
         );
 
-        // Explicit SocketAddr in OTLP_GRPC_PORT overrides ONEUPTIME_OTLP_GRPC_PORT.
-        let override_env = EnvSource::from_pairs([
-            ("ONEUPTIME_OTLP_GRPC_PORT", "4317"),
-            ("OTLP_GRPC_PORT", "127.0.0.1:0"),
-        ]);
+        // Explicit SocketAddr in OTLP_GRPC_PORT binds directly.
+        let override_env = EnvSource::from_pairs([("OTLP_GRPC_PORT", "127.0.0.1:0")]);
         let override_cfg = AppConfig::from_env(&override_env, Some(AppRole::Ingest), None)?;
         assert_eq!(
             otlp_grpc_bind_addr(&override_cfg, &override_env)?,

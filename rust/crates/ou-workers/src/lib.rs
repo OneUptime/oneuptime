@@ -50,7 +50,9 @@ pub use crate::cron::{
     CacheServerAlertsCheckStore, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY,
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
-pub use crate::executors::support::{BrandingSource, ExecutorDeps, OneUptimeBranding};
+pub use crate::executors::support::{
+    BrandingSource, ExecutorDeps, OneUptimeBranding, RecordOnCallPolicyStarter,
+};
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
 

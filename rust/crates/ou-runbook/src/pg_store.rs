@@ -179,6 +179,17 @@ fn job_origin_from_str(raw: &str) -> RunnerJobOrigin {
     }
 }
 
+/// Result of resolving which Runner executes a runbook step (`RunnerChoice.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepRunnerResolution {
+    /// Dispatch to an explicit or project-default Runner of the project.
+    Custom(Uuid),
+    /// Dispatch to the server's shared Global Runners (`runner_id = None`).
+    Global,
+    /// Step cannot be dispatched; fail with Node's exact `describeRunnerChoiceRefusal` sentence.
+    Refused(String),
+}
+
 /// Prefix of OpenSSL / `SaltedAES` base64 ciphertext (`base64("Salted__")`).
 const SALTED_AES_PREFIX: &str = "U2FsdGVkX1";
 
@@ -737,6 +748,113 @@ impl PgRunbookStore {
             return Ok(None);
         };
         Ok(Some(self.row_to_runner(&row)?))
+    }
+
+    /// Resolves which Runner may execute a runbook step following Node's
+    /// `decideRunnerByDefaultOrder` (`packages/Common/Types/Runner/RunnerChoice.ts`):
+    /// picked Runner -> project default Runner -> Global Runner (only when the
+    /// step type permits it, `Project.useGlobalRunners` is true, and a global
+    /// Runner that can run runbooks exists).
+    pub async fn resolve_step_runner(
+        &self,
+        project_id: Uuid,
+        step_type: RunbookStepType,
+        chosen_runner_id: Option<Uuid>,
+    ) -> Result<StepRunnerResolution, PgRunbookStoreError> {
+        let step_label = match step_type {
+            RunbookStepType::JavaScript => "JavaScript",
+            RunbookStepType::Bash => "Bash",
+            RunbookStepType::Ssh => "SSH",
+            RunbookStepType::Kubernetes => "Kubernetes",
+            RunbookStepType::Kubectl => "Kubectl",
+            RunbookStepType::McpProxy => "MCP",
+            _ => "runbook",
+        };
+        let step_subject = format!("This {step_label} step");
+
+        if let Some(rid) = chosen_runner_id {
+            let exists: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM "Runner"
+                    WHERE "_id" = $1
+                      AND "deletedAt" IS NULL
+                      AND ("projectId" = $2 OR "isGlobalRunner" = TRUE)
+                )
+                "#,
+            )
+            .bind(rid)
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await?;
+            if !exists {
+                return Ok(StepRunnerResolution::Refused(format!(
+                    "{step_subject} picked a Runner that is not one of this project's Runners any more. It may have been deleted. Open the step and pick another Runner."
+                )));
+            }
+            return Ok(StepRunnerResolution::Custom(rid));
+        }
+
+        // Check project default Runner (`Runner.isProjectDefault = TRUE`).
+        let project_default: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT "_id" FROM "Runner"
+            WHERE "projectId" = $1
+              AND "isProjectDefault" = TRUE
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(default_id) = project_default {
+            return Ok(StepRunnerResolution::Custom(default_id));
+        }
+
+        if !step_type.is_global_runner_allowed() {
+            return Ok(StepRunnerResolution::Refused(format!(
+                "{step_subject} has no Runner. {step_label} steps run on a Runner of your own, inside your network: global Runners run JavaScript steps only. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners."
+            )));
+        }
+
+        let uses_global: bool = sqlx::query_scalar(
+            r#"
+            SELECT COALESCE("useGlobalRunners", TRUE)
+            FROM "Project"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(true);
+        if !uses_global {
+            return Ok(StepRunnerResolution::Refused(format!(
+                "{step_subject} has no Runner of its own, and this project does not use global Runners. Pick one of your Runners for the step, make one the project's default Runner, or turn global Runners on under Runbooks → Runners."
+            )));
+        }
+
+        let has_global: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "Runner"
+                WHERE "isGlobalRunner" = TRUE
+                  AND "canRunRunbooks" = TRUE
+                  AND "deletedAt" IS NULL
+            )
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !has_global {
+            return Ok(StepRunnerResolution::Refused(format!(
+                "{step_subject} has no Runner of its own, and there is no global Runner to run it. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners."
+            )));
+        }
+
+        Ok(StepRunnerResolution::Global)
     }
 
     /// Finds an existing in-cluster kubernetes-agent Runner bound to `(project_id, cluster_identifier)`.

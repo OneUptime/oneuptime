@@ -17,11 +17,11 @@ use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find_with_sort_keys, compile_update, decode_bytea_value,
-    decode_pg_bytea_hex, encode_bytea_wire, extract_uuid, glob_to_like_pattern, quote_ident,
-    quote_table_ident, sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar,
-    validate_uuid, CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate,
-    ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
-    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    decode_pg_bytea_hex, encode_bytea_wire, extract_uuid, glob_to_like_pattern, is_virtual_column,
+    quote_ident, quote_table_ident, sanitize_retired_query, select_column_sql, single_pk_lookup_id,
+    unwrap_typed_wire_scalar, validate_uuid, CompiledSql, FindStrategy, PagedFindPlan, ParamBinder,
+    ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
+    SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
@@ -1496,6 +1496,13 @@ pub trait PgExecutor: Send + Sync {
     fn primary_pool(&self) -> Option<&PgPool> {
         None
     }
+    /// Whether `create` validates all non-nullable required columns without SQL defaults
+    /// before issuing `INSERT` (Node's `DatabaseService.checkRequiredFields`, #14404).
+    /// Enabled for real PostgreSQL executors; opt-in on `InMemoryPgExecutor` so existing
+    /// unit tests that seed partial stub rows without model hooks continue to pass.
+    fn enforces_required_fields(&self) -> bool {
+        true
+    }
 }
 
 // ============================================================================
@@ -1640,6 +1647,67 @@ fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
             row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
         }
     }
+}
+
+/// Node's `DatabaseService.checkRequiredFields` (#14404): validates every required,
+/// non-nullable column without a SQL default before issuing `INSERT`, answering with
+/// `400 BadData` naming the missing field instead of letting PostgreSQL return an
+/// opaque `500` on SQLSTATE `23502`. Also strips explicit `null` on non-nullable
+/// columns that carry a SQL default so PostgreSQL applies the default value.
+fn check_required_fields(
+    table: &PgTableDescriptor,
+    row: &mut PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    const SYSTEM_AUTO_COLUMNS: [&str; 5] =
+        ["_id", "createdAt", "updatedAt", "deletedAt", "version"];
+    for col in table.columns() {
+        if col.default_value.is_some()
+            && !col.nullable
+            && matches!(row.get(col.name), Some(Value::Null))
+        {
+            row.remove(col.name);
+            continue;
+        }
+        if !col.required
+            || col.nullable
+            || col.default_value.is_some()
+            || col.primary
+            || col.computed
+            || is_virtual_column(table.table_name, col.name)
+            || SYSTEM_AUTO_COLUMNS.contains(&col.name)
+        {
+            continue;
+        }
+        let is_given = |value: Option<&Value>| match value {
+            None | Some(Value::Null) => false,
+            Some(Value::String(s)) => props.is_root || !s.is_empty(),
+            Some(_) => true,
+        };
+        if is_given(row.get(col.name)) {
+            continue;
+        }
+        // If a relation column carries the backing ID under `many_to_one_relation_column`, accept it.
+        if let Some(fk) = col.many_to_one_relation_column {
+            if is_given(row.get(fk)) {
+                continue;
+            }
+        }
+        // Conversely, if this is the FK column and its backing relation property was provided, accept it.
+        if table
+            .relations()
+            .iter()
+            .any(|rel| rel.join_column == Some(col.name) && is_given(row.get(rel.property_name)))
+        {
+            continue;
+        }
+        let title = humanize_column_name(col.name);
+        return Err(DbError::BadData(format!(
+            "{} is required. Fill in {title}, then try again.",
+            col.name
+        )));
+    }
+    Ok(())
 }
 
 /// Marks SQL this crate built as safe for `sqlx::query`: the query compiler
@@ -1952,24 +2020,24 @@ impl PgExecutor for SqlxPgExecutor {
         columns: &[String],
     ) -> Result<Option<PgRow>, DbError> {
         let mut selected: Vec<String> = Vec::with_capacity(columns.len() + 1);
-        selected.push("\"_id\"".to_string());
+        selected.push("t0.\"_id\"".to_string());
         for col in columns {
             if col == "_id" || find_column(table, col).is_none() {
                 continue;
             }
-            let quoted = quote_ident(col)?;
-            if !selected.contains(&quoted) {
-                selected.push(quoted);
+            let expr = select_column_sql(table.table_name, col, "t0")?;
+            if !selected.contains(&expr) {
+                selected.push(expr);
             }
         }
         let q_table = quote_table_ident(table.table_name)?;
         let deleted_clause = if find_column(table, "deletedAt").is_some() {
-            " AND \"deletedAt\" IS NULL"
+            " AND t0.\"deletedAt\" IS NULL"
         } else {
             ""
         };
         let sql = format!(
-            "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} WHERE \"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
+            "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} t0 WHERE t0.\"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
             selected.join(", ")
         );
         let row = sqlx::query(compiled_sql(&sql))
@@ -2001,6 +2069,7 @@ struct InMemoryState {
     replica_lag_ms: Option<u64>,
     next_error: Option<PgDriverErrorInfo>,
     unique_columns: HashMap<String, Vec<Vec<String>>>,
+    enforce_required_fields: bool,
 }
 
 /// Deterministic in-memory `PgExecutor` implementing tables, M2M join tables, owner tables,
@@ -2053,6 +2122,11 @@ impl InMemoryPgExecutor {
     /// Configures simulated replica lag in milliseconds.
     pub fn set_replica_lag_ms(&self, lag_ms: Option<u64>) {
         self.state.lock().replica_lag_ms = lag_ms;
+    }
+
+    /// Enables or disables required-field pre-insert validation (`check_required_fields`).
+    pub fn set_enforce_required_fields(&self, enforce: bool) {
+        self.state.lock().enforce_required_fields = enforce;
     }
 
     /// Returns all `CompiledSql` statements recorded since creation.
@@ -3408,6 +3482,10 @@ impl PgExecutor for InMemoryPgExecutor {
         }
         Ok(Some(out))
     }
+
+    fn enforces_required_fields(&self) -> bool {
+        self.state.lock().enforce_required_fields
+    }
 }
 
 // ============================================================================
@@ -3881,7 +3959,7 @@ impl PgService {
                     }
                     let mut root = InteractionProps::root();
                     root.ignore_hooks = true;
-                    if let Ok(found) = self
+                    let found = self
                         .find_by(
                             table,
                             scope_query,
@@ -3892,40 +3970,37 @@ impl PgService {
                             &root,
                             false,
                         )
-                        .await
-                    {
-                        let siblings: Vec<crate::list_order::ListOrderItem> = found
-                            .rows
-                            .iter()
-                            .filter_map(|row| {
-                                let id = row.get("_id").and_then(relation_id::read)?;
-                                let value = row.get(spec.column).and_then(|v| {
-                                    v.as_f64()
-                                        .or_else(|| v.as_i64().map(|i| i as f64))
-                                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-                                });
-                                let created_at = row
-                                    .get("createdAt")
-                                    .and_then(Value::as_str)
-                                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                                    .map(|dt| dt.timestamp_millis());
-                                Some(crate::list_order::ListOrderItem {
-                                    id,
-                                    value,
-                                    created_at,
-                                })
+                        .await?;
+                    let siblings: Vec<crate::list_order::ListOrderItem> = found
+                        .rows
+                        .iter()
+                        .filter_map(|row| {
+                            let id = row.get("_id").and_then(relation_id::read)?;
+                            let value = row.get(spec.column).and_then(|v| {
+                                v.as_f64()
+                                    .or_else(|| v.as_i64().map(|i| i as f64))
+                                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                            });
+                            let created_at = row
+                                .get("createdAt")
+                                .and_then(Value::as_str)
+                                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                                .map(|dt| dt.timestamp_millis());
+                            Some(crate::list_order::ListOrderItem {
+                                id,
+                                value,
+                                created_at,
                             })
-                            .collect();
-                        let sort_order =
-                            crate::list_order::SortOrder::from_descending(spec.descending);
-                        let next_val = crate::list_order::append_value(&siblings, sort_order);
-                        let order_value = if next_val.fract() == 0.0 {
-                            json!(next_val as i64)
-                        } else {
-                            json!(next_val)
-                        };
-                        data.insert(spec.column.to_string(), order_value);
-                    }
+                        })
+                        .collect();
+                    let sort_order = crate::list_order::SortOrder::from_descending(spec.descending);
+                    let next_val = crate::list_order::append_value(&siblings, sort_order);
+                    let order_value = if next_val.fract() == 0.0 {
+                        json!(next_val as i64)
+                    } else {
+                        json!(next_val)
+                    };
+                    data.insert(spec.column.to_string(), order_value);
                 }
             }
         }
@@ -3988,8 +4063,11 @@ impl PgService {
         // columns prior to storage
         let mut stored_row = on_create.create_by.data.clone();
         let m2m_writes = extract_m2m_writes(table, &mut stored_row)?;
-        self.protect_write_columns(table, &mut stored_row)?;
+        self.protect_write_columns(table, &mut stored_row, false)?;
         normalize_bytea_for_wire(table, &mut stored_row);
+        if self.executor.enforces_required_fields() {
+            check_required_fields(table, &mut stored_row, &props)?;
+        }
 
         let compiled = compile_insert(table, &stored_row)?;
         self.config
@@ -5069,7 +5147,7 @@ impl PgService {
         self.stamp_attribution(table, &mut patch, props, false);
         let switch_stamps = self.stamp_switch_attribution(table, &mut patch, props);
         let mut stored_patch = patch.clone();
-        self.protect_write_columns(table, &mut stored_patch)?;
+        self.protect_write_columns(table, &mut stored_patch, true)?;
         normalize_bytea_for_wire(table, &mut stored_patch);
 
         let rows: Vec<(Uuid, Vec<ScopedQueryBranch>)> = match single_pk_lookup_id(branches) {
@@ -5962,6 +6040,7 @@ impl PgService {
         &self,
         table: &PgTableDescriptor,
         row: &mut PgRow,
+        is_update: bool,
     ) -> Result<(), DbError> {
         /// Keyed lookup-hash sibling columns maintained beside encrypted secret columns
         /// (Node's `DatabaseService.writeLookupHashes` / `KEYED_LOOKUP_HASH_COLUMNS`).
@@ -6020,6 +6099,16 @@ impl PgService {
             };
 
             let Some(raw_str) = raw_str_opt.as_deref().filter(|s| !s.is_empty()) else {
+                // On update, an empty string `""` in a secret/encrypted/hashed field means
+                // "leave the existing secret unchanged" (Node's edit-form parity, #14405):
+                // drop the column instead of wiping the stored ciphertext or nulling its lookup hash.
+                if is_update
+                    && (col.encrypted || col.hashed || col.secret || col.shown_once)
+                    && raw_str_opt.as_deref().is_some_and(str::is_empty)
+                {
+                    row.remove(col.name);
+                    continue;
+                }
                 if let Some((_, _, hash_col, _)) = lookup_hash {
                     if val.is_null() || raw_str_opt.as_deref().is_some_and(str::is_empty) {
                         row.insert(hash_col.to_string(), Value::Null);
@@ -10008,5 +10097,148 @@ mod tests {
         }
         let no_pages = InMemoryState::default();
         assert!(!eval_scope_pred(&no_pages, &on, &carrying(label, true)));
+    }
+
+    #[tokio::test]
+    async fn required_fields_validation_returns_400_naming_missing_column(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        exec.set_enforce_required_fields(true);
+        let svc = PgService::new(exec, PgServiceConfig::default());
+        let label = find_pg_table("Label").ok_or("Label")?;
+        // Label requires projectId, name, color (slug is auto-generated).
+        let Err(err) = svc
+            .create(
+                label,
+                row_of(json!({ "projectId": P1, "name": "Prod" })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await
+        else {
+            return Err("missing required color should fail with BadData".into());
+        };
+        match err {
+            DbError::BadData(msg) => {
+                assert!(msg.contains("color is required"), "unexpected msg: {msg}");
+                assert!(msg.contains("Fill in Color"), "unexpected msg: {msg}");
+            }
+            other => return Err(format!("expected BadData, got {other:?}").into()),
+        }
+
+        // Explicit null on a column with a SQL default is stripped rather than failing.
+        let mut monitor_row = row_of(json!({
+            "projectId": P1,
+            "name": "API",
+            "monitorType": "Website",
+            "currentMonitorStatusId": U1,
+            "disableActiveMonitoring": null,
+        }));
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        check_required_fields(monitor, &mut monitor_row, &InteractionProps::root())?;
+        assert!(!monitor_row.contains_key("disableActiveMonitoring"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_string_secret_update_preserves_existing_secret_and_hash(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+        let api_key = find_pg_table("ApiKey").ok_or("ApiKey")?;
+        let created = svc
+            .create(
+                api_key,
+                row_of(json!({
+                    "projectId": P1,
+                    "name": "Deploy Key",
+                    "apiKey": "initial-secret-token-123",
+                    "expiresAt": "2030-01-01T00:00:00Z",
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let id = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing _id")?
+            .to_string();
+        let before_raw = exec
+            .all_rows("ApiKey")
+            .into_iter()
+            .next()
+            .ok_or("missing raw ApiKey row")?;
+        let before_cipher = before_raw.get("apiKey").cloned();
+        let before_hash = before_raw.get("apiKeyHash").cloned();
+        assert!(before_cipher.is_some());
+
+        // Sending empty string for the secret column must preserve existing encrypted secret + hash.
+        svc.update_one_by_id(
+            api_key,
+            Uuid::parse_str(&id)?,
+            row_of(json!({ "name": "Renamed Deploy Key", "apiKey": "" })),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+        let after_raw = exec
+            .all_rows("ApiKey")
+            .into_iter()
+            .next()
+            .ok_or("missing raw ApiKey row after update")?;
+        assert_eq!(after_raw.get("name"), Some(&json!("Renamed Deploy Key")));
+        assert_eq!(after_raw.get("apiKey"), before_cipher.as_ref());
+        assert_eq!(after_raw.get("apiKeyHash"), before_hash.as_ref());
+
+        // Also verify an encrypted + lookup-hashed secret column (`TelemetryIngestionKey.secretKey`)
+        // preserves both ciphertext and `secretKeyHash` when updated with `""`.
+        let key_table = find_pg_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey")?;
+        let created_key = svc
+            .create(
+                key_table,
+                row_of(json!({
+                    "projectId": P1,
+                    "name": "Ingest Key",
+                    "secretKey": "b2c3d4e5-f6a7-4890-abcd-ef1234567890",
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let key_id = created_key
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing key _id")?
+            .to_string();
+        let before_key = exec
+            .all_rows("TelemetryIngestionKey")
+            .into_iter()
+            .next()
+            .ok_or("missing raw TelemetryIngestionKey row")?;
+        let before_secret = before_key.get("secretKey").cloned();
+        let before_secret_hash = before_key.get("secretKeyHash").cloned();
+        assert!(before_secret.is_some());
+        assert!(before_secret_hash.is_some());
+
+        svc.update_one_by_id(
+            key_table,
+            Uuid::parse_str(&key_id)?,
+            row_of(json!({ "name": "Renamed Ingest Key", "secretKey": "" })),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+        let after_key = exec
+            .all_rows("TelemetryIngestionKey")
+            .into_iter()
+            .next()
+            .ok_or("missing raw TelemetryIngestionKey row after update")?;
+        assert_eq!(after_key.get("name"), Some(&json!("Renamed Ingest Key")));
+        assert_eq!(after_key.get("secretKey"), before_secret.as_ref());
+        assert_eq!(after_key.get("secretKeyHash"), before_secret_hash.as_ref());
+        Ok(())
     }
 }
