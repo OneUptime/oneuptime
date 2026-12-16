@@ -9,6 +9,7 @@ use ou_workers::catalog::{
 };
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::ai_and_platform::AI_INSIGHT_SCAN_NOT_REGISTERED;
 use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use ou_workers::{register_executors, WorkerConfig, WorkerRuntime};
@@ -135,6 +136,18 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         let start = Instant::now();
         let res = registry.resolve(spec).execute(spec, &ctx).await;
         let elapsed = start.elapsed();
+
+        // AI Insights' scan is `ou-ai`'s, which the app registers for the job: without it the
+        // job says so instead of claiming a scan.
+        if spec.name == "AIInsight:ScanForInsights" {
+            let refused = res.err().map(|err| err.to_string()).unwrap_or_default();
+            assert!(
+                refused.contains(AI_INSIGHT_SCAN_NOT_REGISTERED),
+                "AIInsight:ScanForInsights must refuse without ou-ai's scan, got {refused:?}"
+            );
+            executed += 1;
+            continue;
+        }
 
         let ok = res.map_err(|err| format!("job {} ({}) failed: {err}", spec.name, spec.domain))?;
         assert!(
