@@ -12,6 +12,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -42,7 +43,26 @@ async fn enqueue_named_one_off(
     .bind(idempotency_key)
     .execute(pool)
     .await;
-    matches!(res, Ok(r) if r.rows_affected() > 0)
+    match res {
+        Ok(r) => r.rows_affected() > 0,
+        Err(err) => {
+            // Minimal unit-test DBs may not create `ou_jobs`; log any unexpected PG error.
+            let is_missing_table = err
+                .as_database_error()
+                .and_then(|d| d.code())
+                .is_some_and(|c| c == "42P01");
+            if !is_missing_table {
+                tracing::warn!(
+                    queue,
+                    job_name,
+                    idempotency_key,
+                    error = %err,
+                    "Failed to enqueue one-off worker job"
+                );
+            }
+            false
+        }
+    }
 }
 
 async fn notify_project_members(
@@ -51,7 +71,7 @@ async fn notify_project_members(
     subject: &str,
     message: &str,
 ) -> u64 {
-    let members: Vec<(Uuid, String)> = sqlx::query_as(
+    let members: Vec<(Uuid, String)> = match sqlx::query_as(
         r#"SELECT DISTINCT u."_id", u."email"
            FROM "TeamMember" tm
            JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
@@ -64,7 +84,17 @@ async fn notify_project_members(
     .bind(project_id)
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                %project_id,
+                error = %err,
+                "Failed to load project members for notification"
+            );
+            Vec::new()
+        }
+    };
 
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
     let mut sent = 0u64;
@@ -133,10 +163,71 @@ pub async fn evaluate_cloud_budgets(
 
     #[derive(Debug, Deserialize)]
     struct SpendRow {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        #[serde(rename = "cloudAccountId", default)]
+        cloud_account_id: String,
         spend: f64,
     }
 
-    let mut evaluated = 0u64;
+    // Batch-aggregate month-to-date spend across all active projects in ONE ClickHouse
+    // query instead of N per-budget queries, and NEVER overwrite `spentThisMonth = 0`
+    // if ClickHouse fails (`#14407`, `#14409`).
+    let mut project_ids_set: HashSet<Uuid> = HashSet::new();
+    for row in &rows {
+        if let Ok(pid) = row.try_get::<Uuid, _>("projectId") {
+            project_ids_set.insert(pid);
+        }
+    }
+    let mut spend_by_proj_account: HashMap<(Uuid, String), f64> = HashMap::new();
+    let mut spend_by_proj: HashMap<Uuid, f64> = HashMap::new();
+    if let Some(ref ch) = deps.clickhouse {
+        if !project_ids_set.is_empty() {
+            let pid_list = project_ids_set
+                .iter()
+                .map(|id| format!("'{id}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(ifNull(cloudAccountId, '')) AS cloudAccountId, \
+                        toFloat64(sum(costInUsd)) AS spend \
+                 FROM CloudCostV1 \
+                 WHERE projectId IN ({pid_list}) AND day >= '{month_start}' \
+                 GROUP BY projectId, cloudAccountId"
+            );
+            let ch_rows = ch
+                .query_readonly_json_rows::<SpendRow>(&sql, 30)
+                .await
+                .map_err(|err| {
+                    tracing::error!(
+                        error = %err,
+                        "Cloud:EvaluateCloudBudgets ClickHouse spend aggregation failed; refusing to overwrite budgets with 0"
+                    );
+                    HandlerError::Failed(format!("CloudCostV1 query failed: {err}"))
+                })?;
+            for sr in ch_rows {
+                if let Ok(pid) = Uuid::parse_str(sr.project_id.trim()) {
+                    let s = if sr.spend.is_finite() {
+                        sr.spend.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    *spend_by_proj.entry(pid).or_insert(0.0) += s;
+                    let acct = sr.cloud_account_id.trim().to_string();
+                    if !acct.is_empty() {
+                        *spend_by_proj_account.entry((pid, acct)).or_insert(0.0) += s;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut budget_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    let mut spents: Vec<f64> = Vec::with_capacity(rows.len());
+    let mut projecteds: Vec<f64> = Vec::with_capacity(rows.len());
+    let mut states: Vec<Value> = Vec::with_capacity(rows.len());
+
     for row in rows {
         if deadline.has_passed() {
             break;
@@ -150,21 +241,12 @@ pub async fn evaluate_cloud_budgets(
             .flatten()
             .unwrap_or(0.0);
 
-        let spent = if let Some(ref ch) = deps.clickhouse {
-            let acct_clause = account_id
-                .map(|a| format!(" AND cloudAccountId = '{a}'"))
-                .unwrap_or_default();
-            let sql = format!(
-                "SELECT toFloat64(sum(costInUsd)) AS spend FROM CloudCostV1 \
-                 WHERE projectId = '{project_id}' AND day >= '{month_start}'{acct_clause}"
-            );
-            ch.query_readonly_json_rows::<SpendRow>(&sql, 15)
-                .await
-                .ok()
-                .and_then(|v| v.first().map(|r| r.spend))
-                .unwrap_or(0.0)
-        } else {
-            0.0
+        let spent = match account_id {
+            Some(acct) => spend_by_proj_account
+                .get(&(project_id, acct.to_string()))
+                .copied()
+                .unwrap_or(0.0),
+            None => spend_by_proj.get(&project_id).copied().unwrap_or(0.0),
         };
 
         let projected = (spent / day_of_month) * 30.0;
@@ -174,26 +256,35 @@ pub async fn evaluate_cloud_budgets(
             "projectedExceeded": monthly_limit > 0.0 && projected >= monthly_limit,
         });
 
-        let res = sqlx::query(
-            r#"UPDATE "CloudBudget"
-               SET "spentThisMonth" = $2::float8::numeric,
-                   "projectedThisMonth" = $3::float8::numeric,
-                   "alertState" = $4,
-                   "lastCheckedAt" = $5,
-                   "updatedAt" = $5
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(budget_id)
-        .bind(spent.max(0.0))
-        .bind(projected.max(0.0))
-        .bind(state)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        evaluated = evaluated.saturating_add(res.rows_affected());
+        budget_ids.push(budget_id);
+        spents.push(spent.max(0.0));
+        projecteds.push(projected.max(0.0));
+        states.push(state);
     }
-    Ok(evaluated)
+
+    if budget_ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        r#"UPDATE "CloudBudget" AS b
+           SET "spentThisMonth" = u.spent::numeric,
+               "projectedThisMonth" = u.projected::numeric,
+               "alertState" = u.state,
+               "lastCheckedAt" = $5,
+               "updatedAt" = $5
+           FROM UNNEST($1::uuid[], $2::float8[], $3::float8[], $4::jsonb[])
+             AS u(id, spent, projected, state)
+           WHERE b."_id" = u.id AND b."deletedAt" IS NULL"#,
+    )
+    .bind(&budget_ids)
+    .bind(&spents)
+    .bind(&projecteds)
+    .bind(&states)
+    .bind(now)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+    Ok(res.rows_affected())
 }
 
 /// `Cloud:EvaluateCloudCommitments`: evaluates active `CloudCommitment` rows for
@@ -287,8 +378,9 @@ pub async fn make_cloud_cost_groups(
     Ok(res.rows_affected())
 }
 
-/// `Cloud:MoveOffRetiredCloudMetrics`: records migration sweep checking Monitors
-/// referencing deprecated Azure Cosmos DB / GCP Pub/Sub metric names.
+/// `Cloud:MoveOffRetiredCloudMetrics`: paginates `Metrics` monitors in bounded
+/// batches (never full-table scanning all monitor types) and upgrades deprecated
+/// Azure Cosmos DB `ServerSideLatency` references (`#14409` Finding 4).
 pub async fn move_off_retired_cloud_metrics(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -296,18 +388,63 @@ pub async fn move_off_retired_cloud_metrics(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "monitorSteps" = replace("monitorSteps"::text, 'ServerSideLatency', 'ServerSideLatencyGateway')::jsonb,
-               "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "monitorSteps"::text LIKE '%ServerSideLatency%'
-             AND "monitorSteps"::text NOT LIKE '%ServerSideLatencyGateway%'"#,
-    )
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+    let mut updated_total = 0u64;
+    let mut after_id: Option<Uuid> = None;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let candidates: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "_id", "monitorSteps"
+               FROM "Monitor"
+               WHERE "deletedAt" IS NULL
+                 AND "monitorType" = 'Metrics'
+                 AND ($1::uuid IS NULL OR "_id" > $1)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+        if candidates.is_empty() {
+            break;
+        }
+        let page_len = candidates.len();
+        after_id = candidates.last().map(|(id, _)| *id);
+
+        let matching_ids: Vec<Uuid> = candidates
+            .into_iter()
+            .filter_map(|(id, steps)| {
+                let text = steps?.to_string();
+                (text.contains("ServerSideLatency") && !text.contains("ServerSideLatencyGateway"))
+                    .then_some(id)
+            })
+            .collect();
+
+        if !matching_ids.is_empty() {
+            let res = sqlx::query(
+                r#"UPDATE "Monitor"
+                   SET "monitorSteps" = replace("monitorSteps"::text, 'ServerSideLatency', 'ServerSideLatencyGateway')::jsonb,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND "deletedAt" IS NULL
+                     AND "monitorSteps"::text LIKE '%ServerSideLatency%'
+                     AND "monitorSteps"::text NOT LIKE '%ServerSideLatencyGateway%'"#,
+            )
+            .bind(&matching_ids)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            updated_total = updated_total.saturating_add(res.rows_affected());
+        }
+
+        if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
+    }
+    Ok(updated_total)
 }
 
 /// `Cloud:SendCloudCostReports`: claims due enabled `CloudCostReport` rows
@@ -1773,17 +1910,44 @@ pub async fn run_security_events_job(
             for (req_id, project_id, user_to_erase) in reqs {
                 if let (Some(ref ch), Some(user_ref)) = (&deps.clickhouse, user_to_erase.as_deref())
                 {
-                    let safe_user = user_ref.replace('\'', "''");
+                    let safe_user = user_ref.replace('\\', "\\\\").replace('\'', "\\'");
                     let sql = format!(
                         "ALTER TABLE SecurityEventItemV1 DELETE \
                          WHERE projectId = '{project_id}' AND principalUser = '{safe_user}'"
                     );
-                    let _ = ch.execute(&sql).await;
+                    if let Err(err) = ch.execute(&sql).await {
+                        let reason: String = format!("ClickHouse erasure mutation failed: {err}")
+                            .chars()
+                            .take(500)
+                            .collect();
+                        tracing::error!(
+                            request_id = %req_id,
+                            %project_id,
+                            error = %err,
+                            "SecurityEvents:EraseUsers ClickHouse DELETE failed; refusing to mark request Completed"
+                        );
+                        sqlx::query(
+                            r#"UPDATE "SecurityUserErasureRequest"
+                               SET "status" = 'Failed',
+                                   "failureReason" = $2,
+                                   "attempts" = COALESCE("attempts", 0) + 1,
+                                   "updatedAt" = $3
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(req_id)
+                        .bind(reason)
+                        .bind(now)
+                        .execute(&deps.pool)
+                        .await
+                        .map_err(failed)?;
+                        continue;
+                    }
                 }
                 let res = sqlx::query(
                     r#"UPDATE "SecurityUserErasureRequest"
                        SET "status" = 'Completed',
                            "completedAt" = $2,
+                           "failureReason" = NULL,
                            "attempts" = COALESCE("attempts", 0) + 1,
                            "updatedAt" = $2
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#,

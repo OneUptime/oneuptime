@@ -30,13 +30,15 @@ use serde_json::{Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration as StdDuration;
+use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const RETENTION_BATCH_SIZE: i64 = 100;
 const MAX_RETENTION_BATCHES_PER_PROJECT: usize = 50;
 const RETENTION_PROJECTS_PER_PAGE: i64 = 100;
+const RETENTION_TIME_BUDGET: StdDuration = StdDuration::from_secs(10 * 60);
+const RETENTION_CURSOR_TTL: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
 const EPISODE_PAGE_SIZE: i64 = 200;
 const POSTMORTEM_COMMENT_MENTION_BATCH: i64 = 200;
 const POSTMORTEM_EXCERPT_MAX_CHARS: usize = 280;
@@ -315,12 +317,14 @@ async fn purge_resolved_records(
     if deadline.has_passed() {
         return Ok(0);
     }
+    let started_at = Instant::now();
+    let is_out_of_time = || deadline.has_passed() || started_at.elapsed() >= RETENTION_TIME_BUDGET;
     let now = Utc::now();
     let server_max = read_server_max_retention_days(&deps.pool, kind).await?;
-    let mut after_project_id: Option<Uuid> = None;
     let mut total_deleted = 0u64;
 
     let (
+        cursor_kind,
         retention_col,
         record_table,
         state_col,
@@ -331,10 +335,12 @@ async fn purge_resolved_records(
         member_episode_col,
         episode_table,
         episode_state_col,
+        episode_count_col,
         episode_timeline_table,
         episode_timeline_col,
     ) = match kind {
         ResolvedRetentionKind::Incident => (
+            "incident",
             "incidentRetentionInDays",
             "Incident",
             "currentIncidentStateId",
@@ -345,10 +351,12 @@ async fn purge_resolved_records(
             "incidentEpisodeId",
             "IncidentEpisode",
             "currentIncidentStateId",
+            "incidentCount",
             "IncidentEpisodeStateTimeline",
             "incidentEpisodeId",
         ),
         ResolvedRetentionKind::Alert => (
+            "alert",
             "alertRetentionInDays",
             "Alert",
             "currentAlertStateId",
@@ -359,333 +367,445 @@ async fn purge_resolved_records(
             "alertEpisodeId",
             "AlertEpisode",
             "currentAlertStateId",
+            "alertCount",
             "AlertEpisodeStateTimeline",
             "alertEpisodeId",
         ),
     };
 
-    loop {
-        if deadline.has_passed() {
-            break;
+    // Resume after the last project started by the previous run, wrapping around
+    // so projects later in UUID order are never starved on large installs (`#8896`).
+    let cursor_key = format!("resolved-record-retention-cursor:{cursor_kind}");
+    let stopped_at: Option<Uuid> = match deps.cache.get(&cursor_key).await {
+        Ok(Some(raw)) => Uuid::parse_str(raw.trim()).ok(),
+        Ok(None) => None,
+        Err(err) => {
+            tracing::debug!(
+                cursor_key,
+                error = %err,
+                "Resolved record retention could not read cursor from cache; starting from first project"
+            );
+            None
         }
-        let proj_sql = if server_max.is_some() {
-            format!(
-                r#"SELECT p."_id",
-                          p."{retention_col}" AS retention_days,
-                          COALESCE(p."keepIncidentsWithCompletedPostmortem", TRUE) AS keep_pm,
-                          p."keepIncidentsInPostmortemStatusIds" AS kept_pm_ids
-                   FROM "Project" AS p
-                   WHERE p."deletedAt" IS NULL
-                     AND ($1::uuid IS NULL OR p."_id" > $1)
-                   ORDER BY p."_id" ASC
-                   LIMIT $2"#
-            )
-        } else {
-            format!(
-                r#"SELECT p."_id",
-                          p."{retention_col}" AS retention_days,
-                          COALESCE(p."keepIncidentsWithCompletedPostmortem", TRUE) AS keep_pm,
-                          p."keepIncidentsInPostmortemStatusIds" AS kept_pm_ids
-                   FROM "Project" AS p
-                   WHERE p."deletedAt" IS NULL
-                     AND p."{retention_col}" IS NOT NULL
-                     AND p."{retention_col}" >= 1
-                     AND ($1::uuid IS NULL OR p."_id" > $1)
-                   ORDER BY p."_id" ASC
-                   LIMIT $2"#
-            )
-        };
+    };
+    let legs: Vec<(Option<Uuid>, Option<Uuid>)> = match stopped_at {
+        Some(cursor) => vec![(Some(cursor), None), (None, Some(cursor))],
+        None => vec![(None, None)],
+    };
 
-        let projects = sqlx::query(sqlx::AssertSqlSafe(proj_sql.as_str()))
-            .bind(after_project_id)
-            .bind(RETENTION_PROJECTS_PER_PAGE)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
+    'legs: for (leg_after, leg_through) in legs {
+        let mut after_project_id = leg_after;
+        loop {
+            if is_out_of_time() {
+                break 'legs;
+            }
+            let proj_sql = if server_max.is_some() {
+                format!(
+                    r#"SELECT p."_id",
+                              p."{retention_col}" AS retention_days,
+                              COALESCE(p."keepIncidentsWithCompletedPostmortem", TRUE) AS keep_pm,
+                              p."keepIncidentsInPostmortemStatusIds" AS kept_pm_ids
+                       FROM "Project" AS p
+                       WHERE p."deletedAt" IS NULL
+                         AND ($1::uuid IS NULL OR p."_id" > $1)
+                         AND ($2::uuid IS NULL OR p."_id" <= $2)
+                       ORDER BY p."_id" ASC
+                       LIMIT $3"#
+                )
+            } else {
+                format!(
+                    r#"SELECT p."_id",
+                              p."{retention_col}" AS retention_days,
+                              COALESCE(p."keepIncidentsWithCompletedPostmortem", TRUE) AS keep_pm,
+                              p."keepIncidentsInPostmortemStatusIds" AS kept_pm_ids
+                       FROM "Project" AS p
+                       WHERE p."deletedAt" IS NULL
+                         AND p."{retention_col}" IS NOT NULL
+                         AND p."{retention_col}" >= 1
+                         AND ($1::uuid IS NULL OR p."_id" > $1)
+                         AND ($2::uuid IS NULL OR p."_id" <= $2)
+                       ORDER BY p."_id" ASC
+                       LIMIT $3"#
+                )
+            };
 
-        if projects.is_empty() {
-            break;
-        }
-        let page_len = projects.len();
+            let projects = sqlx::query(sqlx::AssertSqlSafe(proj_sql.as_str()))
+                .bind(after_project_id)
+                .bind(leg_through)
+                .bind(RETENTION_PROJECTS_PER_PAGE)
+                .fetch_all(&deps.pool)
+                .await
+                .map_err(failed)?;
 
-        for proj_row in &projects {
-            let project_id: Uuid = proj_row.try_get("_id").map_err(failed)?;
-            after_project_id = Some(project_id);
-            if deadline.has_passed() {
+            if projects.is_empty() {
                 break;
             }
-            let project_days: Option<i64> = proj_row
-                .try_get::<Option<i32>, _>("retention_days")
-                .ok()
-                .flatten()
-                .filter(|&v| v > 0)
-                .map(i64::from);
-            let effective_days = match (project_days, server_max) {
-                (Some(p), Some(m)) => p.min(m),
-                (Some(p), None) => p,
-                (None, Some(m)) => m,
-                (None, None) => continue,
-            };
-            if effective_days < 1 {
-                continue;
-            }
+            let page_len = projects.len();
 
-            let resolved_states = match resolved_state_ids_for_project(&deps.pool, kind, project_id)
-                .await
-            {
-                Ok(s) => s,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        error = %err,
-                        "Resolved record retention failed to load resolved states; skipping project"
-                    );
+            for proj_row in &projects {
+                let project_id: Uuid = proj_row.try_get("_id").map_err(failed)?;
+                after_project_id = Some(project_id);
+                if is_out_of_time() {
+                    break 'legs;
+                }
+                let project_days: Option<i64> = proj_row
+                    .try_get::<Option<i32>, _>("retention_days")
+                    .ok()
+                    .flatten()
+                    .filter(|&v| v > 0)
+                    .map(i64::from);
+                let effective_days = match (project_days, server_max) {
+                    (Some(p), Some(m)) => p.min(m),
+                    (Some(p), None) => p,
+                    (None, Some(m)) => m,
+                    (None, None) => continue,
+                };
+                if effective_days < 1 {
                     continue;
                 }
-            };
-            if resolved_states.is_empty() {
-                continue;
-            }
 
-            let keep_completed: bool = proj_row.try_get("keep_pm").unwrap_or(true);
-            let chosen_pm_val: Option<Value> = proj_row.try_get("kept_pm_ids").ok().flatten();
-            let chosen_pm_ids = parse_uuid_array_json(chosen_pm_val.as_ref());
-            let kept_pm_ids = if kind == ResolvedRetentionKind::Incident {
-                match kept_postmortem_status_ids_for_project(
-                    &deps.pool,
-                    project_id,
-                    keep_completed,
-                    &chosen_pm_ids,
+                // Persist cursor as each project starts (matching Node `ResolvedRecordRetention.ts`).
+                if let Err(err) = deps
+                    .cache
+                    .set(&cursor_key, project_id.to_string(), RETENTION_CURSOR_TTL)
+                    .await
+                {
+                    tracing::debug!(
+                        cursor_key,
+                        %project_id,
+                        error = %err,
+                        "Resolved record retention could not save cursor to cache"
+                    );
+                }
+
+                let resolved_states = match resolved_state_ids_for_project(
+                    &deps.pool, kind, project_id,
                 )
                 .await
                 {
-                    Ok(ids) => ids,
+                    Ok(s) => s,
                     Err(err) => {
                         tracing::error!(
                             project_id = %project_id,
                             error = %err,
-                            "Resolved incident retention failed to load postmortem statuses; skipping project"
+                            "Resolved record retention failed to load resolved states; skipping project"
                         );
                         continue;
                     }
+                };
+                if resolved_states.is_empty() {
+                    continue;
                 }
-            } else {
-                Vec::new()
-            };
 
-            let cutoff = now - ChronoDuration::days(effective_days);
-
-            // 1. Delete due resolved records in bounded batches of 100 (up to 50 batches).
-            for batch in 0..MAX_RETENTION_BATCHES_PER_PROJECT {
-                if batch > 0 && deadline.has_passed() {
-                    break;
-                }
-                let extra_filter = match kind {
-                    ResolvedRetentionKind::Incident if !kept_pm_ids.is_empty() => {
-                        r#"AND (r."postmortemStatusId" IS NULL OR NOT (r."postmortemStatusId" = ANY($5::uuid[])))"#
+                let keep_completed: bool = proj_row.try_get("keep_pm").unwrap_or(true);
+                let chosen_pm_val: Option<Value> = proj_row.try_get("kept_pm_ids").ok().flatten();
+                let chosen_pm_ids = parse_uuid_array_json(chosen_pm_val.as_ref());
+                let kept_pm_ids = if kind == ResolvedRetentionKind::Incident {
+                    match kept_postmortem_status_ids_for_project(
+                        &deps.pool,
+                        project_id,
+                        keep_completed,
+                        &chosen_pm_ids,
+                    )
+                    .await
+                    {
+                        Ok(ids) => ids,
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                error = %err,
+                                "Resolved incident retention failed to load postmortem statuses; skipping project"
+                            );
+                            continue;
+                        }
                     }
-                    ResolvedRetentionKind::Alert => {
-                        r#"AND NOT EXISTS (
-                               SELECT 1
-                               FROM "IncidentAlert" AS l
-                               INNER JOIN "Incident" AS inc ON inc."_id" = l."incidentId"
-                               WHERE l."alertId" = r."_id"
-                                 AND l."deletedAt" IS NULL
-                                 AND inc."deletedAt" IS NULL
-                           )"#
-                    }
-                    ResolvedRetentionKind::Incident => "",
+                } else {
+                    Vec::new()
                 };
 
-                let select_sql = format!(
-                    r#"SELECT r."_id"
-                       FROM "{record_table}" AS r
-                       WHERE r."projectId" = $1
-                         AND r."deletedAt" IS NULL
-                         AND r."{state_col}" = ANY($2::uuid[])
-                         AND r."createdAt" < $3
-                         AND NOT EXISTS (
-                             SELECT 1
-                             FROM "{timeline_table}" AS t
-                             WHERE t."{timeline_record_col}" = r."_id"
-                               AND t."deletedAt" IS NULL
-                               AND t."startsAt" >= $3
-                         )
-                         AND NOT EXISTS (
-                             SELECT 1
-                             FROM "{member_table}" AS m
-                             INNER JOIN "{episode_table}" AS e ON e."_id" = m."{member_episode_col}"
-                             WHERE m."{member_record_col}" = r."_id"
-                               AND m."deletedAt" IS NULL
-                               AND e."deletedAt" IS NULL
-                               AND (e."resolvedAt" IS NULL OR e."resolvedAt" >= $3)
-                         )
-                         {extra_filter}
-                       LIMIT $4"#
-                );
+                let cutoff = now - ChronoDuration::days(effective_days);
+                let mut touched_episode_ids: HashSet<Uuid> = HashSet::new();
 
-                let due_ids_res: Result<Vec<Uuid>, sqlx::Error> =
-                    if kind == ResolvedRetentionKind::Incident && !kept_pm_ids.is_empty() {
-                        sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
-                            .bind(project_id)
-                            .bind(&resolved_states)
-                            .bind(cutoff)
-                            .bind(RETENTION_BATCH_SIZE)
-                            .bind(&kept_pm_ids)
-                            .fetch_all(&deps.pool)
-                            .await
-                    } else {
-                        sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
-                            .bind(project_id)
-                            .bind(&resolved_states)
-                            .bind(cutoff)
-                            .bind(RETENTION_BATCH_SIZE)
-                            .fetch_all(&deps.pool)
-                            .await
+                // 1. Delete due resolved records in bounded batches of 100 (up to 50 batches).
+                for batch in 0..MAX_RETENTION_BATCHES_PER_PROJECT {
+                    if batch > 0 && is_out_of_time() {
+                        break;
+                    }
+                    let extra_filter = match kind {
+                        ResolvedRetentionKind::Incident if !kept_pm_ids.is_empty() => {
+                            r#"AND (r."postmortemStatusId" IS NULL OR NOT (r."postmortemStatusId" = ANY($5::uuid[])))"#
+                        }
+                        ResolvedRetentionKind::Alert => {
+                            r#"AND NOT EXISTS (
+                                   SELECT 1
+                                   FROM "IncidentAlert" AS l
+                                   INNER JOIN "Incident" AS inc ON inc."_id" = l."incidentId"
+                                   WHERE l."alertId" = r."_id"
+                                     AND l."deletedAt" IS NULL
+                                     AND inc."deletedAt" IS NULL
+                               )"#
+                        }
+                        ResolvedRetentionKind::Incident => "",
                     };
 
-                let due_ids = match due_ids_res {
-                    Ok(ids) => ids,
-                    Err(err) => {
-                        tracing::error!(
-                            project_id = %project_id,
-                            table = record_table,
-                            error = %err,
-                            "Resolved record retention select failed; skipping remaining batches for project"
-                        );
+                    let select_sql = format!(
+                        r#"SELECT r."_id"
+                           FROM "{record_table}" AS r
+                           WHERE r."projectId" = $1
+                             AND r."deletedAt" IS NULL
+                             AND r."{state_col}" = ANY($2::uuid[])
+                             AND r."createdAt" < $3
+                             AND NOT EXISTS (
+                                 SELECT 1
+                                 FROM "{timeline_table}" AS t
+                                 WHERE t."{timeline_record_col}" = r."_id"
+                                   AND t."deletedAt" IS NULL
+                                   AND t."startsAt" >= $3
+                             )
+                             AND NOT EXISTS (
+                                 SELECT 1
+                                 FROM "{member_table}" AS m
+                                 INNER JOIN "{episode_table}" AS e ON e."_id" = m."{member_episode_col}"
+                                 WHERE m."{member_record_col}" = r."_id"
+                                   AND m."deletedAt" IS NULL
+                                   AND e."deletedAt" IS NULL
+                                   AND (e."resolvedAt" IS NULL OR e."resolvedAt" >= $3)
+                             )
+                             {extra_filter}
+                           LIMIT $4"#
+                    );
+
+                    let due_ids_res: Result<Vec<Uuid>, sqlx::Error> =
+                        if kind == ResolvedRetentionKind::Incident && !kept_pm_ids.is_empty() {
+                            sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
+                                .bind(project_id)
+                                .bind(&resolved_states)
+                                .bind(cutoff)
+                                .bind(RETENTION_BATCH_SIZE)
+                                .bind(&kept_pm_ids)
+                                .fetch_all(&deps.pool)
+                                .await
+                        } else {
+                            sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql.as_str()))
+                                .bind(project_id)
+                                .bind(&resolved_states)
+                                .bind(cutoff)
+                                .bind(RETENTION_BATCH_SIZE)
+                                .fetch_all(&deps.pool)
+                                .await
+                        };
+
+                    let due_ids = match due_ids_res {
+                        Ok(ids) => ids,
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                table = record_table,
+                                error = %err,
+                                "Resolved record retention select failed; skipping remaining batches for project"
+                            );
+                            break;
+                        }
+                    };
+
+                    if due_ids.is_empty() {
                         break;
                     }
-                };
+                    let fetched_len = due_ids.len();
 
-                if due_ids.is_empty() {
-                    break;
-                }
-                let fetched_len = due_ids.len();
-
-                let del_sql = format!(
-                    r#"DELETE FROM "{record_table}"
-                       WHERE "_id" = ANY($1::uuid[])
-                         AND "projectId" = $2
-                         AND "{state_col}" = ANY($3::uuid[])"#
-                );
-                let deleted = match sqlx::query(sqlx::AssertSqlSafe(del_sql.as_str()))
+                    // Track episodes whose members are being deleted so surviving
+                    // episodes get their member counts refreshed afterwards.
+                    let ep_of_records_sql = format!(
+                        r#"SELECT DISTINCT m."{member_episode_col}"
+                           FROM "{member_table}" AS m
+                           WHERE m."{member_record_col}" = ANY($1::uuid[])
+                             AND m."deletedAt" IS NULL"#
+                    );
+                    match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(
+                        ep_of_records_sql.as_str(),
+                    ))
                     .bind(&due_ids)
-                    .bind(project_id)
-                    .bind(&resolved_states)
-                    .execute(&deps.pool)
+                    .fetch_all(&deps.pool)
                     .await
-                {
-                    Ok(res) => res.rows_affected(),
-                    Err(err) => {
-                        tracing::error!(
-                            project_id = %project_id,
-                            table = record_table,
-                            error = %err,
-                            "Resolved record retention delete failed; skipping remaining batches for project"
-                        );
+                    {
+                        Ok(ep_ids) => touched_episode_ids.extend(ep_ids),
+                        Err(err) => {
+                            tracing::warn!(
+                                project_id = %project_id,
+                                table = member_table,
+                                error = %err,
+                                "Resolved record retention failed to look up episodes of deleted records"
+                            );
+                        }
+                    }
+
+                    let del_sql = format!(
+                        r#"DELETE FROM "{record_table}"
+                           WHERE "_id" = ANY($1::uuid[])
+                             AND "projectId" = $2
+                             AND "{state_col}" = ANY($3::uuid[])"#
+                    );
+                    let deleted = match sqlx::query(sqlx::AssertSqlSafe(del_sql.as_str()))
+                        .bind(&due_ids)
+                        .bind(project_id)
+                        .bind(&resolved_states)
+                        .execute(&deps.pool)
+                        .await
+                    {
+                        Ok(res) => res.rows_affected(),
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                table = record_table,
+                                error = %err,
+                                "Resolved record retention delete failed; skipping remaining batches for project"
+                            );
+                            break;
+                        }
+                    };
+                    total_deleted = total_deleted.saturating_add(deleted);
+
+                    if i64::try_from(fetched_len).unwrap_or(0) < RETENTION_BATCH_SIZE
+                        || deleted == 0
+                    {
                         break;
                     }
-                };
-                total_deleted = total_deleted.saturating_add(deleted);
-
-                if i64::try_from(fetched_len).unwrap_or(0) < RETENTION_BATCH_SIZE || deleted == 0 {
-                    break;
                 }
-            }
 
-            // 2. Delete emptied resolved episodes older than cutoff.
-            for _ in 0..MAX_RETENTION_BATCHES_PER_PROJECT {
-                if deadline.has_passed() {
-                    break;
+                // 2. Delete emptied resolved episodes older than cutoff.
+                let mut deleted_episode_ids: HashSet<Uuid> = HashSet::new();
+                for _ in 0..MAX_RETENTION_BATCHES_PER_PROJECT {
+                    if is_out_of_time() {
+                        break;
+                    }
+                    let ep_pm_filter = if kind == ResolvedRetentionKind::Incident && keep_completed
+                    {
+                        r#"AND COALESCE(btrim(e."postmortemNote"), '') = ''"#
+                    } else {
+                        ""
+                    };
+                    let ep_select_sql = format!(
+                        r#"SELECT e."_id"
+                           FROM "{episode_table}" AS e
+                           WHERE e."projectId" = $1
+                             AND e."deletedAt" IS NULL
+                             AND e."{episode_state_col}" = ANY($2::uuid[])
+                             AND e."resolvedAt" IS NOT NULL
+                             AND e."resolvedAt" < $3
+                             AND e."createdAt" < $3
+                             AND NOT EXISTS (
+                                 SELECT 1
+                                 FROM "{episode_timeline_table}" AS t
+                                 WHERE t."{episode_timeline_col}" = e."_id"
+                                   AND t."deletedAt" IS NULL
+                                   AND t."startsAt" >= $3
+                             )
+                             AND NOT EXISTS (
+                                 SELECT 1
+                                 FROM "{member_table}" AS m
+                                 WHERE m."{member_episode_col}" = e."_id"
+                                   AND m."deletedAt" IS NULL
+                             )
+                             {ep_pm_filter}
+                           LIMIT $4"#
+                    );
+                    let ep_ids = match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(
+                        ep_select_sql.as_str(),
+                    ))
+                    .bind(project_id)
+                    .bind(&resolved_states)
+                    .bind(cutoff)
+                    .bind(RETENTION_BATCH_SIZE)
+                    .fetch_all(&deps.pool)
+                    .await
+                    {
+                        Ok(ids) => ids,
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                table = episode_table,
+                                error = %err,
+                                "Resolved episode retention select failed"
+                            );
+                            break;
+                        }
+                    };
+                    if ep_ids.is_empty() {
+                        break;
+                    }
+                    let fetched_len = ep_ids.len();
+                    let ep_del_sql = format!(
+                        r#"DELETE FROM "{episode_table}"
+                           WHERE "_id" = ANY($1::uuid[])
+                             AND "projectId" = $2
+                             AND "{episode_state_col}" = ANY($3::uuid[])"#
+                    );
+                    let deleted = match sqlx::query(sqlx::AssertSqlSafe(ep_del_sql.as_str()))
+                        .bind(&ep_ids)
+                        .bind(project_id)
+                        .bind(&resolved_states)
+                        .execute(&deps.pool)
+                        .await
+                    {
+                        Ok(res) => res.rows_affected(),
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                table = episode_table,
+                                error = %err,
+                                "Resolved episode retention delete failed"
+                            );
+                            break;
+                        }
+                    };
+                    total_deleted = total_deleted.saturating_add(deleted);
+                    deleted_episode_ids.extend(ep_ids);
+                    if i64::try_from(fetched_len).unwrap_or(0) < RETENTION_BATCH_SIZE
+                        || deleted == 0
+                    {
+                        break;
+                    }
                 }
-                let ep_pm_filter = if kind == ResolvedRetentionKind::Incident && keep_completed {
-                    r#"AND COALESCE(btrim(e."postmortemNote"), '') = ''"#
-                } else {
-                    ""
-                };
-                let ep_select_sql = format!(
-                    r#"SELECT e."_id"
-                       FROM "{episode_table}" AS e
-                       WHERE e."projectId" = $1
-                         AND e."deletedAt" IS NULL
-                         AND e."{episode_state_col}" = ANY($2::uuid[])
-                         AND e."resolvedAt" IS NOT NULL
-                         AND e."resolvedAt" < $3
-                         AND e."createdAt" < $3
-                         AND NOT EXISTS (
-                             SELECT 1
-                             FROM "{episode_timeline_table}" AS t
-                             WHERE t."{episode_timeline_col}" = e."_id"
-                               AND t."deletedAt" IS NULL
-                               AND t."startsAt" >= $3
-                         )
-                         AND NOT EXISTS (
-                             SELECT 1
-                             FROM "{member_table}" AS m
-                             WHERE m."{member_episode_col}" = e."_id"
-                               AND m."deletedAt" IS NULL
-                         )
-                         {ep_pm_filter}
-                       LIMIT $4"#
-                );
-                let ep_ids = match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(
-                    ep_select_sql.as_str(),
-                ))
-                .bind(project_id)
-                .bind(&resolved_states)
-                .bind(cutoff)
-                .bind(RETENTION_BATCH_SIZE)
-                .fetch_all(&deps.pool)
-                .await
-                {
-                    Ok(ids) => ids,
-                    Err(err) => {
+
+                // 3. Refresh member counts on surviving episodes that lost members.
+                let surviving_ep_ids: Vec<Uuid> = touched_episode_ids
+                    .into_iter()
+                    .filter(|id| !deleted_episode_ids.contains(id))
+                    .collect();
+                if !surviving_ep_ids.is_empty() {
+                    let refresh_sql = format!(
+                        r#"UPDATE "{episode_table}" AS e
+                           SET "{episode_count_col}" = (
+                                   SELECT COUNT(*)::int
+                                   FROM "{member_table}" AS m
+                                   WHERE m."{member_episode_col}" = e."_id"
+                                     AND m."deletedAt" IS NULL
+                               ),
+                               "updatedAt" = NOW()
+                           WHERE e."_id" = ANY($1::uuid[])
+                             AND e."projectId" = $2
+                             AND e."deletedAt" IS NULL"#
+                    );
+                    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(refresh_sql.as_str()))
+                        .bind(&surviving_ep_ids)
+                        .bind(project_id)
+                        .execute(&deps.pool)
+                        .await
+                    {
                         tracing::error!(
                             project_id = %project_id,
                             table = episode_table,
+                            count = surviving_ep_ids.len(),
                             error = %err,
-                            "Resolved episode retention select failed"
+                            "Resolved record retention failed to refresh surviving episode member counts"
                         );
-                        break;
                     }
-                };
-                if ep_ids.is_empty() {
-                    break;
-                }
-                let fetched_len = ep_ids.len();
-                let ep_del_sql = format!(
-                    r#"DELETE FROM "{episode_table}"
-                       WHERE "_id" = ANY($1::uuid[])
-                         AND "projectId" = $2
-                         AND "{episode_state_col}" = ANY($3::uuid[])"#
-                );
-                let deleted = match sqlx::query(sqlx::AssertSqlSafe(ep_del_sql.as_str()))
-                    .bind(&ep_ids)
-                    .bind(project_id)
-                    .bind(&resolved_states)
-                    .execute(&deps.pool)
-                    .await
-                {
-                    Ok(res) => res.rows_affected(),
-                    Err(err) => {
-                        tracing::error!(
-                            project_id = %project_id,
-                            table = episode_table,
-                            error = %err,
-                            "Resolved episode retention delete failed"
-                        );
-                        break;
-                    }
-                };
-                total_deleted = total_deleted.saturating_add(deleted);
-                if i64::try_from(fetched_len).unwrap_or(0) < RETENTION_BATCH_SIZE || deleted == 0 {
-                    break;
                 }
             }
-        }
 
-        if i64::try_from(page_len).unwrap_or(0) < RETENTION_PROJECTS_PER_PAGE {
-            break;
+            if i64::try_from(page_len).unwrap_or(0) < RETENTION_PROJECTS_PER_PAGE {
+                break;
+            }
         }
     }
 
@@ -861,6 +981,8 @@ async fn auto_resolve_alert_episodes(
             after_id = Some(id);
         }
         let counts_by_ep = fetch_alert_episode_member_counts(&deps.pool, &episode_ids).await?;
+        let mut clear_all_resolved_ids: Vec<Uuid> = Vec::new();
+        let mut stamp_all_resolved_ids: Vec<Uuid> = Vec::new();
 
         for row in &rows {
             if deadline.has_passed() {
@@ -882,30 +1004,14 @@ async fn auto_resolve_alert_episodes(
             // Never auto-resolve an empty episode.
             if counts.member_count == 0 {
                 if all_resolved_at.is_some() {
-                    let _ = sqlx::query(
-                        r#"UPDATE "AlertEpisode"
-                           SET "allAlertsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(episode_id)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await;
+                    clear_all_resolved_ids.push(episode_id);
                 }
                 continue;
             }
 
             if counts.unresolved_count > 0 {
                 if all_resolved_at.is_some() {
-                    let _ = sqlx::query(
-                        r#"UPDATE "AlertEpisode"
-                           SET "allAlertsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(episode_id)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await;
+                    clear_all_resolved_ids.push(episode_id);
                 }
                 // Auto-acknowledge when every active member alert is acknowledged (#13511).
                 if counts.unacknowledged_count == 0 && !is_acknowledged {
@@ -917,15 +1023,7 @@ async fn auto_resolve_alert_episodes(
             let resolved_since = match all_resolved_at {
                 Some(ts) => ts,
                 None => {
-                    let _ = sqlx::query(
-                        r#"UPDATE "AlertEpisode"
-                           SET "allAlertsResolvedAt" = $2, "updatedAt" = $2, "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(episode_id)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await;
+                    stamp_all_resolved_ids.push(episode_id);
                     now
                 }
             };
@@ -967,6 +1065,33 @@ async fn auto_resolve_alert_episodes(
             if let Some(valkey) = deps.valkey.as_ref() {
                 let _ = valkey.delete(&lock_key).await;
             }
+        }
+
+        if !clear_all_resolved_ids.is_empty() {
+            sqlx::query(
+                r#"UPDATE "AlertEpisode"
+                   SET "allAlertsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
+                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&clear_all_resolved_ids)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        }
+        if !stamp_all_resolved_ids.is_empty() {
+            sqlx::query(
+                r#"UPDATE "AlertEpisode"
+                   SET "allAlertsResolvedAt" = $2, "updatedAt" = $2, "version" = "version" + 1
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND "deletedAt" IS NULL
+                     AND "allAlertsResolvedAt" IS NULL"#,
+            )
+            .bind(&stamp_all_resolved_ids)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
         }
 
         if i64::try_from(rows.len()).unwrap_or(0) < EPISODE_PAGE_SIZE {
@@ -1199,35 +1324,39 @@ async fn cascade_resolve_alert_episode_members(
     .await
     .map_err(failed)?;
 
-    for alert_id in open_alert_ids {
-        let updated = sqlx::query(
-            r#"UPDATE "Alert"
-               SET "currentAlertStateId" = $2,
-                   "updatedAt" = $3,
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    if open_alert_ids.is_empty() {
+        return Ok(());
+    }
+    let updated_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "Alert"
+           SET "currentAlertStateId" = $2,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL
+           RETURNING "_id""#,
+    )
+    .bind(&open_alert_ids)
+    .bind(state_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    if !updated_ids.is_empty() {
+        let timeline_ids: Vec<Uuid> = (0..updated_ids.len()).map(|_| Uuid::new_v4()).collect();
+        sqlx::query(
+            r#"INSERT INTO "AlertStateTimeline"
+               ("_id", "version", "projectId", "alertId", "alertStateId", "startsAt", "isOwnerNotified")
+               SELECT t.tl_id, 1, $3, t.alert_id, $4, $5, FALSE
+               FROM UNNEST($1::uuid[], $2::uuid[]) AS t(tl_id, alert_id)"#,
         )
-        .bind(alert_id)
+        .bind(&timeline_ids)
+        .bind(&updated_ids)
+        .bind(project_id)
         .bind(state_id)
         .bind(now)
         .execute(pool)
         .await
         .map_err(failed)?;
-        if updated.rows_affected() > 0 {
-            sqlx::query(
-                r#"INSERT INTO "AlertStateTimeline"
-                   ("_id", "version", "projectId", "alertId", "alertStateId", "startsAt", "isOwnerNotified")
-                   VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(alert_id)
-            .bind(state_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-        }
     }
     Ok(())
 }
@@ -1285,6 +1414,8 @@ async fn auto_resolve_incident_episodes(
             after_id = Some(id);
         }
         let counts_by_ep = fetch_incident_episode_member_counts(&deps.pool, &episode_ids).await?;
+        let mut clear_all_resolved_ids: Vec<Uuid> = Vec::new();
+        let mut stamp_all_resolved_ids: Vec<Uuid> = Vec::new();
 
         for row in &rows {
             if deadline.has_passed() {
@@ -1302,30 +1433,14 @@ async fn auto_resolve_incident_episodes(
 
             if counts.member_count == 0 {
                 if all_resolved_at.is_some() {
-                    let _ = sqlx::query(
-                        r#"UPDATE "IncidentEpisode"
-                           SET "allIncidentsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(episode_id)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await;
+                    clear_all_resolved_ids.push(episode_id);
                 }
                 continue;
             }
 
             if counts.unresolved_count > 0 {
                 if all_resolved_at.is_some() {
-                    let _ = sqlx::query(
-                        r#"UPDATE "IncidentEpisode"
-                           SET "allIncidentsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(episode_id)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await;
+                    clear_all_resolved_ids.push(episode_id);
                 }
                 if counts.unacknowledged_count == 0 && !is_acknowledged {
                     acknowledge_incident_episode(&deps.pool, project_id, episode_id, now).await?;
@@ -1336,15 +1451,7 @@ async fn auto_resolve_incident_episodes(
             let resolved_since = match all_resolved_at {
                 Some(ts) => ts,
                 None => {
-                    let _ = sqlx::query(
-                        r#"UPDATE "IncidentEpisode"
-                           SET "allIncidentsResolvedAt" = $2, "updatedAt" = $2, "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(episode_id)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await;
+                    stamp_all_resolved_ids.push(episode_id);
                     now
                 }
             };
@@ -1383,6 +1490,33 @@ async fn auto_resolve_incident_episodes(
             if let Some(valkey) = deps.valkey.as_ref() {
                 let _ = valkey.delete(&lock_key).await;
             }
+        }
+
+        if !clear_all_resolved_ids.is_empty() {
+            sqlx::query(
+                r#"UPDATE "IncidentEpisode"
+                   SET "allIncidentsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
+                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&clear_all_resolved_ids)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        }
+        if !stamp_all_resolved_ids.is_empty() {
+            sqlx::query(
+                r#"UPDATE "IncidentEpisode"
+                   SET "allIncidentsResolvedAt" = $2, "updatedAt" = $2, "version" = "version" + 1
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND "deletedAt" IS NULL
+                     AND "allIncidentsResolvedAt" IS NULL"#,
+            )
+            .bind(&stamp_all_resolved_ids)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
         }
 
         if i64::try_from(rows.len()).unwrap_or(0) < EPISODE_PAGE_SIZE {
@@ -1620,37 +1754,41 @@ async fn cascade_resolve_incident_episode_members(
     .await
     .map_err(failed)?;
 
-    for incident_id in open_incident_ids {
-        let updated = sqlx::query(
-            r#"UPDATE "Incident"
-               SET "currentIncidentStateId" = $2,
-                   "updatedAt" = $3,
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    if open_incident_ids.is_empty() {
+        return Ok(());
+    }
+    let updated_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "Incident"
+           SET "currentIncidentStateId" = $2,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL
+           RETURNING "_id""#,
+    )
+    .bind(&open_incident_ids)
+    .bind(state_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    if !updated_ids.is_empty() {
+        let timeline_ids: Vec<Uuid> = (0..updated_ids.len()).map(|_| Uuid::new_v4()).collect();
+        sqlx::query(
+            r#"INSERT INTO "IncidentStateTimeline"
+               ("_id", "version", "projectId", "incidentId", "incidentStateId",
+                "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
+                "subscriberNotificationStatus")
+               SELECT t.tl_id, 1, $3, t.incident_id, $4, $5, FALSE, FALSE, 'Skipped'
+               FROM UNNEST($1::uuid[], $2::uuid[]) AS t(tl_id, incident_id)"#,
         )
-        .bind(incident_id)
+        .bind(&timeline_ids)
+        .bind(&updated_ids)
+        .bind(project_id)
         .bind(state_id)
         .bind(now)
         .execute(pool)
         .await
         .map_err(failed)?;
-        if updated.rows_affected() > 0 {
-            sqlx::query(
-                r#"INSERT INTO "IncidentStateTimeline"
-                   ("_id", "version", "projectId", "incidentId", "incidentStateId",
-                    "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
-                    "subscriberNotificationStatus")
-                   VALUES ($1, 1, $2, $3, $4, $5, FALSE, FALSE, 'Skipped')"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(incident_id)
-            .bind(state_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-        }
     }
     Ok(())
 }
@@ -1949,12 +2087,20 @@ async fn check_sla_breaches(
                 let push_body = format!("{incident_title} - missed its SLA {kind_label} deadline.");
 
                 for uid in owner_ids {
-                    let _ = crate::user_notifications::UserNotificationService::ensure_incident_sla_breached_setting(
+                    if let Err(err) = crate::user_notifications::UserNotificationService::ensure_incident_sla_breached_setting(
                         &deps.pool,
                         project_id,
                         uid,
                     )
-                    .await;
+                    .await
+                    {
+                        tracing::warn!(
+                            %project_id,
+                            user_id = %uid,
+                            error = %err,
+                            "Failed to ensure incident SLA breached notification setting"
+                        );
+                    }
                     let mut vars = serde_json::Map::new();
                     vars.insert(
                         "incidentTitle".to_string(),
@@ -2056,7 +2202,7 @@ async fn resolve_incident_or_project_owner_ids(
     project_id: Uuid,
     incident_id: Uuid,
 ) -> Vec<Uuid> {
-    let explicit: Vec<Uuid> = sqlx::query_scalar(
+    let explicit: Vec<Uuid> = match sqlx::query_scalar(
         r#"SELECT DISTINCT uid FROM (
                SELECT "userId" AS uid
                FROM "IncidentOwnerUser"
@@ -2077,13 +2223,24 @@ async fn resolve_incident_or_project_owner_ids(
     .bind(incident_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                %project_id,
+                %incident_id,
+                error = %err,
+                "Failed to load explicit incident owners"
+            );
+            Vec::new()
+        }
+    };
 
     if !explicit.is_empty() {
         return explicit;
     }
 
-    sqlx::query_scalar(
+    match sqlx::query_scalar(
         r#"SELECT DISTINCT tm."userId"
            FROM "TeamMember" tm
            JOIN "TeamPermission" tp
@@ -2098,7 +2255,18 @@ async fn resolve_incident_or_project_owner_ids(
     .bind(project_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                %project_id,
+                %incident_id,
+                error = %err,
+                "Failed to load fallback ProjectOwner recipients for incident"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// Escapes Markdown control characters in inline strings so untrusted incident
@@ -2544,7 +2712,7 @@ async fn filter_postmortem_mention_recipients(
     }
 
     // Filter to accepted members of the project first.
-    let accepted: Vec<Uuid> = sqlx::query_scalar(
+    let accepted: Vec<Uuid> = match sqlx::query_scalar(
         r#"SELECT DISTINCT "userId"
            FROM "TeamMember"
            WHERE "projectId" = $1
@@ -2556,14 +2724,25 @@ async fn filter_postmortem_mention_recipients(
     .bind(&unique)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                %project_id,
+                %incident_id,
+                error = %err,
+                "Failed to resolve accepted project members for postmortem mention recipients"
+            );
+            return Vec::new();
+        }
+    };
 
     if !is_private || accepted.is_empty() {
         return accepted;
     }
 
     // For private incidents, restrict to owners, incident members, owner teams, or ProjectOwner/ProjectAdmin.
-    sqlx::query_scalar(
+    match sqlx::query_scalar(
         r#"SELECT DISTINCT uid FROM (
                SELECT "userId" AS uid FROM "IncidentOwnerUser"
                 WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
@@ -2599,7 +2778,18 @@ async fn filter_postmortem_mention_recipients(
     .bind(&accepted)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                %project_id,
+                %incident_id,
+                error = %err,
+                "Failed to filter private incident postmortem mention recipients"
+            );
+            Vec::new()
+        }
+    }
 }
 
 async fn deliver_postmortem_mention_notifications(

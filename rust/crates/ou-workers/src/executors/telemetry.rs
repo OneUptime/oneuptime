@@ -264,57 +264,10 @@ fn calculate_telemetry_usage_cost_usd(
     data_ingested_in_gb * 0.10 * (effective_days / 15.0)
 }
 
-async fn resolve_telemetry_usage_retention_days(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    primary_entity_id: Uuid,
-    primary_entity_type: &str,
-    product_type: &str,
-) -> i32 {
-    if product_type == "Session Replay" {
-        if let Ok(Some(days)) = sqlx::query_scalar::<_, i32>(
-            r#"SELECT "sessionReplayRetentionInDays"
-               FROM "RumApplication"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(primary_entity_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        {
-            return days.max(7);
-        }
-    } else if primary_entity_type == "Service" {
-        if let Ok(Some(Some(days))) = sqlx::query_scalar::<_, Option<i32>>(
-            r#"SELECT "retainTelemetryDataForDays"
-               FROM "Service"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(primary_entity_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        {
-            return days.max(7);
-        }
-    }
-
-    let project_default: Option<i32> = sqlx::query_scalar(
-        r#"SELECT "defaultTelemetryRetentionInDays"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    project_default.unwrap_or(15).max(7)
-}
-
 /// Meters prior-UTC-day telemetry usage per project from ClickHouse into
 /// `"TelemetryUsageBilling"` matching the exact schema, `ProductType` values,
 /// retention proration, and cost formula consumed by `ou-ee` (`#14484` #1/#2).
+/// Batches existence checks, retention lookups, and inserts (`#14409` Finding 3).
 async fn meter_telemetry_usage(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -345,6 +298,14 @@ async fn meter_telemetry_usage(
         #[serde(rename = "primaryEntityType", default)]
         primary_entity_type: Option<String>,
         bytes: f64,
+    }
+
+    struct PendingUsage {
+        project_id: Uuid,
+        primary_entity_id: Uuid,
+        primary_entity_type: String,
+        product_type: &'static str,
+        gb: f64,
     }
 
     let sources = [
@@ -423,7 +384,7 @@ async fn meter_telemetry_usage(
         ),
     ];
 
-    let mut metered = 0u64;
+    let mut pending: Vec<PendingUsage> = Vec::new();
     for (product_type, sql) in sources {
         if deadline.has_passed() {
             break;
@@ -471,83 +432,201 @@ async fn meter_telemetry_usage(
                 }
                 None => (project_id, "Unknown".to_string()),
             };
-            let exists: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "TelemetryUsageBilling"
-                       WHERE "projectId" = $1
-                         AND "primaryEntityId" = $2
-                         AND "productType" = $3
-                         AND "day" = $4
-                         AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(project_id)
-            .bind(primary_entity_id)
-            .bind(product_type)
-            .bind(&day_label)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if exists {
-                continue;
+            pending.push(PendingUsage {
+                project_id,
+                primary_entity_id,
+                primary_entity_type,
+                product_type,
+                gb,
+            });
+        }
+    }
+
+    if pending.is_empty() {
+        return Ok(0);
+    }
+
+    // 1. Bulk-load existing rows for `day_label` across all referenced projects.
+    let all_project_ids: Vec<Uuid> = pending
+        .iter()
+        .map(|p| p.project_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let existing_rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        r#"SELECT "projectId", "primaryEntityId", "productType"
+           FROM "TelemetryUsageBilling"
+           WHERE "day" = $1
+             AND "projectId" = ANY($2::uuid[])
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(&day_label)
+    .bind(&all_project_ids)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+    let existing_keys: HashSet<(Uuid, Uuid, String)> = existing_rows.into_iter().collect();
+
+    let to_insert: Vec<PendingUsage> = pending
+        .into_iter()
+        .filter(|p| {
+            !existing_keys.contains(&(
+                p.project_id,
+                p.primary_entity_id,
+                p.product_type.to_string(),
+            ))
+        })
+        .collect();
+    if to_insert.is_empty() {
+        return Ok(0);
+    }
+
+    // 2. Bulk-load retention settings from Project, Service, and RumApplication (at most 3 queries).
+    let project_defaults: HashMap<Uuid, i32> = sqlx::query_as::<_, (Uuid, Option<i32>)>(
+        r#"SELECT "_id", "defaultTelemetryRetentionInDays"
+           FROM "Project"
+           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+    )
+    .bind(&all_project_ids)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?
+    .into_iter()
+    .filter_map(|(id, days)| days.map(|d| (id, d.max(7))))
+    .collect();
+
+    let service_ids: Vec<Uuid> = to_insert
+        .iter()
+        .filter(|p| p.product_type != "Session Replay" && p.primary_entity_type == "Service")
+        .map(|p| p.primary_entity_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let service_retention: HashMap<(Uuid, Uuid), i32> = if service_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, Uuid, Option<i32>)>(
+            r#"SELECT "projectId", "_id", "retainTelemetryDataForDays"
+               FROM "Service"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&service_ids)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .filter_map(|(pid, sid, days)| days.map(|d| ((pid, sid), d.max(7))))
+        .collect()
+    };
+
+    let rum_app_ids: Vec<Uuid> = to_insert
+        .iter()
+        .filter(|p| p.product_type == "Session Replay")
+        .map(|p| p.primary_entity_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let rum_retention: HashMap<(Uuid, Uuid), i32> = if rum_app_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, Uuid, i32)>(
+            r#"SELECT "projectId", "_id", "sessionReplayRetentionInDays"
+               FROM "RumApplication"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&rum_app_ids)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|(pid, aid, days)| ((pid, aid), days.max(7)))
+        .collect()
+    };
+
+    // 3. Bulk-insert in bounded batches of 500 via UNNEST.
+    let mut metered = 0u64;
+    for chunk in to_insert.chunks(500) {
+        if deadline.has_passed() {
+            break;
+        }
+        let mut row_ids = Vec::with_capacity(chunk.len());
+        let mut project_ids = Vec::with_capacity(chunk.len());
+        let mut entity_ids = Vec::with_capacity(chunk.len());
+        let mut entity_types = Vec::with_capacity(chunk.len());
+        let mut product_types = Vec::with_capacity(chunk.len());
+        let mut retention_days = Vec::with_capacity(chunk.len());
+        let mut ingested_gbs = Vec::with_capacity(chunk.len());
+        let mut costs_usd = Vec::with_capacity(chunk.len());
+
+        for item in chunk {
+            let eff_retention = if item.product_type == "Session Replay" {
+                rum_retention
+                    .get(&(item.project_id, item.primary_entity_id))
+                    .copied()
+            } else if item.primary_entity_type == "Service" {
+                service_retention
+                    .get(&(item.project_id, item.primary_entity_id))
+                    .copied()
+            } else {
+                None
             }
-            let effective_retention = resolve_telemetry_usage_retention_days(
-                &deps.pool,
-                project_id,
-                primary_entity_id,
-                &primary_entity_type,
-                product_type,
-            )
-            .await;
+            .or_else(|| project_defaults.get(&item.project_id).copied())
+            .unwrap_or(15)
+            .max(7);
+
             let cost_usd =
-                calculate_telemetry_usage_cost_usd(gb, effective_retention, deps.billing_enabled);
-            let row_id = telemetry_usage_billing_row_id(
-                project_id,
-                primary_entity_id,
-                product_type,
+                calculate_telemetry_usage_cost_usd(item.gb, eff_retention, deps.billing_enabled);
+            row_ids.push(telemetry_usage_billing_row_id(
+                item.project_id,
+                item.primary_entity_id,
+                item.product_type,
                 &day_label,
-            );
-            let res = sqlx::query(
-                r#"INSERT INTO "TelemetryUsageBilling"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "primaryEntityId", "primaryEntityType", "day", "productType",
-                    "retainTelemetryDataForDays", "dataIngestedInGB",
-                    "totalCostInUSD", "isReportedToBillingProvider")
-                   VALUES (
-                    $1, NOW(), NOW(), 1, $2,
-                    $3, $4, $5, $6,
-                    $7, $8::float8::numeric,
-                    $9::float8::numeric, FALSE
-                   )
-                   ON CONFLICT ("_id") DO NOTHING"#,
-            )
-            .bind(row_id)
-            .bind(project_id)
-            .bind(primary_entity_id)
-            .bind(&primary_entity_type)
-            .bind(&day_label)
-            .bind(product_type)
-            .bind(effective_retention)
-            .bind(gb)
-            .bind(cost_usd)
-            .execute(&deps.pool)
-            .await;
-            match res {
-                Ok(done) => {
-                    if done.rows_affected() > 0 {
-                        metered = metered.saturating_add(1);
-                    }
-                }
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        primary_entity_id = %primary_entity_id,
-                        product_type = product_type,
-                        day = %day_label,
-                        error = %err,
-                        "TelemetryUsage:MeterTelemetryUsage failed to insert TelemetryUsageBilling row"
-                    );
-                }
+            ));
+            project_ids.push(item.project_id);
+            entity_ids.push(item.primary_entity_id);
+            entity_types.push(item.primary_entity_type.clone());
+            product_types.push(item.product_type.to_string());
+            retention_days.push(eff_retention);
+            ingested_gbs.push(item.gb);
+            costs_usd.push(cost_usd);
+        }
+
+        let res = sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling"
+               ("_id", "createdAt", "updatedAt", "version", "projectId",
+                "primaryEntityId", "primaryEntityType", "day", "productType",
+                "retainTelemetryDataForDays", "dataIngestedInGB",
+                "totalCostInUSD", "isReportedToBillingProvider")
+               SELECT u.id, NOW(), NOW(), 1, u.project_id,
+                      u.entity_id, u.entity_type, $9, u.product_type,
+                      u.retention_days, u.gb::numeric,
+                      u.cost_usd::numeric, FALSE
+               FROM UNNEST(
+                   $1::uuid[], $2::uuid[], $3::uuid[], $4::text[],
+                   $5::text[], $6::int4[], $7::float8[], $8::float8[]
+               ) AS u(id, project_id, entity_id, entity_type, product_type, retention_days, gb, cost_usd)
+               ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(&row_ids)
+        .bind(&project_ids)
+        .bind(&entity_ids)
+        .bind(&entity_types)
+        .bind(&product_types)
+        .bind(&retention_days)
+        .bind(&ingested_gbs)
+        .bind(&costs_usd)
+        .bind(&day_label)
+        .execute(&deps.pool)
+        .await;
+        match res {
+            Ok(done) => metered = metered.saturating_add(done.rows_affected()),
+            Err(err) => {
+                tracing::error!(
+                    day = %day_label,
+                    batch_len = chunk.len(),
+                    error = %err,
+                    "TelemetryUsage:MeterTelemetryUsage failed to bulk-insert TelemetryUsageBilling rows"
+                );
             }
         }
     }
@@ -629,7 +708,7 @@ async fn ensure_metric_type_catalog_entries(
                 let need_unit =
                     cur_unit.as_deref().unwrap_or("").is_empty() && unit_clean.is_some();
                 if let (Ok(row_id), true) = (id, need_desc || need_unit) {
-                    let _ = sqlx::query(
+                    if let Err(err) = sqlx::query(
                         r#"UPDATE "MetricType"
                            SET "description" = COALESCE(NULLIF("description", ''), $2),
                                "unit" = COALESCE(NULLIF("unit", ''), $3),
@@ -640,7 +719,15 @@ async fn ensure_metric_type_catalog_entries(
                     .bind(desc_clean.as_deref())
                     .bind(unit_clean.as_deref())
                     .execute(pool)
-                    .await;
+                    .await
+                    {
+                        tracing::warn!(
+                            %project_id,
+                            metric_name = %name,
+                            error = %err,
+                            "Failed to backfill MetricType description/unit"
+                        );
+                    }
                 }
             }
             Ok(None) => {
@@ -776,7 +863,8 @@ pub fn build_gauge_metric_row_full(
 }
 
 /// Publishes 5-minute telemetry usage byte gauges into ClickHouse `MetricItemV3`
-/// for projects with `publishTelemetryUsageMetrics = TRUE`.
+/// for projects with `publishTelemetryUsageMetrics = TRUE`, using 3 batched
+/// ClickHouse `GROUP BY projectId` queries instead of 3N per-project queries (`#14409`).
 async fn publish_telemetry_usage_metrics(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -809,45 +897,84 @@ async fn publish_telemetry_usage_metrics(
         .to_string();
 
     #[derive(Debug, Deserialize)]
-    struct BytesRow {
+    struct ProjectSignalBytesRow {
+        #[serde(rename = "projectId")]
+        project_id: String,
         bytes: f64,
     }
 
-    let mut rows_to_write = Vec::new();
+    let pid_list = project_ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut bytes_by_signal: HashMap<(&'static str, Uuid), f64> = HashMap::new();
+    for (signal, sql) in [
+        (
+            "logs",
+            format!(
+                "SELECT toString(projectId) AS projectId, toFloat64(sum(length(body))) AS bytes \
+                 FROM LogItemV3 \
+                 WHERE projectId IN ({pid_list}) AND time >= '{window_start}' \
+                 GROUP BY projectId"
+            ),
+        ),
+        (
+            "traces",
+            format!(
+                "SELECT toString(projectId) AS projectId, toFloat64(count() * 1024) AS bytes \
+                 FROM SpanItemV3 \
+                 WHERE projectId IN ({pid_list}) AND startTime >= '{window_start}' \
+                 GROUP BY projectId"
+            ),
+        ),
+        (
+            "metrics",
+            format!(
+                "SELECT toString(projectId) AS projectId, toFloat64(count() * 256) AS bytes \
+                 FROM MetricItemV3 \
+                 WHERE projectId IN ({pid_list}) AND time >= '{window_start}' \
+                 GROUP BY projectId"
+            ),
+        ),
+    ] {
+        if deadline.has_passed() {
+            break;
+        }
+        match ch
+            .query_readonly_json_rows::<ProjectSignalBytesRow>(&sql, 30)
+            .await
+        {
+            Ok(rows) => {
+                for r in rows {
+                    if let Ok(pid) = Uuid::parse_str(r.project_id.trim()) {
+                        let b = if r.bytes.is_finite() {
+                            r.bytes.max(0.0)
+                        } else {
+                            0.0
+                        };
+                        bytes_by_signal.insert((signal, pid), b);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    signal,
+                    error = %err,
+                    "PublishTelemetryUsageMetrics ClickHouse aggregation failed"
+                );
+            }
+        }
+    }
+
+    let mut rows_to_write = Vec::with_capacity(project_ids.len() * 3);
     for pid in project_ids {
         if deadline.has_passed() {
             break;
         }
-        let pid_str = pid.to_string();
-        for (signal, sql) in [
-            (
-                "logs",
-                format!(
-                    "SELECT toFloat64(sum(length(body))) AS bytes FROM LogItemV3 \
-                     WHERE projectId = '{pid_str}' AND time >= '{window_start}'"
-                ),
-            ),
-            (
-                "traces",
-                format!(
-                    "SELECT toFloat64(count() * 1024) AS bytes FROM SpanItemV3 \
-                     WHERE projectId = '{pid_str}' AND startTime >= '{window_start}'"
-                ),
-            ),
-            (
-                "metrics",
-                format!(
-                    "SELECT toFloat64(count() * 256) AS bytes FROM MetricItemV3 \
-                     WHERE projectId = '{pid_str}' AND time >= '{window_start}'"
-                ),
-            ),
-        ] {
-            let bytes = ch
-                .query_readonly_json_rows::<BytesRow>(&sql, 15)
-                .await
-                .ok()
-                .and_then(|v| v.first().map(|r| r.bytes))
-                .unwrap_or(0.0);
+        for signal in ["logs", "traces", "metrics"] {
+            let bytes = bytes_by_signal.get(&(signal, pid)).copied().unwrap_or(0.0);
             let mut attrs = Map::new();
             attrs.insert("signal".to_string(), json!(signal));
             rows_to_write.push(build_gauge_metric_row_full(
@@ -882,6 +1009,7 @@ async fn publish_telemetry_usage_metrics(
 
 /// Evaluates daily telemetry ingestion budgets, publishes `oneuptime.telemetry.budget.*`
 /// gauges to ClickHouse, and emails project owners on warning/exhausted thresholds.
+/// Uses 3 batched ClickHouse `GROUP BY projectId` queries instead of 3N per-project queries (`#14409`).
 async fn publish_ingestion_budget_metrics(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -929,8 +1057,76 @@ async fn publish_ingestion_budget_metrics(
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
 
     #[derive(Debug, Deserialize)]
-    struct BytesRow {
+    struct ProjectBytesRow {
+        #[serde(rename = "projectId")]
+        project_id: String,
         bytes: f64,
+    }
+
+    let pids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
+        .collect();
+    let pid_list = pids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut total_bytes_by_proj: HashMap<Uuid, f64> = HashMap::new();
+    for (signal, sql) in [
+        (
+            "logs",
+            format!(
+                "SELECT toString(projectId) AS projectId, toFloat64(sum(length(body))) AS bytes \
+                 FROM LogItemV3 \
+                 WHERE projectId IN ({pid_list}) AND time >= '{day_str}' \
+                 GROUP BY projectId"
+            ),
+        ),
+        (
+            "traces",
+            format!(
+                "SELECT toString(projectId) AS projectId, toFloat64(count() * 1024) AS bytes \
+                 FROM SpanItemV3 \
+                 WHERE projectId IN ({pid_list}) AND startTime >= '{day_str}' \
+                 GROUP BY projectId"
+            ),
+        ),
+        (
+            "metrics",
+            format!(
+                "SELECT toString(projectId) AS projectId, toFloat64(count() * 256) AS bytes \
+                 FROM MetricItemV3 \
+                 WHERE projectId IN ({pid_list}) AND time >= '{day_str}' \
+                 GROUP BY projectId"
+            ),
+        ),
+    ] {
+        if deadline.has_passed() {
+            break;
+        }
+        match ch
+            .query_readonly_json_rows::<ProjectBytesRow>(&sql, 30)
+            .await
+        {
+            Ok(ch_rows) => {
+                for r in ch_rows {
+                    if let Ok(pid) = Uuid::parse_str(r.project_id.trim()) {
+                        if r.bytes.is_finite() && r.bytes > 0.0 {
+                            *total_bytes_by_proj.entry(pid).or_insert(0.0) += r.bytes;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    signal,
+                    error = %err,
+                    "PublishIngestionBudgetMetrics ClickHouse aggregation failed"
+                );
+            }
+        }
     }
 
     let mut metric_rows = Vec::new();
@@ -945,46 +1141,9 @@ async fn publish_ingestion_budget_metrics(
             .try_get("name")
             .unwrap_or_else(|_| "Project".to_string());
         let total_budget: Option<f64> = row.try_get("total_gb").ok().flatten();
-        let pid_str = pid.to_string();
 
-        let logs_bytes = ch
-            .query_readonly_json_rows::<BytesRow>(
-                &format!(
-                    "SELECT toFloat64(sum(length(body))) AS bytes FROM LogItemV3 \
-                     WHERE projectId = '{pid_str}' AND time >= '{day_str}'"
-                ),
-                15,
-            )
-            .await
-            .ok()
-            .and_then(|v| v.first().map(|r| r.bytes))
-            .unwrap_or(0.0);
-        let traces_bytes = ch
-            .query_readonly_json_rows::<BytesRow>(
-                &format!(
-                    "SELECT toFloat64(count() * 1024) AS bytes FROM SpanItemV3 \
-                     WHERE projectId = '{pid_str}' AND startTime >= '{day_str}'"
-                ),
-                15,
-            )
-            .await
-            .ok()
-            .and_then(|v| v.first().map(|r| r.bytes))
-            .unwrap_or(0.0);
-        let metrics_bytes = ch
-            .query_readonly_json_rows::<BytesRow>(
-                &format!(
-                    "SELECT toFloat64(count() * 256) AS bytes FROM MetricItemV3 \
-                     WHERE projectId = '{pid_str}' AND time >= '{day_str}'"
-                ),
-                15,
-            )
-            .await
-            .ok()
-            .and_then(|v| v.first().map(|r| r.bytes))
-            .unwrap_or(0.0);
-
-        let total_gb = (logs_bytes + traces_bytes + metrics_bytes) / (1024.0 * 1024.0 * 1024.0);
+        let total_gb =
+            total_bytes_by_proj.get(&pid).copied().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
         if let Some(budget_gb) = total_budget.filter(|b| *b > 0.0) {
             let pct = (total_gb / budget_gb) * 100.0;
             let mut attrs = Map::new();
@@ -1039,11 +1198,14 @@ async fn publish_ingestion_budget_metrics(
             if let Some(lvl) = level {
                 let cache_key = format!("telemetry-budget-notice:{pid}:{day_key}:{lvl}");
                 if deps.cache.get(&cache_key).await.ok().flatten().is_none() {
-                    let _ = deps
+                    if let Err(err) = deps
                         .cache
                         .set(&cache_key, "1".to_string(), BUDGET_NOTICE_DEDUPE_TTL)
-                        .await;
-                    let owners: Vec<(Uuid, String)> = sqlx::query_as(
+                        .await
+                    {
+                        tracing::debug!(cache_key, error = %err, "Failed to stamp telemetry budget notice cache key");
+                    }
+                    let owners: Vec<(Uuid, String)> = match sqlx::query_as(
                         r#"SELECT DISTINCT u."_id", u."email"
                            FROM "TeamMember" tm
                            JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
@@ -1056,7 +1218,17 @@ async fn publish_ingestion_budget_metrics(
                     .bind(pid)
                     .fetch_all(&deps.pool)
                     .await
-                    .unwrap_or_default();
+                    {
+                        Ok(o) => o,
+                        Err(err) => {
+                            tracing::warn!(
+                                project_id = %pid,
+                                error = %err,
+                                "Failed to load project members for telemetry budget notice"
+                            );
+                            Vec::new()
+                        }
+                    };
 
                     for (uid, email) in owners {
                         let subj = format!(
@@ -1093,7 +1265,14 @@ async fn publish_ingestion_budget_metrics(
         processed += 1;
     }
 
-    let _ = insert_derived_metric_rows(ch, &metric_rows).await;
+    if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
+        tracing::error!(
+            rows = metric_rows.len(),
+            error = %err,
+            "PublishIngestionBudgetMetrics failed to insert derived budget gauges into ClickHouse"
+        );
+        return Err(HandlerError::Failed(err));
+    }
     Ok(processed)
 }
 
@@ -1155,7 +1334,8 @@ async fn prune_stale_entities(
     Ok(deleted)
 }
 
-/// Projects active services and poller-collected entities into `"InventoryItem"`.
+/// Projects active services and poller-collected entities into `"InventoryItem"`
+/// using batched set-based `UNNEST` updates and inserts per source table (`#14409`).
 async fn sync_inventory_entities(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1193,12 +1373,21 @@ async fn sync_inventory_entities(
             .await
         {
             Ok(r) => r,
-            Err(_) => continue,
-        };
-        for row in rows {
-            if deadline.has_passed() {
-                break;
+            Err(err) => {
+                tracing::warn!(
+                    table,
+                    error = %err,
+                    "Inventory:SyncInventoryEntities failed to read source table"
+                );
+                continue;
             }
+        };
+        if rows.is_empty() {
+            continue;
+        }
+
+        let mut items: Vec<(Uuid, Uuid, String, String)> = Vec::with_capacity(rows.len());
+        for row in rows {
             let Ok(id) = row.try_get::<Uuid, _>("_id") else {
                 continue;
             };
@@ -1211,57 +1400,78 @@ async fn sync_inventory_entities(
                 .flatten()
                 .unwrap_or_else(|| id.to_string());
             let entity_key = format!("{key_prefix}:{id}");
+            items.push((id, project_id, entity_key, name));
+        }
+        if items.is_empty() {
+            continue;
+        }
 
-            let updated = sqlx::query(
-                r#"UPDATE "InventoryItem"
-                   SET "displayName" = $4,
-                       "lastSeenAt" = $5,
-                       "updatedAt" = $5
-                   WHERE "projectId" = $1
-                     AND "entityType" = $2
-                     AND "entityKey" = $3
-                     AND "deletedAt" IS NULL"#,
+        let proj_ids: Vec<Uuid> = items.iter().map(|(_, p, _, _)| *p).collect();
+        let keys: Vec<String> = items.iter().map(|(_, _, k, _)| k.clone()).collect();
+        let names: Vec<String> = items.iter().map(|(_, _, _, n)| n.clone()).collect();
+
+        let updated_rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"UPDATE "InventoryItem" AS inv
+               SET "displayName" = u.display_name,
+                   "lastSeenAt" = $5,
+                   "updatedAt" = $5
+               FROM UNNEST($1::uuid[], $2::text[], $3::text[]) AS u(project_id, entity_key, display_name)
+               WHERE inv."projectId" = u.project_id
+                 AND inv."entityType" = $4
+                 AND inv."entityKey" = u.entity_key
+                 AND inv."deletedAt" IS NULL
+               RETURNING inv."projectId", inv."entityKey""#,
+        )
+        .bind(&proj_ids)
+        .bind(&keys)
+        .bind(&names)
+        .bind(entity_type)
+        .bind(now)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let updated_set: HashSet<(Uuid, String)> = updated_rows.into_iter().collect();
+        synced = synced.saturating_add(u64::try_from(updated_set.len()).unwrap_or(0));
+
+        let missing: Vec<&(Uuid, Uuid, String, String)> = items
+            .iter()
+            .filter(|(_, p, k, _)| !updated_set.contains(&(*p, k.clone())))
+            .collect();
+        if !missing.is_empty() {
+            let ins_ids: Vec<Uuid> = (0..missing.len()).map(|_| Uuid::new_v4()).collect();
+            let ins_proj_ids: Vec<Uuid> = missing.iter().map(|(_, p, _, _)| *p).collect();
+            let ins_keys: Vec<String> = missing.iter().map(|(_, _, k, _)| k.clone()).collect();
+            let ins_names: Vec<String> = missing.iter().map(|(_, _, _, n)| n.clone()).collect();
+            let ins_res_ids: Vec<Uuid> = missing.iter().map(|(id, _, _, _)| *id).collect();
+            let inserted = sqlx::query(
+                r#"INSERT INTO "InventoryItem"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId",
+                    "entityType", "entityKey", "displayName", "source",
+                    "resourceId", "resourceType", "firstSeenAt", "lastSeenAt")
+                   SELECT u.id, $7, $7, 1, u.project_id,
+                          $6, u.entity_key, u.display_name, 'inventory',
+                          u.res_id, $6, $7, $7
+                   FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::uuid[])
+                     AS u(id, project_id, entity_key, display_name, res_id)"#,
             )
-            .bind(project_id)
+            .bind(&ins_ids)
+            .bind(&ins_proj_ids)
+            .bind(&ins_keys)
+            .bind(&ins_names)
+            .bind(&ins_res_ids)
             .bind(entity_type)
-            .bind(&entity_key)
-            .bind(&name)
             .bind(now)
             .execute(&deps.pool)
             .await
-            .map(|r| r.rows_affected())
-            .unwrap_or(0);
-
-            if updated == 0 {
-                let inserted = sqlx::query(
-                    r#"INSERT INTO "InventoryItem"
-                       ("_id", "createdAt", "updatedAt", "version", "projectId",
-                        "entityType", "entityKey", "displayName", "source",
-                        "resourceId", "resourceType", "firstSeenAt", "lastSeenAt")
-                       VALUES ($1, $6, $6, 1, $2, $3, $4, $5, 'inventory', $7, $3, $6, $6)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(entity_type)
-                .bind(&entity_key)
-                .bind(&name)
-                .bind(now)
-                .bind(id)
-                .execute(&deps.pool)
-                .await;
-                if inserted.is_ok() {
-                    synced += 1;
-                }
-            } else {
-                synced += 1;
-            }
+            .map_err(failed)?;
+            synced = synced.saturating_add(inserted.rows_affected());
         }
     }
     Ok(synced)
 }
 
 /// Computes service-to-service dependency edges from ClickHouse `SpanItemV3`
-/// into `"InventoryItemRelationship"`.
+/// into `"InventoryItemRelationship"` in two batched set-based statements (`#14409`).
 async fn compute_service_dependencies(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1306,70 +1516,117 @@ async fn compute_service_dependencies(
          LIMIT 500"
     );
 
-    let edges = ch
-        .query_readonly_json_rows::<EdgeRow>(&sql, 30)
-        .await
-        .unwrap_or_default();
-
-    let mut upserted = 0u64;
-    for edge in edges {
-        if deadline.has_passed() {
-            break;
+    let edges = match ch.query_readonly_json_rows::<EdgeRow>(&sql, 30).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Inventory:ComputeServiceDependencies ClickHouse span query failed"
+            );
+            return Err(HandlerError::Failed(format!(
+                "SpanItemV3 dependency query failed: {err}"
+            )));
         }
-        let Ok(project_id) = Uuid::parse_str(edge.project_id.trim()) else {
-            continue;
-        };
-        let calls = i64::try_from(edge.calls).unwrap_or(i64::MAX);
-        let errors = i64::try_from(edge.errors).unwrap_or(i64::MAX);
-        let updated = sqlx::query(
-            r#"UPDATE "InventoryItemRelationship"
-               SET "callCount" = COALESCE("callCount", 0) + $4,
-                   "errorCount" = COALESCE("errorCount", 0) + $5,
-                   "avgDurationMs" = $6,
-                   "lastSeenAt" = $7,
-                   "updatedAt" = $7
-               WHERE "projectId" = $1
-                 AND "fromEntityKey" = $2
-                 AND "toEntityKey" = $3
-                 AND "relationshipType" = 'depends-on'
-                 AND "deletedAt" IS NULL"#,
+    };
+
+    let parsed: Vec<(Uuid, String, String, i64, i64, f64)> = edges
+        .into_iter()
+        .filter_map(|edge| {
+            let project_id = Uuid::parse_str(edge.project_id.trim()).ok()?;
+            let calls = i64::try_from(edge.calls).unwrap_or(i64::MAX);
+            let errors = i64::try_from(edge.errors).unwrap_or(i64::MAX);
+            let avg_ms = if edge.avg_ms.is_finite() {
+                edge.avg_ms
+            } else {
+                0.0
+            };
+            Some((
+                project_id,
+                edge.from_key,
+                edge.to_key,
+                calls,
+                errors,
+                avg_ms,
+            ))
+        })
+        .collect();
+    if parsed.is_empty() {
+        return Ok(0);
+    }
+
+    let proj_ids: Vec<Uuid> = parsed.iter().map(|r| r.0).collect();
+    let from_keys: Vec<String> = parsed.iter().map(|r| r.1.clone()).collect();
+    let to_keys: Vec<String> = parsed.iter().map(|r| r.2.clone()).collect();
+    let calls_vec: Vec<i64> = parsed.iter().map(|r| r.3).collect();
+    let errors_vec: Vec<i64> = parsed.iter().map(|r| r.4).collect();
+    let avg_ms_vec: Vec<f64> = parsed.iter().map(|r| r.5).collect();
+
+    let updated_rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        r#"UPDATE "InventoryItemRelationship" AS rel
+           SET "callCount" = COALESCE(rel."callCount", 0) + u.calls,
+               "errorCount" = COALESCE(rel."errorCount", 0) + u.errors,
+               "avgDurationMs" = u.avg_ms,
+               "lastSeenAt" = $7,
+               "updatedAt" = $7
+           FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::int8[], $5::int8[], $6::float8[])
+             AS u(project_id, from_key, to_key, calls, errors, avg_ms)
+           WHERE rel."projectId" = u.project_id
+             AND rel."fromEntityKey" = u.from_key
+             AND rel."toEntityKey" = u.to_key
+             AND rel."relationshipType" = 'depends-on'
+             AND rel."deletedAt" IS NULL
+           RETURNING rel."projectId", rel."fromEntityKey", rel."toEntityKey""#,
+    )
+    .bind(&proj_ids)
+    .bind(&from_keys)
+    .bind(&to_keys)
+    .bind(&calls_vec)
+    .bind(&errors_vec)
+    .bind(&avg_ms_vec)
+    .bind(now)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+    let updated_set: HashSet<(Uuid, String, String)> = updated_rows.into_iter().collect();
+    let mut upserted = u64::try_from(updated_set.len()).unwrap_or(0);
+
+    let missing: Vec<&(Uuid, String, String, i64, i64, f64)> = parsed
+        .iter()
+        .filter(|r| !updated_set.contains(&(r.0, r.1.clone(), r.2.clone())))
+        .collect();
+    if !missing.is_empty() {
+        let ins_ids: Vec<Uuid> = (0..missing.len()).map(|_| Uuid::new_v4()).collect();
+        let ins_projs: Vec<Uuid> = missing.iter().map(|r| r.0).collect();
+        let ins_froms: Vec<String> = missing.iter().map(|r| r.1.clone()).collect();
+        let ins_tos: Vec<String> = missing.iter().map(|r| r.2.clone()).collect();
+        let ins_calls: Vec<i64> = missing.iter().map(|r| r.3).collect();
+        let ins_errs: Vec<i64> = missing.iter().map(|r| r.4).collect();
+        let ins_avgs: Vec<f64> = missing.iter().map(|r| r.5).collect();
+        let inserted = sqlx::query(
+            r#"INSERT INTO "InventoryItemRelationship"
+               ("_id", "createdAt", "updatedAt", "version", "projectId",
+                "fromEntityKey", "toEntityKey", "relationshipType", "source",
+                "callCount", "errorCount", "avgDurationMs", "firstSeenAt", "lastSeenAt")
+               SELECT u.id, $8, $8, 1, u.project_id,
+                      u.from_key, u.to_key, 'depends-on', 'discovered',
+                      u.calls, u.errors, u.avg_ms, $8, $8
+               FROM UNNEST(
+                   $1::uuid[], $2::uuid[], $3::text[], $4::text[],
+                   $5::int8[], $6::int8[], $7::float8[]
+               ) AS u(id, project_id, from_key, to_key, calls, errors, avg_ms)"#,
         )
-        .bind(project_id)
-        .bind(&edge.from_key)
-        .bind(&edge.to_key)
-        .bind(calls)
-        .bind(errors)
-        .bind(edge.avg_ms)
+        .bind(&ins_ids)
+        .bind(&ins_projs)
+        .bind(&ins_froms)
+        .bind(&ins_tos)
+        .bind(&ins_calls)
+        .bind(&ins_errs)
+        .bind(&ins_avgs)
         .bind(now)
         .execute(&deps.pool)
         .await
-        .map(|r| r.rows_affected())
-        .unwrap_or(0);
-
-        if updated == 0 {
-            let res = sqlx::query(
-                r#"INSERT INTO "InventoryItemRelationship"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "fromEntityKey", "toEntityKey", "relationshipType", "source",
-                    "callCount", "errorCount", "avgDurationMs", "firstSeenAt", "lastSeenAt")
-                   VALUES ($1, $7, $7, 1, $2, $3, $4, 'depends-on', 'discovered', $5, $6, $8, $7, $7)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(&edge.from_key)
-            .bind(&edge.to_key)
-            .bind(calls)
-            .bind(errors)
-            .bind(now)
-            .bind(edge.avg_ms)
-            .execute(&deps.pool)
-            .await;
-            if res.is_ok() {
-                upserted += 1;
-            }
-        } else {
-            upserted += 1;
-        }
+        .map_err(failed)?;
+        upserted = upserted.saturating_add(inserted.rows_affected());
     }
     Ok(upserted)
 }
@@ -2586,11 +2843,18 @@ async fn compute_recording_rules(
                         let rb_sql = format!(
                             r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
                         );
-                        let _ = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
+                        if let Err(rb_err) = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
                             .bind(rule_id)
                             .bind(prev_until)
                             .execute(&deps.pool)
-                            .await;
+                            .await
+                        {
+                            tracing::error!(
+                                rule_id = %rule_id,
+                                error = %rb_err,
+                                "Failed to roll back recording rule watermark after ClickHouse write error"
+                            );
+                        }
                         continue;
                     }
                     if !metric_rows.is_empty() {
@@ -2611,11 +2875,18 @@ async fn compute_recording_rules(
                     let rb_sql = format!(
                         r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
                     );
-                    let _ = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
+                    if let Err(rb_err) = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
                         .bind(rule_id)
                         .bind(prev_until)
                         .execute(&deps.pool)
-                        .await;
+                        .await
+                    {
+                        tracing::error!(
+                            rule_id = %rule_id,
+                            error = %rb_err,
+                            "Failed to roll back recording rule watermark after ClickHouse query error"
+                        );
+                    }
                     continue;
                 }
             }
@@ -2668,8 +2939,9 @@ async fn backfill_measurements(
 }
 
 /// `Rum:CleanupStaleResources` (`#14397` Finding 2): flips quiet `RumApplication`
-/// rows from `'connected'` to `'disconnected'` after 15 minutes without traffic.
-/// Never deletes `RumApplicationClient` rows (Node had no job deleting them).
+/// rows from `'connected'` to `'disconnected'` after 15 receiving minutes
+/// without traffic (`ReceivingCoverage`). Never deletes `RumApplicationClient` rows
+/// (Node had no job deleting them).
 async fn cleanup_stale_rum_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -2677,8 +2949,12 @@ async fn cleanup_stale_rum_resources(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff =
-        Utc::now() - ChronoDuration::minutes(RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES);
+    let cutoff = crate::executors::domain_sweeps::compute_receiving_silence_cutoff(
+        &deps.pool,
+        RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,
+        Utc::now(),
+    )
+    .await;
     let res = sqlx::query(
         r#"UPDATE "RumApplication"
            SET "otelCollectorStatus" = 'disconnected',
@@ -2786,18 +3062,37 @@ async fn enforce_product_analytics_retention(
     if deadline.has_passed() {
         return Ok(0);
     }
-    // Read ALL non-deleted RumApplication rows (including disabled ones) so custom
-    // tiers are respected and the default 13-month AllBut bucket also cleans
-    // deleted & disabled apps.
-    let apps: Vec<(Uuid, Option<i32>)> = sqlx::query_as(
-        r#"SELECT "_id", "productAnalyticsRetentionInMonths"
-           FROM "RumApplication"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "_id" ASC"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
+    // Keyset-paginate all non-deleted RumApplication rows (including disabled ones)
+    // in bounded pages so custom tiers are respected without unbounded queries (`#14409`).
+    let mut apps: Vec<(Uuid, Option<i32>)> = Vec::new();
+    let mut after_id: Option<Uuid> = None;
+    const PA_APPS_PAGE_SIZE: i64 = 5000;
+    loop {
+        if deadline.has_passed() {
+            return Ok(0);
+        }
+        let page: Vec<(Uuid, Option<i32>)> = sqlx::query_as(
+            r#"SELECT "_id", "productAnalyticsRetentionInMonths"
+               FROM "RumApplication"
+               WHERE "deletedAt" IS NULL
+                 AND ($1::uuid IS NULL OR "_id" > $1)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(PA_APPS_PAGE_SIZE)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let page_len = page.len();
+        if let Some((last_id, _)) = page.last() {
+            after_id = Some(*last_id);
+        }
+        apps.extend(page);
+        if i64::try_from(page_len).unwrap_or(0) < PA_APPS_PAGE_SIZE {
+            break;
+        }
+    }
 
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
@@ -3845,7 +4140,8 @@ async fn publish_session_replay_budget_metrics(
     Ok(u64::try_from(apps.len()).unwrap_or(0))
 }
 
-/// Evaluates enabled `LlmCostBudget` rows against today's `LlmLog` spend.
+/// Evaluates enabled `LlmCostBudget` rows against today's `LlmLog` spend in
+/// two set-based queries (1 grouped `LlmLog` read + 1 `UNNEST` update) (`#14409`).
 async fn evaluate_llm_cost_budgets(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -3854,7 +4150,7 @@ async fn evaluate_llm_cost_budgets(
         return Ok(0);
     }
     let now = Utc::now();
-    let budgets = sqlx::query(
+    let budgets: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"SELECT "_id", "projectId"
            FROM "LlmCostBudget"
            WHERE "deletedAt" IS NULL
@@ -3867,42 +4163,51 @@ async fn evaluate_llm_cost_budgets(
     .await
     .map_err(failed)?;
 
-    let mut evaluated = 0u64;
-    for row in budgets {
-        if deadline.has_passed() {
-            break;
-        }
-        let budget_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let cents: f64 = sqlx::query_scalar(
-            r#"SELECT COALESCE(SUM("costInUSDCents"), 0)::float8
-               FROM "LlmLog"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "createdAt" >= date_trunc('day', NOW())"#,
-        )
-        .bind(project_id)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        let spend_usd = cents / 100.0;
-        let res = sqlx::query(
-            r#"UPDATE "LlmCostBudget"
-               SET "currentDaySpendInUSD" = $2::numeric,
-                   "spendLastEvaluatedAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(budget_id)
-        .bind(spend_usd)
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        evaluated = evaluated.saturating_add(res.rows_affected());
+    if budgets.is_empty() {
+        return Ok(0);
     }
-    Ok(evaluated)
+
+    let project_ids: Vec<Uuid> = budgets
+        .iter()
+        .map(|(_, pid)| *pid)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let spend_rows: Vec<(Uuid, f64)> = sqlx::query_as(
+        r#"SELECT "projectId", COALESCE(SUM("costInUSDCents"), 0)::float8
+           FROM "LlmLog"
+           WHERE "projectId" = ANY($1::uuid[])
+             AND "deletedAt" IS NULL
+             AND "createdAt" >= date_trunc('day', NOW())
+           GROUP BY "projectId""#,
+    )
+    .bind(&project_ids)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+    let cents_by_proj: HashMap<Uuid, f64> = spend_rows.into_iter().collect();
+
+    let budget_ids: Vec<Uuid> = budgets.iter().map(|(bid, _)| *bid).collect();
+    let spends_usd: Vec<f64> = budgets
+        .iter()
+        .map(|(_, pid)| cents_by_proj.get(pid).copied().unwrap_or(0.0) / 100.0)
+        .collect();
+
+    let res = sqlx::query(
+        r#"UPDATE "LlmCostBudget" AS b
+           SET "currentDaySpendInUSD" = u.spend_usd::numeric,
+               "spendLastEvaluatedAt" = $3,
+               "updatedAt" = $3
+           FROM UNNEST($1::uuid[], $2::float8[]) AS u(id, spend_usd)
+           WHERE b."_id" = u.id AND b."deletedAt" IS NULL"#,
+    )
+    .bind(&budget_ids)
+    .bind(&spends_usd)
+    .bind(now)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+    Ok(res.rows_affected())
 }
 
 /// Advances due `LlmObservabilityConnection` pull schedules.

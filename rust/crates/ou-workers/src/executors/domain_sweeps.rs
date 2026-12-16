@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const COLLECTOR_DISCONNECT_MINUTES: i64 = 15;
+const CLOUD_RESOURCE_DISCONNECT_MINUTES: i64 = 60;
+const RECEIVING_BACKLOG_THRESHOLD_MINUTES: i64 = 2;
 const DEFAULT_INVENTORY_STALE_MINUTES: i64 = 15;
 const STORAGE_ARRAY_SLOW_SCRAPE_STALE_MINUTES: i64 = 90;
 const PROXMOX_DEFAULT_SILENT_NODE_RETENTION_HOURS: i64 = 7 * 24;
@@ -82,16 +84,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
         let count = match spec.name {
             // Cloud (13)
             "Cloud:CleanupStaleResources" => {
-                cleanup_connected_parent_children(
-                    &self.deps,
-                    "CloudResource",
-                    "CloudResourceInstance",
-                    "cloudResourceId",
-                    "CLOUD_INSTANCE_STALE_MINUTES",
-                    10,
-                    &ctx.deadline,
-                )
-                .await?
+                cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?
             }
             "CloudConnection:ReadDueConnections" => {
                 advance_due_connections(&self.deps, "CloudConnection", 15, &ctx.deadline).await?
@@ -484,8 +477,106 @@ fn read_stale_minutes(deps: &ExecutorDeps, env_key: &str, min_minutes: i64) -> i
         .unwrap_or(DEFAULT_INVENTORY_STALE_MINUTES)
 }
 
+/// Computes the downtime-discounted silence cutoff matching Node's
+/// `ReceivingCoverage.getSilenceCutoff(silence_minutes)` (`#14397` Finding 2):
+/// stretches when OneUptime itself was down (`InstanceReceivingPeriod` gaps),
+/// dropping ingest (`InstanceIngestLossPeriod`), or behind on queued
+/// `Telemetry`/`MonitorIngest` jobs are NOT counted as collector silence.
+pub(crate) async fn compute_receiving_silence_cutoff(
+    pool: &sqlx::PgPool,
+    silence_minutes: i64,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let lookback_start = now - ChronoDuration::hours(25);
+    let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = match sqlx::query(
+        r#"SELECT "startedAt", "lastReceivingAt"
+           FROM "InstanceReceivingPeriod"
+           WHERE "deletedAt" IS NULL
+             AND "lastReceivingAt" >= $1
+             AND "startedAt" <= $2
+           ORDER BY "startedAt" ASC
+           LIMIT 2000"#,
+    )
+    .bind(lookback_start)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows
+            .into_iter()
+            .filter_map(|r| {
+                let s: DateTime<Utc> = r.try_get("startedAt").ok()?;
+                let e: DateTime<Utc> = r.try_get("lastReceivingAt").ok()?;
+                Some((s, e))
+            })
+            .collect(),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "ReceivingCoverage failed to read InstanceReceivingPeriod; falling back to wall-clock cutoff"
+            );
+            Vec::new()
+        }
+    };
+
+    let mut loss_periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = match sqlx::query(
+        r#"SELECT "startedAt", "lastLostAt"
+           FROM "InstanceIngestLossPeriod"
+           WHERE "deletedAt" IS NULL
+             AND "lastLostAt" >= $1
+             AND "startedAt" <= $2
+           ORDER BY "startedAt" ASC
+           LIMIT 2000"#,
+    )
+    .bind(lookback_start)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows
+            .into_iter()
+            .filter_map(|r| {
+                let s: DateTime<Utc> = r.try_get("startedAt").ok()?;
+                let e: DateTime<Utc> = r.try_get("lastLostAt").ok()?;
+                Some((s, e))
+            })
+            .collect(),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "ReceivingCoverage failed to read InstanceIngestLossPeriod"
+            );
+            Vec::new()
+        }
+    };
+
+    // Best-effort ingest backlog check on `ou_jobs` (table may not exist in minimal unit-test DBs).
+    if let Ok(Some(oldest_queued)) = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        r#"SELECT MIN("available_at")
+           FROM "ou_jobs"
+           WHERE "status" = 'queued'
+             AND "available_at" <= $1
+             AND "queue" IN ('Telemetry', 'MonitorIngest')"#,
+    )
+    .bind(now)
+    .fetch_one(pool)
+    .await
+    {
+        if oldest_queued <= now - ChronoDuration::minutes(RECEIVING_BACKLOG_THRESHOLD_MINUTES) {
+            loss_periods.push((oldest_queued, now));
+        }
+    }
+
+    crate::executors::monitors::compute_receiving_silence_cutoff_from_periods(
+        &periods,
+        &loss_periods,
+        silence_minutes,
+        now,
+    )
+}
+
 /// Flips quiet collectors/parents from `'connected'` to `'disconnected'` after
-/// 15 minutes without data (`#14397` Finding 2 & `#14407` Finding 4).
+/// 15 receiving minutes without data (`ReceivingCoverage`, `#14397` Finding 2 & `#14407` Finding 4).
 async fn mark_stale_collectors_disconnected(
     deps: &ExecutorDeps,
     table_name: &str,
@@ -495,7 +586,9 @@ async fn mark_stale_collectors_disconnected(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff = Utc::now() - ChronoDuration::minutes(COLLECTOR_DISCONNECT_MINUTES);
+    let cutoff =
+        compute_receiving_silence_cutoff(&deps.pool, COLLECTOR_DISCONNECT_MINUTES, Utc::now())
+            .await;
     let sql = format!(
         r#"UPDATE "{table_name}"
            SET "otelCollectorStatus" = 'disconnected',
@@ -538,13 +631,118 @@ async fn fetch_connected_parents(
         .map_err(failed)
 }
 
+/// `Cloud:CleanupStaleResources` (`CloudResourceService.ts` + `CloudResourceInstanceService.ts` parity):
+/// 1. Mark silent `'environment'` rows `'disconnected'` after 15 receiving minutes (`ReceivingCoverage`).
+/// 2. Mark silent `'resource'` rows `'disconnected'` (clearing `healthSeverity`) after
+///    `CLOUD_RESOURCE_DISCONNECTED_MINUTES` (default 60 receiving minutes).
+/// 3. For STILL `'connected'` `'environment'` rows only, prune `CloudResourceInstance` rows
+///    older than `env.lastSeenAt - CLOUD_INSTANCE_STALE_MINUTES` in ONE set-based statement
+///    per page (`#12362`, `#14397`, `#14409`). Disconnected environments keep their last-known instances.
+async fn cleanup_stale_cloud_resources(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+) -> Result<u64, HandlerError> {
+    if deadline.has_passed() {
+        return Ok(0);
+    }
+    let now = Utc::now();
+    let env_silence_cutoff =
+        compute_receiving_silence_cutoff(&deps.pool, COLLECTOR_DISCONNECT_MINUTES, now).await;
+    sqlx::query(
+        r#"UPDATE "CloudResource"
+           SET "otelCollectorStatus" = 'disconnected',
+               "updatedAt" = NOW()
+           WHERE "deletedAt" IS NULL
+             AND COALESCE("cloudResourceKind", 'environment') = 'environment'
+             AND "otelCollectorStatus" = 'connected'
+             AND "lastSeenAt" IS NOT NULL
+             AND "lastSeenAt" < $1"#,
+    )
+    .bind(env_silence_cutoff)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let res_disconnect_mins = deps
+        .env
+        .get_non_empty("CLOUD_RESOURCE_DISCONNECTED_MINUTES")
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|&v| v >= 15)
+        .unwrap_or(CLOUD_RESOURCE_DISCONNECT_MINUTES);
+    let res_silence_cutoff =
+        compute_receiving_silence_cutoff(&deps.pool, res_disconnect_mins, now).await;
+    sqlx::query(
+        r#"UPDATE "CloudResource"
+           SET "otelCollectorStatus" = 'disconnected',
+               "healthSeverity" = NULL,
+               "updatedAt" = NOW()
+           WHERE "deletedAt" IS NULL
+             AND "cloudResourceKind" = 'resource'
+             AND "otelCollectorStatus" = 'connected'
+             AND "lastSeenAt" IS NOT NULL
+             AND "lastSeenAt" < $1"#,
+    )
+    .bind(res_silence_cutoff)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let stale_minutes = read_stale_minutes(deps, "CLOUD_INSTANCE_STALE_MINUTES", 10);
+    let mut total_deleted = 0u64;
+    let mut after_id: Option<Uuid> = None;
+    while !deadline.has_passed() {
+        let envs: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "_id", "lastSeenAt"
+               FROM "CloudResource"
+               WHERE "deletedAt" IS NULL
+                 AND COALESCE("cloudResourceKind", 'environment') = 'environment'
+                 AND "otelCollectorStatus" = 'connected'
+                 AND "lastSeenAt" IS NOT NULL
+                 AND ($1::uuid IS NULL OR "_id" > $1)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+        if envs.is_empty() {
+            break;
+        }
+        let page_len = envs.len();
+        after_id = envs.last().map(|(id, _)| *id);
+        let parent_ids: Vec<Uuid> = envs.iter().map(|(id, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = envs
+            .iter()
+            .map(|(_, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
+        let res = sqlx::query(
+            r#"DELETE FROM "CloudResourceInstance" AS c
+               USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
+               WHERE c."cloudResourceId" = p.parent_id
+                 AND c."lastSeenAt" < p.cutoff"#,
+        )
+        .bind(&parent_ids)
+        .bind(&cutoffs)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        total_deleted = total_deleted.saturating_add(res.rows_affected());
+        if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
+    }
+    Ok(total_deleted)
+}
+
 /// Two-step Node-parity cleanup for standard parent->child inventory domains
-/// (Docker, Podman, DockerSwarm, Ceph, VMware, Cloud, Serverless):
-/// 1. Mark silent parents `'disconnected'` (15m).
-/// 2. For STILL `'connected'` parents only, delete children whose `lastSeenAt`
-///    is older than `parent.lastSeenAt - stale_minutes` (anchored to the parent's
-///    own last read, never wall-clock `now`). Disconnected parents keep their
-///    last-known inventory untouched (`#14397` Finding 2).
+/// (Docker, Podman, DockerSwarm, Ceph, VMware, Serverless):
+/// 1. Mark silent parents `'disconnected'` (15 receiving minutes via `ReceivingCoverage`).
+/// 2. For STILL `'connected'` parents only, batch-delete children whose `lastSeenAt`
+///    is older than `parent.lastSeenAt - stale_minutes` in ONE set-based statement
+///    per page (`#12362`, `#14397` Finding 2, `#14409` Finding 3). Disconnected parents
+///    keep their last-known inventory untouched.
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
     parent_table: &str,
@@ -563,31 +761,31 @@ async fn cleanup_connected_parent_children(
 
     let mut total_deleted = 0u64;
     let mut after_id: Option<Uuid> = None;
+    let del_sql = format!(
+        r#"DELETE FROM "{child_table}" AS c
+           USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(parent_id, cutoff)
+           WHERE c."{parent_fk_col}" = p.parent_id
+             AND c."lastSeenAt" < p.cutoff"#
+    );
     while !deadline.has_passed() {
         let parents = fetch_connected_parents(&deps.pool, parent_table, after_id).await?;
         if parents.is_empty() {
             break;
         }
         let page_len = parents.len();
-        for (parent_id, _project_id, parent_last_seen) in parents {
-            after_id = Some(parent_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = parent_last_seen - ChronoDuration::minutes(stale_minutes);
-            let del_sql = format!(
-                r#"DELETE FROM "{child_table}"
-                   WHERE "{parent_fk_col}" = $1
-                     AND "lastSeenAt" < $2"#
-            );
-            let res = sqlx::query(sqlx::AssertSqlSafe(del_sql.as_str()))
-                .bind(parent_id)
-                .bind(cutoff)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            total_deleted = total_deleted.saturating_add(res.rows_affected());
-        }
+        after_id = parents.last().map(|(id, _, _)| *id);
+        let parent_ids: Vec<Uuid> = parents.iter().map(|(id, _, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = parents
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
+        let res = sqlx::query(sqlx::AssertSqlSafe(del_sql.as_str()))
+            .bind(&parent_ids)
+            .bind(&cutoffs)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        total_deleted = total_deleted.saturating_add(res.rows_affected());
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
@@ -596,7 +794,7 @@ async fn cleanup_connected_parent_children(
 }
 
 /// `Kubernetes:CleanupStaleResources` (`KubernetesResourceService.ts` parity):
-/// marks silent clusters `'disconnected'`, then for connected clusters prunes
+/// marks silent clusters `'disconnected'`, then for connected clusters batch-prunes
 /// `KubernetesResource` (respecting `3 * refreshIntervalMinutes` for slow-synced
 /// watched objects) and `KubernetesContainer` anchored to `cluster.lastSeenAt`.
 async fn cleanup_stale_kubernetes_resources(
@@ -620,44 +818,47 @@ async fn cleanup_stale_kubernetes_resources(
             break;
         }
         let page_len = clusters.len();
-        for (cluster_id, _project_id, cluster_last_seen) in clusters {
-            after_id = Some(cluster_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = cluster_last_seen - ChronoDuration::minutes(stale_minutes);
-            let res = sqlx::query(
-                r#"DELETE FROM "KubernetesResource"
-                   WHERE "kubernetesClusterId" = $1
-                     AND "lastSeenAt" < $2
-                     AND (
-                         "refreshIntervalMinutes" IS NULL
-                         OR "lastSeenAt" < $2::timestamptz - make_interval(
-                             mins => GREATEST(0, $3::int * "refreshIntervalMinutes" - $4::int)
-                         )
-                     )"#,
-            )
-            .bind(cluster_id)
-            .bind(cutoff)
-            .bind(KUBERNETES_REFRESH_INTERVALS_KEPT)
-            .bind(stale_minutes_i32)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            total_deleted = total_deleted.saturating_add(res.rows_affected());
+        after_id = clusters.last().map(|(id, _, _)| *id);
+        let cluster_ids: Vec<Uuid> = clusters.iter().map(|(id, _, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = clusters
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
 
-            let containers = sqlx::query(
-                r#"DELETE FROM "KubernetesContainer"
-                   WHERE "kubernetesClusterId" = $1
-                     AND "lastSeenAt" < $2"#,
-            )
-            .bind(cluster_id)
-            .bind(cutoff)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            total_deleted = total_deleted.saturating_add(containers.rows_affected());
-        }
+        let res = sqlx::query(
+            r#"DELETE FROM "KubernetesResource" AS r
+               USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
+               WHERE r."kubernetesClusterId" = p.cluster_id
+                 AND r."lastSeenAt" < p.cutoff
+                 AND (
+                     r."refreshIntervalMinutes" IS NULL
+                     OR r."lastSeenAt" < p.cutoff - make_interval(
+                         mins => GREATEST(0, $3::int * r."refreshIntervalMinutes" - $4::int)
+                     )
+                 )"#,
+        )
+        .bind(&cluster_ids)
+        .bind(&cutoffs)
+        .bind(KUBERNETES_REFRESH_INTERVALS_KEPT)
+        .bind(stale_minutes_i32)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        total_deleted = total_deleted.saturating_add(res.rows_affected());
+
+        let containers = sqlx::query(
+            r#"DELETE FROM "KubernetesContainer" AS c
+               USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
+               WHERE c."kubernetesClusterId" = p.cluster_id
+                 AND c."lastSeenAt" < p.cutoff"#,
+        )
+        .bind(&cluster_ids)
+        .bind(&cutoffs)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        total_deleted = total_deleted.saturating_add(containers.rows_affected());
+
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
@@ -666,9 +867,9 @@ async fn cleanup_stale_kubernetes_resources(
 }
 
 /// `Proxmox:CleanupStaleResources` (`ProxmoxResourceService.ts` parity, `#7439`):
-/// marks silent clusters `'disconnected'`; for connected clusters prunes stale
+/// marks silent clusters `'disconnected'`; for connected clusters batch-prunes stale
 /// rows anchored to `cluster.lastSeenAt`, NEVER wipes the whole inventory at once
-/// (`EXISTS` fresh row guard), and keeps native-push `Node` rows for
+/// (`EXISTS` fresh row guard per cluster), and keeps native-push `Node` rows for
 /// `PVE_SILENT_NODE_RETENTION_HOURS` (default 7 days).
 async fn cleanup_stale_proxmox_resources(
     deps: &ExecutorDeps,
@@ -700,55 +901,57 @@ async fn cleanup_stale_proxmox_resources(
             break;
         }
         let page_len = clusters.len();
-        for (cluster_id, _project_id, cluster_last_seen) in clusters {
-            after_id = Some(cluster_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = cluster_last_seen - ChronoDuration::minutes(stale_minutes);
-            let res = if silent_node_detection_enabled {
-                sqlx::query(
-                    r#"DELETE FROM "ProxmoxResource"
-                       WHERE "proxmoxClusterId" = $1
-                         AND "lastSeenAt" < $2
-                         AND NOT (
-                             "kind" = 'Node'
-                             AND "isNativePush" IS TRUE
-                             AND "lastSeenAt" >= $3
-                         )
-                         AND EXISTS (
-                             SELECT 1 FROM "ProxmoxResource" AS fresh
-                             WHERE fresh."proxmoxClusterId" = $1
-                               AND fresh."lastSeenAt" >= $2
-                               AND fresh."deletedAt" IS NULL
-                         )"#,
-                )
-                .bind(cluster_id)
-                .bind(cutoff)
-                .bind(silent_node_cutoff)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?
-            } else {
-                sqlx::query(
-                    r#"DELETE FROM "ProxmoxResource"
-                       WHERE "proxmoxClusterId" = $1
-                         AND "lastSeenAt" < $2
-                         AND EXISTS (
-                             SELECT 1 FROM "ProxmoxResource" AS fresh
-                             WHERE fresh."proxmoxClusterId" = $1
-                               AND fresh."lastSeenAt" >= $2
-                               AND fresh."deletedAt" IS NULL
-                         )"#,
-                )
-                .bind(cluster_id)
-                .bind(cutoff)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?
-            };
-            total_deleted = total_deleted.saturating_add(res.rows_affected());
-        }
+        after_id = clusters.last().map(|(id, _, _)| *id);
+        let cluster_ids: Vec<Uuid> = clusters.iter().map(|(id, _, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = clusters
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
+
+        let res = if silent_node_detection_enabled {
+            sqlx::query(
+                r#"DELETE FROM "ProxmoxResource" AS r
+                   USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
+                   WHERE r."proxmoxClusterId" = p.cluster_id
+                     AND r."lastSeenAt" < p.cutoff
+                     AND NOT (
+                         r."kind" = 'Node'
+                         AND r."isNativePush" IS TRUE
+                         AND r."lastSeenAt" >= $3
+                     )
+                     AND EXISTS (
+                         SELECT 1 FROM "ProxmoxResource" AS fresh
+                         WHERE fresh."proxmoxClusterId" = p.cluster_id
+                           AND fresh."lastSeenAt" >= p.cutoff
+                           AND fresh."deletedAt" IS NULL
+                     )"#,
+            )
+            .bind(&cluster_ids)
+            .bind(&cutoffs)
+            .bind(silent_node_cutoff)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?
+        } else {
+            sqlx::query(
+                r#"DELETE FROM "ProxmoxResource" AS r
+                   USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
+                   WHERE r."proxmoxClusterId" = p.cluster_id
+                     AND r."lastSeenAt" < p.cutoff
+                     AND EXISTS (
+                         SELECT 1 FROM "ProxmoxResource" AS fresh
+                         WHERE fresh."proxmoxClusterId" = p.cluster_id
+                           AND fresh."lastSeenAt" >= p.cutoff
+                           AND fresh."deletedAt" IS NULL
+                     )"#,
+            )
+            .bind(&cluster_ids)
+            .bind(&cutoffs)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?
+        };
+        total_deleted = total_deleted.saturating_add(res.rows_affected());
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
@@ -757,7 +960,7 @@ async fn cleanup_stale_proxmox_resources(
 }
 
 /// `XcpNg:CleanupStaleResources` (`XcpNgResourceService.ts` parity):
-/// marks silent pools `'disconnected'`, then for connected pools prunes stale
+/// marks silent pools `'disconnected'`, then for connected pools batch-prunes stale
 /// rows anchored to `pool.lastSeenAt` without ever wiping the whole inventory.
 async fn cleanup_stale_xcp_ng_resources(
     deps: &ExecutorDeps,
@@ -778,32 +981,34 @@ async fn cleanup_stale_xcp_ng_resources(
             break;
         }
         let page_len = pools.len();
-        for (pool_id, project_id, pool_last_seen) in pools {
-            after_id = Some(pool_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = pool_last_seen - ChronoDuration::minutes(stale_minutes);
-            let res = sqlx::query(
-                r#"DELETE FROM "XcpNgResource" AS stale
-                   WHERE stale."projectId" = $1
-                     AND stale."xcpNgPoolId" = $2
-                     AND stale."lastSeenAt" < $3
-                     AND EXISTS (
-                         SELECT 1 FROM "XcpNgResource" AS fresh
-                         WHERE fresh."projectId" = $1
-                           AND fresh."xcpNgPoolId" = $2
-                           AND fresh."lastSeenAt" >= $3
-                     )"#,
-            )
-            .bind(project_id)
-            .bind(pool_id)
-            .bind(cutoff)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            total_deleted = total_deleted.saturating_add(res.rows_affected());
-        }
+        after_id = pools.last().map(|(id, _, _)| *id);
+        let pool_ids: Vec<Uuid> = pools.iter().map(|(id, _, _)| *id).collect();
+        let project_ids: Vec<Uuid> = pools.iter().map(|(_, pid, _)| *pid).collect();
+        let cutoffs: Vec<DateTime<Utc>> = pools
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
+
+        let res = sqlx::query(
+            r#"DELETE FROM "XcpNgResource" AS stale
+               USING UNNEST($1::uuid[], $2::uuid[], $3::timestamptz[]) AS p(project_id, pool_id, cutoff)
+               WHERE stale."projectId" = p.project_id
+                 AND stale."xcpNgPoolId" = p.pool_id
+                 AND stale."lastSeenAt" < p.cutoff
+                 AND EXISTS (
+                     SELECT 1 FROM "XcpNgResource" AS fresh
+                     WHERE fresh."projectId" = p.project_id
+                       AND fresh."xcpNgPoolId" = p.pool_id
+                       AND fresh."lastSeenAt" >= p.cutoff
+                 )"#,
+        )
+        .bind(&project_ids)
+        .bind(&pool_ids)
+        .bind(&cutoffs)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        total_deleted = total_deleted.saturating_add(res.rows_affected());
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
@@ -812,7 +1017,7 @@ async fn cleanup_stale_xcp_ng_resources(
 }
 
 /// `StorageArray:CleanupStaleResources` (`StorageArrayResourceService.ts` parity):
-/// marks silent arrays `'disconnected'`, then for connected arrays prunes normal
+/// marks silent arrays `'disconnected'`, then for connected arrays batch-prunes normal
 /// kinds at `STORAGE_ARRAY_INVENTORY_STALE_MINUTES` (15m) and slow-scrape
 /// `Directory` rows at 90 minutes, anchored to `array.lastSeenAt`.
 async fn cleanup_stale_storage_array_resources(
@@ -835,29 +1040,33 @@ async fn cleanup_stale_storage_array_resources(
             break;
         }
         let page_len = arrays.len();
-        for (array_id, _project_id, array_last_seen) in arrays {
-            after_id = Some(array_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = array_last_seen - ChronoDuration::minutes(stale_minutes);
-            let slow_cutoff = array_last_seen - ChronoDuration::minutes(slow_minutes);
-            let res = sqlx::query(
-                r#"DELETE FROM "StorageArrayResource"
-                   WHERE "storageArrayId" = $1
-                     AND (
-                         ("kind" <> 'Directory' AND "lastSeenAt" < $2)
-                         OR ("kind" = 'Directory' AND "lastSeenAt" < $3)
-                     )"#,
-            )
-            .bind(array_id)
-            .bind(cutoff)
-            .bind(slow_cutoff)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            total_deleted = total_deleted.saturating_add(res.rows_affected());
-        }
+        after_id = arrays.last().map(|(id, _, _)| *id);
+        let array_ids: Vec<Uuid> = arrays.iter().map(|(id, _, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = arrays
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
+        let slow_cutoffs: Vec<DateTime<Utc>> = arrays
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(slow_minutes))
+            .collect();
+
+        let res = sqlx::query(
+            r#"DELETE FROM "StorageArrayResource" AS r
+               USING UNNEST($1::uuid[], $2::timestamptz[], $3::timestamptz[]) AS p(array_id, cutoff, slow_cutoff)
+               WHERE r."storageArrayId" = p.array_id
+                 AND (
+                     (r."kind" <> 'Directory' AND r."lastSeenAt" < p.cutoff)
+                     OR (r."kind" = 'Directory' AND r."lastSeenAt" < p.slow_cutoff)
+                 )"#,
+        )
+        .bind(&array_ids)
+        .bind(&cutoffs)
+        .bind(&slow_cutoffs)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        total_deleted = total_deleted.saturating_add(res.rows_affected());
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
@@ -866,9 +1075,9 @@ async fn cleanup_stale_storage_array_resources(
 }
 
 /// `IoT:CleanupStaleResources` (`IoTDeviceService.ts` parity):
-/// marks silent fleets `'disconnected'`; for connected fleets, marks stale
+/// marks silent fleets `'disconnected'`; for connected fleets, batch-marks stale
 /// **registered** devices (having a live `IoTDeviceCredential` row) down
-/// (`isUp = FALSE`) without deleting them, and deletes only stale unregistered
+/// (`isUp = FALSE`) without deleting them, and batch-deletes only stale unregistered
 /// (or shadowed old-kind) devices anchored to `fleet.lastSeenAt`.
 async fn cleanup_stale_iot_resources(
     deps: &ExecutorDeps,
@@ -889,77 +1098,78 @@ async fn cleanup_stale_iot_resources(
             break;
         }
         let page_len = fleets.len();
-        for (fleet_id, _project_id, fleet_last_seen) in fleets {
-            after_id = Some(fleet_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = fleet_last_seen - ChronoDuration::minutes(stale_minutes);
+        after_id = fleets.last().map(|(id, _, _)| *id);
+        let fleet_ids: Vec<Uuid> = fleets.iter().map(|(id, _, _)| *id).collect();
+        let cutoffs: Vec<DateTime<Utc>> = fleets
+            .iter()
+            .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
+            .collect();
 
-            // Registered, non-shadowed devices: flip isUp = FALSE and keep them visible.
-            let marked_offline = sqlx::query(
-                r#"UPDATE "IoTDevice"
-                   SET "isUp" = FALSE,
-                       "updatedAt" = NOW()
-                   WHERE "iotFleetId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "lastSeenAt" < $2
-                     AND "isUp" IS DISTINCT FROM FALSE
-                     AND EXISTS (
+        // Registered, non-shadowed devices: flip isUp = FALSE and keep them visible.
+        let marked_offline = sqlx::query(
+            r#"UPDATE "IoTDevice" AS d
+               SET "isUp" = FALSE,
+                   "updatedAt" = NOW()
+               FROM UNNEST($1::uuid[], $2::timestamptz[]) AS p(fleet_id, cutoff)
+               WHERE d."iotFleetId" = p.fleet_id
+                 AND d."deletedAt" IS NULL
+                 AND d."lastSeenAt" < p.cutoff
+                 AND d."isUp" IS DISTINCT FROM FALSE
+                 AND EXISTS (
+                     SELECT 1 FROM "IoTDeviceCredential" AS c
+                     WHERE c."projectId" = d."projectId"
+                       AND c."iotFleetId" = d."iotFleetId"
+                       AND c."externalId" = d."externalId"
+                       AND c."deletedAt" IS NULL
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "IoTDevice" AS d2
+                     WHERE d2."iotFleetId" = d."iotFleetId"
+                       AND d2."externalId" = d."externalId"
+                       AND d2."kind" <> d."kind"
+                       AND d2."lastSeenAt" > d."lastSeenAt"
+                       AND d2."deletedAt" IS NULL
+                 )"#,
+        )
+        .bind(&fleet_ids)
+        .bind(&cutoffs)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        // Unregistered or shadowed devices: delete.
+        let deleted = sqlx::query(
+            r#"DELETE FROM "IoTDevice" AS d
+               USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(fleet_id, cutoff)
+               WHERE d."iotFleetId" = p.fleet_id
+                 AND d."lastSeenAt" < p.cutoff
+                 AND (
+                     NOT EXISTS (
                          SELECT 1 FROM "IoTDeviceCredential" AS c
-                         WHERE c."projectId" = "IoTDevice"."projectId"
-                           AND c."iotFleetId" = "IoTDevice"."iotFleetId"
-                           AND c."externalId" = "IoTDevice"."externalId"
+                         WHERE c."projectId" = d."projectId"
+                           AND c."iotFleetId" = d."iotFleetId"
+                           AND c."externalId" = d."externalId"
                            AND c."deletedAt" IS NULL
                      )
-                     AND NOT EXISTS (
+                     OR EXISTS (
                          SELECT 1 FROM "IoTDevice" AS d2
-                         WHERE d2."iotFleetId" = "IoTDevice"."iotFleetId"
-                           AND d2."externalId" = "IoTDevice"."externalId"
-                           AND d2."kind" <> "IoTDevice"."kind"
-                           AND d2."lastSeenAt" > "IoTDevice"."lastSeenAt"
+                         WHERE d2."iotFleetId" = d."iotFleetId"
+                           AND d2."externalId" = d."externalId"
+                           AND d2."kind" <> d."kind"
+                           AND d2."lastSeenAt" > d."lastSeenAt"
                            AND d2."deletedAt" IS NULL
-                     )"#,
-            )
-            .bind(fleet_id)
-            .bind(cutoff)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
+                     )
+                 )"#,
+        )
+        .bind(&fleet_ids)
+        .bind(&cutoffs)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
 
-            // Unregistered or shadowed devices: delete.
-            let deleted = sqlx::query(
-                r#"DELETE FROM "IoTDevice"
-                   WHERE "iotFleetId" = $1
-                     AND "lastSeenAt" < $2
-                     AND (
-                         NOT EXISTS (
-                             SELECT 1 FROM "IoTDeviceCredential" AS c
-                             WHERE c."projectId" = "IoTDevice"."projectId"
-                               AND c."iotFleetId" = "IoTDevice"."iotFleetId"
-                               AND c."externalId" = "IoTDevice"."externalId"
-                               AND c."deletedAt" IS NULL
-                         )
-                         OR EXISTS (
-                             SELECT 1 FROM "IoTDevice" AS d2
-                             WHERE d2."iotFleetId" = "IoTDevice"."iotFleetId"
-                               AND d2."externalId" = "IoTDevice"."externalId"
-                               AND d2."kind" <> "IoTDevice"."kind"
-                               AND d2."lastSeenAt" > "IoTDevice"."lastSeenAt"
-                               AND d2."deletedAt" IS NULL
-                         )
-                     )"#,
-            )
-            .bind(fleet_id)
-            .bind(cutoff)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            total_touched = total_touched
-                .saturating_add(marked_offline.rows_affected())
-                .saturating_add(deleted.rows_affected());
-        }
+        total_touched = total_touched
+            .saturating_add(marked_offline.rows_affected())
+            .saturating_add(deleted.rows_affected());
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }

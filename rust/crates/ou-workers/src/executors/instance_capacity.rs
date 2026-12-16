@@ -1228,19 +1228,30 @@ async fn read_clickhouse_disk_capacity(
         );
     }
 
-    // Load 14-day sample history for fallback growth forecast.
-    let history_rows: Vec<(String, f64, DateTime<Utc>)> = sqlx::query_as(
+    // Load 14-day sample history for fallback growth forecast (bounded so an anomalous
+    // sample backlog cannot pull an unbounded result set).
+    let history_rows: Vec<(String, f64, DateTime<Utc>)> = match sqlx::query_as(
         r#"SELECT "scope", "value"::float8, "sampledAt"
            FROM "InstanceCapacitySample"
            WHERE "deletedAt" IS NULL
              AND "check" = 'clickhouse-disk'
              AND "sampledAt" >= $1
-           ORDER BY "sampledAt" ASC"#,
+           ORDER BY "sampledAt" DESC
+           LIMIT 5000"#,
     )
     .bind(now - ChronoDuration::days(FORECAST_HISTORY_DAYS))
     .fetch_all(&deps.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to load ClickHouse disk sample history for growth forecast"
+            );
+            Vec::new()
+        }
+    };
 
     let mut history_by_scope: HashMap<String, Vec<(DateTime<Utc>, f64)>> = HashMap::new();
     for (scope, val, ts) in history_rows {
@@ -1817,7 +1828,7 @@ async fn apply_health_notification_state_machine(
                 );
                 obj.insert("resolvedEmailDelivered".to_string(), json!(succeeded > 0));
             }
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "InstanceHealthLog"
                    SET "metadata" = $2, "updatedAt" = NOW()
                    WHERE "_id" = $1"#,
@@ -1825,7 +1836,14 @@ async fn apply_health_notification_state_machine(
             .bind(resolved_id)
             .bind(&meta)
             .execute(&deps.pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    log_id = %resolved_id,
+                    error = %err,
+                    "Failed to persist resolvedEmailDelivery metadata on InstanceHealthLog"
+                );
+            }
         }
         return Ok(true);
     }
@@ -1872,7 +1890,7 @@ async fn insert_health_log(
 }
 
 async fn load_master_admins(pool: &PgPool) -> Vec<(Uuid, String, String)> {
-    let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(Uuid, Option<String>, Option<String>)> = match sqlx::query_as(
         r#"SELECT "_id", "email", "language"
            FROM "User"
            WHERE "deletedAt" IS NULL
@@ -1880,11 +1898,21 @@ async fn load_master_admins(pool: &PgPool) -> Vec<(Uuid, String, String)> {
              AND COALESCE("isDisabled", FALSE) = FALSE
              AND COALESCE("isBlocked", FALSE) = FALSE
              AND "email" IS NOT NULL
-           ORDER BY "_id" ASC"#,
+           ORDER BY "_id" ASC
+           LIMIT 500"#,
     )
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "Failed to load master admin users for instance capacity notification"
+            );
+            Vec::new()
+        }
+    };
 
     rows.into_iter()
         .filter_map(|(id, email, lang)| {
@@ -2407,6 +2435,65 @@ mod tests {
         .await?;
         assert_eq!(latest_st, "Resolved");
 
+        Ok(())
+    }
+
+    /// Regression test for `#14407` Finding 3: `read_probe_backlog_capacity`
+    /// matches lowercase `Probe.connectionStatus = 'connected'`.
+    #[tokio::test]
+    async fn probe_backlog_recognizes_lowercase_connected_status(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pg_service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let deps = ExecutorDeps::new(pool.clone(), pg_service, cache);
+
+        let probe_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe"
+               ("_id", "version", "key", "name", "slug", "probeVersion",
+                "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors", "connectionStatus")
+               VALUES ($1, 1, 'probe-key-1', 'Global US', $2, '18.7.0',
+                       TRUE, TRUE, 'Connected')"#,
+        )
+        .bind(probe_id)
+        .bind(format!("global-us-{}", probe_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Wrong-cased `'Connected'` does NOT match the canonical `'connected'` status,
+        // so `connected_ids` is empty and the check holds `CapacityState::Unknown`.
+        let (wrong_case_eval, _) = read_probe_backlog_capacity(&deps, Utc::now(), false).await;
+        assert_eq!(
+            wrong_case_eval.state,
+            CapacityState::Unknown,
+            "non-canonical 'Connected' should not match connected global probes"
+        );
+
+        sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'connected' WHERE "_id" = $1"#)
+            .bind(probe_id)
+            .execute(&pool)
+            .await?;
+
+        let (eval, samples) = read_probe_backlog_capacity(&deps, Utc::now(), false).await;
+        assert!(
+            !eval.is_not_applicable,
+            "connected global probe with lowercase 'connected' must be recognized"
+        );
+        assert_eq!(eval.state, CapacityState::Healthy);
+        assert_eq!(eval.metadata["connectedProbes"], 1);
+        assert!(
+            eval.measure
+                .contains("No global probe has a monitor to check yet."),
+            "unexpected measure: {}",
+            eval.measure
+        );
+        assert!(samples.is_empty());
         Ok(())
     }
 }

@@ -9,6 +9,7 @@ use ou_workers::catalog::{
 };
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use ou_workers::{register_executors, WorkerConfig, WorkerRuntime};
 use serde_json::json;
@@ -23,13 +24,15 @@ async fn all_ported_covers_all_351_core_jobs_with_zero_unported() -> TestResult 
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let (deps, _cache) = deps(&pool, Vec::new());
 
-    // Dedicated per-job overrides remain intact while all 47 domains are covered.
+    // Dedicated per-job overrides remain intact while domain crates own replaced on-call jobs (#14397 Finding 7).
     let (_stub, mut with_default) = WorkerRuntime::default_in_memory_executors();
     register_executors(&mut with_default, &deps);
     let real = with_default.job_overrides();
     assert_eq!(
         real,
         [
+            "OnCallDuty:DeleteOldTimeLogs",
+            "OnCallDutySchedule:DeleteOldShiftReminderLogs",
             "ScheduledMaintenance:ChangeStateToEnded",
             "ScheduledMaintenance:ChangeStateToOngoing",
             "UserOnCallLog:TimeoutStuckExecutions",
@@ -43,21 +46,27 @@ async fn all_ported_covers_all_351_core_jobs_with_zero_unported() -> TestResult 
     }
     assert!(format!("{deps:?}").contains("has_pubsub: true"));
 
-    // `DomainExecutorRegistry::all_ported(&deps)` has ZERO unported core jobs!
+    // `DomainExecutorRegistry::all_ported(&deps)` covers every `ou-workers`-owned core job
+    // and intentionally refuses the 12 `ou-domain-incidents`-owned on-call jobs with
+    // `NoRustExecutor` so a server missing `ou-domain-incidents` never silently marks
+    // pages done without sending notifications (`#14397` Finding 7).
     let all_ported = DomainExecutorRegistry::all_ported(&deps);
     let core = core_job_catalog();
     assert_eq!(core.len(), CORE_JOB_COUNT);
     for spec in core {
-        assert!(
+        let is_domain_incidents_owned = REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name);
+        assert_eq!(
             all_ported.runs(spec),
-            "core job {} (domain {}) is missing an executor in all_ported",
+            !is_domain_incidents_owned,
+            "unexpected executor registration state for core job {} (domain {})",
             spec.name,
             spec.domain
         );
     }
 
-    // Initializing a WorkerRuntime catalog with `all_ported` registers all 351 core jobs,
-    // leaves 0 unported, and activates `OwnerNotifications:Dispatch`!
+    // Initializing a WorkerRuntime catalog with `all_ported` registers all `ou-workers`-owned
+    // jobs, reports ONLY the 12 `ou-domain-incidents`-owned jobs as unported, and activates
+    // `OwnerNotifications:Dispatch`!
     let env = EnvSource::from_pairs([
         ("APP_VERSION", "18.7.0"),
         ("WORKER_QUEUES", "all"),
@@ -66,13 +75,14 @@ async fn all_ported_covers_all_351_core_jobs_with_zero_unported() -> TestResult 
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&env));
     let report = runtime.init_catalog(all_ported).await?;
 
-    assert_eq!(report.catalog.catalog_jobs_registered, CORE_JOB_COUNT);
-    assert!(
-        report.catalog.unported.is_empty(),
-        "expected 0 unported core jobs, found {:?}",
-        report.catalog.unported
+    let expected_registered = CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len();
+    assert_eq!(report.catalog.catalog_jobs_registered, expected_registered);
+    let unported_names: Vec<&str> = report.catalog.unported.iter().map(|u| u.job_name).collect();
+    assert_eq!(unported_names, REPLACED_BY_DOMAIN_INCIDENTS);
+    assert_eq!(
+        runtime.unported_jobs().len(),
+        REPLACED_BY_DOMAIN_INCIDENTS.len()
     );
-    assert!(runtime.unported_jobs().is_empty());
     assert_eq!(report.catalog.dispatched_owner_jobs, 65);
     assert!(
         runtime
@@ -106,6 +116,14 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
     let mut executed = 0usize;
 
     for spec in core_job_catalog() {
+        if REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name) {
+            assert!(
+                !registry.runs(spec),
+                "replaced job {} must not have a fallback executor in ou-workers",
+                spec.name
+            );
+            continue;
+        }
         let is_startup = matches!(
             spec.kind,
             JobKind::ScheduledCron {
@@ -136,7 +154,10 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         executed += 1;
     }
 
-    assert_eq!(executed, CORE_JOB_COUNT);
+    assert_eq!(
+        executed,
+        CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len()
+    );
     assert_eq!(startup_count, 8);
     Ok(())
 }

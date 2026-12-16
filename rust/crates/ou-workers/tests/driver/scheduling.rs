@@ -330,6 +330,67 @@ async fn a_server_renews_the_schedule_claims_it_made() -> TestResult {
     Ok(())
 }
 
+/// Regression test for `#14409` Finding 8: when a queue is saturated with
+/// long-running work so an already-due scheduled run cannot be claimed yet,
+/// `queue_due_runs` MUST NOT pile up duplicate queued runs on every tick.
+#[tokio::test]
+async fn saturated_worker_does_not_pile_up_scheduled_runs() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-saturated", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+
+    let blocker = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:Blocker", Some(30_000), blocker.handler());
+    let fast_cron = Probe::new();
+    // Fires every second: without the pile-up guard, >3 runs would pile up in 3.5s.
+    schedule(
+        &runtime,
+        "Test:EverySecond",
+        "* * * * * *",
+        Arc::clone(&fast_cron),
+    );
+
+    // Enqueue the blocker before starting the driver so it occupies the only worker slot.
+    let blocker_job = ou_jobs::EnqueueJob::new(
+        "Worker",
+        serde_json::json!({"jobName": "Test:Blocker", "data": {}}),
+    );
+    backend_on(&pool).enqueue(&blocker_job).await?;
+
+    let driving = drive(&runtime, quick().with_max_concurrent_jobs(1));
+    eventually("blocker running", WITHIN, || async {
+        Ok(blocker.runs() == 1)
+    })
+    .await?;
+
+    // Wait > 3 seconds (3+ ticks of the 1-second schedule) while the worker stays saturated.
+    tokio::time::sleep(Duration::from_millis(3_300)).await;
+    let queued_cron_runs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "queue" = 'Worker'
+             AND "status" = 'queued'
+             AND "payload"->>'jobName' = 'Test:EverySecond'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        queued_cron_runs, 1,
+        "saturated worker must keep at most 1 waiting scheduled run, not pile up {queued_cron_runs}"
+    );
+
+    // Release the blocker -> the waiting scheduled run claims, completes, and queues the next run.
+    blocker.let_go();
+    eventually("scheduled run executes once slot frees", WITHIN, || async {
+        Ok(fast_cron.runs() >= 1)
+    })
+    .await?;
+
+    driving.stop(WITHIN).await?;
+    Ok(())
+}
+
 /// A claim's row: who holds it, and for how many more seconds.
 async fn claim_row(pool: &PgPool, row: &str) -> Result<Option<(String, f64)>, sqlx::Error> {
     let found = sqlx::query(

@@ -142,8 +142,10 @@ async fn create_monitor_status(
     .await
 }
 
-/// On-call executors: pending policy execution, ack-timeout re-page, AI hold release,
-/// stuck user timeline settlement, and old time-log cleanup.
+/// On-call housekeeping executors owned by `ou-workers` (`OnCallDuty:DeleteOldTimeLogs`,
+/// `OnCallDutySchedule:DeleteOldShiftReminderLogs`) and proof that replaced on-call
+/// execution/paging jobs are refused with `NoRustExecutor` instead of silently marking
+/// pending pages completed without sending (`#14397` Findings 4 & 7).
 #[tokio::test]
 async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     ou_testkit::trace_everything();
@@ -164,17 +166,8 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .fetch_one(&pool)
     .await?;
 
-    let rule_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "OnCallDutyPolicyEscalationRule"
-           (version, "projectId", "onCallDutyPolicyId", name, "order", "escalateAfterInMinutes")
-           VALUES (1, $1, $2, 'Level 1', 1, 5) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(policy_id)
-    .fetch_one(&pool)
-    .await?;
-
-    // 1. Pending policy execution log -> advances to rule 1
+    // 1. Pending policy execution log + UserOnCallLog must NOT be silently marked done
+    //    when only `ou-workers` is registered (without `ou-domain-incidents`).
     let exec_pending_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
            (version, "projectId", "onCallDutyPolicyId", status, "statusMessage", "userNotificationEventType")
@@ -185,46 +178,6 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .fetch_one(&pool)
     .await?;
 
-    // 2. Acknowledged log whose ack timeout elapsed -> re-paged (Executing, pageAgainNumber = 1)
-    let exec_repaged_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-           (version, "projectId", "onCallDutyPolicyId", status, "statusMessage",
-            "userNotificationEventType", "acknowledgementTimeoutStartedAt")
-           VALUES (1, $1, $2, 'Acknowledged', 'Acked', 'IncidentCreated', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(now - ChronoDuration::minutes(20))
-    .fetch_one(&pool)
-    .await?;
-
-    // 3. AI first-responder hold whose pagingStartsAt elapsed -> Executing, aiHoldOutcome='Hold time ran out'
-    let exec_hold_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-           (version, "projectId", "onCallDutyPolicyId", status, "aiHoldOutcome", "statusMessage",
-            "userNotificationEventType", "pagingStartsAt")
-           VALUES (1, $1, $2, 'Waiting', 'Holding', 'Held for AI', 'IncidentCreated', $3) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(now - ChronoDuration::minutes(2))
-    .fetch_one(&pool)
-    .await?;
-
-    // 4. Old OnCallDutyPolicyTimeLog (>365 days) -> deleted
-    let old_time_log_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
-           (version, "projectId", "userId", "startsAt", "endsAt")
-           VALUES (1, $1, $2, $3, $4) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .bind(now - ChronoDuration::days(400))
-    .bind(now - ChronoDuration::days(399))
-    .fetch_one(&pool)
-    .await?;
-
-    // 5. Stuck UserOnCallLogTimeline (>15 minutes) -> settled to Error
     let exec_tl_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
            (version, "projectId", "onCallDutyPolicyExecutionLogId", status, "statusMessage", "userNotificationEventType")
@@ -246,74 +199,64 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .bind(exec_tl_id)
     .fetch_one(&pool)
     .await?;
-    let user_tl_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "UserOnCallLogTimeline"
-           (version, "projectId", "userId", "userNotificationLogId",
-            "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-            status, "statusMessage", "userNotificationEventType", "createdAt")
-           VALUES (1, $1, $2, $3, $4, $5, 'Sending', 'Stuck', 'IncidentCreated', $6) RETURNING _id"#,
+
+    let registry = DomainExecutorRegistry::all_ported(&deps);
+    for replaced in ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS {
+        let spec = ou_workers::catalog::find_job_spec(replaced, false)
+            .ok_or_else(|| format!("missing catalog spec for {replaced}"))?;
+        assert!(
+            !registry.runs(spec),
+            "replaced job {replaced} must not run via ou-workers fallback (#14397 Finding 7)"
+        );
+    }
+    let exec_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "OnCallDutyPolicyExecutionLog" WHERE _id = $1"#)
+            .bind(exec_pending_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(exec_status, "Scheduled");
+    let user_log_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLog" WHERE _id = $1"#)
+            .bind(user_log_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(user_log_status, "Executing");
+
+    // 2. Time logs: old ended (>200d), recent ended (100d), and old still-open (`endsAt IS NULL`).
+    let old_ended_time_log_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
+           (version, "projectId", "userId", "startsAt", "endsAt")
+           VALUES (1, $1, $2, $3, $4) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(user_id)
-    .bind(user_log_id)
-    .bind(exec_pending_id)
-    .bind(exec_tl_id)
-    .bind(now - ChronoDuration::minutes(30))
+    .bind(now - ChronoDuration::days(250))
+    .bind(now - ChronoDuration::days(205))
+    .fetch_one(&pool)
+    .await?;
+    let recent_ended_time_log_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
+           (version, "projectId", "userId", "startsAt", "endsAt")
+           VALUES (1, $1, $2, $3, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(now - ChronoDuration::days(110))
+    .bind(now - ChronoDuration::days(100))
+    .fetch_one(&pool)
+    .await?;
+    let open_old_time_log_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
+           (version, "projectId", "userId", "startsAt", "endsAt")
+           VALUES (1, $1, $2, $3, NULL) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(now - ChronoDuration::days(400))
     .fetch_one(&pool)
     .await?;
 
-    // Run holds first so exec_hold_id transitions cleanly, then page-again, then execute-pending
-    assert_eq!(
-        run_job(
-            &deps,
-            "OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(
-            &deps,
-            "OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    assert!(
-        run_job(
-            &deps,
-            "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed
-            >= 1
-    );
-    assert_eq!(
-        run_job(
-            &deps,
-            "UserOnCallLog:ExecutePendingExecutions",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    assert_eq!(
-        run_job(
-            &deps,
-            "UserOnCallLogTimeline:SettleStuckNotifications",
-            JobDeadline::none()
-        )
-        .await?
-        .records_processed,
-        1
-    );
-    // Self-hosted (billing_enabled = false) retains on-call time logs indefinitely (#14397).
+    // Self-hosted (billing_enabled = false) retains ALL on-call time logs indefinitely (#14397).
     assert_eq!(
         run_job(&deps, "OnCallDuty:DeleteOldTimeLogs", JobDeadline::none())
             .await?
@@ -323,12 +266,13 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     let kept_on_self_hosted: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM "OnCallDutyPolicyTimeLog" WHERE _id = $1)"#,
     )
-    .bind(old_time_log_id)
+    .bind(old_ended_time_log_id)
     .fetch_one(&pool)
     .await?;
     assert!(kept_on_self_hosted);
 
-    // Cloud (billing_enabled = true) prunes time logs > 200 days old.
+    // Cloud (billing_enabled = true) prunes ONLY ended time logs > 200 days old,
+    // sparing recent ended rows AND open rows (`endsAt IS NULL`).
     let cloud_deps = deps.clone().with_billing_enabled(true);
     assert_eq!(
         run_job(
@@ -340,45 +284,92 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
         .records_processed,
         1
     );
-
-    let last_rule: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "lastExecutedEscalationRuleId" FROM "OnCallDutyPolicyExecutionLog" WHERE _id = $1"#,
-    )
-    .bind(exec_pending_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(last_rule, Some(rule_id));
-
-    let page_again: Option<i32> = sqlx::query_scalar(
-        r#"SELECT "pageAgainNumber" FROM "OnCallDutyPolicyExecutionLog" WHERE _id = $1"#,
-    )
-    .bind(exec_repaged_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(page_again, Some(1));
-
-    let hold_outcome: Option<String> = sqlx::query_scalar(
-        r#"SELECT "aiHoldOutcome" FROM "OnCallDutyPolicyExecutionLog" WHERE _id = $1"#,
-    )
-    .bind(exec_hold_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(hold_outcome.as_deref(), Some("Hold time ran out"));
-
-    let tl_status: String =
-        sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLogTimeline" WHERE _id = $1"#)
-            .bind(user_tl_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(tl_status, "Error");
-
-    let time_log_exists: bool = sqlx::query_scalar(
+    let old_ended_exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM "OnCallDutyPolicyTimeLog" WHERE _id = $1)"#,
     )
-    .bind(old_time_log_id)
+    .bind(old_ended_time_log_id)
     .fetch_one(&pool)
     .await?;
-    assert!(!time_log_exists);
+    assert!(!old_ended_exists);
+    let recent_ended_exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM "OnCallDutyPolicyTimeLog" WHERE _id = $1)"#,
+    )
+    .bind(recent_ended_time_log_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(recent_ended_exists);
+    let open_old_exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM "OnCallDutyPolicyTimeLog" WHERE _id = $1)"#,
+    )
+    .bind(open_old_time_log_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        open_old_exists,
+        "open time log (endsAt IS NULL) must never be deleted"
+    );
+
+    // 3. Old UserOnCallShiftReminderLog (>30 days) with canonical `kind` values ('reminder', 'catch-up', 'reassigned').
+    let schedule_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicySchedule"
+           (version, "projectId", name, slug)
+           VALUES (1, $1, 'Primary Rotation', $2) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("sched-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let old_reminder_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "UserOnCallShiftReminderLog"
+           (version, "projectId", "userId", "onCallDutyPolicyScheduleId", "shiftStartsAt",
+            "minutesBeforeShift", "kind", "claimedAt", "sentAt", "createdAt")
+           VALUES (1, $1, $2, $3, $4, 30, 'reminder', $4, $4, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(schedule_id)
+    .bind(now - ChronoDuration::days(45))
+    .fetch_one(&pool)
+    .await?;
+    let fresh_reminder_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "UserOnCallShiftReminderLog"
+           (version, "projectId", "userId", "onCallDutyPolicyScheduleId", "shiftStartsAt",
+            "minutesBeforeShift", "kind", "claimedAt", "sentAt", "createdAt")
+           VALUES (1, $1, $2, $3, $4, 30, 'catch-up', $4, $4, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(schedule_id)
+    .bind(now - ChronoDuration::days(5))
+    .fetch_one(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "OnCallDutySchedule:DeleteOldShiftReminderLogs",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "UserOnCallShiftReminderLog" WHERE _id = $1)"#
+        )
+        .bind(old_reminder_id)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "UserOnCallShiftReminderLog" WHERE _id = $1)"#
+        )
+        .bind(fresh_reminder_id)
+        .fetch_one(&pool)
+        .await?
+    );
 
     Ok(())
 }
@@ -1004,7 +995,10 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
     let init = runtime
         .init_catalog(DomainExecutorRegistry::all_ported(&deps))
         .await?;
-    assert!(init.catalog.unported.is_empty());
+    assert_eq!(
+        init.catalog.unported.len(),
+        ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS.len()
+    );
     runtime
         .boot(true, true, &NoopBootMigrationHooks, &[])
         .await?;
@@ -2028,7 +2022,7 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
     .bind(ds_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(ds_row.0.as_deref(), Some("Completed"));
+    assert_eq!(ds_row.0.as_deref(), Some("Succeeded"));
     assert_eq!(ds_row.1, Some(1));
     Ok(())
 }

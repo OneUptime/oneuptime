@@ -47,7 +47,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -96,6 +96,9 @@ pub struct DriverSettings {
     /// Every queue's job lease, in place of the queue's lock; `None` keeps
     /// each queue's.
     pub lock_duration: Option<Duration>,
+    /// Optional process-wide cap on concurrent jobs across all queues, keeping
+    /// total DB connection demand bounded under load (`#14409`).
+    pub max_concurrent_jobs: Option<usize>,
 }
 
 impl DriverSettings {
@@ -110,7 +113,14 @@ impl DriverSettings {
             claim_refresh_every: CLAIM_REFRESH_EVERY,
             stalled_check_every: None,
             lock_duration: None,
+            max_concurrent_jobs: None,
         }
+    }
+
+    /// Caps total in-flight jobs across all worked queues on this process (`#14409`).
+    pub fn with_max_concurrent_jobs(mut self, max: usize) -> Self {
+        self.max_concurrent_jobs = Some(max.max(1));
+        self
     }
 }
 
@@ -160,6 +170,9 @@ struct Schedule {
     queue: QueueName,
     expr: CronExpression,
     due: Option<DateTime<Utc>>,
+    /// `true` once `due` has fallen due and we are waiting for a worker to
+    /// claim the already-queued run before enqueuing another (`#14409`).
+    awaiting_claim: bool,
 }
 
 /// A job a queue's worker runs.
@@ -292,6 +305,10 @@ impl WorkerRuntime {
                 .collect(),
         );
         let counts = Arc::new(Counts::default());
+        let global_slots = settings
+            .max_concurrent_jobs
+            .map(|cap| Arc::new(Semaphore::new(cap.max(1))));
+        let (claimed_tx, claimed_rx) = mpsc::unbounded_channel::<(String, Option<DateTime<Utc>>)>();
         let mut tasks = JoinSet::new();
         match self.queue_backend.job_wakeups().await {
             Ok(heard) => {
@@ -315,6 +332,8 @@ impl WorkerRuntime {
                 wake,
                 stop.clone(),
                 Arc::clone(&counts),
+                global_slots.clone(),
+                claimed_tx.clone(),
             ));
             let every = settings
                 .stalled_check_every
@@ -332,6 +351,7 @@ impl WorkerRuntime {
                 wake,
                 stop.clone(),
                 Arc::clone(&counts),
+                global_slots.clone(),
             ));
         }
         if !queues.is_empty() {
@@ -346,7 +366,9 @@ impl WorkerRuntime {
             Arc::clone(&wakes),
             stop.clone(),
             Arc::clone(&counts),
+            claimed_rx,
         ));
+        drop(claimed_tx);
         tasks.spawn(Arc::clone(&self).keep_schedule_claims(settings.claim_refresh_every, stop));
 
         shutdown.await;
@@ -484,6 +506,7 @@ impl WorkerRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn work_queue(
         self: Arc<Self>,
         queue: QueueName,
@@ -491,6 +514,8 @@ impl WorkerRuntime {
         wake: Arc<Notify>,
         mut stop: Stop,
         counts: Arc<Counts>,
+        global_slots: Option<Arc<Semaphore>>,
+        claimed_tx: mpsc::UnboundedSender<(String, Option<DateTime<Utc>>)>,
     ) -> Vec<String> {
         let at_once = self.config.concurrency_for(queue).max(1);
         let look_again = queue
@@ -509,18 +534,60 @@ impl WorkerRuntime {
                 }
                 continue;
             }
+            let permit = match acquire_global_slot(&global_slots, &mut stop).await {
+                Some(permit) => permit,
+                None => break,
+            };
             match self.claim_job(queue, lease).await {
                 Ok(Some(claimed)) => {
+                    // If shutdown began while `claim_job` was in flight, immediately
+                    // hand the job back instead of starting new work during drain (`#14396`).
+                    if stop.borrow().is_some() {
+                        drop(permit);
+                        if let Err(err) = self
+                            .queue_backend
+                            .move_to_delayed(claimed.id, &self.config.worker_id, Duration::ZERO)
+                            .await
+                        {
+                            tracing::warn!(
+                                queue = queue.as_str(),
+                                job_id = claimed.id,
+                                error = %err,
+                                "Could not hand back job claimed as shutdown began"
+                            );
+                        }
+                        break;
+                    }
+                    if claimed
+                        .payload
+                        .get("isScheduledRun")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        if let Some(job_name) =
+                            claimed.payload.get("jobName").and_then(Value::as_str)
+                        {
+                            let claimed_due = claimed
+                                .payload
+                                .get("dueAt")
+                                .and_then(Value::as_str)
+                                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                                .map(|dt| dt.with_timezone(&Utc));
+                            let _ = claimed_tx.send((job_name.to_string(), claimed_due));
+                        }
+                    }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
                     let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
-                    running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, place));
+                    running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, place, permit));
                 }
                 Ok(None) => {
+                    drop(permit);
                     let wait = self.time_to_look_again(queue, look_again).await;
                     wait_for_work(&wake, wait, &mut stop).await;
                 }
                 Err(err) => {
+                    drop(permit);
                     say_queue_error(queue, &err);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
@@ -541,6 +608,7 @@ impl WorkerRuntime {
             );
         }
         running.abort_all();
+        while running.join_next().await.is_some() {}
         unfinished
     }
 
@@ -551,6 +619,7 @@ impl WorkerRuntime {
         wake: Arc<Notify>,
         mut stop: Stop,
         counts: Arc<Counts>,
+        global_slots: Option<Arc<Semaphore>>,
     ) -> Vec<String> {
         let queue = binding.parent_queue;
         let at_once = self.config.concurrency_for(queue).max(1);
@@ -570,21 +639,45 @@ impl WorkerRuntime {
                 }
                 continue;
             }
+            let permit = match acquire_global_slot(&global_slots, &mut stop).await {
+                Some(permit) => permit,
+                None => break,
+            };
             match self
                 .queue_backend
                 .claim_raw_next(binding.raw_queue, &self.config.worker_id, lease)
                 .await
             {
                 Ok(Some(claimed)) => {
+                    if stop.borrow().is_some() {
+                        drop(permit);
+                        if let Err(err) = self
+                            .queue_backend
+                            .move_to_delayed(claimed.id, &self.config.worker_id, Duration::ZERO)
+                            .await
+                        {
+                            tracing::warn!(
+                                queue = binding.raw_queue,
+                                job_id = claimed.id,
+                                error = %err,
+                                "Could not hand back raw queue job claimed as shutdown began"
+                            );
+                        }
+                        break;
+                    }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
                     let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
-                    running.spawn(Arc::clone(&self).run_raw_job(binding, claimed, lease, place));
+                    running.spawn(
+                        Arc::clone(&self).run_raw_job(binding, claimed, lease, place, permit),
+                    );
                 }
                 Ok(None) => {
+                    drop(permit);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
                 Err(err) => {
+                    drop(permit);
                     say_queue_error(queue, &err);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
@@ -597,7 +690,15 @@ impl WorkerRuntime {
         while let Ok(Some(_)) = tokio::time::timeout_at(drain.deadline, running.join_next()).await {
         }
         let unfinished = describe_unfinished(queue, &jobs.lock());
+        if !unfinished.is_empty() {
+            tracing::warn!(
+                "GracefulShutdown: handler \"QueueWorker:{}\" exceeded {}ms. Moving on.",
+                binding.raw_queue,
+                drain.budget.as_millis()
+            );
+        }
         running.abort_all();
+        while running.join_next().await.is_some() {}
         unfinished
     }
 
@@ -607,6 +708,7 @@ impl WorkerRuntime {
         claimed: ClaimedJob,
         lease: Duration,
         place: Running,
+        _permit: Option<OwnedSemaphorePermit>,
     ) {
         let queue = binding.parent_queue;
         let job_id = claimed.id;
@@ -647,6 +749,7 @@ impl WorkerRuntime {
         claimed: ClaimedJob,
         lease: Duration,
         place: Running,
+        _permit: Option<OwnedSemaphorePermit>,
     ) {
         let job_id = claimed.id;
         let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
@@ -737,13 +840,16 @@ impl WorkerRuntime {
         }
     }
 
-    /// Queues each schedule's next run ahead of time, and at its due time
-    /// wakes its queue's worker and queues the run after it.
+    /// Queues each schedule's next run ahead of time, wakes its queue's worker
+    /// when it falls due, and waits until the due run is claimed (or the queue
+    /// drains) before queueing the run after it — preventing pile-up during
+    /// worker overload (`#14409`).
     async fn queue_due_runs(
         self: Arc<Self>,
         wakes: Wakes,
         mut stop: Stop,
         counts: Arc<Counts>,
+        mut claimed_rx: mpsc::UnboundedReceiver<(String, Option<DateTime<Utc>>)>,
     ) -> Vec<String> {
         let mut schedules: Vec<Schedule> = self
             .dictionary
@@ -756,23 +862,68 @@ impl WorkerRuntime {
                     queue,
                     expr,
                     due: None,
+                    awaiting_claim: false,
                 })
             })
             .collect();
         loop {
+            if stop.borrow().is_some() {
+                return Vec::new();
+            }
+            // Drain any pending scheduled-run claim notifications first.
+            while let Ok((claimed_job, claimed_due)) = claimed_rx.try_recv() {
+                let now = Utc::now();
+                for schedule in schedules.iter_mut().filter(|s| s.job_name == claimed_job) {
+                    let matched_due = claimed_due.is_some() && schedule.due == claimed_due;
+                    schedule.awaiting_claim = false;
+                    if matched_due || schedule.due.is_none_or(|due| due <= now) {
+                        self.queue_next_run(schedule, now, &counts).await;
+                    }
+                }
+            }
             let now = Utc::now();
             for schedule in schedules
                 .iter_mut()
                 .filter(|s| s.due.is_none_or(|due| due <= now))
             {
-                if schedule.due.is_some() {
+                if stop.borrow().is_some() {
+                    return Vec::new();
+                }
+                if schedule.due.is_none() {
+                    schedule.awaiting_claim = false;
+                    self.queue_next_run(schedule, now, &counts).await;
+                } else if !schedule.awaiting_claim {
+                    // The queued run just fell due: wake its worker and wait for
+                    // it to be claimed before enqueuing another run.
+                    wakes[&schedule.queue].notify_one();
+                    schedule.awaiting_claim = true;
+                } else if matches!(self.queue_backend.backlog_size(schedule.queue).await, Ok(0)) {
+                    // Queue has no ready backlog (e.g. another replica claimed the
+                    // due run), so it is safe to enqueue the next run.
+                    schedule.awaiting_claim = false;
+                    self.queue_next_run(schedule, now, &counts).await;
+                } else {
+                    // Queue is still backlogged with the unclaimed due run: wake
+                    // the worker but do NOT pile up another copy (`#14409`).
                     wakes[&schedule.queue].notify_one();
                 }
-                self.queue_next_run(schedule, now, &counts).await;
             }
             let wait = next_wait(&schedules);
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
+                Some((claimed_job, claimed_due)) = claimed_rx.recv() => {
+                    if stop.borrow().is_some() {
+                        return Vec::new();
+                    }
+                    let now = Utc::now();
+                    for schedule in schedules.iter_mut().filter(|s| s.job_name == claimed_job) {
+                        let matched_due = claimed_due.is_some() && schedule.due == claimed_due;
+                        schedule.awaiting_claim = false;
+                        if matched_due || schedule.due.is_none_or(|due| due <= now) {
+                            self.queue_next_run(schedule, now, &counts).await;
+                        }
+                    }
+                }
                 _ = stop.changed() => return Vec::new(),
             }
         }
@@ -783,6 +934,7 @@ impl WorkerRuntime {
     async fn queue_next_run(&self, schedule: &mut Schedule, now: DateTime<Utc>, counts: &Counts) {
         let after = schedule.due.map_or(now, |due| due.max(now));
         schedule.due = None;
+        schedule.awaiting_claim = false;
         let Some(due) = schedule.expr.next_after(after) else {
             return;
         };
@@ -805,17 +957,39 @@ impl WorkerRuntime {
     }
 }
 
-/// How long the scheduler sleeps: until the next run it queued falls due, or
-/// a while where a schedule has none queued.
-fn next_wait(schedules: &[Schedule]) -> Duration {
-    let soonest = schedules
-        .iter()
-        .map(|schedule| schedule.due)
-        .min_by_key(|due| due.map_or(0, |at| at.timestamp_millis()));
-    match soonest.flatten() {
-        Some(due) => (due - Utc::now()).to_std().unwrap_or(Duration::ZERO),
-        None => QUEUE_RUN_AGAIN_AFTER,
+/// Acquires a process-wide concurrency permit when `global_slots` is enabled,
+/// returning `None` if shutdown begins before a permit becomes available.
+async fn acquire_global_slot(
+    global_slots: &Option<Arc<Semaphore>>,
+    stop: &mut Stop,
+) -> Option<Option<OwnedSemaphorePermit>> {
+    let Some(sem) = global_slots else {
+        return Some(None);
+    };
+    tokio::select! {
+        res = Arc::clone(sem).acquire_owned() => res.ok().map(Some),
+        _ = stop.changed() => None,
     }
+}
+
+/// How long the scheduler sleeps: until the next run it queued falls due, or
+/// a while where a schedule has none queued or is awaiting claim under load.
+fn next_wait(schedules: &[Schedule]) -> Duration {
+    let now = Utc::now();
+    schedules
+        .iter()
+        .map(|schedule| {
+            if schedule.awaiting_claim {
+                QUEUE_RUN_AGAIN_AFTER
+            } else {
+                match schedule.due {
+                    Some(due) => (due - now).to_std().unwrap_or(Duration::ZERO),
+                    None => QUEUE_RUN_AGAIN_AFTER,
+                }
+            }
+        })
+        .min()
+        .unwrap_or(QUEUE_RUN_AGAIN_AFTER)
 }
 
 /// BullMQ's `stalledInterval`, as Node's queue worker sets it.

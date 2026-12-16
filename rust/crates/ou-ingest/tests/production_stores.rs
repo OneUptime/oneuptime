@@ -2,7 +2,7 @@
 //! production stores (`PgSourceMapsStore`, `PgDsymStore`, `PgAnalyticsAppStore`,
 //! `ValkeyDedupStore`, and `PgSecondaryFeedStore`).
 
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -21,11 +21,12 @@ use ou_ingest::secondary_stores::{
     DedupNamespace, ValkeyDedupStore, PRODUCT_ANALYTICS_BATCH_KEY_PREFIX,
 };
 use ou_ingest::source_maps::{
-    self, source_map_blob_key, SourceMapState, DEFAULT_MAX_MAPS_PER_RELEASE,
+    self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
+    DEFAULT_MAX_MAPS_PER_RELEASE,
 };
 use ou_ingest::wire::{ProtoReader, ProtoWriter};
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -187,8 +188,9 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     assert_eq!(bundles[0].bundle_path, "main.abc.js");
     assert_eq!(bundles[0].content, VALID_SOURCE_MAP_A);
 
-    // 3. Delete the blob from ou-blob -> transparently falls back to Brotli-inflating TelemetrySourceMapContent!
-    let bkey = source_map_blob_key(&project_str, &service_id, "1.2.3", "main.abc.js");
+    // 3. Delete the content-addressed blob from ou-blob -> transparently reads from Brotli-compressed TelemetrySourceMapContent!
+    let hash_a = hex::encode(Sha256::digest(VALID_SOURCE_MAP_A.as_bytes()));
+    let bkey = source_map_content_blob_key(&project_str, &service_id, &hash_a);
     blob_store.delete(&bkey).await?;
     let bundles_from_pg = sm_state
         .load_release_bundles(&project_str, &service_id, "1.2.3")
@@ -296,6 +298,123 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     assert_eq!(legacy_bundles.len(), 1);
     assert_eq!(legacy_bundles[0].bundle_path, "old.js");
     assert_eq!(legacy_bundles[0].content, VALID_SOURCE_MAP_A);
+
+    Ok(())
+}
+
+/// Regression test for `#14396` Finding 3: a replica holding a stale local temp
+/// blob for `(service, version, bundle_path)` must NEVER serve that stale file
+/// ahead of a fresher upload persisted in PostgreSQL `TelemetrySourceMapContent`
+/// by another replica.
+#[tokio::test]
+async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    let project_str = project_id.to_string();
+
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    let secret = "sm-multireplica-secret";
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project_str.clone(),
+        secret,
+    ));
+
+    let replica_a_blobs = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let replica_b_blobs = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let replica_a =
+        SourceMapState::postgres(key_store.clone(), replica_a_blobs.clone(), pool.clone());
+    let replica_b = SourceMapState::postgres(key_store.clone(), replica_b_blobs, pool.clone());
+    let app_a = source_maps::router(replica_a.clone());
+    let app_b = source_maps::router(replica_b);
+
+    let boundary = "----ou-test-sm-replica";
+    // 1. Replica A uploads v1.
+    let v1_body = build_multipart_source_map(
+        boundary,
+        "checkout-web",
+        "2.0.0",
+        &[("app.bundle.js.map", VALID_SOURCE_MAP_A)],
+    );
+    let resp1 = app_a
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/source-maps/v1/upload")
+                .header("x-oneuptime-token", secret)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(v1_body))?,
+        )
+        .await?;
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let json1 = response_json(resp1).await?;
+    let service_id = json1["serviceId"]
+        .as_str()
+        .ok_or("missing serviceId")?
+        .to_string();
+
+    // Seed a stale legacy unhashed local blob on Replica A (simulating pre-fix /tmp cache).
+    let legacy_key = source_map_blob_key(&project_str, &service_id, "2.0.0", "app.bundle.js");
+    replica_a_blobs
+        .put(
+            &legacy_key,
+            Bytes::from_static(VALID_SOURCE_MAP_A.as_bytes()),
+        )
+        .await?;
+
+    // 2. Replica B replaces the same bundle with fresher v2 in PostgreSQL.
+    let v2_body = build_multipart_source_map(
+        boundary,
+        "checkout-web",
+        "2.0.0",
+        &[("app.bundle.js.map", VALID_SOURCE_MAP_B)],
+    );
+    let resp2 = app_b
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/source-maps/v1/upload")
+                .header("x-oneuptime-token", secret)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(v2_body))?,
+        )
+        .await?;
+    assert_eq!(resp2.status(), StatusCode::OK);
+
+    // 3. Replica A MUST return v2 from PostgreSQL, NOT its stale local blob!
+    let bundles_on_a = replica_a
+        .load_release_bundles(&project_str, &service_id, "2.0.0")
+        .await?;
+    assert_eq!(bundles_on_a.len(), 1);
+    assert_eq!(bundles_on_a[0].bundle_path, "app.bundle.js");
+    assert_eq!(
+        bundles_on_a[0].content, VALID_SOURCE_MAP_B,
+        "Replica A served stale local blob instead of fresher Postgres TelemetrySourceMapContent"
+    );
+
+    // 4. Even if TelemetrySourceMapContent is missing, Replica A MUST reject the
+    //    legacy local blob whose SHA-256 does not match PostgreSQL's `contentHash`.
+    sqlx::query(
+        r#"DELETE FROM "TelemetrySourceMapContent"
+           WHERE "projectId" = $1 AND "serviceId" = $2::uuid"#,
+    )
+    .bind(project_id)
+    .bind(&service_id)
+    .execute(&pool)
+    .await?;
+    let bundles_without_pg_content = replica_a
+        .load_release_bundles(&project_str, &service_id, "2.0.0")
+        .await?;
+    assert!(
+        bundles_without_pg_content.is_empty(),
+        "stale legacy blob with mismatched SHA-256 must never be served"
+    );
 
     Ok(())
 }

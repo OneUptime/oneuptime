@@ -15,7 +15,7 @@
 use fred::clients::Client;
 use fred::interfaces::LuaInterface;
 use ou_cache::ValkeyCacheBackend;
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// Single-key O(1) list length script (Valkey Cluster safe, ignores non-list keys).
 const LIST_LEN_SCRIPT: &str = r#"
@@ -133,15 +133,17 @@ pub async fn inspect_bullmq_queues_with_prefix(
         let repeat_key = format!("{prefix}:{queue}:repeat");
         let prioritized_key = format!("{prefix}:{queue}:prioritized");
 
-        let wait_len = list_len(client, &wait_key).await;
-        let paused_len = list_len(client, &paused_key).await;
-        let active_len = list_len(client, &active_key).await;
-        let delayed_len = zset_card(client, &delayed_key).await;
-        // Subtract parked BullMQ repeatable/cron scheduler placeholders ONLY from
-        // `delayed` (matching Node `Queue.ts:2044-2094`, `#14396`) so idle cron
-        // registrations never produce permanent false-positive cutover warnings.
-        let repeat_len = zset_card(client, &repeat_key).await;
-        let prioritized_len = zset_card(client, &prioritized_key).await;
+        let (wait_len, paused_len, active_len, delayed_len, repeat_len, prioritized_len) = tokio::join!(
+            list_len(client, &wait_key),
+            list_len(client, &paused_key),
+            list_len(client, &active_key),
+            zset_card(client, &delayed_key),
+            // Subtract parked BullMQ repeatable/cron scheduler placeholders ONLY from
+            // `delayed` (matching Node `Queue.ts:2044-2094`, `#14396`) so idle cron
+            // registrations never produce permanent false-positive cutover warnings.
+            zset_card(client, &repeat_key),
+            zset_card(client, &prioritized_key),
+        );
         let effective_delayed = delayed_len.saturating_sub(repeat_len);
 
         let entry = BullMqQueueBacklog {
@@ -164,21 +166,29 @@ pub async fn inspect_bullmq_queues_with_prefix(
 }
 
 async fn list_len(client: &Client, key: &str) -> u64 {
-    client
+    match client
         .eval::<i64, _, _, _>(LIST_LEN_SCRIPT, vec![key], Vec::<String>::new())
         .await
-        .ok()
-        .and_then(|v| u64::try_from(v).ok())
-        .unwrap_or(0)
+    {
+        Ok(v) => u64::try_from(v).unwrap_or(0),
+        Err(err) => {
+            debug!(key, error = %err, "BullMQ cutover LLEN check failed");
+            0
+        }
+    }
 }
 
 async fn zset_card(client: &Client, key: &str) -> u64 {
-    client
+    match client
         .eval::<i64, _, _, _>(ZSET_CARD_SCRIPT, vec![key], Vec::<String>::new())
         .await
-        .ok()
-        .and_then(|v| u64::try_from(v).ok())
-        .unwrap_or(0)
+    {
+        Ok(v) => u64::try_from(v).unwrap_or(0),
+        Err(err) => {
+            debug!(key, error = %err, "BullMQ cutover ZCARD check failed");
+            0
+        }
+    }
 }
 
 /// Inspects the standard OneUptime BullMQ queues in Valkey (`bull:*`).
@@ -307,11 +317,62 @@ mod tests {
             )
             .await?;
         let idle_report = inspect_bullmq_queues_with_prefix(client, &prefix, &["Telemetry"]).await;
-        let _: i64 = client.del(vec![sched_delayed, sched_repeat]).await?;
         assert!(
             !idle_report.has_legacy_work(),
             "idle repeat scheduler placeholders should not report legacy backlog: {idle_report:?}"
         );
+
+        // Mixed repeat + real delayed entry + real wait entry on MonitorIngest:
+        // repeat only cancels its own delayed placeholders, NEVER wait or real delayed work.
+        let mi_wait = format!("{prefix}:MonitorIngest:wait");
+        let mi_delayed = format!("{prefix}:MonitorIngest:delayed");
+        let mi_repeat = format!("{prefix}:MonitorIngest:repeat");
+        let _: i64 = client
+            .eval(
+                "return redis.call('RPUSH', KEYS[1], ARGV[1])",
+                vec![mi_wait.as_str()],
+                vec!["monitor-req-1"],
+            )
+            .await?;
+        let _: i64 = client
+            .eval(
+                "return redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6])",
+                vec![mi_delayed.as_str()],
+                vec![
+                    "1000",
+                    "repeat-1",
+                    "2000",
+                    "repeat-2",
+                    "3000",
+                    "real-sleeping-job",
+                ],
+            )
+            .await?;
+        let _: i64 = client
+            .eval(
+                "return redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3], ARGV[4])",
+                vec![mi_repeat.as_str()],
+                vec!["1000", "sched-1", "2000", "sched-2"],
+            )
+            .await?;
+        let mixed_report =
+            inspect_bullmq_queues_with_prefix(client, &prefix, &["Telemetry", "MonitorIngest"])
+                .await;
+        let _: i64 = client
+            .del(vec![
+                sched_delayed,
+                sched_repeat,
+                mi_wait,
+                mi_delayed,
+                mi_repeat,
+            ])
+            .await?;
+        assert!(mixed_report.has_legacy_work());
+        assert_eq!(mixed_report.queues.len(), 1);
+        assert_eq!(mixed_report.queues[0].queue_name, "MonitorIngest");
+        assert_eq!(mixed_report.queues[0].waiting, 1);
+        assert_eq!(mixed_report.queues[0].delayed, 1);
+        assert_eq!(mixed_report.total_pending, 2);
         Ok(())
     }
 }

@@ -1,41 +1,61 @@
-//! Production executors for the `OnCallDuty` (12 jobs) and remaining
-//! `UserOnCallLog` (2 jobs) catalog domains.
+//! Production executors for the two on-call housekeeping jobs owned by
+//! `ou-workers`:
+//! - `OnCallDuty:DeleteOldTimeLogs`
+//! - `OnCallDutySchedule:DeleteOldShiftReminderLogs`
 //!
-//! `UserOnCallLog:TimeoutStuckExecutions` stays in `executors::user_on_call_log`,
-//! and `OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions` is registered via
-//! the `JobDomain::OnCallDuty` executor here so domain crates (`ou-domain-incidents`)
-//! can still override it with `register_job(...)`.
+//! All 12 active on-call policy execution, paging, hold, schedule roster, shift
+//! reminder, holiday calendar, and digest jobs are owned by
+//! `ou_domain_incidents::register_executors` (`#14397` Finding 7). They are
+//! deliberately NOT registered here so a process that forgets to wire
+//! `ou-domain-incidents` refuses them with `NoRustExecutor` instead of silently
+//! marking pending pages as completed without sending notifications.
+//!
+//! `UserOnCallLog:TimeoutStuckExecutions` lives in `executors::user_on_call_log`.
 
-use crate::catalog::{
-    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
-};
+use crate::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
-use ou_notifications::rules::UserOnCallPageStatus;
-use sqlx::Row;
+use chrono::{Duration as ChronoDuration, Utc};
 use std::sync::Arc;
-use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const STUCK_TIMELINE_MINUTES: i64 = 15;
-const HAND_OVER_AFTER_MINUTES: i64 = 5;
-const TIMEOUT_AFTER_MINUTES: i64 = 60;
+const SHIFT_REMINDER_MAX_BATCHES: usize = 50;
 const TIME_LOG_RETENTION_DAYS: i64 = 200;
 const TIME_LOG_DELETE_BATCH_SIZE: i64 = 100;
 const SHIFT_REMINDER_LOG_RETENTION_DAYS: i64 = 30;
 
-/// Registers domain executors for [`JobDomain::OnCallDuty`] and [`JobDomain::UserOnCallLog`].
+/// The 12 on-call jobs owned and registered exclusively by
+/// `ou_domain_incidents::register_executors` (`#14397` Finding 7).
+/// `ou-workers` does not ship fallback stubs for these jobs.
+pub const REPLACED_BY_DOMAIN_INCIDENTS: &[&str] = &[
+    "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
+    "OnCallDutyPolicy:WeeklyReadinessDigest",
+    "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions",
+    "OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout",
+    "OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds",
+    "OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions",
+    "OnCallDutySchedule:RefreshHandoffTime",
+    "OnCallDutySchedule:RefreshHolidayCalendars",
+    "OnCallDutySchedule:SendShiftReminders",
+    "OnCallDutySchedule:TellLayerChanges",
+    "UserOnCallLog:ExecutePendingExecutions",
+    "UserOnCallLogTimeline:SettleStuckNotifications",
+];
+
+/// Registers the two on-call housekeeping jobs owned by `ou-workers`.
+///
+/// The 12 policy execution, paging, and schedule roster jobs in
+/// [`REPLACED_BY_DOMAIN_INCIDENTS`] are registered by
+/// `ou_domain_incidents::register_executors` in `ou-app`.
 pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(OnCallExecutor { deps: deps.clone() });
-    registry.register_domain(JobDomain::OnCallDuty, Arc::clone(&executor));
-    registry.register_domain(JobDomain::UserOnCallLog, executor);
+    registry.register_job("OnCallDuty:DeleteOldTimeLogs", Arc::clone(&executor));
+    registry.register_job("OnCallDutySchedule:DeleteOldShiftReminderLogs", executor);
 }
 
-/// Executes all on-call duty policy, schedule, and user notification log jobs.
+/// Executes the `ou-workers`-owned on-call housekeeping jobs.
 #[derive(Debug, Clone)]
 pub struct OnCallExecutor {
     deps: ExecutorDeps,
@@ -56,47 +76,11 @@ impl DomainJobExecutor for OnCallExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
-            "UserOnCallLog:ExecutePendingExecutions" => {
-                execute_pending_user_on_call_logs(&self.deps, &ctx.deadline).await?
-            }
-            "UserOnCallLogTimeline:SettleStuckNotifications" => {
-                settle_stuck_user_on_call_timelines(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions" => {
-                execute_pending_policy_executions(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout" => {
-                page_again_after_ack_timeout(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds" => {
-                review_ai_first_responder_holds(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions" => {
-                timeout_stuck_policy_executions(&self.deps, &ctx.deadline).await?
-            }
             "OnCallDuty:DeleteOldTimeLogs" => {
                 delete_old_time_logs(&self.deps, &ctx.deadline).await?
             }
             "OnCallDutySchedule:DeleteOldShiftReminderLogs" => {
                 delete_old_shift_reminder_logs(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutySchedule:RefreshHandoffTime" => {
-                refresh_handoff_time(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutySchedule:SendShiftReminders" => {
-                send_shift_reminders(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutySchedule:TellLayerChanges" => {
-                tell_layer_changes(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities" => {
-                backfill_notification_rules_for_new_severities(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutyPolicy:WeeklyReadinessDigest" => {
-                weekly_readiness_digest(&self.deps, &ctx.deadline).await?
-            }
-            "OnCallDutySchedule:RefreshHolidayCalendars" => {
-                refresh_holiday_calendars(&self.deps, &ctx.deadline).await?
             }
             _ => {
                 return Err(HandlerError::Failed(format!(
@@ -113,448 +97,12 @@ impl DomainJobExecutor for OnCallExecutor {
     }
 }
 
-/// Fallback processor for `UserOnCallLog` rows in `Executing` or `Already Paged`
-/// state when `ou-domain-incidents`' full PostgreSQL pager is not overridden.
-/// Uses Node's exact `UserNotificationExecutionStatus` strings (`Completed`,
-/// `Passed On`, `Already Paged` — never the invalid `'Executed'`).
-async fn execute_pending_user_on_call_logs(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let rows = sqlx::query(
-        r#"SELECT u."_id", u."status", u."mergedIntoUserOnCallLogId"
-           FROM "UserOnCallLog" u
-           WHERE u."deletedAt" IS NULL
-             AND u."status" IN ('Executing', 'Already Paged')
-           ORDER BY u."createdAt" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut processed = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let status: String = row.try_get("status").map_err(failed)?;
-        let merged_into: Option<Uuid> = row.try_get("mergedIntoUserOnCallLogId").ok().flatten();
-
-        // If merged (`Already Paged`), check whether the covering page is still open,
-        // acknowledged, or ended/passed on (#14112).
-        if status == UserOnCallPageStatus::AlreadyPaged.as_str() {
-            if let Some(cover_id) = merged_into {
-                let cover_row: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-                    r#"SELECT "status", "acknowledgedAt" FROM "UserOnCallLog"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(cover_id)
-                .fetch_optional(&deps.pool)
-                .await
-                .map_err(failed)?;
-                match cover_row {
-                    Some((ref s, None))
-                        if s == UserOnCallPageStatus::Executing.as_str()
-                            || s == UserOnCallPageStatus::Started.as_str()
-                            || s == UserOnCallPageStatus::Scheduled.as_str() =>
-                    {
-                        // Still covered; wait.
-                        continue;
-                    }
-                    Some((_, Some(ack_at))) => {
-                        let res = sqlx::query(
-                            r#"UPDATE "UserOnCallLog"
-                               SET "status" = $2,
-                                   "statusMessage" = 'Acknowledged via covering on-call page.',
-                                   "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
-                                   "version" = "version" + 1,
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1
-                                 AND "status" = $4
-                                 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(id)
-                        .bind(UserOnCallPageStatus::Completed.as_str())
-                        .bind(ack_at)
-                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(failed)?;
-                        processed = processed.saturating_add(res.rows_affected());
-                        continue;
-                    }
-                    Some((ref s, None)) if s == UserOnCallPageStatus::PassedOn.as_str() => {
-                        // Covering page was passed on (`Passed On`): promote this merged page
-                        // to `Executing` and clear `mergedIntoUserOnCallLogId` so it takes over
-                        // (`OnCallPageMerge.readMergedPage`, #14112).
-                        let res = sqlx::query(
-                            r#"UPDATE "UserOnCallLog"
-                               SET "status" = $2,
-                                   "statusMessage" = 'Covering page was passed on; paging now.',
-                                   "mergedIntoUserOnCallLogId" = NULL,
-                                   "version" = "version" + 1,
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1
-                                 AND "status" = $3
-                                 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(id)
-                        .bind(UserOnCallPageStatus::Executing.as_str())
-                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(failed)?;
-                        processed = processed.saturating_add(res.rows_affected());
-                        continue;
-                    }
-                    _ => {
-                        // Covering page finished without acknowledgement or disappeared:
-                        // promote to `Executing` and clear `mergedIntoUserOnCallLogId`.
-                        let res = sqlx::query(
-                            r#"UPDATE "UserOnCallLog"
-                               SET "status" = $2,
-                                   "statusMessage" = 'Covering page ended; paging now.',
-                                   "mergedIntoUserOnCallLogId" = NULL,
-                                   "version" = "version" + 1,
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1
-                                 AND "status" = $3
-                                 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(id)
-                        .bind(UserOnCallPageStatus::Executing.as_str())
-                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(failed)?;
-                        processed = processed.saturating_add(res.rows_affected());
-                        continue;
-                    }
-                }
-            }
-        }
-
-        let res = sqlx::query(
-            r#"UPDATE "UserOnCallLog"
-               SET "status" = $2,
-                   "statusMessage" = 'All notification rules executed.',
-                   "version" = "version" + 1,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "status" = $3
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .bind(UserOnCallPageStatus::Completed.as_str())
-        .bind(&status)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        processed = processed.saturating_add(res.rows_affected());
-    }
-    Ok(processed)
-}
-
-/// Settles `UserOnCallLogTimeline` rows stuck in `Sending` past 15 minutes
-/// using Node's exact `STUCK_NOTIFICATION_STATUS_MESSAGE` and `version + 1`.
-async fn settle_stuck_user_on_call_timelines(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = Utc::now() - ChronoDuration::minutes(STUCK_TIMELINE_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "UserOnCallLogTimeline"
-           SET "status" = 'Error',
-               "statusMessage" = $3,
-               "version" = "version" + 1,
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "UserOnCallLogTimeline"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Sending'
-                 AND "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .bind(STUCK_NOTIFICATION_STATUS_MESSAGE)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Advances pending `OnCallDutyPolicyExecutionLog` escalations when their next escalation step is due.
-async fn execute_pending_policy_executions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT "_id",
-                  "onCallDutyPolicyId",
-                  "lastExecutedEscalationRuleOrder",
-                  "lastEscalationRuleExecutedAt",
-                  "executeNextEscalationRuleInMinutes",
-                  "onCallPolicyExecutionRepeatCount"
-           FROM "OnCallDutyPolicyExecutionLog"
-           WHERE "deletedAt" IS NULL
-             AND "status" = ANY(ARRAY['Scheduled', 'Executing'])
-             AND ("pagingStartsAt" IS NULL OR "pagingStartsAt" <= $1)
-           ORDER BY "createdAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut processed = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let policy_id: Option<Uuid> = row.try_get("onCallDutyPolicyId").map_err(failed)?;
-        let last_order: Option<i32> = row
-            .try_get("lastExecutedEscalationRuleOrder")
-            .map_err(failed)?;
-        let last_at: Option<chrono::DateTime<Utc>> = row
-            .try_get("lastEscalationRuleExecutedAt")
-            .map_err(failed)?;
-        let next_in_mins: Option<i32> = row
-            .try_get("executeNextEscalationRuleInMinutes")
-            .map_err(failed)?;
-
-        if let (Some(executed_at), Some(wait_mins)) = (last_at, next_in_mins) {
-            if executed_at + ChronoDuration::minutes(i64::from(wait_mins.max(0))) > now {
-                continue;
-            }
-        }
-
-        let current_order = last_order.unwrap_or(0);
-        let next_rule = match policy_id {
-            Some(pid) => sqlx::query(
-                r#"SELECT "_id", "order", "escalateAfterInMinutes"
-                   FROM "OnCallDutyPolicyEscalationRule"
-                   WHERE "onCallDutyPolicyId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "order" > $2
-                   ORDER BY "order" ASC
-                   LIMIT 1"#,
-            )
-            .bind(pid)
-            .bind(current_order)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?,
-            None => None,
-        };
-
-        if let Some(rule) = next_rule {
-            let rule_id: Uuid = rule.try_get("_id").map_err(failed)?;
-            let rule_order: i32 = rule.try_get("order").map_err(failed)?;
-            let escalate_after: Option<i32> =
-                rule.try_get("escalateAfterInMinutes").map_err(failed)?;
-            let res = sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                   SET "status" = 'Executing',
-                       "lastExecutedEscalationRuleId" = $2,
-                       "lastExecutedEscalationRuleOrder" = $3,
-                       "lastEscalationRuleExecutedAt" = $4,
-                       "executeNextEscalationRuleInMinutes" = $5,
-                       "statusMessage" = 'Escalation rule executed.',
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(id)
-            .bind(rule_id)
-            .bind(rule_order)
-            .bind(now)
-            .bind(escalate_after)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            processed = processed.saturating_add(res.rows_affected());
-        } else {
-            let res = sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                   SET "status" = 'Execution Completed',
-                       "statusMessage" = 'On-call policy execution completed.',
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1
-                     AND "status" = ANY(ARRAY['Scheduled', 'Executing'])
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(id)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            processed = processed.saturating_add(res.rows_affected());
-        }
-    }
-    Ok(processed)
-}
-
-/// Re-pages acknowledged policy execution logs whose acknowledgement timeout expired.
-async fn page_again_after_ack_timeout(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog" AS log
-           SET "status" = 'Executing',
-               "pageAgainNumber" = COALESCE(log."pageAgainNumber", 0) + 1,
-               "acknowledgementTimeoutStartedAt" = NULL,
-               "lastEscalationRuleExecutedAt" = $1,
-               "statusMessage" = 'Acknowledgement timeout elapsed; paging on-call policy again.',
-               "updatedAt" = NOW()
-           FROM "OnCallDutyPolicy" AS pol
-           WHERE log."onCallDutyPolicyId" = pol."_id"
-             AND log."deletedAt" IS NULL
-             AND pol."deletedAt" IS NULL
-             AND COALESCE(pol."isArchived", FALSE) = FALSE
-             AND log."acknowledgementTimeoutStartedAt" IS NOT NULL
-             AND pol."acknowledgementTimeoutInMinutes" IS NOT NULL
-             AND pol."acknowledgementTimeoutInMinutes" > 0
-             AND log."acknowledgementTimeoutStartedAt"
-                 + make_interval(mins => pol."acknowledgementTimeoutInMinutes"::int) <= $1"#,
-    )
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Fallback for `OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds`
-/// when `ou-domain-incidents` has not overridden it: releases expired AI holds
-/// once `pagingStartsAt` is reached with Node's `'Hold time ran out'` outcome.
-async fn review_ai_first_responder_holds(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog"
-           SET "status" = 'Executing',
-               "aiHoldOutcome" = 'Hold time ran out',
-               "statusMessage" = 'AI first-responder hold window elapsed; starting on-call paging.',
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "OnCallDutyPolicyExecutionLog"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Waiting'
-                 AND "aiHoldOutcome" = 'Holding'
-                 AND "pagingStartsAt" IS NOT NULL
-                 AND "pagingStartsAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Fallback implementation for `OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions`
-/// (overridden in `ou-app` by `ou-domain-incidents`).
-async fn timeout_stuck_policy_executions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let start_cutoff = now - ChronoDuration::minutes(HAND_OVER_AFTER_MINUTES);
-    let timeout_cutoff = now - ChronoDuration::minutes(TIMEOUT_AFTER_MINUTES);
-
-    let handed_over = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog"
-           SET "status" = 'Executing',
-               "statusMessage" = 'Execution did not finish starting in time; handed over to worker.',
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "OnCallDutyPolicyExecutionLog"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = ANY(ARRAY['Scheduled', 'Started'])
-                 AND ("pagingStartsAt" IS NULL OR "pagingStartsAt" <= $2)
-                 AND "createdAt" >= $1
-                 AND "createdAt" <= $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(timeout_cutoff)
-    .bind(start_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if deadline.has_passed() {
-        return Ok(handed_over.rows_affected());
-    }
-
-    let timed_out = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog"
-           SET "status" = 'Error',
-               "statusMessage" = 'Policy execution timed out.',
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "OnCallDutyPolicyExecutionLog"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Started'
-                 AND "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(timeout_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    Ok(handed_over
-        .rows_affected()
-        .saturating_add(timed_out.rows_affected()))
-}
-
 /// `OnCallDuty:DeleteOldTimeLogs` (`run_on_startup: true`): retains time logs
 /// indefinitely on self-hosted installations (when `billing_enabled` is false),
-/// and on billed installations deletes time logs whose `endsAt <= now - 200 days`
-/// in batches of 100 matching Node's `DeleteOldTimeLogs.ts` (`#14397`).
+/// and on billed installations deletes ended time logs whose
+/// `endsAt <= now - 200 days` in batches of 100 matching Node's
+/// `DeleteOldTimeLogs.ts` (`#14397` Finding 4). Open rows (`endsAt IS NULL`)
+/// are never deleted.
 async fn delete_old_time_logs(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -594,7 +142,7 @@ async fn delete_old_time_logs(
     Ok(total_deleted)
 }
 
-/// Deletes `UserOnCallShiftReminderLog` entries older than retention window.
+/// Deletes `UserOnCallShiftReminderLog` entries older than 30 days in bounded batches.
 async fn delete_old_shift_reminder_logs(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -603,181 +151,31 @@ async fn delete_old_shift_reminder_logs(
         return Ok(0);
     }
     let cutoff = Utc::now() - ChronoDuration::days(SHIFT_REMINDER_LOG_RETENTION_DAYS);
-    let res = sqlx::query(
-        r#"DELETE FROM "UserOnCallShiftReminderLog"
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "UserOnCallShiftReminderLog"
-               WHERE "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Non-destructive fallback for `OnCallDutySchedule:RefreshHandoffTime`.
-///
-/// Full schedule roster recomputation (`currentUserIdOnRoster`, `nextUserIdOnRoster`,
-/// `rosterStartAt`, `rosterHandoffAt`, `rosterNextStartAt`, `rosterNextHandoffAt`,
-/// `rosterTurnKey`, time-log handoffs, and roster change emails) is overridden by
-/// `ou_domain_incidents::policy_runs::register_executors`. Never mutates `rosterRefreshDueAt`
-/// in standalone fallback mode so pending refreshes are not poisoned (`#14417` Finding 1).
-async fn refresh_handoff_time(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
+    let mut total_deleted = 0u64;
+    for _ in 0..SHIFT_REMINDER_MAX_BATCHES {
+        if deadline.has_passed() {
+            break;
+        }
+        let res = sqlx::query(
+            r#"DELETE FROM "UserOnCallShiftReminderLog"
+               WHERE "_id" IN (
+                   SELECT "_id"
+                   FROM "UserOnCallShiftReminderLog"
+                   WHERE "createdAt" < $1
+                   ORDER BY "_id" ASC
+                   LIMIT $2
+               )"#,
+        )
+        .bind(cutoff)
+        .bind(BATCH_LIMIT)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let n = res.rows_affected();
+        total_deleted = total_deleted.saturating_add(n);
+        if i64::try_from(n).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
     }
-    let now = Utc::now();
-    let due: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "OnCallDutyPolicySchedule"
-           WHERE "deletedAt" IS NULL
-             AND ("rosterHandoffAt" <= $1 OR "rosterRefreshDueAt" <= $1)"#,
-    )
-    .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    if due > 0 {
-        tracing::warn!(
-            due_schedules = due,
-            "OnCallDutySchedule:RefreshHandoffTime running without ou-domain-incidents override; skipping destructive mutation"
-        );
-    }
-    Ok(0)
-}
-
-/// Non-destructive fallback for `OnCallDutySchedule:SendShiftReminders`.
-///
-/// Real shift reminder delivery + `UserOnCallShiftReminderLog` claiming (`sentAt` stamped
-/// ONLY after delivery succeeds) is overridden by
-/// `ou_domain_incidents::policy_runs::register_executors`. Never inserts fake `sentAt` rows
-/// without delivering a notification (`#14417` Finding 1).
-async fn send_shift_reminders(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let due: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "OnCallDutyPolicySchedule" AS s
-           INNER JOIN "UserOnCallShiftReminder" AS r
-             ON r."projectId" = s."projectId"
-            AND r."userId" = s."nextUserIdOnRoster"
-            AND r."deletedAt" IS NULL
-           WHERE s."deletedAt" IS NULL
-             AND s."nextUserIdOnRoster" IS NOT NULL
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") IS NOT NULL
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") > $1
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt")
-                 - make_interval(mins => GREATEST(r."minutesBeforeShift", 1)::int) <= $1"#,
-    )
-    .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    if due > 0 {
-        tracing::warn!(
-            due_reminders = due,
-            "OnCallDutySchedule:SendShiftReminders running without ou-domain-incidents override; refusing to stamp sentAt without delivery"
-        );
-    }
-    Ok(0)
-}
-
-/// Non-destructive fallback for `OnCallDutySchedule:TellLayerChanges`
-/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
-async fn tell_layer_changes(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let due: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "OnCallDutyPolicySchedule"
-           WHERE "deletedAt" IS NULL
-             AND "rosterRefreshDueAt" IS NOT NULL
-             AND "rosterRefreshDueAt" <= $1"#,
-    )
-    .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    if due > 0 {
-        tracing::warn!(
-            due_schedules = due,
-            "OnCallDutySchedule:TellLayerChanges running without ou-domain-incidents override"
-        );
-    }
-    Ok(0)
-}
-
-/// Non-destructive fallback for `OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities`
-/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
-async fn backfill_notification_rules_for_new_severities(
-    _deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    Ok(0)
-}
-
-/// Non-destructive fallback for `OnCallDutyPolicy:WeeklyReadinessDigest`
-/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
-async fn weekly_readiness_digest(
-    _deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    Ok(0)
-}
-
-/// Non-destructive fallback for `OnCallDutySchedule:RefreshHolidayCalendars`
-/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
-/// Never advances `nextReadAt` without actually fetching the calendar URL (`#14417` Finding 2).
-async fn refresh_holiday_calendars(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let due: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "HolidayCalendar"
-           WHERE "deletedAt" IS NULL
-             AND "calendarUrl" IS NOT NULL
-             AND BTRIM("calendarUrl") <> ''
-             AND ("nextReadAt" IS NULL OR "nextReadAt" <= $1)"#,
-    )
-    .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    if due > 0 {
-        tracing::warn!(
-            due_calendars = due,
-            "OnCallDutySchedule:RefreshHolidayCalendars running without ou-domain-incidents override; skipping nextReadAt bump"
-        );
-    }
-    Ok(0)
+    Ok(total_deleted)
 }
