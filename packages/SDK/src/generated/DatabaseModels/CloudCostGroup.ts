@@ -32,7 +32,7 @@ export interface CloudCostGroup {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   name?: string;
-  order?: number | null;
+  order?: number;
   projectId?: string;
   rules?: JSONValue | null;
   sharedPercentages?: JSONValue | null;
@@ -133,7 +133,7 @@ export const CloudCostGroupDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    order: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    order: { type: "Number", sqlType: "integer", tsType: "number", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     rules: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sharedPercentages: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
