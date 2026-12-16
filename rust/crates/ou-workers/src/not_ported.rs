@@ -117,11 +117,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14507,
         "Demotes failing full-auto rules only; Node also emailed owners, posted a timeline note and kept promotion recommendations and detector tuning.",
     ),
-    partial(
-        "AIAgent:FailOrphanedQueuedCodeFixRuns",
-        14464,
-        "Errors every code-fix run queued over 30 minutes, even when a runner could take it; Node did so only when none could, and said why.",
-    ),
     not_run(
         "AIAgent:FindPullRequestsToReviewInProduction",
         14464,

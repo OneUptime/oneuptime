@@ -387,227 +387,10 @@ pub(crate) async fn handle_get_clickhouse_mutations(State(state): State<AdminSta
 // 3. Migrations (`GET /api/admin/health/migrations`)
 // ---------------------------------------------------------------------------
 
+/// What the Migrations page reads, as the Node release answers it
+/// (`getMigrationStatus`): see [`crate::migration_status`].
 async fn collect_migrations(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "checkedAt": now,
-            "postgres": {
-                "tablePresent": false,
-                "appliedCount": 0,
-                "latestMigration": Value::Null,
-                "lastMigratedVersion": Value::Null,
-                "applied": [],
-            },
-            "dataMigrations": [],
-            "clickhouse": {
-                "configured": state.clickhouse_client().is_some(),
-                "reachable": false,
-                "tableCount": 0,
-            }
-        });
-    };
-
-    let last_migrated_version: Option<String> = sqlx::query_scalar(
-        r#"SELECT "lastMigratedVersion" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let table_name: Option<String> = sqlx::query_scalar(
-        r#"
-        SELECT table_name FROM information_schema.tables
-        WHERE table_schema = 'public'
-          AND table_name IN ('ou_schema_migrations', 'migrations', 'typeorm_migrations', '_sqlx_migrations')
-        ORDER BY CASE table_name
-            WHEN 'ou_schema_migrations' THEN 1
-            WHEN 'migrations' THEN 2
-            WHEN 'typeorm_migrations' THEN 3
-            ELSE 4
-        END
-        LIMIT 1
-        "#,
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let mut applied_count: u64 = 0;
-    let mut latest_migration: Option<String> = None;
-    let mut applied_list: Vec<Value> = Vec::new();
-
-    match table_name.as_deref() {
-        Some("ou_schema_migrations") => {
-            applied_count =
-                sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM public.ou_schema_migrations"#)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap_or(0)
-                    .max(0) as u64;
-            if let Ok(rows) = sqlx::query(
-                r#"SELECT "name", "timestamp", "appliedAt" FROM public.ou_schema_migrations ORDER BY "timestamp" DESC, "name" DESC LIMIT 50"#,
-            )
-            .fetch_all(pool)
-            .await
-            {
-                for row in rows {
-                    let name: String = row.try_get("name").unwrap_or_default();
-                    if latest_migration.is_none() {
-                        latest_migration = Some(name.clone());
-                    }
-                    let ts: i64 = row.try_get("timestamp").unwrap_or(0);
-                    let applied_at: Option<DateTime<Utc>> =
-                        row.try_get("appliedAt").ok().flatten();
-                    applied_list.push(json!({
-                        "name": name,
-                        "timestamp": ts,
-                        "appliedAt": applied_at.map(|t| t.to_rfc3339()),
-                    }));
-                }
-            }
-            if pg_table_exists(pool, "migrations").await {
-                let legacy_count =
-                    sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "migrations""#)
-                        .fetch_one(pool)
-                        .await
-                        .unwrap_or(0)
-                        .max(0) as u64;
-                applied_count = applied_count.saturating_add(legacy_count);
-                if latest_migration.is_none() {
-                    latest_migration = sqlx::query_scalar(
-                        r#"SELECT "name" FROM "migrations" ORDER BY "id" DESC LIMIT 1"#,
-                    )
-                    .fetch_optional(pool)
-                    .await
-                    .ok()
-                    .flatten();
-                }
-            }
-        }
-        Some("migrations") => {
-            applied_count = sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "migrations""#)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-                .max(0) as u64;
-            if let Ok(rows) = sqlx::query(
-                r#"SELECT "id", "name", "timestamp" FROM "migrations" ORDER BY "id" DESC LIMIT 50"#,
-            )
-            .fetch_all(pool)
-            .await
-            {
-                for row in rows {
-                    let name: String = row.try_get("name").unwrap_or_default();
-                    if latest_migration.is_none() {
-                        latest_migration = Some(name.clone());
-                    }
-                    let id: i64 = row.try_get("id").unwrap_or(0);
-                    let ts: i64 = row.try_get("timestamp").unwrap_or(0);
-                    applied_list.push(json!({ "id": id, "name": name, "timestamp": ts }));
-                }
-            }
-        }
-        Some("typeorm_migrations") => {
-            applied_count =
-                sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "typeorm_migrations""#)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap_or(0)
-                    .max(0) as u64;
-            latest_migration = sqlx::query_scalar(
-                r#"SELECT "name" FROM "typeorm_migrations" ORDER BY "id" DESC LIMIT 1"#,
-            )
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-        }
-        Some("_sqlx_migrations") => {
-            applied_count =
-                sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "_sqlx_migrations""#)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap_or(0)
-                    .max(0) as u64;
-            latest_migration = sqlx::query_scalar(
-                r#"SELECT "description" FROM "_sqlx_migrations" ORDER BY "version" DESC LIMIT 1"#,
-            )
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-        }
-        _ => {}
-    }
-
-    let mut data_migrations = Vec::new();
-    if pg_table_exists(pool, "DataMigrations").await {
-        if let Ok(rows) = sqlx::query(
-            r#"
-            SELECT "_id", "name", "executed", "executedAt"
-            FROM "DataMigrations"
-            WHERE "deletedAt" IS NULL
-            ORDER BY "createdAt" DESC
-            LIMIT 100
-            "#,
-        )
-        .fetch_all(pool)
-        .await
-        {
-            for row in rows {
-                let id: Uuid = row.try_get("_id").unwrap_or_default();
-                let name: String = row.try_get("name").unwrap_or_default();
-                let executed: bool = row.try_get("executed").unwrap_or(false);
-                let executed_at: Option<DateTime<Utc>> = row.try_get("executedAt").ok().flatten();
-                data_migrations.push(json!({
-                    "id": id.to_string(),
-                    "name": name,
-                    "executed": executed,
-                    "executedAt": executed_at.map(|t| t.to_rfc3339()),
-                }));
-            }
-        }
-    }
-
-    let (ch_reachable, ch_table_count) = match state.clickhouse_client() {
-        Some(ch) if ch.ping().await.is_ok() => {
-            #[derive(Deserialize)]
-            struct Cnt {
-                #[serde(default)]
-                cnt: Value,
-            }
-            let cnt = ch
-                .query_json_rows::<Cnt>(
-                    "SELECT count() AS cnt FROM system.tables WHERE database = currentDatabase()",
-                )
-                .await
-                .ok()
-                .and_then(|rows| rows.first().map(|r| parse_u64_json(&r.cnt)))
-                .unwrap_or(0);
-            (true, cnt)
-        }
-        _ => (false, 0),
-    };
-
-    json!({
-        "checkedAt": now,
-        "postgres": {
-            "tablePresent": table_name.is_some(),
-            "appliedCount": applied_count,
-            "latestMigration": latest_migration,
-            "lastMigratedVersion": last_migrated_version,
-            "applied": applied_list,
-        },
-        "dataMigrations": data_migrations,
-        "clickhouse": {
-            "configured": state.clickhouse_client().is_some(),
-            "reachable": ch_reachable,
-            "tableCount": ch_table_count,
-        },
-    })
+    crate::migration_status::collect_migration_status(state).await
 }
 
 pub(crate) async fn handle_get_migrations(State(state): State<AdminState>) -> Response {
@@ -1033,87 +816,24 @@ pub(crate) async fn handle_get_versions(State(state): State<AdminState>) -> Resp
     json_ok(collect_versions(&state).await)
 }
 
+/// Every OneUptime process that says it runs, as the Node release answers
+/// it (`getFleetProcesses`): see [`crate::fleet_processes`].
 async fn collect_running_processes(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let app_version = state.app_version().to_string();
-    let sys = collect_system_metrics(state);
-    let started_at = (Utc::now() - ChronoDuration::seconds(sys.uptime_seconds as i64)).to_rfc3339();
-
-    let mut processes = vec![json!({
-        "role": "app",
-        "hostname": sys.host,
-        "version": app_version,
-        "pid": sys.pid,
-        "startedAt": started_at,
-        "rssBytes": sys.rss_bytes,
-    })];
-
-    let fleet = collect_fleet(state).await;
-    if let Some(probes) = fleet["globalProbes"].as_array() {
-        for p in probes {
-            processes.push(json!({
-                "role": "probe",
-                "hostname": p["name"],
-                "version": p["version"],
-                "lastAlive": p["lastAlive"],
-            }));
-        }
-    }
-    if let Some(runners) = fleet["globalRunners"].as_array() {
-        for r in runners {
-            processes.push(json!({
-                "role": "runner",
-                "hostname": r["name"],
-                "version": r["version"],
-                "lastAlive": r["lastAlive"],
-            }));
-        }
-    }
-
-    let all_same_version = processes
-        .iter()
-        .all(|p| p["version"].as_str().is_none_or(|v| v == app_version));
-
-    json!({
-        "checkedAt": now,
-        "processes": processes,
-        "allSameVersion": all_same_version,
-        "unavailableReason": Value::Null,
-        "valkey": if state.cache_backend().is_some() {
-            json!({ "configured": true })
-        } else {
-            Value::Null
-        },
-    })
+    crate::fleet_processes::collect_running_processes(state).await
 }
 
 pub(crate) async fn handle_get_running_processes(State(state): State<AdminState>) -> Response {
     json_ok(collect_running_processes(&state).await)
 }
 
-pub(crate) async fn handle_get_processes(State(state): State<AdminState>) -> Response {
-    let now = Utc::now().to_rfc3339();
-    let sys = collect_system_metrics(&state);
-    let started_at = (Utc::now() - ChronoDuration::seconds(sys.uptime_seconds as i64)).to_rfc3339();
-    json_ok(json!({
-        "checked": true,
-        "checkedAt": now,
-        "processes": [{
-            "bootId": format!("pid-{}", sys.pid),
-            "hostname": sys.host,
-            "role": "all",
-            "version": state.app_version(),
-            "startedAt": started_at,
-            "reportedAt": now,
-            "heapUsedBytes": Value::Null,
-            "heapLimitBytes": Value::Null,
-            "rssBytes": sys.rss_bytes,
-            "memoryLimitBytes": Value::Null,
-            "longestGcPauseMs": Value::Null,
-            "samples": [],
-        }],
-        "boots": [],
-    }))
+/// Why `GET /api/admin/health/processes` is refused: the Node release's
+/// `ProcessRegistry` (each process's memory and restarts, and how each of
+/// its runs ended) is not ported, and an answer without the runs would say
+/// that none ended.
+pub(crate) const PROCESSES_REFUSAL: &str = "This OneUptime release does not keep its processes' runs yet, so it cannot say how each run ended, how often a process restarted or how much memory it uses. Running processes, on OneUptime Health > Support Bundle, lists every process that says it runs and the release it runs.";
+
+pub(crate) async fn handle_get_processes(headers: HeaderMap) -> Response {
+    bad_data(&headers, PROCESSES_REFUSAL)
 }
 
 // ---------------------------------------------------------------------------

@@ -35,14 +35,17 @@ pub mod answers;
 pub mod certificates;
 pub mod clock;
 pub mod custom_domain_allowed;
+pub mod fleet_processes;
 pub mod health_catalogue;
 pub mod health_findings;
 pub mod health_history;
 pub mod ingress_certificates;
 pub mod master_admin_auth;
+pub mod migration_status;
 pub mod probe_scheduling;
 pub mod status_health;
 pub mod text;
+pub mod version_util;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -128,6 +131,10 @@ pub struct HealthSettings {
     pub is_telemetry_ingestion_stopped: bool,
     /// The chart's migrate Job, when the app does not run the migrations at boot.
     pub migrate_job: Option<health_findings::MigrateJob>,
+    /// `APP_ROLE`: what this process serves, as Running processes names it.
+    pub app_role: String,
+    /// `GIT_SHA`: the commit this process's image was built from.
+    pub git_sha: Option<String>,
 }
 
 impl Default for HealthSettings {
@@ -139,6 +146,8 @@ impl Default for HealthSettings {
             server_products: String::new(),
             is_telemetry_ingestion_stopped: false,
             migrate_job: None,
+            app_role: String::new(),
+            git_sha: None,
         }
     }
 }
@@ -164,6 +173,8 @@ impl HealthSettings {
                 &mut warnings,
             ),
             migrate_job: health_findings::MigrateJob::from_env(env),
+            app_role: env.get("APP_ROLE").unwrap_or_default().to_string(),
+            git_sha: env.get_non_empty("GIT_SHA"),
         }
     }
 }

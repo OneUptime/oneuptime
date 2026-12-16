@@ -964,19 +964,8 @@ impl PgInstallationHealthFindings {
                     .count();
                 // Ahead: applied, unknown to this release, and newer than its newest
                 // migration (`readSchemaMigrationsAhead`): not one it dropped long ago.
-                let newest_known = known
-                    .iter()
-                    .filter_map(|name| migration_timestamp(name, None))
-                    .max();
-                let ahead = newest_known.map_or(0, |newest| {
-                    applied
-                        .iter()
-                        .filter(|(name, timestamp)| {
-                            !known.contains(name.as_str())
-                                && migration_timestamp(name, *timestamp).is_some_and(|t| t > newest)
-                        })
-                        .count()
-                });
+                let newest_known = newest_migration_timestamp(known.iter().map(String::as_str));
+                let ahead = schema_migrations_ahead(known, &applied).len();
                 let catalogue = catalogue();
                 if pending > 0 {
                     let fix_on = &self.migration_fix_on;
@@ -1083,21 +1072,11 @@ impl PgInstallationHealthFindings {
         .fetch_all(&self.pool)
         .await
         .ok()?;
-        rows.into_iter()
-            .filter_map(|(name, executed_at)| {
-                let (timestamp, version) = name.strip_prefix("MigratedBy:")?.split_once(':')?;
-                let is_timestamp =
-                    timestamp.len() >= 10 && timestamp.bytes().all(|b| b.is_ascii_digit());
-                let version_trimmed = version.trim();
-                let is_recorded = !version_trimmed.is_empty()
-                    && !version_trimmed.eq_ignore_ascii_case("unknown")
-                    && !version.contains(['\r', '\n']);
-                (is_timestamp
-                    && is_recorded
-                    && timestamp.parse::<i64>().is_ok_and(|t| t > newest_known))
-                .then_some((version.to_string(), executed_at?))
-            })
-            .max_by_key(|(_, at)| *at)
+        migrated_by_ahead(
+            rows.iter()
+                .map(|(name, executed_at)| (name.as_str(), *executed_at)),
+            newest_known,
+        )
     }
 
     /// The queues: the one furthest behind (`queueFindings`), the queues no
@@ -1604,11 +1583,9 @@ impl PgInstallationHealthFindings {
     }
 }
 
-/// The TypeORM migrations this release's baseline holds: what a database
-/// this release migrated has applied (`ou_db_pg::Baseline`).
 /// A migration's timestamp: its row's, else the digits that end its name
 /// (`timestampOf`).
-fn migration_timestamp(name: &str, row_timestamp: Option<i64>) -> Option<i64> {
+pub(crate) fn migration_timestamp(name: &str, row_timestamp: Option<i64>) -> Option<i64> {
     if let Some(timestamp) = row_timestamp.filter(|t| *t > 0) {
         return Some(timestamp);
     }
@@ -1624,6 +1601,91 @@ fn migration_timestamp(name: &str, row_timestamp: Option<i64>) -> Option<i64> {
         .then(|| digits.parse::<i64>().ok())
         .flatten()
         .filter(|t| *t > 0)
+}
+
+/// The newest of `names` by the digits that end each
+/// (`newestSchemaMigrationTimestamp`); `None` when none ends with a time.
+pub(crate) fn newest_migration_timestamp<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<i64> {
+    names
+        .into_iter()
+        .filter_map(|name| migration_timestamp(name, None))
+        .max()
+}
+
+/// The schema migrations `applied` (name, row timestamp) that a newer
+/// release applied: unknown to this release, and later than the newest it
+/// knows; oldest first (`readSchemaMigrationsAhead`). None when this
+/// release's names carry no time.
+pub(crate) fn schema_migrations_ahead(
+    known: &BTreeSet<String>,
+    applied: &[(String, Option<i64>)],
+) -> Vec<String> {
+    let Some(newest) = newest_migration_timestamp(known.iter().map(String::as_str)) else {
+        return Vec::new();
+    };
+    let mut ahead: Vec<(i64, &str)> = applied
+        .iter()
+        .filter(|(name, _)| !name.is_empty() && !known.contains(name.as_str()))
+        .filter_map(|(name, timestamp)| {
+            migration_timestamp(name, *timestamp)
+                .filter(|t| *t > newest)
+                .map(|t| (t, name.as_str()))
+        })
+        .collect();
+    // A stable sort, as the Node release's: equal times keep the rows' order.
+    ahead.sort_by_key(|(timestamp, _)| *timestamp);
+    ahead
+        .into_iter()
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
+/// A version a `MigratedBy` record can name: known, and on one line
+/// (`isRecordedVersion`, and the record's `(.+)$`, which no line ends).
+fn is_recorded_version(version: &str) -> bool {
+    let trimmed = ou_config::js::trim(version);
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("unknown")
+        && !version.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+}
+
+/// The newest release ahead of this one that recorded migrating this
+/// database, and when it first did (`readMigratedByAhead`): of the executed
+/// `DataMigrations` records `MigratedBy:<its newest schema migration>:<version>`
+/// whose migration is later than `newest_known`, the latest; the first of
+/// those written at one millisecond.
+pub(crate) fn migrated_by_ahead<'a>(
+    rows: impl IntoIterator<Item = (&'a str, Option<DateTime<Utc>>)>,
+    newest_known: i64,
+) -> Option<(String, DateTime<Utc>)> {
+    let mut latest: Option<(String, DateTime<Utc>)> = None;
+    for (name, executed_at) in rows {
+        let Some((timestamp, version)) = name
+            .strip_prefix("MigratedBy:")
+            .and_then(|rest| rest.split_once(':'))
+        else {
+            continue;
+        };
+        let is_timestamp = timestamp.len() >= 10 && timestamp.bytes().all(|b| b.is_ascii_digit());
+        let Some(at) =
+            executed_at.and_then(|at| DateTime::from_timestamp_millis(at.timestamp_millis()))
+        else {
+            continue;
+        };
+        if !is_timestamp
+            || version.is_empty()
+            || !is_recorded_version(version)
+            || !timestamp.parse::<i64>().is_ok_and(|t| t > newest_known)
+        {
+            continue;
+        }
+        if latest.as_ref().is_none_or(|(_, latest_at)| at > *latest_at) {
+            latest = Some((ou_config::js::trim(version).to_string(), at));
+        }
+    }
+    latest
 }
 
 /// The install whose steps a migration finding's fix names, and the values
@@ -1716,6 +1778,8 @@ pub fn migration_fix_on(
     }
 }
 
+/// The TypeORM migrations this release's baseline holds: what a database
+/// this release migrated has applied (`ou_db_pg::Baseline`).
 fn baseline_migrations() -> Option<Arc<BTreeSet<String>>> {
     static KNOWN: OnceLock<Option<Arc<BTreeSet<String>>>> = OnceLock::new();
     KNOWN
@@ -1795,6 +1859,98 @@ mod tests {
         );
         assert_eq!(migration_timestamp("AddThing123", None), None);
         assert_eq!(migration_timestamp("NoDigits", None), None);
+    }
+
+    #[test]
+    fn migrations_ahead_are_those_a_newer_release_applied_oldest_first() {
+        let known: BTreeSet<String> = ["Old1700000000000", "Newest1800000000000"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let applied = vec![
+            ("Old1700000000000".to_string(), Some(1_700_000_000_000)),
+            ("Newest1800000000000".to_string(), Some(1_800_000_000_000)),
+            // Dropped by a later release: older than this one's newest.
+            ("Dropped1750000000000".to_string(), Some(1_750_000_000_000)),
+            ("Later1900000000002".to_string(), Some(1_900_000_000_002)),
+            ("Later1900000000001".to_string(), None),
+            // Dated by its row, whatever its name says.
+            ("Renamed".to_string(), Some(1_900_000_000_000)),
+        ];
+        assert_eq!(
+            schema_migrations_ahead(&known, &applied),
+            vec!["Renamed", "Later1900000000001", "Later1900000000002"]
+        );
+        let undated: BTreeSet<String> = ["NoTime".to_string()].into_iter().collect();
+        assert!(schema_migrations_ahead(&undated, &applied).is_empty());
+        assert_eq!(
+            newest_migration_timestamp(["A1700000000000", "B123", "C1800000000000"]),
+            Some(1_800_000_000_000)
+        );
+    }
+
+    #[test]
+    fn the_newest_release_that_migrated_the_database_ahead_is_read_from_its_records() {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .ok()
+                .map(|at| at.with_timezone(&Utc))
+        };
+        let rows = [
+            (
+                "MigratedBy:1900000000000: 19.0.0 ",
+                at("2026-12-01T10:00:00Z"),
+            ),
+            (
+                "MigratedBy:1950000000000:19.1.0",
+                at("2026-12-02T10:00:00Z"),
+            ),
+            // Written at the same millisecond: the first is kept.
+            (
+                "MigratedBy:1950000000000:19.1.1",
+                at("2026-12-02T10:00:00.000400Z"),
+            ),
+            // Not ahead of this release's newest migration.
+            (
+                "MigratedBy:1800000000000:18.8.0",
+                at("2026-12-03T10:00:00Z"),
+            ),
+            // No version, or none that can be named.
+            (
+                "MigratedBy:1990000000000:unknown",
+                at("2026-12-04T10:00:00Z"),
+            ),
+            (
+                "MigratedBy:1990000000000:19.2.0\n",
+                at("2026-12-04T10:00:00Z"),
+            ),
+            ("MigratedBy:123:19.3.0", at("2026-12-04T10:00:00Z")),
+            ("MigratedBy:1990000000000:19.4.0", None),
+            ("SomeDataMigration", at("2026-12-05T10:00:00Z")),
+        ];
+        let latest = migrated_by_ahead(
+            rows.iter().map(|(name, at)| (*name, *at)),
+            1_800_000_000_000,
+        );
+        assert_eq!(
+            latest.map(|(version, at)| (version, at.to_rfc3339())),
+            Some((
+                "19.1.0".to_string(),
+                "2026-12-02T10:00:00+00:00".to_string()
+            ))
+        );
+        let first = migrated_by_ahead(rows.iter().take(1).map(|(name, at)| (*name, *at)), 1);
+        assert_eq!(
+            first.map(|(version, _)| version),
+            Some("19.0.0".to_string())
+        );
+        assert_eq!(
+            migrated_by_ahead(
+                rows.iter().map(|(name, at)| (*name, *at)),
+                1_999_999_999_999
+            ),
+            None
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub mod user_notifications;
 /// run, whatever is registered for it.
 pub mod executors {
     pub mod ai_and_platform;
+    pub mod code_fix_queue;
     pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod finding_alerts;
