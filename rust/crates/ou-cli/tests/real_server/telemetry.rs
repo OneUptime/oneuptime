@@ -173,6 +173,14 @@ async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first(
         .cli(&["logs", "--json", "--search", "declined", "--limit", "2"])
         .await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    // The rows OneUptime sent, oldest first, each as the server wrote it.
+    let answered = server.answers("POST", "/api/logs/get-list");
+    let mut rows = raw_items(raw_field(
+        answered.first().ok_or("the logs were listed")?,
+        "data",
+    )?)?;
+    rows.reverse();
+    assert_eq!(out.stdout, pretty_json(&format!("[{}]", rows.join(","))));
     let printed: Value = serde_json::from_str(&out.stdout)?;
     let bodies = server.bodies("POST", "/api/logs/get-list");
     assert_eq!(bodies.len(), 1);
@@ -182,17 +190,6 @@ async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first(
     );
     assert_eq!(bodies[0]["limit"], json!(2));
     assert_eq!(bodies[0]["sort"], json!({ "time": "DESC" }));
-    let (_, answer) = server
-        .ask(
-            reqwest::Method::POST,
-            "/api/logs/get-list",
-            API_KEY,
-            Some(bodies[0].clone()),
-        )
-        .await?;
-    let mut oldest_first = answer["data"].as_array().cloned().unwrap_or_default();
-    oldest_first.reverse();
-    assert_eq!(printed, Value::Array(oldest_first));
     let texts: Vec<&str> = printed
         .as_array()
         .into_iter()
@@ -315,8 +312,17 @@ async fn deploy_summaries_leave_out_what_was_not_given(server: &RealServer) -> T
         .await;
     assert_eq!(as_json.exit_code, CliExitCode::Success, "{as_json:?}");
     assert_eq!(
-        serde_json::from_str::<Value>(&as_json.stdout)?,
-        json!({ "ingested": 1, "event": { "title": "Ship", "eventType": "deployment" } })
+        as_json.stdout,
+        [
+            "{",
+            "  \"ingested\": 1,",
+            "  \"event\": {",
+            "    \"title\": \"Ship\",",
+            "    \"eventType\": \"deployment\"",
+            "  }",
+            "}",
+        ]
+        .join("\n")
     );
     assert_eq!(
         server.bodies("POST", "/telemetry/change-events/v1/ingest"),
@@ -760,12 +766,12 @@ fn total_line(answer: &Value) -> String {
 }
 
 /// Splits a breakdown's output into its rows (JSON) and the total line under them.
-fn rows_and_total(out: &CliOutput) -> TestResult<(Value, String)> {
+fn rows_and_total(out: &CliOutput) -> TestResult<(String, String)> {
     let (rows, total) = out
         .stdout
         .rsplit_once('\n')
         .ok_or("a breakdown prints its rows and a total")?;
-    Ok((serde_json::from_str(rows)?, total.to_string()))
+    Ok((rows.to_string(), total.to_string()))
 }
 
 /// REGRESSION (#14472, finding 6): the breakdown sent `startDate` and `endDate` as null,
@@ -793,24 +799,28 @@ async fn cloud_cost_breakdown_and_export_say_what_clickhouse_holds(
         )
         .await?;
     let (rows, total) = rows_and_total(&shares)?;
+    // `toBreakdownRows`, each row's keys in the order Node's CLI wrote them.
     assert_eq!(
         rows,
-        json!([
-            {
-                "name": "Amazon Elastic Compute Cloud",
-                "key": "Amazon Elastic Compute Cloud",
-                "amount": 100.46,
-                "previousAmount": 80,
-                "change": "25.6%",
-            },
-            {
-                "name": "Amazon Simple Storage Service",
-                "key": "Amazon Simple Storage Service",
-                "amount": 20.04,
-                "previousAmount": 0,
-                "change": "",
-            },
-        ])
+        [
+            "[",
+            "  {",
+            "    \"name\": \"Amazon Elastic Compute Cloud\",",
+            "    \"key\": \"Amazon Elastic Compute Cloud\",",
+            "    \"amount\": 100.46,",
+            "    \"previousAmount\": 80,",
+            "    \"change\": \"25.6%\"",
+            "  },",
+            "  {",
+            "    \"name\": \"Amazon Simple Storage Service\",",
+            "    \"key\": \"Amazon Simple Storage Service\",",
+            "    \"amount\": 20.04,",
+            "    \"previousAmount\": 0,",
+            "    \"change\": \"\"",
+            "  }",
+            "]",
+        ]
+        .join("\n")
     );
     assert_eq!(total, total_line(&answer));
     assert!(total.ends_with(": 120.5 USD (before: 80)"), "{total}");
@@ -864,7 +874,9 @@ async fn cloud_cost_breakdown_and_export_say_what_clickhouse_holds(
     let (rows, total) = rows_and_total(&items)?;
     assert_eq!(
         rows,
-        json!([{ "name": "Prod", "key": ACCOUNT, "amount": 120.5 }])
+        format!(
+            "[\n  {{\n    \"name\": \"Prod\",\n    \"key\": \"{ACCOUNT}\",\n    \"amount\": 120.5\n  }}\n]"
+        )
     );
     assert_eq!(total, total_line(&answer));
     assert_eq!(total, format!("{start} to {end}, net: 120.5 USD"));
@@ -942,10 +954,16 @@ async fn cloud_cost_breakdown_and_export_say_what_clickhouse_holds(
         ])
         .await;
     assert_eq!(to_file.exit_code, CliExitCode::Success, "{to_file:?}");
-    let report: Value = serde_json::from_str(&to_file.stdout)?;
-    assert_eq!(report["file"], json!(file_text));
-    assert_eq!(report["focusVersion"], json!("1.2"));
-    assert_eq!(fs::read_to_string(&file)?.trim_end(), focus.trim_end());
+    let written = fs::read_to_string(&file)?;
+    assert_eq!(
+        to_file.stdout,
+        format!(
+            "{{\n  \"file\": {},\n  \"focusVersion\": \"1.2\",\n  \"bytes\": {}\n}}",
+            serde_json::to_string(&file_text)?,
+            written.len()
+        )
+    );
+    assert_eq!(written.trim_end(), focus.trim_end());
     let plain = server
         .cli(&[
             "cloud-cost",

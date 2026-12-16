@@ -5023,6 +5023,18 @@ fn derive_push_entity_data(
     req: &SendUserNotificationRequest,
     about: &NotificationAbout,
 ) -> BTreeMap<String, String> {
+    // A push written as Node's `PushNotificationUtil` wrote it carries its own data
+    // (`crate::owner_words::PUSH_DATA_VAR`), sent as it is.
+    if let Some(Value::Object(own)) = req
+        .email_envelope
+        .vars
+        .get(crate::owner_words::PUSH_DATA_VAR)
+    {
+        return own
+            .iter()
+            .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .collect();
+    }
     let mut data = BTreeMap::new();
     data.insert("projectId".to_owned(), req.project_id.to_string());
     if let (Some(et), Some(eid)) = (

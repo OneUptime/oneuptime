@@ -28,8 +28,8 @@ use crate::state::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
 use ou_db_pg::Slug;
+use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1086,7 +1086,7 @@ fn on_call_rule_of(kind: OnCallRuleKind, row: OnCallRuleRow) -> OnCallRuleRecord
         .working_hours_timezone
         .as_deref()
         .and_then(|z| z.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+        .unwrap_or(ou_tz::UTC);
     let working_hours = row
         .working_hours
         .as_ref()
@@ -2491,7 +2491,7 @@ impl OnCallStore for PgOnCallStore {
             .working_hours_timezone
             .as_deref()
             .and_then(|z| z.trim().parse::<Tz>().ok())
-            .unwrap_or(chrono_tz::UTC);
+            .unwrap_or(ou_tz::UTC);
         let working_hours_val = rule
             .working_hours
             .as_ref()

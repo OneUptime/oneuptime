@@ -27,7 +27,7 @@ OneUptime API का हर संसाधन एक कमांड है, 45
 ## शुरू करने से पहले
 
 - **Node.js और npm**, कोई मौजूदा LTS रिलीज़, CLI इंस्टॉल करने के लिए।
-- **ऐसा कंप्यूटर जिसके लिए CLI बना है**: x64 या arm64 पर Linux, glibc 2.38 या नए के साथ (जैसे Ubuntu 24.04, Debian 13, Fedora 39 या RHEL 10 और उसके बाद के), Intel या Apple silicon पर macOS, या x64 पर Windows। Alpine Linux और glibc के बिना अन्य Linux सिस्टम अभी समर्थित नहीं हैं।
+- **ऐसा कंप्यूटर जिसके लिए CLI बना है**: x64 या arm64 पर Linux, कोई भी डिस्ट्रीब्यूशन (Alpine, Debian 12 और Ubuntu 22.04 सहित), Intel या Apple silicon पर macOS, या x64 या arm64 पर Windows।
 - **आपके प्रोजेक्ट की एक API कुंजी।** इसे **प्रोजेक्ट सेटिंग्स → उन्नत → API कुंजियाँ** में **API कुंजी बनाएँ** से बनाएँ: [एक API कुंजी बनाएँ](/docs/api-reference/api-reference#एक-api-कुंजी-बनाएँ) देखें।
 - **OneUptime Cloud पर, Growth प्लान या उससे ऊपर।** प्रोजेक्ट की API कुंजियाँ केवल उसी पर काम करती हैं: [अपने प्लान से नीचे API कुंजियाँ और SCIM](/docs/api-reference/api-reference#अपने-प्लान-से-नीचे-api-कुंजियाँ-और-scim) देखें।
 
