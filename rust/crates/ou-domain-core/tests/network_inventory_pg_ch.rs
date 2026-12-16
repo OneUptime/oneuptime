@@ -24,9 +24,11 @@ use ou_db_pg::{
 };
 use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
+use ou_domain_core::network_alert_policy_engine::{
+    MonitorPlanCheck, PolicyEngine, PolicyRunContext,
+};
 use ou_domain_core::network_parity::{
-    backfill_missing_site_materialized_paths, recompute_network_site_rollup,
-    register_network_hooks, requeue_recurring_discovery_scans, sync_network_alert_policy,
+    backfill_missing_site_materialized_paths, register_network_hooks,
     DELETE_EMPTY_SITES_REFUSED_MESSAGE,
 };
 use ou_domain_core::pg_store::PgCoreStore;
@@ -68,6 +70,19 @@ async fn send_json(
         serde_json::from_slice(&bytes)?
     };
     Ok((status, val))
+}
+
+/// The worker's stores on `pool`, as the requeue job reads and writes through them.
+fn requeue_deps(pool: &PgPool) -> ou_workers::ExecutorDeps {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    ou_workers::ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(ou_cache::LocalCacheBackend::new(16)),
+    )
 }
 
 async fn insert_project_and_users(
@@ -1230,7 +1245,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     sqlx::query(
         r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType",
            "monitoringInterval", "monitorSteps", "version")
-           VALUES ($1, $2, 'Ping Reachability', $3, 'Ping', '*/5 * * * *', $4, 1)"#,
+           VALUES ($1, $2, 'Device Health', $3, 'Network Device', '*/5 * * * *', $4, 1)"#,
     )
     .bind(tpl_id)
     .bind(project_id)
@@ -1241,7 +1256,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
             "defaultMonitorStatusId": op_status.to_string(),
             "monitorStepsInstanceArray": [{
                 "_type": "MonitorStep",
-                "value": { "id": "step-1", "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } }
+                "value": { "id": "step-1", "networkDeviceMonitor": { "networkDeviceId": "template" } }
             }]
         }
     }))
@@ -1261,12 +1276,32 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     .execute(&pool)
     .await?;
 
-    let sync_res = sync_network_alert_policy(&pool, policy_id).await?;
+    // The records' service with the monitors' hooks, as the server's is: the policy's
+    // monitors are made through the monitors' own create.
+    let mut engine_hooks = ou_db_pg::PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(&mut engine_hooks, &ou_model_hooks::ModelHookDeps::new())?;
+    let engine_service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: engine_hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let plans = MonitorPlanCheck::off();
+    let mut run = PolicyRunContext::new(project_id);
+    let sync_res = PolicyEngine::new(&engine_service, &pool, &plans)
+        .sync_policy(policy_id, &mut run)
+        .await?
+        .ok_or("the policy syncs")?;
     assert_eq!(
         sync_res.covered_devices, 1,
         "only root_site_id device matches"
     );
-    assert_eq!(sync_res.monitors_created, 1);
+    assert_eq!(
+        sync_res.monitors_created, 1,
+        "the policy's monitor is made: {:?} {:?}",
+        sync_res.error, run.failures
+    );
 
     let covered: i32 = sqlx::query_scalar(
         r#"SELECT "coveredDeviceCount" FROM "NetworkAlertPolicy" WHERE "_id" = $1"#,
@@ -1350,7 +1385,9 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         "Workflow must be triggered on monitor status change"
     );
 
-    // Verify NetworkDevice.currentMonitorStatusId updated AND NetworkSite rolled up + site alert opened!
+    // The device takes its monitor's stamp, and its site and every site above it are made due
+    // for the project's rollup job, which is queued (Node's requestRollupsForSitesAndAncestors);
+    // the rollup itself is pinned by tests/infra_jobs/site_rollups.rs.
     let dev_status: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
     )
@@ -1358,52 +1395,13 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     .fetch_one(&pool)
     .await?;
     assert_eq!(dev_status, Some(down_status));
-
-    let site_row = sqlx::query(
-        r#"SELECT "currentMonitorStatusId", "currentActiveAlertId", "nextRollupDueAt" IS NOT NULL AS "hasDue"
-           FROM "NetworkSite" WHERE "_id" = $1"#,
+    let is_due: bool = sqlx::query_scalar(
+        r#"SELECT "nextRollupDueAt" <= now() FROM "NetworkSite" WHERE "_id" = $1"#,
     )
     .bind(root_site_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(
-        site_row.try_get::<Option<Uuid>, _>("currentMonitorStatusId")?,
-        Some(down_status)
-    );
-    assert!(site_row.try_get::<bool, _>("hasDue")?);
-    let site_alert_id = site_row
-        .try_get::<Option<Uuid>, _>("currentActiveAlertId")?
-        .ok_or("expected unhealthy site alert to open")?;
-    let site_alert_title: String =
-        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "_id" = $1"#)
-            .bind(site_alert_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(site_alert_title, "Network site Region East is Offline");
-
-    // Recovering monitor back to Operational resolves the site alert!
-    MonitorStatusTimelineEngine::record_status_change(
-        &domain_state,
-        RecordMonitorStatusInput {
-            project_id: project_id.to_string(),
-            monitor_id: policy_monitor_id.to_string(),
-            monitor_status_id: op_status.to_string(),
-            is_operational: true,
-            is_monitoring_off: false,
-            starts_at_ms: Utc::now().timestamp_millis() + 1000,
-            state_change_log: Some(json!({ "isOnline": true })),
-            root_cause: Some("Ping recovered.".to_string()),
-            is_owner_notified: true,
-        },
-    )
-    .await?;
-    let _ = recompute_network_site_rollup(&pool, project_id, root_site_id).await?;
-    let cleared_alert: Option<Uuid> =
-        sqlx::query_scalar(r#"SELECT "currentActiveAlertId" FROM "NetworkSite" WHERE "_id" = $1"#)
-            .bind(root_site_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(cleared_alert, None, "site alert must clear on recovery");
+    assert!(is_due, "the device's site is due for its rollup");
 
     // -----------------------------------------------------------------------
     // 6. #14429 — Discovery scan run, recurring scan requeue, naming rules,
@@ -1550,8 +1548,9 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     assert_eq!(lrule_res["labelsAttached"], 1);
 
     // Recurring scan requeue + manual scan run both flip status to Pending!
-    let requeued = requeue_recurring_discovery_scans(&pool).await?;
-    assert!(requeued >= 1);
+    let requeued =
+        ou_domain_core::infra_jobs::discovery_scans::run(&requeue_deps(&pool), Utc::now()).await?;
+    assert!(requeued.requeued >= 1);
     let scan_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "NetworkDeviceDiscoveryScan" WHERE "_id" = $1"#)
             .bind(scan_id)

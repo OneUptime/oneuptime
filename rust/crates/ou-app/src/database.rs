@@ -41,7 +41,8 @@ use ou_db_pg::{
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1206,6 +1207,7 @@ pub fn register_model_hooks(
         workflow,
         ProjectBillingConfig::default(),
         keys::DEFAULT_ENCRYPTION_SECRET,
+        MonitorPlanCheck::off(),
     )
 }
 
@@ -1215,6 +1217,7 @@ fn register_model_hooks_inner(
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
     encryption_secret: &str,
+    monitor_plans: MonitorPlanCheck,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
@@ -1231,7 +1234,8 @@ fn register_model_hooks_inner(
         deps.access_changes.clone(),
         project_billing,
     )?;
-    register_network_hooks(registry)?;
+    // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
+    register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
@@ -1374,6 +1378,7 @@ impl AppDatabase {
             &workflow,
             project_billing,
             &encryption_secret,
+            MonitorPlanCheck::from_env(env, billing_enabled),
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
