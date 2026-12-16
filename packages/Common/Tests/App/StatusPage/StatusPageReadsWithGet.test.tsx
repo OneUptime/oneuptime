@@ -4,6 +4,7 @@
 import "@testing-library/jest-dom";
 import { act, cleanup, render } from "@testing-library/react";
 import React from "react";
+import { MemoryRouter } from "react-router-dom";
 import {
   afterEach,
   beforeEach,
@@ -240,7 +241,11 @@ async function openPage(Page: PageComponent, at: string): Promise<void> {
   window.history.replaceState({}, "", at);
 
   await act(async () => {
-    render(<Page pageRoute={new Route(at)} onLoadComplete={() => {}} />);
+    render(
+      <MemoryRouter initialEntries={[at]}>
+        <Page pageRoute={new Route(at)} onLoadComplete={() => {}} />
+      </MemoryRouter>,
+    );
   });
 
   await act(async () => {
