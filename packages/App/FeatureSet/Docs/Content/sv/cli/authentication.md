@@ -224,6 +224,10 @@ En miljövariabel eller en flagga ersätter kontextens värde. `env | grep ONEUP
 `Error: Request failed to https://...` betyder att CLI:n inte kunde nå OneUptime på den adressen. Kontrollera URL:en med `oneuptime whoami`: det är adressen du öppnar OneUptime på, med `https://`, till exempel `https://oneuptime.com`.
 :::
 
+:::details Serverns certifikat godtogs inte
+`Error: Request failed to https://... The server's certificate was not accepted` betyder att CLI:n inte litar på certifikatet som servern visade: ofta ett som företagets egen certifikatutfärdare har signerat, eller ett som en proxy som inspekterar TLS visar. Lägg utfärdarens certifikat i en PEM-fil och sätt `NODE_EXTRA_CA_CERTS` till dess sökväg: CLI:n litar på det vid sidan av systemets certifikat. `NODE_TLS_REJECT_UNAUTHORIZED=0` stänger av kontrollen, vilket du bara bör göra för att prova något.
+:::
+
 ## Nästa steg
 
 :::cards
