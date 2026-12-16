@@ -714,6 +714,9 @@
   "StatusPageHistoryChartBarColorRule": [
    "status-pages"
   ],
+  "StatusPageIncidentCategory": [
+   "status-pages"
+  ],
   "StatusPageLabelRule": [
    "status-pages"
   ],
