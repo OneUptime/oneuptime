@@ -55,8 +55,9 @@ pub const DEFAULT_PROMPT_TIMEOUT_IN_SECONDS: u32 = 5;
 /// Maximum prompt `<Gather>` timeout in seconds.
 pub const MAX_PROMPT_TIMEOUT_IN_SECONDS: u32 = 60;
 
-/// Claim holding the prompt repeated after a wrong key.
+/// Claim holding the prompt repeated after a wrong key (Node uses `"ask"`; `"prompt"` also accepted).
 pub const PROMPT_CLAIM: &str = "prompt";
+const LEGACY_ASK_PROMPT_CLAIM: &str = "ask";
 
 /// Claim holding the call's Twilio voice name.
 pub const VOICE_CLAIM: &str = "voice";
@@ -74,9 +75,18 @@ pub const CALL_WRONG_KEY_SENTENCE: &str = "That key does nothing.";
 pub const CALL_NOT_ACKNOWLEDGED_SENTENCE: &str =
     "This page could not be acknowledged. It may have been acknowledged already, or moved on.";
 
-/// Timeline statuses from which pressing `1` can acknowledge the notification.
-const ACKNOWLEDGEMENT_MOVES_ON_FROM: [&str; 5] =
-    ["Sent", "Not Answered", "Delivered", "Calling", "Scheduled"];
+/// Timeline statuses from which pressing `1` can acknowledge the notification
+/// (parity with Node's `ACKNOWLEDGEMENT_MOVES_ON_FROM` + in-flight statuses).
+const ACKNOWLEDGEMENT_MOVES_ON_FROM: [&str; 8] = [
+    "Sending",
+    "Sent",
+    "Error",
+    "Not Answered",
+    "Passed On",
+    "Delivered",
+    "Calling",
+    "Scheduled",
+];
 
 /// Status message written to `UserOnCallLogTimeline` on keypad acknowledgement.
 pub const KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE: &str = "Notification acknowledged by user.";
@@ -221,7 +231,11 @@ pub fn verify_on_call_keypad_token(
         return None;
     }
 
-    let prompt = read_prompt_claim(claims.get(PROMPT_CLAIM));
+    let prompt = read_prompt_claim(
+        claims
+            .get(LEGACY_ASK_PROMPT_CLAIM)
+            .or_else(|| claims.get(PROMPT_CLAIM)),
+    );
     let voice = get_spoken_call_voice(claims.get(VOICE_CLAIM).and_then(Value::as_str));
 
     Some(VerifiedKeypadToken {
@@ -623,19 +637,17 @@ impl PgCallKeypadHandler {
         .map_err(|e| DbError::Database(e.to_string()))?;
 
         Ok(row.map(|r| {
-            let record_noun = if r.get::<Option<Uuid>, _>("triggeredByIncidentId").is_some() {
+            let incident_id = r.get::<Option<Uuid>, _>("triggeredByIncidentId");
+            let alert_id = r.get::<Option<Uuid>, _>("triggeredByAlertId");
+            let incident_episode_id = r.get::<Option<Uuid>, _>("triggeredByIncidentEpisodeId");
+            let alert_episode_id = r.get::<Option<Uuid>, _>("triggeredByAlertEpisodeId");
+            let record_noun = if incident_id.is_some() {
                 "incident"
-            } else if r.get::<Option<Uuid>, _>("triggeredByAlertId").is_some() {
+            } else if alert_id.is_some() {
                 "alert"
-            } else if r
-                .get::<Option<Uuid>, _>("triggeredByIncidentEpisodeId")
-                .is_some()
-            {
+            } else if incident_episode_id.is_some() {
                 "incident episode"
-            } else if r
-                .get::<Option<Uuid>, _>("triggeredByAlertEpisodeId")
-                .is_some()
-            {
+            } else if alert_episode_id.is_some() {
                 "alert episode"
             } else {
                 "page"
@@ -647,6 +659,10 @@ impl PgCallKeypadHandler {
                 status: r.get::<Option<String>, _>("status").unwrap_or_default(),
                 user_notification_log_id: r.get::<Option<Uuid>, _>("userNotificationLogId"),
                 execution_log_id: r.get::<Option<Uuid>, _>("onCallDutyPolicyExecutionLogId"),
+                incident_id,
+                alert_id,
+                incident_episode_id,
+                alert_episode_id,
                 record_noun,
             }
         }))
@@ -682,12 +698,13 @@ impl PgCallKeypadHandler {
             return Ok(false);
         }
 
+        // Canonical Node `UserNotificationExecutionStatus::Completed` with `acknowledgedAt` set (#14415).
         if let Some(log_id) = item.user_notification_log_id {
             sqlx::query(
                 r#"
                 UPDATE "UserOnCallLog"
-                SET "status" = 'Acknowledged',
-                    "acknowledgedAt" = $2,
+                SET "status" = 'Completed',
+                    "acknowledgedAt" = COALESCE("acknowledgedAt", $2),
                     "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", $3),
                     "statusMessage" = $4,
                     "updatedAt" = $2
@@ -703,18 +720,37 @@ impl PgCallKeypadHandler {
             .map_err(|e| DbError::Database(e.to_string()))?;
         }
 
+        // Canonical Node `OnCallDutyPolicyStatus::Completed` = `'Execution Completed'` (#14415).
+        // Also arm `acknowledgementTimeoutStartedAt` if the policy configures an ack timeout.
         if let Some(exec_id) = item.execution_log_id {
             sqlx::query(
                 r#"
-                UPDATE "OnCallDutyPolicyExecutionLog"
-                SET "status" = 'Acknowledged',
-                    "acknowledgedAt" = COALESCE("acknowledgedAt", $2),
-                    "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", $3),
+                UPDATE "OnCallDutyPolicyExecutionLog" AS log
+                SET "status" = 'Execution Completed',
+                    "acknowledgedAt" = COALESCE(log."acknowledgedAt", $2),
+                    "acknowledgedByUserId" = COALESCE(log."acknowledgedByUserId", $3),
+                    "acknowledgementTimeoutStartedAt" = COALESCE(
+                        log."acknowledgementTimeoutStartedAt",
+                        CASE
+                            WHEN EXISTS (
+                                SELECT 1 FROM "OnCallDutyPolicy" p
+                                WHERE p."_id" = log."onCallDutyPolicyId"
+                                  AND p."deletedAt" IS NULL
+                                  AND COALESCE(p."acknowledgementTimeoutInMinutes", 0) > 0
+                            ) THEN $2
+                            ELSE NULL
+                        END
+                    ),
                     "statusMessage" = $4,
                     "updatedAt" = $2
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("status", '') NOT IN ('Acknowledged', 'Completed')
+                WHERE log."_id" = $1
+                  AND log."deletedAt" IS NULL
+                  AND log."acknowledgedAt" IS NULL
+                  AND COALESCE(log."status", '') NOT IN (
+                      'Execution Completed',
+                      'Execution Completed - No One Notified',
+                      'Error'
+                  )
                 "#,
             )
             .bind(exec_id)
@@ -726,15 +762,156 @@ impl PgCallKeypadHandler {
             .map_err(|e| DbError::Database(e.to_string()))?;
         }
 
+        // Acknowledge the underlying Incident / Alert / IncidentEpisode / AlertEpisode (#14415 Finding 6).
+        if let Some(project_id) = item.project_id {
+            let _ = self
+                .acknowledge_triggered_record_in_pg(project_id, item, now)
+                .await;
+        }
+
         Ok(true)
+    }
+
+    async fn acknowledge_triggered_record_in_pg(
+        &self,
+        project_id: Uuid,
+        item: &TimelineRow,
+        now: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        let (record_id, state_tbl, state_col, timeline_tbl, record_tbl, fk_col, tl_state_col) =
+            if let Some(id) = item.incident_id {
+                (
+                    id,
+                    "IncidentState",
+                    "currentIncidentStateId",
+                    "IncidentStateTimeline",
+                    "Incident",
+                    "incidentId",
+                    "incidentStateId",
+                )
+            } else if let Some(id) = item.alert_id {
+                (
+                    id,
+                    "AlertState",
+                    "currentAlertStateId",
+                    "AlertStateTimeline",
+                    "Alert",
+                    "alertId",
+                    "alertStateId",
+                )
+            } else if let Some(id) = item.incident_episode_id {
+                (
+                    id,
+                    "IncidentState",
+                    "currentIncidentStateId",
+                    "IncidentEpisodeStateTimeline",
+                    "IncidentEpisode",
+                    "incidentEpisodeId",
+                    "incidentStateId",
+                )
+            } else if let Some(id) = item.alert_episode_id {
+                (
+                    id,
+                    "AlertState",
+                    "currentAlertStateId",
+                    "AlertEpisodeStateTimeline",
+                    "AlertEpisode",
+                    "alertEpisodeId",
+                    "alertStateId",
+                )
+            } else {
+                return Ok(());
+            };
+
+        let ack_state: Option<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", COALESCE("order", 0)
+               FROM "{state_tbl}"
+               WHERE "projectId" = $1 AND "isAcknowledgedState" = TRUE AND "deletedAt" IS NULL
+               ORDER BY "order" ASC LIMIT 1"#
+        )))
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let Some((ack_state_id, ack_order)) = ack_state else {
+            return Ok(());
+        };
+
+        let current_order: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COALESCE(s."order", 0)
+               FROM "{record_tbl}" r
+               LEFT JOIN "{state_tbl}" s ON s."_id" = r."{state_col}" AND s."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
+        )))
+        .bind(record_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let Some(cur_ord) = current_order else {
+            return Ok(());
+        };
+        if cur_ord >= ack_order {
+            return Ok(());
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{timeline_tbl}"
+               SET "endsAt" = $2, "updatedAt" = $2
+               WHERE "{fk_col}" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#
+        )))
+        .bind(record_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{timeline_tbl}" (
+                   "_id", "version", "projectId", "{fk_col}", "{tl_state_col}",
+                   "startsAt", "createdByUserId", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, $5, $6, 'User', $5, $5)"#
+        )))
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(record_id)
+        .bind(ack_state_id)
+        .bind(now)
+        .bind(item.user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{record_tbl}"
+               SET "{state_col}" = $3, "updatedAt" = $4
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+        )))
+        .bind(record_id)
+        .bind(project_id)
+        .bind(ack_state_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
     }
 
     async fn pass_on_in_pg(&self, item: &TimelineRow) -> Result<PassOnOutcome, DbError> {
         let now = Utc::now();
         if let Some(exec_id) = item.execution_log_id {
-            let exec_status: Option<String> = sqlx::query_scalar(
+            let exec_row: Option<(Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
                 r#"
-                SELECT "status"
+                SELECT "status", "acknowledgedAt"
                 FROM "OnCallDutyPolicyExecutionLog"
                 WHERE "_id" = $1 AND "deletedAt" IS NULL
                 "#,
@@ -742,11 +919,15 @@ impl PgCallKeypadHandler {
             .bind(exec_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?
-            .flatten();
+            .map_err(|e| DbError::Database(e.to_string()))?;
 
-            if exec_status.as_deref() == Some("Acknowledged") {
-                return Ok(PassOnOutcome::AlreadyAcknowledged);
+            if let Some((status, ack_at)) = exec_row {
+                if ack_at.is_some()
+                    || status.as_deref() == Some("Execution Completed")
+                    || status.as_deref() == Some("Acknowledged")
+                {
+                    return Ok(PassOnOutcome::AlreadyAcknowledged);
+                }
             }
         }
 
@@ -778,7 +959,7 @@ impl PgCallKeypadHandler {
                     "statusMessage" = $2,
                     "updatedAt" = $3
                 WHERE "_id" = $1 AND "deletedAt" IS NULL
-                  AND COALESCE("status", '') <> 'Acknowledged'
+                  AND "acknowledgedAt" IS NULL
                 "#,
             )
             .bind(log_id)
@@ -789,15 +970,23 @@ impl PgCallKeypadHandler {
             .map_err(|e| DbError::Database(e.to_string()))?;
         }
 
+        // Keep canonical `OnCallDutyPolicyStatus::Executing` (NEVER invalid `'Escalated'`),
+        // and set `executeNextEscalationRuleInMinutes = 0` so the worker advances immediately (#14415).
         if let Some(exec_id) = item.execution_log_id {
             sqlx::query(
                 r#"
                 UPDATE "OnCallDutyPolicyExecutionLog"
-                SET "status" = 'Escalated',
+                SET "status" = 'Executing',
+                    "executeNextEscalationRuleInMinutes" = 0,
                     "statusMessage" = $2,
                     "updatedAt" = $3
                 WHERE "_id" = $1 AND "deletedAt" IS NULL
-                  AND COALESCE("status", '') NOT IN ('Acknowledged', 'Completed')
+                  AND "acknowledgedAt" IS NULL
+                  AND COALESCE("status", '') NOT IN (
+                      'Execution Completed',
+                      'Execution Completed - No One Notified',
+                      'Error'
+                  )
                 "#,
             )
             .bind(exec_id)
@@ -820,6 +1009,10 @@ struct TimelineRow {
     status: String,
     user_notification_log_id: Option<Uuid>,
     execution_log_id: Option<Uuid>,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    incident_episode_id: Option<Uuid>,
+    alert_episode_id: Option<Uuid>,
     record_noun: &'static str,
 }
 
@@ -856,7 +1049,7 @@ impl CallKeypadHandler for PgCallKeypadHandler {
         let token = req
             .query_params
             .iter()
-            .find(|(k, _)| k == "token")
+            .find(|(k, _)| k == "token" || k == "keypadToken")
             .map(|(_, v)| v.as_str())
             .unwrap_or("");
 
@@ -1026,7 +1219,7 @@ impl CallKeypadHandler for StandaloneCallKeypadHandler {
         let token = req
             .query_params
             .iter()
-            .find(|(k, _)| k == "token")
+            .find(|(k, _)| k == "token" || k == "keypadToken")
             .map(|(_, v)| v.as_str())
             .unwrap_or("");
 

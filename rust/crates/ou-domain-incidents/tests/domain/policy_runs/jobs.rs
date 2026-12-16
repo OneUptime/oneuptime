@@ -9,6 +9,10 @@ use ou_domain_incidents::policy_runs::execute_pending::EXECUTE_PENDING_EXECUTION
 use ou_domain_incidents::policy_runs::jobs::REFRESH_HOLIDAY_CALENDARS;
 use ou_domain_incidents::policy_runs::page_again::PAGE_AGAIN_AFTER_ACK_TIMEOUT;
 use ou_domain_incidents::policy_runs::register_executors;
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
+    TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
+};
 use ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
@@ -89,13 +93,18 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     let mut overrides = registry.job_overrides();
     overrides.sort();
     let mut expected = vec![
+        BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES,
         EXECUTE_PENDING_EXECUTIONS,
         PAGE_AGAIN_AFTER_ACK_TIMEOUT,
+        REFRESH_HANDOFF_TIME,
         REFRESH_HOLIDAY_CALENDARS,
         REVIEW_AI_FIRST_RESPONDER_HOLDS,
+        SEND_SHIFT_REMINDERS,
+        TELL_LAYER_CHANGES,
         TIMEOUT_STUCK_EXECUTIONS,
         USER_ON_CALL_EXECUTE_PENDING,
         USER_ON_CALL_SETTLE_STUCK_TIMELINES,
+        WEEKLY_READINESS_DIGEST,
     ];
     expected.sort();
     assert_eq!(overrides, expected);

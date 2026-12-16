@@ -508,6 +508,9 @@ pub struct PassOnResult {
     /// Whether this run is a direct page (no policy levels).
     #[serde(default)]
     pub is_direct_page: bool,
+    /// Name of the on-call policy (`""` for a direct page, `OnCallPassOnResult.policyName`).
+    #[serde(default)]
+    pub policy_name: String,
 }
 
 impl Default for PassOnResult {
@@ -523,6 +526,91 @@ impl Default for PassOnResult {
             next_rule: None,
             next_step_at: None,
             is_direct_page: false,
+            policy_name: String::new(),
+        }
+    }
+}
+
+/// Builds a human-readable English sentence describing [`PassOnResult`] (`getOnCallPassOnSentence`,
+/// `OnCallPagePassOn.ts`).
+pub fn pass_on_result_sentence(result: &PassOnResult) -> String {
+    let level_label = |rule: Option<&PassOnRuleInfo>| -> String {
+        match rule {
+            Some(r) if r.order > 0 => {
+                let count = result.rule_count.max(usize::try_from(r.order).unwrap_or(1));
+                let place = format!("Level {} of {count}", r.order);
+                let name = r.name.trim();
+                let default_name = format!("Level {}", r.order);
+                if name.is_empty() || name.eq_ignore_ascii_case(&default_name) {
+                    place
+                } else {
+                    format!("{name} ({place})")
+                }
+            }
+            _ => "the next level".to_string(),
+        }
+    };
+    let join_names = |names: &[String]| -> String {
+        match names {
+            [] => String::new(),
+            [one] => one.clone(),
+            [init @ .., last] => format!("{} and {last}", init.join(", ")),
+        }
+    };
+    match (result.outcome, result.is_preview) {
+        (PassOnOutcomeKind::NextRulePaged, true) => format!(
+            "This will immediately page {}, without waiting.",
+            level_label(result.rule.as_ref())
+        ),
+        (PassOnOutcomeKind::NextRulePaged, false) => {
+            let label = level_label(result.rule.as_ref());
+            if result.paged_names.is_empty() {
+                format!("Escalated. Paging {label} now.")
+            } else {
+                format!(
+                    "Escalated. Paging {} ({label}) now.",
+                    join_names(&result.paged_names)
+                )
+            }
+        }
+        (PassOnOutcomeKind::PolicyStartedAgain, true) => {
+            "This will start the policy again from its first level immediately.".to_string()
+        }
+        (PassOnOutcomeKind::PolicyStartedAgain, false) => {
+            "Escalated. Starting the policy again from its first level now.".to_string()
+        }
+        (PassOnOutcomeKind::OthersStillPaged, true) => {
+            if result.still_paged_names.is_empty() {
+                "Others on this level are still being paged, so the policy will wait for them."
+                    .to_string()
+            } else {
+                format!(
+                    "{} will keep being paged on this level.",
+                    join_names(&result.still_paged_names)
+                )
+            }
+        }
+        (PassOnOutcomeKind::OthersStillPaged, false) => {
+            if result.still_paged_names.is_empty() {
+                "Escalated. Others on this level are still being paged.".to_string()
+            } else {
+                format!(
+                    "Escalated. {} will keep being paged on this level.",
+                    join_names(&result.still_paged_names)
+                )
+            }
+        }
+        (PassOnOutcomeKind::AlreadyEscalated, true) => {
+            "This page has already escalated to a later level.".to_string()
+        }
+        (PassOnOutcomeKind::AlreadyEscalated, false) => {
+            "You will not be paged again for this. The policy has already moved on.".to_string()
+        }
+        (PassOnOutcomeKind::PagingStopped, true) => {
+            "Nobody else is left to page on this policy.".to_string()
+        }
+        (PassOnOutcomeKind::PagingStopped, false) => {
+            "Escalated. Nobody else is left to page on this policy.".to_string()
         }
     }
 }
@@ -569,6 +657,8 @@ impl PassOnOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeenOutcome {
+    /// Number of open observer pages marked as seen (`OnCallObserverPageSeenAnswer.seen`).
+    pub seen: usize,
     /// Record kind.
     pub record_kind: TriggeredRecordKind,
     /// Record UUID.
@@ -734,6 +824,18 @@ impl EscalationEngine {
                 ) {
                     push_target(uid, &mut targets, &mut seen);
                 }
+            }
+        }
+
+        // Filter targets to accepted project members (`TeamMember.hasAcceptedInvitation = TRUE`,
+        // `#14414` Finding 4c) so removed/uninvited users are never paged.
+        if !targets.is_empty() {
+            if let Some(accepted) = self
+                .oncall_store
+                .find_accepted_project_member_ids(&policy.project_id, &targets)
+                .await?
+            {
+                targets.retain(|uid| accepted.contains(&uid.to_lowercase()));
             }
         }
 
@@ -1165,11 +1267,16 @@ impl EscalationEngine {
                 if let Some(oh) = off_hours_end {
                     earliest_off_hours = Some(earliest_off_hours.map_or(oh, |cur| cur.min(oh)));
                 }
+                // Checkpoint current level before paging so a crash mid-level resumes cleanly (#14414 F2).
+                cur_log.last_executed_escalation_rule_order = rule.order;
+                cur_log.last_executed_escalation_rule_id = Some(rule.id.clone());
+                self.oncall_store
+                    .upsert_execution_log(cur_log.clone())
+                    .await?;
+
                 let (paged_user_ids, merged_user_ids) =
                     self.page_level(&mut cur_log, &rule, targets, now).await?;
 
-                cur_log.last_executed_escalation_rule_order = rule.order;
-                cur_log.last_executed_escalation_rule_id = Some(rule.id.clone());
                 if paged_user_ids.is_empty() && merged_user_ids.is_empty() {
                     // Nobody at this level could be paged: passed at once, with its line.
                     let message = if names_anybody(&rule) {
@@ -1182,7 +1289,12 @@ impl EscalationEngine {
                     continue;
                 }
 
-                cur_log.execute_next_escalation_rule_in_minutes = rule.escalate_after_in_minutes;
+                // Cap test-page escalation waits at 2 minutes (`TEST_PAGE_MAX_ESCALATE_AFTER_MINUTES`, #14414 F4i).
+                cur_log.execute_next_escalation_rule_in_minutes = if cur_log.is_test_page {
+                    rule.escalate_after_in_minutes.min(2)
+                } else {
+                    rule.escalate_after_in_minutes
+                };
                 cur_log.status_message = format!("Executed level '{}'.", rule.name);
                 self.oncall_store
                     .upsert_execution_log(cur_log.clone())
@@ -1267,7 +1379,29 @@ impl EscalationEngine {
             .oncall_store
             .list_user_on_call_logs(&log.project_id)
             .await?;
+        // Skip users who already have a non-error page created during THIS invocation of this
+        // level (`created_at >= level_started_at`) so resuming after a mid-level crash never
+        // double-pages, while a later policy repeat pass still re-pages cleanly (#14414 Finding 2).
+        let level_started_at = log.last_escalation_rule_executed_at.unwrap_or(now);
+        let already_paged_this_level: HashSet<String> = existing_user_logs
+            .iter()
+            .filter(|ul| {
+                ul.execution_log_id.eq_ignore_ascii_case(&log.id)
+                    && ul
+                        .escalation_rule_id
+                        .as_deref()
+                        .is_some_and(|r| r.eq_ignore_ascii_case(&rule.id))
+                    && ul.created_at >= level_started_at
+                    && ul.status != UserNotificationExecutionStatus::Error
+            })
+            .map(|ul| ul.user_id.to_lowercase())
+            .collect();
+
         for uid in targets {
+            if already_paged_this_level.contains(&uid.to_lowercase()) {
+                paged_user_ids.push(uid);
+                continue;
+            }
             let cover = existing_user_logs.iter().find(|ul| {
                 !log.is_test_page
                     && !ul.execution_log_id.eq_ignore_ascii_case(&log.id)
@@ -1342,30 +1476,63 @@ impl EscalationEngine {
                 merged_user_ids.push(uid);
                 continue;
             }
-            let delivered = self
+            // Per-person failure isolation (`#14414` Finding 2) + delayed-rule reachability
+            // (`#14414` Finding 5): one unreachable/erroring responder NEVER aborts paging
+            // the remaining responders in the same escalation level, and a responder whose
+            // first rule is delayed (`WaitingForDelayedRules`) counts as reached!
+            match self
                 .dispatcher
-                .dispatch_page(
-                    &log.project_id,
-                    &log.id,
-                    &uid,
-                    &format!("On-Call Page: {}", log.trigger_title),
-                )
-                .await?;
-            if delivered {
-                log.user_notification_event_count += 1;
-                paged_user_ids.push(uid);
-            } else {
-                self.end_page_not_sent(
-                    &user_log_id,
-                    &line_id,
-                    &format!(
-                        "The page to this person on level '{}' could not go out.",
-                        rule.name
-                    ),
-                    now,
-                )
-                .await?;
+                .dispatch_page_outcome(&log.project_id, &log.id, &uid, &log.trigger_title)
+                .await
+            {
+                Ok(outcome) if outcome.is_reached() => {
+                    log.user_notification_event_count += 1;
+                    paged_user_ids.push(uid);
+                }
+                Ok(_) => {
+                    let _ = self
+                        .end_page_not_sent(
+                            &user_log_id,
+                            &line_id,
+                            &format!(
+                                "The page to this person on level '{}' could not go out.",
+                                rule.name
+                            ),
+                            now,
+                        )
+                        .await;
+                }
+                Err(err) => {
+                    tracing::error!(
+                        execution_log_id = %log.id,
+                        user_id = %uid,
+                        error = %err,
+                        "Per-person page dispatch failed; recording error and continuing level"
+                    );
+                    let _ = self
+                        .end_page_not_sent(
+                            &user_log_id,
+                            &line_id,
+                            &format!(
+                                "The page to this person on level '{}' failed: {}",
+                                rule.name, err
+                            ),
+                            now,
+                        )
+                        .await;
+                }
             }
+        }
+        // Record `firstPagedAt` on the Incident/Alert/Episode once the first real page goes out
+        // (`#14414` Finding 4h).
+        if !log.is_test_page
+            && !log.is_observer_page
+            && (!paged_user_ids.is_empty() || !merged_user_ids.is_empty())
+        {
+            let _ = self
+                .oncall_store
+                .record_first_paged_at(log.record_kind, &log.record_id, now)
+                .await;
         }
         Ok((paged_user_ids, merged_user_ids))
     }
@@ -1562,10 +1729,19 @@ impl EscalationEngine {
             || (log.status == OnCallDutyPolicyStatus::ExecutionCompleted
                 && log.acknowledged_at.is_none())
         {
+            let uid_lower = user_id.to_lowercase();
+            let display_name = self
+                .oncall_store
+                .resolve_user_display_names(&log.project_id, std::slice::from_ref(&uid_lower))
+                .await
+                .ok()
+                .and_then(|mut map| map.remove(&uid_lower))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| uid_lower.clone());
             log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
-            log.acknowledged_by_user_id = Some(user_id.to_lowercase());
+            log.acknowledged_by_user_id = Some(uid_lower.clone());
             log.acknowledged_at = Some(now);
-            log.status_message = format!("Acknowledged by user {}.", user_id.to_lowercase());
+            log.status_message = format!("Acknowledged by {display_name}.");
             self.oncall_store.upsert_execution_log(log.clone()).await?;
 
             self.oncall_store
@@ -1576,7 +1752,7 @@ impl EscalationEngine {
                     on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
                     escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                     escalation_rule_order: Some(log.last_executed_escalation_rule_order),
-                    alerted_user_id: Some(user_id.to_lowercase()),
+                    alerted_user_id: Some(uid_lower),
                     status: "Successfully Acknowledged".to_string(),
                     status_message: "Page acknowledged.".to_string(),
                     is_skipped: false,
@@ -1590,9 +1766,12 @@ impl EscalationEngine {
             .list_user_on_call_logs(&log.project_id)
             .await?;
         for mut ul in user_logs {
-            if ul.execution_log_id.eq_ignore_ascii_case(&log.id)
-                && ul.user_id.eq_ignore_ascii_case(user_id)
-            {
+            let same_run = ul.execution_log_id.eq_ignore_ascii_case(&log.id);
+            let merged_same_record = !log.is_test_page
+                && ul.status == UserNotificationExecutionStatus::AlreadyPaged
+                && ul.record_kind == log.record_kind
+                && ul.record_id.eq_ignore_ascii_case(&log.record_id);
+            if (same_run || merged_same_record) && ul.user_id.eq_ignore_ascii_case(user_id) {
                 ul.status = UserNotificationExecutionStatus::Completed;
                 ul.status_message = None;
                 ul.acknowledged_at = Some(now);
@@ -1616,6 +1795,25 @@ impl EscalationEngine {
                     .upsert_user_on_call_log_timeline(tl)
                     .await?;
             }
+        }
+
+        // Acknowledge the underlying Incident/Alert/Episode (`#14415` Finding 6) AND arm the
+        // acknowledgement timeout clock (`#14414` Finding 6) for non-test, non-observer runs.
+        if !log.is_test_page && !log.is_observer_page {
+            let _ = self
+                .oncall_store
+                .acknowledge_triggered_record(
+                    &log.project_id,
+                    log.record_kind,
+                    &log.record_id,
+                    user_id,
+                    now,
+                )
+                .await;
+            let _ = self
+                .oncall_store
+                .start_ack_timeout_on_page_acknowledged(&log.id, now)
+                .await;
         }
 
         Ok(log)
@@ -1766,12 +1964,13 @@ impl EscalationEngine {
             }
             advance = Some(moved);
         }
+        let sentence = pass_on_result_sentence(&final_result);
         Ok(PassOnOutcome {
             execution_log_id: Some(log.id),
             passed_on: true,
             result: Some(final_result),
             refusal: None,
-            sentence: None,
+            sentence: Some(sentence),
             advance,
         })
     }
@@ -1801,12 +2000,13 @@ impl EscalationEngine {
         match self.read_pass_on_state(execution_log_id, &uid).await? {
             Ok((log, _)) => {
                 let result = self.predict_pass_on(&log, &uid, true).await?;
+                let sentence = pass_on_result_sentence(&result);
                 Ok(PassOnOutcome {
                     execution_log_id: Some(log.id),
                     passed_on: false,
                     result: Some(result),
                     refusal: None,
-                    sentence: None,
+                    sentence: Some(sentence),
                     advance: None,
                 })
             }
@@ -1894,6 +2094,14 @@ impl EscalationEngine {
             .oncall_store
             .list_escalation_rules(&log.on_call_duty_policy_id)
             .await?;
+        let policy = if log.on_call_duty_policy_id.trim().is_empty() {
+            None
+        } else {
+            self.oncall_store
+                .get_policy(&log.on_call_duty_policy_id)
+                .await?
+        };
+        result.policy_name = policy.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         result.rule_count = rules.len();
         result.is_direct_page = log.on_call_duty_policy_id.trim().is_empty() || rules.is_empty();
         let lines = self
@@ -2074,8 +2282,12 @@ impl EscalationEngine {
         Ok(promoted)
     }
 
-    /// Marks an observer page as `seen` for `(project_id, record_kind, record_id, user_id)`.
-    /// Explicitly NEVER acknowledges the execution log or underlying record!
+    /// Marks open observer pages as `seen` for `(project_id, record_kind, record_id, user_id)`
+    /// (`OnCallObserverPageSeen`).
+    ///
+    /// Strictly filters to runs with `is_observer_page == true` so responder pages are never
+    /// affected, stops the observer's notifications, and explicitly NEVER acknowledges the
+    /// underlying record!
     pub async fn mark_observer_seen(
         &self,
         project_id: &str,
@@ -2086,18 +2298,73 @@ impl EscalationEngine {
         let now = self.clock.now();
         let uid = user_id.to_lowercase();
         let rid = record_id.to_lowercase();
+        let profiles = self
+            .oncall_store
+            .resolve_user_profiles(project_id, std::slice::from_ref(&uid))
+            .await
+            .unwrap_or_default();
+        let who = profiles
+            .get(&uid)
+            .map(|p| {
+                let n = p.name.as_deref().unwrap_or("").trim();
+                let e = p.email.as_deref().unwrap_or("").trim();
+                if !n.is_empty() && !e.is_empty() {
+                    format!("{n} ({e})")
+                } else if !n.is_empty() {
+                    n.to_string()
+                } else if !e.is_empty() {
+                    e.to_string()
+                } else {
+                    "somebody".to_string()
+                }
+            })
+            .unwrap_or_else(|| "somebody".to_string());
+        let kind_noun = match record_kind {
+            TriggeredRecordKind::Incident => "incident",
+            TriggeredRecordKind::Alert => "alert",
+            TriggeredRecordKind::IncidentEpisode => "incident episode",
+            TriggeredRecordKind::AlertEpisode => "alert episode",
+            TriggeredRecordKind::TestPage => "test page",
+        };
+        let seen_msg = format!(
+            "Seen by {who}, paged as an observer. The {kind_noun} is not acknowledged by this."
+        );
+
         let logs = self.oncall_store.list_user_on_call_logs(project_id).await?;
+        let mut seen_run_ids: HashSet<String> = HashSet::new();
         for mut ul in logs {
-            if ul.record_kind == record_kind
-                && ul.record_id.eq_ignore_ascii_case(&rid)
-                && ul.user_id.eq_ignore_ascii_case(&uid)
+            if ul.record_kind != record_kind
+                || !ul.record_id.eq_ignore_ascii_case(&rid)
+                || !ul.user_id.eq_ignore_ascii_case(&uid)
+                || ul.seen_at.is_some()
             {
-                ul.seen_at = Some(now);
-                ul.updated_at = now;
-                self.oncall_store.upsert_user_on_call_log(ul).await?;
+                continue;
+            }
+            let Some(mut run) = self
+                .oncall_store
+                .get_execution_log(&ul.execution_log_id)
+                .await?
+            else {
+                continue;
+            };
+            if !run.is_observer_page || !run.status.is_paging() {
+                continue;
+            }
+            ul.seen_at = Some(now);
+            ul.status = UserNotificationExecutionStatus::Completed;
+            ul.status_message = Some(seen_msg.clone());
+            ul.updated_at = now;
+            self.oncall_store.upsert_user_on_call_log(ul).await?;
+
+            if seen_run_ids.insert(run.id.to_lowercase()) {
+                run.status = OnCallDutyPolicyStatus::ExecutionCompleted;
+                run.status_message = seen_msg.clone();
+                // Observer "Mark as seen" NEVER sets acknowledged_at / acknowledged_by_user_id.
+                self.oncall_store.upsert_execution_log(run).await?;
             }
         }
         Ok(SeenOutcome {
+            seen: seen_run_ids.len(),
             record_kind,
             record_id: rid,
             user_id: uid,

@@ -595,7 +595,8 @@ async fn process_single_user_on_call_log(
     }
 
     // 3. Project membership check (`TeamMember.hasAcceptedInvitation = TRUE`).
-    let is_member: bool = sqlx::query_scalar(
+    //    NEVER treat a transient DB error as "removed from project" (`#14414` Finding 4c).
+    let is_member: bool = match sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "TeamMember"
                WHERE "projectId" = $1 AND "userId" = $2
@@ -606,7 +607,13 @@ async fn process_single_user_on_call_log(
     .bind(user_id)
     .fetch_one(deps.pool)
     .await
-    .unwrap_or(false);
+    {
+        Ok(flag) => flag,
+        Err(err) => {
+            record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
+            return;
+        }
+    };
     if !is_member {
         if update_user_on_call_log_status(
             deps,
@@ -969,19 +976,43 @@ async fn process_single_user_on_call_log(
 
     // 8. Zero-rule fallback re-entry when no rules matched and nothing executed yet.
     if rules.is_empty() && executed_keys.is_empty() && !waits_for_claim_in_flight {
-        let opted_out: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "UserNotificationRule"
-                   WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
-                     AND "isOptOut" = TRUE AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(project_id)
-        .bind(user_id)
-        .bind(rule_type)
-        .fetch_one(deps.pool)
-        .await
-        .unwrap_or(false);
+        // Scope opt-out check strictly to this record's severity (`#14414` Finding 4e) so
+        // opting out of a low severity never suppresses paging for a higher severity!
+        let sev_col = if is_incident_sev {
+            "incidentSeverityId"
+        } else {
+            "alertSeverityId"
+        };
+        let opted_out: bool = match severity_id {
+            Some(sev_id) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "UserNotificationRule"
+                       WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                         AND "{sev_col}" = $4
+                         AND "isOptOut" = TRUE AND "deletedAt" IS NULL
+                   )"#
+            )))
+            .bind(project_id)
+            .bind(user_id)
+            .bind(rule_type)
+            .bind(sev_id)
+            .fetch_one(deps.pool)
+            .await
+            .unwrap_or(false),
+            None => sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "UserNotificationRule"
+                       WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                         AND "isOptOut" = TRUE AND "deletedAt" IS NULL
+                   )"#,
+            )
+            .bind(project_id)
+            .bind(user_id)
+            .bind(rule_type)
+            .fetch_one(deps.pool)
+            .await
+            .unwrap_or(false),
+        };
 
         if opted_out {
             if let Err(err) = sqlx::query(
@@ -1336,6 +1367,10 @@ async fn record_transient_failure(
         )
         .await;
         let _ = deps.cache.delete(&fk).await;
+        // If every page on the run's current escalation level has now ended in Error,
+        // accelerate escalation (`executeNextEscalationRuleInMinutes = 0`) so the run
+        // moves immediately to the next level (`OnCallUndeliveredLevel`, `#14414` F4d).
+        let _ = accelerate_if_level_undelivered(deps.pool, log_id).await;
     } else {
         let retry_at = now.timestamp_millis() + backoff_minutes(tries) * 60_000;
         let rec = LogFailureBackoff {
@@ -1352,6 +1387,52 @@ async fn record_transient_failure(
         }
     }
     report.failed = report.failed.saturating_add(1);
+}
+
+async fn accelerate_if_level_undelivered(
+    pool: &PgPool,
+    user_log_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let row: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyEscalationRuleId"
+           FROM "UserOnCallLog"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_log_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((exec_id, Some(rule_id))) = row else {
+        return Ok(());
+    };
+    let still_reachable: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "UserOnCallLog"
+               WHERE "onCallDutyPolicyExecutionLogId" = $1
+                 AND "onCallDutyPolicyEscalationRuleId" = $2
+                 AND "deletedAt" IS NULL
+                 AND "status" <> 'Error'
+           )"#,
+    )
+    .bind(exec_id)
+    .bind(rule_id)
+    .fetch_one(pool)
+    .await?;
+    if !still_reachable {
+        let _ = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "executeNextEscalationRuleInMinutes" = 0,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "lastExecutedEscalationRuleId" = $2
+                 AND "status" = 'Executing'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(exec_id)
+        .bind(rule_id)
+        .execute(pool)
+        .await;
+    }
+    Ok(())
 }
 
 async fn load_cover_page_record(

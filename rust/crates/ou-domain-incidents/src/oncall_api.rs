@@ -33,10 +33,10 @@
 
 use crate::call_keypad::{answer_keypad_press, KeypadPress};
 use crate::escalation::{
-    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, PassOnOutcome,
-    PassOnRefusal, StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
-    UserOnCallLogRecord, UserOnCallLogTimelineRecord, PAGE_SCHEDULED_MESSAGE,
-    SENDING_NOTIFICATION_TO_USER_MESSAGE,
+    pass_on_result_sentence, ExecutionLogRecord, ExecutionLogTimelineRecord,
+    OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal, StartExecutionRequest,
+    TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
+    UserOnCallLogTimelineRecord, PAGE_SCHEDULED_MESSAGE, SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::fire_drill::{
     build_who_is_told_from_monitor, failure_to_preview, failure_to_start, fire_drill_event,
@@ -48,6 +48,7 @@ use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
 use crate::link_pages::{
     handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
 };
+use crate::live_notifications::parse_calendar_read_error;
 use crate::page_links::PAGE_LINK_TOKEN_PARAM;
 use crate::schedule_layers_save::{
     parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
@@ -61,9 +62,10 @@ use crate::state::{
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
     authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
     DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
-    OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord,
-    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
-    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderKeepCard, PagingLadderSaveStep,
+    PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord, UserReadinessProfile,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
@@ -361,58 +363,233 @@ async fn resolve_auth(
 // 1. OnCallDutyPolicyAPI
 // ============================================================================
 
-/// The escalation rules the caller is on duty for now, in the tenant project.
+/// The escalation rules the signed-in caller is currently on duty for (`OnCallDutyPolicyAPI.ts`),
+/// answering `escalationRulesByUser`, `escalationRulesByTeam`, and `escalationRulesBySchedule`
+/// (with nested `onCallDutyPolicy`, `onCallDutyPolicyEscalationRule`, `team`, and
+/// `onCallDutyPolicySchedule` objects) alongside compat `onCallDutyPolicies` and `evaluatedAt`.
 ///
-/// Not yet Node's answer: `OnCallDutyPolicyAPI` answers the rule-user, rule-team and
-/// rule-schedule rows naming the caller (`escalationRulesByUser`, `...ByTeam`,
-/// `...BySchedule`), with the `is-multi-tenant-query` header for every project they may
-/// open. This store keeps a rule's people, teams and schedules as lists, not rows, so the
-/// route answers each policy with the rules whose targets now include the caller, a port
-/// left to do.
+/// Supports both single-tenant (tenant header) and cross-project (`is-multi-tenant-query: true`)
+/// requests used by the Dashboard header, My On-Call Policies, and the mobile app (`#14416`).
 async fn current_on_duty_escalation_policies(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "OnCall")
-        .await?;
+    assert_credentials_present(&props)?;
 
-    let now = state.clock.now();
-    let policies = state.oncall_store.list_policies(&project_id).await?;
-    let overrides: Vec<UserOverrideRecord> = state
-        .oncall_store
-        .list_overrides(&project_id)
-        .await?
-        .into_iter()
-        .map(|o| o.record)
-        .collect();
-    let empty_passed = HashSet::new();
+    let is_multi_tenant = props.is_multi_tenant_request
+        || headers
+            .get("is-multi-tenant-query")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
 
-    let mut on_duty = Vec::new();
-    for pol in policies {
-        let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-        let mut matched_rule_ids = Vec::new();
-        for rule in &rules {
-            let (targets, _) = state
-                .escalation_engine
-                .resolve_rule_targets(&pol, rule, &overrides, &empty_passed, now)
-                .await?;
-            if targets.iter().any(|u| u.eq_ignore_ascii_case(&user_id)) {
-                matched_rule_ids.push(rule.id.clone());
+    let (project_ids, user_id) = if is_multi_tenant {
+        let uid = props
+            .user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DomainError::BadData("Invalid userId.".to_string()))?
+            .to_lowercase();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut projects: Vec<String> = Vec::new();
+        for (pid, tenant) in &props.user_tenant_access_permission {
+            if !is_uuid_text(pid) || tenant.is_sso_sign_in_awaited {
+                continue;
+            }
+            if holds_any_permission(&props, pid, &["ProjectUser"])
+                && seen.insert(pid.to_lowercase())
+            {
+                projects.push(pid.to_lowercase());
             }
         }
-        if !matched_rule_ids.is_empty() {
-            on_duty.push(json!({
-                "policyId": pol.id,
-                "policyName": pol.name,
-                "escalationRuleIds": matched_rule_ids,
-            }));
+        if projects.is_empty() && (props.is_root || props.is_master_admin) {
+            for pid in state
+                .oncall_store
+                .list_user_projects_with_on_call_policies(&uid)
+                .await?
+            {
+                if seen.insert(pid.to_lowercase()) {
+                    projects.push(pid.to_lowercase());
+                }
+            }
+        }
+        projects.sort();
+        (projects, uid)
+    } else {
+        let (project_id, uid) = assert_authenticated_project_member(&props)?;
+        state
+            .assert_product_enabled(Some(&project_id), "OnCall")
+            .await?;
+        (vec![project_id], uid)
+    };
+
+    let now = state.clock.now();
+    let empty_passed = HashSet::new();
+    let mut escalation_rules_by_user: Vec<Value> = Vec::new();
+    let mut escalation_rules_by_team: Vec<Value> = Vec::new();
+    let mut escalation_rules_by_schedule: Vec<Value> = Vec::new();
+    let mut on_duty: Vec<Value> = Vec::new();
+
+    for project_id in &project_ids {
+        let policies = state.oncall_store.list_policies(project_id).await?;
+        let teams: HashMap<String, TeamRecord> = state
+            .oncall_store
+            .list_teams(project_id)
+            .await?
+            .into_iter()
+            .map(|t| (t.id.to_lowercase(), t))
+            .collect();
+        let schedules: HashMap<String, OnCallScheduleRecord> = state
+            .oncall_store
+            .list_schedules(project_id)
+            .await?
+            .into_iter()
+            .map(|s| (s.id.to_lowercase(), s))
+            .collect();
+        let overrides: Vec<UserOverrideRecord> = state
+            .oncall_store
+            .list_overrides(project_id)
+            .await?
+            .into_iter()
+            .map(|o| o.record)
+            .collect();
+
+        // Pre-resolve which schedules currently have `user_id` on duty (honoring active overrides).
+        let mut active_schedule_ids: HashSet<String> = HashSet::new();
+        for (sched_key, sched) in &schedules {
+            let layers = state.escalation_engine.build_layer_inputs(sched).await?;
+            let current = ScheduleResolution::resolve_current_user(
+                &layers,
+                &overrides,
+                None,
+                now,
+                SimulationCaps::default(),
+            );
+            if current
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&user_id))
+            {
+                active_schedule_ids.insert(sched_key.clone());
+            }
+        }
+
+        for pol in policies {
+            let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
+            let mut matched_rule_ids = Vec::new();
+            for rule in &rules {
+                let (targets, _) = state
+                    .escalation_engine
+                    .resolve_rule_targets(&pol, rule, &overrides, &empty_passed, now)
+                    .await?;
+                let user_is_target = targets.iter().any(|u| u.eq_ignore_ascii_case(&user_id));
+                if user_is_target {
+                    matched_rule_ids.push(rule.id.clone());
+                }
+
+                let policy_obj = json!({
+                    "_id": pol.id,
+                    "name": pol.name,
+                    "projectId": project_id,
+                });
+                let rule_obj = json!({
+                    "_id": rule.id,
+                    "name": rule.name,
+                    "order": rule.order,
+                    "projectId": project_id,
+                });
+
+                let directly_named = rule
+                    .user_ids
+                    .iter()
+                    .any(|u| u.eq_ignore_ascii_case(&user_id));
+                let mut matched_via_team_or_sched = false;
+
+                for team_id in &rule.team_ids {
+                    if let Some(team) = teams.get(&team_id.to_lowercase()) {
+                        if team
+                            .member_user_ids
+                            .iter()
+                            .any(|m| m.eq_ignore_ascii_case(&user_id))
+                        {
+                            matched_via_team_or_sched = true;
+                            escalation_rules_by_team.push(json!({
+                                "_id": format!("{}:{}:team", rule.id, team.id),
+                                "projectId": project_id,
+                                "teamId": team.id,
+                                "onCallDutyPolicyId": pol.id,
+                                "onCallDutyPolicyEscalationRuleId": rule.id,
+                                "team": { "_id": team.id, "name": team.name },
+                                "onCallDutyPolicy": policy_obj,
+                                "onCallDutyPolicyEscalationRule": rule_obj,
+                            }));
+                        }
+                    }
+                }
+
+                for sched_id in &rule.schedule_ids {
+                    let key = sched_id.to_lowercase();
+                    if let Some(sched) = schedules.get(&key) {
+                        let on_sched = active_schedule_ids.contains(&key)
+                            || state
+                                .escalation_engine
+                                .build_layer_inputs(sched)
+                                .await
+                                .ok()
+                                .and_then(|layers| {
+                                    ScheduleResolution::resolve_current_user(
+                                        &layers,
+                                        &overrides,
+                                        Some(&pol.id),
+                                        now,
+                                        SimulationCaps::default(),
+                                    )
+                                })
+                                .is_some_and(|u| u.eq_ignore_ascii_case(&user_id));
+                        if on_sched {
+                            matched_via_team_or_sched = true;
+                            escalation_rules_by_schedule.push(json!({
+                                "_id": format!("{}:{}:schedule", rule.id, sched.id),
+                                "projectId": project_id,
+                                "onCallDutyPolicyScheduleId": sched.id,
+                                "onCallDutyPolicyId": pol.id,
+                                "onCallDutyPolicyEscalationRuleId": rule.id,
+                                "onCallDutyPolicySchedule": { "_id": sched.id, "name": sched.name },
+                                "onCallDutyPolicy": policy_obj,
+                                "onCallDutyPolicyEscalationRule": rule_obj,
+                            }));
+                        }
+                    }
+                }
+
+                // Direct rule assignment, or covering via override when not already listed via team/schedule.
+                if directly_named || (user_is_target && !matched_via_team_or_sched) {
+                    escalation_rules_by_user.push(json!({
+                        "_id": format!("{}:{}:user", rule.id, user_id),
+                        "projectId": project_id,
+                        "userId": user_id,
+                        "onCallDutyPolicyId": pol.id,
+                        "onCallDutyPolicyEscalationRuleId": rule.id,
+                        "onCallDutyPolicy": policy_obj,
+                        "onCallDutyPolicyEscalationRule": rule_obj,
+                    }));
+                }
+            }
+            if !matched_rule_ids.is_empty() {
+                on_duty.push(json!({
+                    "projectId": project_id,
+                    "policyId": pol.id,
+                    "policyName": pol.name,
+                    "escalationRuleIds": matched_rule_ids,
+                }));
+            }
         }
     }
 
     Ok(json_no_cache(&json!({
+        "escalationRulesByUser": escalation_rules_by_user,
+        "escalationRulesByTeam": escalation_rules_by_team,
+        "escalationRulesBySchedule": escalation_rules_by_schedule,
         "onCallDutyPolicies": on_duty,
         "evaluatedAt": now,
     })))
@@ -936,9 +1113,13 @@ async fn run_after_save_schedule_layers(
     plan: &ScheduleLayersSavePlan,
     created_layer_user_ids: &[String],
 ) {
-    // 1. Refresh roster + bump shiftConfigVersion.
+    // 1. Refresh full roster snapshot + bump shiftConfigVersion + reconcile time logs (#14417, #14397).
     let now = state.clock.now();
     if let Ok(Some(updated)) = state.oncall_store.get_schedule(schedule_id).await {
+        let prev_user = updated
+            .current_user_id_on_roster
+            .as_deref()
+            .map(str::to_lowercase);
         if let Ok(layers) = state.escalation_engine.build_layer_inputs(&updated).await {
             let overrides: Vec<UserOverrideRecord> = state
                 .oncall_store
@@ -948,38 +1129,45 @@ async fn run_after_save_schedule_layers(
                 .into_iter()
                 .map(|o| o.record)
                 .collect();
-            let resolved = ScheduleResolution::resolve(
+            let snapshot = ScheduleResolution::roster_snapshot(
                 &layers,
                 &overrides,
                 None,
+                updated.covers_only_active_hours,
                 now,
-                now + Duration::days(7),
-                SimulationCaps::default(),
             );
-            let current = resolved
-                .events
-                .iter()
-                .find(|ev| ev.starts_at <= now && ev.ends_at > now);
-            let next = resolved.events.iter().find(|ev| {
-                ev.starts_at > now
-                    && current.is_none_or(|c| !c.user_id.eq_ignore_ascii_case(&ev.user_id))
-            });
-            let off_hours_until = if current.is_none() {
-                resolved.events.first().map(|ev| ev.starts_at)
-            } else {
-                None
-            };
             let _ = state
                 .oncall_store
-                .refresh_schedule_roster_and_bump_version(
-                    schedule_id,
-                    current.map(|e| e.user_id.clone()),
-                    next.map(|e| e.user_id.clone()),
-                    current.map(|e| e.starts_at),
-                    current.map(|e| e.ends_at),
-                    off_hours_until,
-                )
+                .refresh_schedule_roster_snapshot(schedule_id, &snapshot, true)
                 .await;
+
+            // Reconcile OnCallDutyPolicyTimeLog when the active on-call responder changes (#14397 F4).
+            let next_user = snapshot.current_user_id.as_deref().map(str::to_lowercase);
+            if prev_user != next_user {
+                if let Ok(existing_logs) = state.oncall_store.list_time_logs(project_id).await {
+                    if let Some(ref outgoing) = prev_user {
+                        for mut tl in existing_logs {
+                            if tl.user_id.eq_ignore_ascii_case(outgoing) && tl.ends_at.is_none() {
+                                tl.ends_at = Some(now);
+                                let _ = state.oncall_store.upsert_time_log(tl).await;
+                            }
+                        }
+                    }
+                }
+                if let Some(incoming) = next_user {
+                    let _ = state
+                        .oncall_store
+                        .upsert_time_log(OnCallTimeLogRecord {
+                            id: Uuid::new_v4().to_string(),
+                            project_id: project_id.to_string(),
+                            user_id: incoming,
+                            on_call_duty_policy_id: None,
+                            starts_at: now,
+                            ends_at: None,
+                        })
+                        .await;
+                }
+            }
         }
     }
 
@@ -1241,16 +1429,43 @@ async fn time_log_minutes_by_user(
     stints_in_order.sort();
     let mut listed: HashSet<String> = HashSet::new();
 
-    // Node joins in the User - its name, email and picture - which this crate has no table
-    // of: the person is named by their id.
-    let users: Vec<serde_json::Value> = stints_in_order
+    // Resolve User name, email and profilePictureId (`OnCallDutyPolicyTimeLogAPI.ts`, #14416, #14397).
+    let ordered_user_ids: Vec<String> = stints_in_order
         .into_iter()
         .filter_map(|(_, user_id)| listed.insert(user_id.clone()).then_some(user_id))
+        .collect();
+    let profiles = state
+        .oncall_store
+        .resolve_user_profiles(&project_id, &ordered_user_ids)
+        .await
+        .unwrap_or_default();
+
+    let users: Vec<serde_json::Value> = ordered_user_ids
+        .into_iter()
         .map(|user_id| {
+            let mut user_obj = serde_json::Map::new();
+            user_obj.insert("_id".to_string(), json!(user_id));
+            if let Some(profile) = profiles.get(&user_id) {
+                if let Some(ref name) = profile.name {
+                    if !name.trim().is_empty() {
+                        user_obj.insert("name".to_string(), json!(name));
+                    }
+                }
+                if let Some(ref email) = profile.email {
+                    if !email.trim().is_empty() {
+                        user_obj.insert("email".to_string(), json!(email));
+                    }
+                }
+                if let Some(ref pic) = profile.profile_picture_id {
+                    if !pic.trim().is_empty() {
+                        user_obj.insert("profilePictureId".to_string(), json!(pic));
+                    }
+                }
+            }
             json!({
                 "userId": user_id,
                 "minutes": minutes_map.get(&user_id).copied().unwrap_or(0),
-                "user": { "_id": user_id },
+                "user": Value::Object(user_obj),
             })
         })
         .collect();
@@ -1261,20 +1476,140 @@ async fn time_log_minutes_by_user(
 // 4. OnCallDutyPolicyUserOverrideAPI (`add-access`, `end-now`)
 // ============================================================================
 
-/// `POST /on-call-duty-policy-user-override/add-access`: whom the caller may add overrides
-/// for. Any signed-in principal of the project is asked, an API key as a member is
-/// (`OnCallDutyPolicyUserOverrideAPI.ts`: `requireUserAuthentication`, `assertTenantScoped`);
-/// a key has no self to add one for.
+/// Maximum on-call policies `POST /on-call-duty-policy-user-override/add-access` accepts
+/// (`USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES`).
+const USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES: usize = 100;
+
+/// Checks whether the caller holds a project-wide (unscoped, unblocked) grant in `permissions`.
+fn holds_global_permission(
+    props: &InteractionProps,
+    project_id: &str,
+    permissions: &[&str],
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let Some((_, tenant)) = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(t, _)| t.eq_ignore_ascii_case(project_id))
+    else {
+        return false;
+    };
+    if tenant.is_sso_sign_in_awaited {
+        return false;
+    }
+    let blocked_globally = tenant.permissions.iter().any(|row| {
+        row.is_block_permission
+            && permissions.contains(&row.permission.as_str())
+            && row.label_ids.is_empty()
+    });
+    if blocked_globally {
+        return false;
+    }
+    tenant.permissions.iter().any(|row| {
+        !row.is_block_permission
+            && permissions.contains(&row.permission.as_str())
+            && row.scope != Some(PermissionScope::Owned)
+            && row.label_ids.is_empty()
+    })
+}
+
+/// `POST /on-call-duty-policy-user-override/add-access`: answers `{ global, onCallDutyPolicyIds }`
+/// (`UserOverrideAddAccessUtil`, `#14416`) plus compat `{ canAddForSelf, canAddForOthers, userId }`.
 async fn override_add_access(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     assert_credentials_present(&props)?;
     state.assert_product_enabled(None, "OnCall").await?;
     let project_id = assert_authenticated_project_principal(&props)?;
+
+    // Parse optional `onCallDutyPolicyIds` exactly as `UserOverrideAddAccessUtil.parseRequest` does.
+    let mut asked_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(Json(Value::Object(map))) = body {
+        if let Some(val) = map.get("onCallDutyPolicyIds") {
+            if !val.is_null() {
+                let Some(arr) = val.as_array() else {
+                    return Err(DomainError::BadData(
+                        "onCallDutyPolicyIds must be a list of on-call policy IDs.".to_string(),
+                    ));
+                };
+                for item in arr {
+                    let Some(raw) = item.as_str() else {
+                        return Err(DomainError::BadData(
+                            "onCallDutyPolicyIds must be a list of on-call policy IDs.".to_string(),
+                        ));
+                    };
+                    let trimmed = raw.trim();
+                    if !is_uuid_text(trimmed) {
+                        return Err(DomainError::BadData(
+                            "onCallDutyPolicyIds must be a list of on-call policy IDs.".to_string(),
+                        ));
+                    }
+                    let lower = trimmed.to_lowercase();
+                    if seen.insert(lower.clone()) {
+                        asked_ids.push(lower);
+                    }
+                }
+                if asked_ids.len() > USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES {
+                    return Err(DomainError::BadData(format!(
+                        "Ask about at most {USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES} on-call policies at a time."
+                    )));
+                }
+            }
+        }
+    }
+
     let can_add_for_others = holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
+    let global = holds_global_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
+
+    let mut allowed_policy_ids: Vec<String> = Vec::new();
+    if !asked_ids.is_empty() && can_add_for_others {
+        let caller_teams = caller_team_ids_for_schedule(&state, &props, &project_id).await;
+        let project_policies: HashMap<String, OnCallPolicyRecord> = state
+            .oncall_store
+            .list_policies(&project_id)
+            .await?
+            .into_iter()
+            .map(|p| (p.id.to_lowercase(), p))
+            .collect();
+        for pid in asked_ids {
+            let Some(policy) = project_policies.get(&pid) else {
+                continue;
+            };
+            if global {
+                allowed_policy_ids.push(pid);
+                continue;
+            }
+            let owns = policy
+                .owner_team_ids
+                .iter()
+                .any(|t| caller_teams.contains(&t.to_lowercase()));
+            let allowed = props
+                .user_tenant_access_permission
+                .iter()
+                .find(|(t, _)| t.eq_ignore_ascii_case(&project_id))
+                .is_some_and(|(_, tenant)| {
+                    !tenant.is_sso_sign_in_awaited
+                        && tenant.permissions.iter().any(|row| {
+                            !row.is_block_permission
+                                && OVERRIDE_WRITE_PERMS.contains(&row.permission.as_str())
+                                && (row.scope != Some(PermissionScope::Owned) || owns)
+                        })
+                });
+            if allowed {
+                allowed_policy_ids.push(pid);
+            }
+        }
+    }
+
     Ok(json_no_cache(&json!({
+        "global": global,
+        "onCallDutyPolicyIds": allowed_policy_ids,
         "canAddForSelf": props.user_id.is_some(),
         "canAddForOthers": can_add_for_others,
         "userId": props.user_id,
@@ -1360,10 +1695,14 @@ fn start_of_minute(at: DateTime<Utc>) -> DateTime<Utc> {
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PassOnRequest {
-    /// The level to page instead of the next. Node's body maps each run to its level
-    /// (`escalateTo`); this names one level, for the run `executionLogId` names or for each.
+    /// Dashboard/mobile map from `executionLogId -> escalationRuleId`
+    /// (`ON_CALL_PAGE_PASS_ON_ESCALATE_TO_FIELD`, `#14416`).
+    #[serde(default)]
+    escalate_to: HashMap<String, String>,
+    /// Legacy single target escalation rule ID.
     #[serde(default)]
     target_escalation_rule_id: Option<String>,
+    /// Legacy single execution log ID filter.
     #[serde(default)]
     execution_log_id: Option<String>,
 }
@@ -1440,8 +1779,8 @@ async fn page_write_caller(
 }
 
 /// `GET /on-call-page/pass-on/:recordType/:recordId`: the caller's own pages about the
-/// record that they can pass on, each with what passing it on would do; none when they are
-/// not paged about it.
+/// record that they can pass on, each with what passing it on would do (`OnCallOpenPagesAnswer`,
+/// including `sentence`, `isObserverPage`, `isPageAgain`, `isAskedFor`, `#14416`).
 async fn get_pass_on_options(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -1456,15 +1795,30 @@ async fn get_pass_on_options(
             .pass_on_preview(&run_id, &user_id)
             .await?
         {
-            pages.push(json!({ "executionLogId": run_id, "preview": preview }));
+            let run = state.oncall_store.get_execution_log(&run_id).await?;
+            let sentence = pass_on_result_sentence(&preview);
+            let mut page = serde_json::Map::new();
+            page.insert("executionLogId".to_string(), json!(run_id));
+            page.insert("preview".to_string(), json!(preview));
+            page.insert("sentence".to_string(), json!(sentence));
+            if let Some(ref run_rec) = run {
+                if run_rec.is_observer_page {
+                    page.insert("isObserverPage".to_string(), json!(true));
+                }
+                if run_rec.started_by_user_id.is_some() && !run_rec.is_test_page {
+                    page.insert("isPageAgain".to_string(), json!(true));
+                    page.insert("isAskedFor".to_string(), json!(true));
+                }
+            }
+            pages.push(Value::Object(page));
         }
     }
     Ok(json_no_cache(&json!({ "pages": pages })))
 }
 
 /// `POST /on-call-page/pass-on/:recordType/:recordId`: passes on the caller's own pages about
-/// the record and says what came of each - none at all is one answer, not paged
-/// (`OnCallPagePassOn.passOnForRecord`).
+/// the record, honoring Dashboard/mobile `{ escalateTo: { <runId>: <ruleId> } }` (`#14416`)
+/// and compat `executionLogId`/`targetEscalationRuleId`.
 async fn post_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -1474,6 +1828,12 @@ async fn post_pass_on(
     let (project_id, user_id, kind, rid) =
         page_write_caller(&state, &headers, &record_type, &record_id).await?;
     let req = body.map(|b| b.0).unwrap_or_default();
+    let escalate_to_lower: HashMap<String, String> = req
+        .escalate_to
+        .iter()
+        .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect();
     let mut run_ids = runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await?;
     if let Some(raw) = req.execution_log_id.as_deref() {
         let named = parse_uuid(raw, "Invalid execution log ID.")?;
@@ -1483,9 +1843,13 @@ async fn post_pass_on(
     let mut answers = Vec::new();
     let mut refusals = Vec::new();
     for run_id in run_ids {
+        let target_rule = escalate_to_lower
+            .get(&run_id.to_lowercase())
+            .map(String::as_str)
+            .or(req.target_escalation_rule_id.as_deref());
         let answer = state
             .escalation_engine
-            .pass_on_execution(&run_id, &user_id, req.target_escalation_rule_id.as_deref())
+            .pass_on_execution(&run_id, &user_id, target_rule)
             .await?;
         if answer.passed_on {
             answers.push(answer);
@@ -1549,14 +1913,9 @@ async fn post_acknowledge_page(
     Ok(json_no_cache(&json!({ "acknowledged": open_pages.len() })))
 }
 
-/// Whether the caller marked their pages about a record seen.
-///
-/// Not yet Node's routes: `OnCallObserverPageSeen` answers only pages of runs that page as
-/// observers (`isObserverPage`) - the GET each open one (`{pages: [{executionLogId,
-/// policyName}]}`), the POST how many runs it answered (`{seen: n}`), each page answered as
-/// its link answers it. This port has no observer runs yet, so these mark and read the
-/// caller's pages about the record, and never acknowledge anything: a port left to do with
-/// observer paging.
+/// `GET /on-call-page/seen/:recordType/:recordId`: open observer pages for the caller about the
+/// record (`OnCallObserverOpenPagesAnswer`: `{ pages: [{ executionLogId, policyName }] }`, `#14416`),
+/// plus compat `seen` / `seenAt` / `acknowledgedRecord`.
 async fn get_seen_status(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -1569,17 +1928,48 @@ async fn get_seen_status(
         .oncall_store
         .list_user_on_call_logs(&project_id)
         .await?;
-    let seen_at = logs
-        .into_iter()
-        .find(|l| {
-            l.record_kind == kind
-                && l.record_id.eq_ignore_ascii_case(&rid)
-                && l.user_id.eq_ignore_ascii_case(&user_id)
-                && l.seen_at.is_some()
-        })
-        .and_then(|l| l.seen_at);
+    let mut seen_at: Option<DateTime<Utc>> = None;
+    let mut open_observer_pages: Vec<Value> = Vec::new();
+    let mut listed_run_ids: HashSet<String> = HashSet::new();
+
+    for l in logs {
+        if l.record_kind != kind
+            || !l.record_id.eq_ignore_ascii_case(&rid)
+            || !l.user_id.eq_ignore_ascii_case(&user_id)
+        {
+            continue;
+        }
+        if l.seen_at.is_some() && seen_at.is_none() {
+            seen_at = l.seen_at;
+        }
+        if l.seen_at.is_none() && listed_run_ids.insert(l.execution_log_id.to_lowercase()) {
+            if let Some(run) = state
+                .oncall_store
+                .get_execution_log(&l.execution_log_id)
+                .await?
+            {
+                if run.is_observer_page && run.status.is_paging() {
+                    let policy_name = if run.on_call_duty_policy_id.trim().is_empty() {
+                        String::new()
+                    } else {
+                        state
+                            .oncall_store
+                            .get_policy(&run.on_call_duty_policy_id)
+                            .await?
+                            .map(|p| p.name)
+                            .unwrap_or_default()
+                    };
+                    open_observer_pages.push(json!({
+                        "executionLogId": run.id,
+                        "policyName": policy_name,
+                    }));
+                }
+            }
+        }
+    }
 
     Ok(json_no_cache(&json!({
+        "pages": open_observer_pages,
         "recordType": kind.as_slug(),
         "recordId": rid,
         "userId": user_id,
@@ -1589,6 +1979,9 @@ async fn get_seen_status(
     })))
 }
 
+/// `POST /on-call-page/seen/:recordType/:recordId`: marks the caller's open observer pages about
+/// the record as seen (`OnCallObserverPageSeenAnswer`: `{ seen: N }`, `#14416`) without ever
+/// acknowledging the underlying record.
 async fn post_mark_seen(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -3112,16 +3505,28 @@ async fn get_schedule_timeline(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TestPagePreviewRequest {
-    #[serde(default)]
+    #[serde(default, alias = "policyId")]
     on_call_duty_policy_id: Option<String>,
     #[serde(default)]
     user_id: Option<String>,
+    #[serde(default)]
+    record_kind: Option<String>,
+    #[serde(default)]
+    severity_id: Option<String>,
+    #[serde(default)]
+    walks_escalation: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PagePersonRequest {
-    user_id: String,
+    /// Target user UUID; omitted by Dashboard for `"Send me a test page"` (`target.kind === "self"`).
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    record_kind: Option<String>,
+    #[serde(default)]
+    severity_id: Option<String>,
     #[serde(default)]
     message: Option<String>,
 }
@@ -3129,11 +3534,358 @@ struct PagePersonRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PagePolicyRequest {
+    #[serde(alias = "policyId")]
     on_call_duty_policy_id: String,
+    #[serde(default)]
+    record_kind: Option<String>,
+    #[serde(default)]
+    severity_id: Option<String>,
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
     walks_escalation: bool,
+}
+
+/// Canonical `OnCallPageChannel` display label from a method type or column name.
+fn canonical_page_channel(raw: &str) -> Option<&'static str> {
+    let compact: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match compact.as_str() {
+        "email" | "useremailid" => Some("Email"),
+        "sms" | "usersmsid" => Some("SMS"),
+        "call" | "phone" | "usercallid" => Some("Call"),
+        "push" | "userpushid" => Some("Push"),
+        "whatsapp" | "userwhatsappid" => Some("WhatsApp"),
+        "telegram" | "usertelegramid" => Some("Telegram"),
+        "slack" | "userslackid" => Some("Slack"),
+        "microsoftteams" | "teams" | "usermicrosoftteamsid" => Some("Microsoft Teams"),
+        "mattermost" | "usermattermostid" => Some("Mattermost"),
+        "webhook" | "userwebhookid" => Some("Webhook"),
+        "customchannel" | "customnotificationchannelid" => Some("Custom Channel"),
+        _ => None,
+    }
+}
+
+/// Whether a test page on `channel` can be acknowledged from the message itself
+/// (`ON_CALL_TEST_PAGE_ACKNOWLEDGEABLE_CHANNELS`).
+fn can_acknowledge_test_page_channel(channel: &str) -> bool {
+    matches!(
+        channel,
+        "Call" | "SMS" | "Telegram" | "Push" | "Email" | "Slack" | "Microsoft Teams" | "Mattermost"
+    )
+}
+
+/// Builds one `OnCallTestPagePreviewPerson` JSON object (`OnCallTestPage.ts:986-1006`).
+async fn build_test_page_preview_person(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    uid: &str,
+    include_address: bool,
+    reached_through: Option<&str>,
+    settings: ProjectReadinessSettings,
+) -> Result<(Value, Vec<String>), DomainError> {
+    let profile = state
+        .oncall_store
+        .get_user_readiness(project_id, uid)
+        .await?;
+    let profiles = state
+        .oncall_store
+        .resolve_user_profiles(project_id, &[uid.to_string()])
+        .await
+        .unwrap_or_default();
+    let user_name = profile
+        .as_ref()
+        .map(|p| p.user_name.trim())
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            profiles
+                .get(&uid.to_lowercase())
+                .and_then(|p| p.name.clone().or_else(|| p.email.clone()))
+        })
+        .unwrap_or_else(|| uid.to_string());
+
+    let raw_methods = profile
+        .as_ref()
+        .map(|p| p.methods.clone())
+        .unwrap_or_default();
+    let is_opted_out = profile
+        .as_ref()
+        .is_some_and(|p| !p.coverage.is_empty() && p.coverage.iter().all(|c| c.is_opt_out));
+    let has_any_rule = profile
+        .as_ref()
+        .is_some_and(|p| p.coverage.iter().any(|c| c.has_rule));
+    let has_no_rule = !is_opted_out && !has_any_rule;
+
+    let mut preview_methods: Vec<Value> = Vec::new();
+    let mut usable_channels: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut warning_codes: Vec<Value> = Vec::new();
+
+    if is_opted_out {
+        let msg = "They opted out of pages of this severity.".to_string();
+        warnings.push(msg.clone());
+        warning_codes.push(json!({ "code": "OptedOut", "message": msg }));
+    } else if has_no_rule && !settings.is_fallback_enabled {
+        let msg = "No on-call rule covers this severity, and project fallback is off.".to_string();
+        warnings.push(msg.clone());
+        warning_codes.push(json!({ "code": "NoRuleNoFallback", "message": msg }));
+    } else {
+        for m in &raw_methods {
+            let channel = canonical_page_channel(&m.method_type).unwrap_or(m.method_type.as_str());
+            let verified = m.is_verified || m.is_usable_unverified;
+            if verified {
+                usable_channels.push(channel.to_string());
+            } else {
+                let msg = format!("{channel} is not verified.");
+                warnings.push(msg.clone());
+                warning_codes.push(json!({
+                    "code": "MethodNotVerified",
+                    "channel": channel,
+                    "message": msg,
+                }));
+            }
+            let mut item = serde_json::Map::new();
+            item.insert("channel".to_string(), json!(channel));
+            if include_address && !m.masked_identifier.trim().is_empty() {
+                item.insert("address".to_string(), json!(m.masked_identifier));
+            }
+            item.insert("notifyAfterMinutes".to_string(), json!(0));
+            item.insert("isVerified".to_string(), json!(verified));
+            item.insert(
+                "canAcknowledge".to_string(),
+                json!(can_acknowledge_test_page_channel(channel)),
+            );
+            if has_no_rule && verified {
+                item.insert("isFallback".to_string(), json!(true));
+            }
+            preview_methods.push(Value::Object(item));
+        }
+        if has_no_rule {
+            if usable_channels.is_empty() {
+                let msg = "No on-call rule covers this severity, and they have no verified notification method.".to_string();
+                warnings.push(msg.clone());
+                warning_codes.push(json!({
+                    "code": "NoRuleNothingToFallBackTo",
+                    "message": msg,
+                }));
+            } else {
+                let msg =
+                    "No on-call rule covers this severity: falling back to their verified methods."
+                        .to_string();
+                warnings.push(msg.clone());
+                warning_codes.push(json!({
+                    "code": "NoRuleFallsBackToListed",
+                    "message": msg,
+                }));
+            }
+        }
+    }
+
+    let mut person = serde_json::Map::new();
+    person.insert("userId".to_string(), json!(uid));
+    person.insert("userName".to_string(), json!(user_name));
+    if let Some(via) = reached_through {
+        person.insert("reachedThrough".to_string(), json!(via));
+    }
+    person.insert("methods".to_string(), Value::Array(preview_methods));
+    person.insert("hasNoRule".to_string(), json!(has_no_rule));
+    person.insert("isOptedOut".to_string(), json!(is_opted_out));
+    person.insert("warnings".to_string(), json!(warnings));
+    person.insert("warningCodes".to_string(), Value::Array(warning_codes));
+
+    Ok((Value::Object(person), usable_channels))
+}
+
+/// Computes `OnCallTestPageCost` (`OnCallTestPage.ts:1009-1029`) from the channels sent.
+fn compute_test_page_cost(channels: &[String]) -> Value {
+    let mut sms_count = 0usize;
+    let mut call_count = 0usize;
+    let mut whatsapp_count = 0usize;
+    let mut telegram_count = 0usize;
+    for ch in channels {
+        match ch.as_str() {
+            "SMS" => sms_count += 1,
+            "Call" => call_count += 1,
+            "WhatsApp" => whatsapp_count += 1,
+            "Telegram" => telegram_count += 1,
+            _ => {}
+        }
+    }
+    json!({
+        "isPaid": false,
+        "smsCount": sms_count,
+        "callCount": call_count,
+        "whatsAppCount": whatsapp_count,
+        "telegramCount": telegram_count,
+        "paidSmsCount": 0,
+        "paidCallCount": 0,
+        "paidWhatsAppCount": 0,
+        "paidTelegramCount": 0,
+    })
+}
+
+/// Builds a full `OnCallTestPagePreview` for a policy (`OnCallTestPage.ts:1045-1068`), returning
+/// `(preview_json, first_level_user_ids, compat_levels, compat_walk_levels, first_level_channels, all_walk_channels)`.
+async fn build_policy_test_page_preview(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    pol: &OnCallPolicyRecord,
+    caller_id: &str,
+    overrides: &[UserOverrideRecord],
+    now: DateTime<Utc>,
+) -> Result<
+    (
+        Value,
+        Vec<String>,
+        Vec<Value>,
+        Vec<Value>,
+        Vec<String>,
+        Vec<String>,
+    ),
+    DomainError,
+> {
+    const ANSWER_WINDOW_MINUTES: i64 = 15;
+    const MAX_TEST_WAIT_MINUTES: i64 = 2;
+
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(project_id)
+        .await?;
+    let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
+    let empty = HashSet::new();
+
+    let mut first_level_people: Vec<Value> = Vec::new();
+    let mut first_level_user_ids: Vec<String> = Vec::new();
+    let mut first_not_paged: Vec<String> = Vec::new();
+    let mut first_not_paged_codes: Vec<Value> = Vec::new();
+    let mut first_channels: Vec<String> = Vec::new();
+    let mut all_walk_channels: Vec<String> = Vec::new();
+    let mut walk_levels: Vec<Value> = Vec::new();
+    let mut compat_walk_levels: Vec<Value> = Vec::new();
+    let mut compat_levels: Vec<Value> = Vec::new();
+    let mut walk_unreached_count: usize = 0;
+
+    if rules.is_empty() {
+        let msg = "This policy has no escalation levels.".to_string();
+        first_not_paged.push(msg.clone());
+        first_not_paged_codes.push(json!({
+            "code": "PolicyHasNoLevels",
+            "message": msg,
+        }));
+    } else {
+        let mut starts_after: i64 = 0;
+        let mut prev_wait: i64 = 0;
+        let mut prev_paged_anybody = false;
+
+        for (idx, rule) in rules.iter().enumerate() {
+            let (targets, _) = state
+                .escalation_engine
+                .resolve_rule_targets(pol, rule, overrides, &empty, now)
+                .await?;
+            compat_levels.push(json!({
+                "ruleId": rule.id,
+                "name": rule.name,
+                "order": rule.order,
+                "targetUserIds": targets,
+            }));
+
+            let mut level_people: Vec<Value> = Vec::new();
+            let mut level_channels: Vec<String> = Vec::new();
+            let mut level_not_paged: Vec<String> = Vec::new();
+            let mut level_not_paged_codes: Vec<Value> = Vec::new();
+
+            if targets.is_empty() {
+                let msg = format!(
+                    "Level {} names nobody who is on call right now.",
+                    rule.order
+                );
+                level_not_paged.push(msg.clone());
+                level_not_paged_codes.push(json!({
+                    "code": "LevelNamesNobody",
+                    "levelOrder": rule.order,
+                    "message": msg,
+                }));
+            } else {
+                for uid in &targets {
+                    let (person_val, chs) = build_test_page_preview_person(
+                        state,
+                        project_id,
+                        uid,
+                        uid.eq_ignore_ascii_case(caller_id),
+                        None,
+                        settings,
+                    )
+                    .await?;
+                    level_people.push(person_val);
+                    level_channels.extend(chs);
+                }
+            }
+
+            if idx == 0 {
+                first_level_user_ids = targets;
+                first_level_people = level_people;
+                first_not_paged = level_not_paged;
+                first_not_paged_codes = level_not_paged_codes;
+                first_channels.extend(level_channels.iter().cloned());
+                all_walk_channels.extend(level_channels);
+                prev_wait = rule.escalate_after_in_minutes;
+                prev_paged_anybody = !first_level_user_ids.is_empty();
+            } else {
+                if prev_paged_anybody {
+                    let capped_wait = prev_wait.clamp(0, MAX_TEST_WAIT_MINUTES);
+                    starts_after = starts_after.saturating_add(capped_wait);
+                }
+                compat_walk_levels.push(json!({
+                    "ruleId": rule.id,
+                    "ruleName": rule.name,
+                    "order": rule.order,
+                    "escalateAfterInMinutes": rule.escalate_after_in_minutes,
+                    "userIds": targets,
+                }));
+                if starts_after < ANSWER_WINDOW_MINUTES {
+                    all_walk_channels.extend(level_channels);
+                    walk_levels.push(json!({
+                        "order": rule.order,
+                        "startsAfterMinutes": starts_after,
+                        "people": level_people,
+                        "notPaged": level_not_paged,
+                        "notPagedCodes": level_not_paged_codes,
+                    }));
+                } else {
+                    walk_unreached_count = walk_unreached_count.saturating_add(1);
+                }
+                prev_wait = rule.escalate_after_in_minutes;
+                prev_paged_anybody = !targets.is_empty();
+            }
+        }
+    }
+
+    let cost = compute_test_page_cost(&first_channels);
+    let walk_cost = compute_test_page_cost(&all_walk_channels);
+    let preview = json!({
+        "kind": "Policy",
+        "people": first_level_people,
+        "notPaged": first_not_paged,
+        "notPagedCodes": first_not_paged_codes,
+        "levelCount": rules.len(),
+        "cost": cost,
+        "walkLevels": walk_levels,
+        "walkUnreachedLevelCount": walk_unreached_count,
+        "walkCost": walk_cost,
+    });
+
+    Ok((
+        preview,
+        first_level_user_ids,
+        compat_levels,
+        compat_walk_levels,
+        first_channels,
+        all_walk_channels,
+    ))
 }
 
 /// Whether the caller may act on a member other than themselves - send them a test page, or
@@ -3174,13 +3926,13 @@ async fn test_page_preview(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    let _ = (&body.record_kind, &body.severity_id, body.walks_escalation);
     let now = state.clock.now();
 
     if let Some(pid_raw) = body.on_call_duty_policy_id.as_deref() {
         let pid = parse_uuid(pid_raw, "Invalid policy ID.")?;
         let pol =
             policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
-        let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
         let overrides: Vec<UserOverrideRecord> = state
             .oncall_store
             .list_overrides(&project_id)
@@ -3188,41 +3940,44 @@ async fn test_page_preview(
             .into_iter()
             .map(|o| o.record)
             .collect();
-        let empty = HashSet::new();
-        let mut levels = Vec::new();
-        for rule in &rules {
-            let (targets, _) = state
-                .escalation_engine
-                .resolve_rule_targets(&pol, rule, &overrides, &empty, now)
+        let (mut preview, _, compat_levels, _, _, _) =
+            build_policy_test_page_preview(&state, &project_id, &pol, &caller_id, &overrides, now)
                 .await?;
-            levels.push(json!({
-                "ruleId": rule.id,
-                "name": rule.name,
-                "order": rule.order,
-                "targetUserIds": targets,
-            }));
+        if let Some(obj) = preview.as_object_mut() {
+            obj.insert("mode".to_string(), json!("policy"));
+            obj.insert("policyId".to_string(), json!(pol.id));
+            obj.insert("levels".to_string(), Value::Array(compat_levels));
         }
-        return Ok(json_no_cache(&json!({
-            "mode": "policy",
-            "policyId": pol.id,
-            "levels": levels,
-        })));
+        return Ok(json_no_cache(&preview));
     }
 
     let uid = match body.user_id.as_deref() {
         Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
         None => caller_id.clone(),
     };
-    if uid != caller_id {
+    let is_self = uid.eq_ignore_ascii_case(&caller_id);
+    if !is_self {
         assert_may_act_on_member(&props, &project_id)?;
     }
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(&project_id)
+        .await?;
     let methods = state
         .oncall_store
         .get_user_readiness(&project_id, &uid)
         .await?
         .map(|p| p.methods)
         .unwrap_or_default();
+    let (person, usable_channels) =
+        build_test_page_preview_person(&state, &project_id, &uid, is_self, None, settings).await?;
+    let cost = compute_test_page_cost(&usable_channels);
     Ok(json_no_cache(&json!({
+        "kind": if is_self { "Self" } else { "Member" },
+        "people": [person],
+        "notPaged": [],
+        "notPagedCodes": [],
+        "cost": cost,
         "mode": "person",
         "userId": uid,
         "methods": methods,
@@ -3254,7 +4009,11 @@ async fn test_page_person(
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
+    let _ = (&body.record_kind, &body.severity_id);
+    let target_uid = match body.user_id.as_deref() {
+        Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
+        None => caller_id.clone(),
+    };
     if target_uid != caller_id {
         assert_may_act_on_member(&props, &project_id)?;
     }
@@ -3395,6 +4154,7 @@ async fn test_page_policy(
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    let _ = (&body.record_kind, &body.severity_id);
     let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
     let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
     let (log, outcome) = state
@@ -3493,7 +4253,7 @@ async fn fire_drill_preview(
     body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     // `WhoIsToldService.getForMonitor`: the monitor is read with the caller's props.
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
@@ -3526,9 +4286,10 @@ async fn fire_drill_preview(
         .into_iter()
         .map(|o| o.record)
         .collect();
-    let empty = HashSet::new();
 
     let mut policy_previews = Vec::with_capacity(annotated.len());
+    let mut total_first_channels: Vec<String> = Vec::new();
+    let mut total_walk_channels: Vec<String> = Vec::new();
     for entry in annotated {
         if !entry.may_test {
             policy_previews.push(json!({
@@ -3546,36 +4307,18 @@ async fn fire_drill_preview(
             }));
             continue;
         };
-        let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-        let first_targets = if let Some(r) = rules.first() {
-            state
-                .escalation_engine
-                .resolve_rule_targets(pol, r, &overrides, &empty, now)
-                .await?
-                .0
-        } else {
-            Vec::new()
-        };
-        let mut walk_levels = Vec::new();
-        for rule in rules.iter().skip(1) {
-            let (targets, _) = state
-                .escalation_engine
-                .resolve_rule_targets(pol, rule, &overrides, &empty, now)
+        let (preview, first_targets, _, compat_walk_levels, first_ch, walk_ch) =
+            build_policy_test_page_preview(&state, &project_id, pol, &caller_id, &overrides, now)
                 .await?;
-            walk_levels.push(json!({
-                "ruleId": rule.id,
-                "ruleName": rule.name,
-                "order": rule.order,
-                "escalateAfterInMinutes": rule.escalate_after_in_minutes,
-                "userIds": targets,
-            }));
-        }
+        total_first_channels.extend(first_ch);
+        total_walk_channels.extend(walk_ch);
         policy_previews.push(json!({
             "policyId": entry.policy_id,
             "policyName": entry.policy_name,
             "mayTest": true,
+            "preview": preview,
             "firstLevelUserIds": first_targets,
-            "walkLevels": walk_levels,
+            "walkLevels": compat_walk_levels,
         }));
     }
 
@@ -3586,6 +4329,8 @@ async fn fire_drill_preview(
         "events": events,
         "eventKey": failure.key,
         "policies": policy_previews,
+        "cost": compute_test_page_cost(&total_first_channels),
+        "walkCost": compute_test_page_cost(&total_walk_channels),
     })))
 }
 
@@ -3686,6 +4431,74 @@ async fn fire_drill_start(
     })))
 }
 
+/// Maps an [`ExecutionLogRecord`] to Dashboard's `OnCallTestPageStatus` enum string
+/// (`OnCallTestPage.ts:438-447`).
+fn test_page_status_of(log: &ExecutionLogRecord) -> &'static str {
+    if log.acknowledged_at.is_some() {
+        return "Acknowledged";
+    }
+    match log.status {
+        OnCallDutyPolicyStatus::Scheduled
+        | OnCallDutyPolicyStatus::Started
+        | OnCallDutyPolicyStatus::Executing
+        | OnCallDutyPolicyStatus::Waiting => "Paging",
+        OnCallDutyPolicyStatus::Error => "Failed",
+        OnCallDutyPolicyStatus::ExecutionCompleted
+        | OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified => "Ended",
+    }
+}
+
+/// Builds Dashboard's `OnCallTestPageResultSummary` for one execution log (`OnCallTestPage.ts:813`).
+async fn build_test_page_result_summary(
+    state: &IncidentsDomainState,
+    log: &ExecutionLogRecord,
+) -> Result<Value, DomainError> {
+    let policy_name = if log.on_call_duty_policy_id.trim().is_empty() {
+        None
+    } else {
+        state
+            .oncall_store
+            .get_policy(&log.on_call_duty_policy_id)
+            .await?
+            .map(|p| p.name)
+    };
+    let ack_name = if let Some(ref uid) = log.acknowledged_by_user_id {
+        state
+            .oncall_store
+            .resolve_user_profiles(&log.project_id, std::slice::from_ref(uid))
+            .await
+            .ok()
+            .and_then(|map| map.get(&uid.to_lowercase()).cloned())
+            .and_then(|p| p.name.or(p.email))
+    } else {
+        None
+    };
+    let ack_after = log
+        .acknowledged_at
+        .map(|at| (at - log.created_at).num_seconds().max(0));
+    let mut obj = serde_json::Map::new();
+    obj.insert("executionLogId".to_string(), json!(log.id));
+    if !log.on_call_duty_policy_id.trim().is_empty() {
+        obj.insert("policyId".to_string(), json!(log.on_call_duty_policy_id));
+    }
+    if let Some(name) = policy_name {
+        obj.insert("policyName".to_string(), json!(name));
+    }
+    obj.insert("status".to_string(), json!(test_page_status_of(log)));
+    obj.insert("startedAt".to_string(), json!(log.created_at));
+    obj.insert(
+        "endsAt".to_string(),
+        json!(log.created_at + Duration::minutes(15)),
+    );
+    if let Some(name) = ack_name {
+        obj.insert("acknowledgedByName".to_string(), json!(name));
+    }
+    if let Some(secs) = ack_after {
+        obj.insert("acknowledgedAfterSeconds".to_string(), json!(secs));
+    }
+    Ok(Value::Object(obj))
+}
+
 async fn fire_drill_last(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(monitor_id): Path<String>,
@@ -3694,11 +4507,56 @@ async fn fire_drill_last(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let mid = parse_uuid(&monitor_id, "Invalid monitor ID.")?;
-    let last = state
+    let Some(last) = state
         .oncall_store
         .get_last_fire_drill(&project_id, &mid)
-        .await?;
-    Ok(json_no_cache(&json!({ "fireDrill": last })))
+        .await?
+    else {
+        return Ok(json_no_cache(&json!({ "fireDrill": null })));
+    };
+    let starter_name = state
+        .oncall_store
+        .resolve_user_profiles(&project_id, std::slice::from_ref(&last.started_by_user_id))
+        .await
+        .ok()
+        .and_then(|m| m.get(&last.started_by_user_id.to_lowercase()).cloned())
+        .and_then(|p| p.name.or(p.email))
+        .unwrap_or_default();
+    let mut runs = Vec::with_capacity(last.execution_log_ids.len());
+    let mut walks_escalation = false;
+    for eid in &last.execution_log_ids {
+        if let Some(log) = state.oncall_store.get_execution_log(eid).await? {
+            if log.walks_escalation {
+                walks_escalation = true;
+            }
+            runs.push(build_test_page_result_summary(&state, &log).await?);
+        }
+    }
+    let record_kind = if last.event_key.contains(":Alert:") {
+        "Alert"
+    } else {
+        "Incident"
+    };
+    Ok(json_no_cache(&json!({
+        "fireDrill": {
+            "fireDrillId": last.id,
+            "id": last.id,
+            "projectId": last.project_id,
+            "monitorId": last.monitor_id,
+            "eventKey": last.event_key,
+            "startedByUserId": last.started_by_user_id,
+            "startedByName": starter_name,
+            "startedAt": last.started_at,
+            "walksEscalation": walks_escalation,
+            "failure": {
+                "criteriaName": last.event_key,
+                "recordKind": record_kind,
+                "severityName": "Critical",
+            },
+            "runs": runs,
+            "executionLogIds": last.execution_log_ids,
+        }
+    })))
 }
 
 /// What a message that is not the caller's own of a test page is answered with
@@ -3827,10 +4685,177 @@ async fn test_page_result(
         .oncall_store
         .list_execution_log_timelines(&log.id)
         .await?;
-    Ok(json_no_cache(&json!({
-        "executionLog": log,
-        "timelines": timelines,
-    })))
+    let user_timelines: Vec<UserOnCallLogTimelineRecord> = state
+        .oncall_store
+        .list_user_on_call_log_timelines(&project_id)
+        .await?
+        .into_iter()
+        .filter(|m| m.execution_log_id.eq_ignore_ascii_case(&log.id))
+        .collect();
+
+    let mut profile_ids: Vec<String> = Vec::new();
+    if let Some(ref uid) = log.acknowledged_by_user_id {
+        profile_ids.push(uid.clone());
+    }
+    for line in &timelines {
+        if let Some(ref uid) = line.alerted_user_id {
+            profile_ids.push(uid.clone());
+        }
+    }
+    let profiles = state
+        .oncall_store
+        .resolve_user_profiles(&project_id, &profile_ids)
+        .await
+        .unwrap_or_default();
+
+    let policy_name = if log.on_call_duty_policy_id.trim().is_empty() {
+        None
+    } else {
+        state
+            .oncall_store
+            .get_policy(&log.on_call_duty_policy_id)
+            .await?
+            .map(|p| p.name)
+    };
+    let rule_names: HashMap<String, String> = if log.on_call_duty_policy_id.trim().is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .oncall_store
+            .list_escalation_rules(&log.on_call_duty_policy_id)
+            .await?
+            .into_iter()
+            .map(|r| (r.id.to_lowercase(), r.name))
+            .collect()
+    };
+
+    let kind = if !log.on_call_duty_policy_id.trim().is_empty() {
+        "Policy"
+    } else if log.started_by_user_id.as_deref().is_some_and(|s| {
+        timelines
+            .first()
+            .and_then(|t| t.alerted_user_id.as_deref())
+            .is_some_and(|u| u.eq_ignore_ascii_case(s))
+    }) {
+        "Self"
+    } else {
+        "Member"
+    };
+
+    let mut steps: Vec<Value> = Vec::with_capacity(timelines.len());
+    for line in &timelines {
+        let step_status = match line.status.as_str() {
+            "Successfully Acknowledged" => "Acknowledged",
+            "Skipped" => "Skipped",
+            "Error" => "Failed",
+            _ => "Paged",
+        };
+        let user_name = line.alerted_user_id.as_deref().map(|uid| {
+            profiles
+                .get(&uid.to_lowercase())
+                .and_then(|p| p.name.clone().or_else(|| p.email.clone()))
+                .unwrap_or_else(|| uid.to_string())
+        });
+        let level_name = line
+            .escalation_rule_id
+            .as_deref()
+            .and_then(|rid| rule_names.get(&rid.to_lowercase()))
+            .cloned();
+        let deliveries: Vec<Value> = user_timelines
+            .iter()
+            .filter(|m| {
+                line.alerted_user_id
+                    .as_deref()
+                    .is_some_and(|uid| m.user_id.eq_ignore_ascii_case(uid))
+            })
+            .map(|m| {
+                let d_status = if m.acknowledged_at.is_some()
+                    || m.status.eq_ignore_ascii_case("Acknowledged")
+                {
+                    "Acknowledged"
+                } else if m.status.eq_ignore_ascii_case("Error")
+                    || m.status.eq_ignore_ascii_case("Skipped")
+                {
+                    "Failed"
+                } else if m.status.eq_ignore_ascii_case("Not Answered") {
+                    "Not Answered"
+                } else if m.status.eq_ignore_ascii_case("Sent")
+                    || m.status.eq_ignore_ascii_case("Passed On")
+                {
+                    "Sent"
+                } else {
+                    "Sending"
+                };
+                json!({
+                    "id": m.id,
+                    "channel": null,
+                    "status": d_status,
+                    "statusMessage": m.status_message.clone(),
+                    "canAcknowledge": true,
+                    "sentAt": m.created_at,
+                    "acknowledgedAt": m.acknowledged_at,
+                })
+            })
+            .collect();
+        let mut step_obj = serde_json::Map::new();
+        step_obj.insert("id".to_string(), json!(line.id));
+        if let Some(order) = line.escalation_rule_order {
+            step_obj.insert("levelOrder".to_string(), json!(order));
+        }
+        if let Some(name) = level_name {
+            step_obj.insert("levelName".to_string(), json!(name));
+        }
+        if let Some(ref uid) = line.alerted_user_id {
+            step_obj.insert("userId".to_string(), json!(uid));
+        }
+        if let Some(name) = user_name {
+            step_obj.insert("userName".to_string(), json!(name));
+        }
+        step_obj.insert("status".to_string(), json!(step_status));
+        step_obj.insert("statusMessage".to_string(), json!(line.status_message));
+        step_obj.insert("deliveries".to_string(), Value::Array(deliveries));
+        steps.push(Value::Object(step_obj));
+    }
+
+    let acknowledged_by_name = log.acknowledged_by_user_id.as_deref().and_then(|uid| {
+        profiles
+            .get(&uid.to_lowercase())
+            .and_then(|p| p.name.clone().or_else(|| p.email.clone()))
+    });
+    let acknowledged_after_seconds = log
+        .acknowledged_at
+        .map(|at| (at - log.created_at).num_seconds().max(0));
+
+    let mut result = serde_json::Map::new();
+    result.insert("executionLogId".to_string(), json!(log.id));
+    result.insert("kind".to_string(), json!(kind));
+    if !log.on_call_duty_policy_id.trim().is_empty() {
+        result.insert("policyId".to_string(), json!(log.on_call_duty_policy_id));
+    }
+    if let Some(name) = policy_name {
+        result.insert("policyName".to_string(), json!(name));
+    }
+    result.insert("recordKind".to_string(), json!("Incident"));
+    result.insert("severityName".to_string(), json!("Critical"));
+    result.insert("walksEscalation".to_string(), json!(log.walks_escalation));
+    result.insert("status".to_string(), json!(test_page_status_of(&log)));
+    result.insert("statusMessage".to_string(), json!(log.status_message));
+    result.insert("startedAt".to_string(), json!(log.created_at));
+    result.insert(
+        "endsAt".to_string(),
+        json!(log.created_at + Duration::minutes(15)),
+    );
+    if let Some(name) = acknowledged_by_name {
+        result.insert("acknowledgedByName".to_string(), json!(name));
+    }
+    if let Some(secs) = acknowledged_after_seconds {
+        result.insert("acknowledgedAfterSeconds".to_string(), json!(secs));
+    }
+    result.insert("steps".to_string(), Value::Array(steps));
+    // Compat keys for legacy Rust callers/tests.
+    result.insert("executionLog".to_string(), json!(log));
+    result.insert("timelines".to_string(), json!(timelines));
+    Ok(json_no_cache(&Value::Object(result)))
 }
 
 // ============================================================================
@@ -3954,55 +4979,320 @@ async fn timeline_pass_on(
 // 10. PagingLadderAPI
 // ============================================================================
 
+const MAX_PAGING_LADDER_DEFAULT_MEMBERS: usize = 100;
+const MAX_PAGING_LADDER_WAIT_MINUTES: u32 = 24 * 60;
+const PAGING_LADDER_DEFAULT_SKIPPED_MESSAGE: &str = "Skipped: they have verified none of the ways the default ladder uses, so their own rules stay as they are.";
+const VALID_REPEAT_MINUTES: &[u32] = &[0, 1, 2, 3, 5, 10, 15, 30];
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ApplyDefaultLadderRequest {
+    #[serde(default)]
+    user_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PagingLadderApplyStepInput {
+    /// Dashboard sends `methodColumn` (`"userPushId"`, `"userSmsId"`, ...).
+    #[serde(default)]
+    method_column: Option<String>,
+    /// Legacy callers send `methodType` (`"Push"`, `"SMS"`, ...).
+    #[serde(default)]
+    method_type: Option<String>,
+    #[serde(default)]
+    method_id: Option<String>,
+    /// Dashboard sends `notifyAfterMinutes`; legacy callers send `startAfterMinutes`.
+    #[serde(default, alias = "startAfterMinutes")]
+    notify_after_minutes: Option<u32>,
+    #[serde(default)]
+    push_notification_level: Option<String>,
+    #[serde(default)]
+    repeat_every_minutes: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PagingLadderKeepCardInput {
+    rule_type: String,
+    severity_id: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PagingLadderApplyRequest {
-    steps: Vec<PagingLadderStep>,
+    steps: Vec<PagingLadderApplyStepInput>,
     #[serde(default)]
     user_id: Option<String>,
+    #[serde(default)]
+    keep_cards: Vec<PagingLadderKeepCardInput>,
 }
 
+fn describe_channels_sentence(channels: &[String]) -> String {
+    let display: Vec<&str> = channels
+        .iter()
+        .map(|c| match c.as_str() {
+            "Call" => "phone call",
+            "Email" => "email",
+            "Push" => "push notification",
+            "Webhook" => "webhook",
+            other => other,
+        })
+        .collect();
+    match display.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// `POST /paging-ladder/apply-default`: applies the project's configured default paging ladder
+/// to the named `userIds` (`PagingLadderService.applyDefaultLadderToMembers`, `#14416` Finding 1).
+///
+/// Requires `PAGING_LADDER_ADMIN_PERMS`, requires `userIds`, requires a configured project default
+/// ladder (never invents one and NEVER overwrites the caller's own rules), skips members with no
+/// verified methods matching the default, preserves custom/own fallback channels when some default
+/// channels are left out, writes an audit event per modified member, and returns `{ results }`.
 async fn paging_ladder_apply_default(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
+    body: Option<Json<ApplyDefaultLadderRequest>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    if !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to apply the project's default ladder to members."
+                .to_string(),
+        ));
+    }
+
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let Some(raw_ids) = req.user_ids else {
+        return Err(DomainError::BadData(
+            "Send the members to apply the default ladder to as userIds.".to_string(),
+        ));
+    };
+    if raw_ids.is_empty() {
+        return Err(DomainError::BadData(
+            "Send the members to apply the default ladder to as userIds.".to_string(),
+        ));
+    }
+    let mut target_user_ids: Vec<String> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for raw in raw_ids {
+        let uid = parse_uuid(&raw, "userIds must be a list of project member IDs.")?;
+        if seen_ids.insert(uid.clone()) {
+            target_user_ids.push(uid);
+        }
+    }
+    if target_user_ids.len() > MAX_PAGING_LADDER_DEFAULT_MEMBERS {
+        return Err(DomainError::BadData(format!(
+            "Apply the default ladder to at most {MAX_PAGING_LADDER_DEFAULT_MEMBERS} members at a time."
+        )));
+    }
+
     let default_steps = state
         .oncall_store
         .get_default_paging_ladder(&project_id)
         .await?;
-    let steps = if default_steps.is_empty() {
-        vec![
-            PagingLadderStep {
-                start_after_minutes: 0,
-                method_type: "Push".to_string(),
-                method_id: None,
-            },
-            PagingLadderStep {
-                start_after_minutes: 2,
-                method_type: "SMS".to_string(),
-                method_id: None,
-            },
-            PagingLadderStep {
-                start_after_minutes: 5,
-                method_type: "Call".to_string(),
-                method_id: None,
-            },
-        ]
-    } else {
-        default_steps
-    };
-    state
+    if default_steps.is_empty() {
+        return Err(DomainError::BadData(
+            "This project has no default paging ladder yet. Set one in Project Settings, then try again."
+                .to_string(),
+        ));
+    }
+
+    let member_ids = state
         .oncall_store
-        .set_user_paging_ladder(&project_id, &user_id, steps.clone())
+        .find_project_member_ids(&project_id, &target_user_ids)
         .await?;
-    Ok(json_no_cache(&json!({
-        "applied": true,
-        "userId": user_id,
-        "steps": steps,
-    })))
+    let default_channels: HashSet<String> = default_steps
+        .iter()
+        .filter_map(|s| canonical_page_channel(&s.method_type))
+        .map(str::to_string)
+        .collect();
+    let (actor_type, actor_id) = props.actor_attribution();
+
+    let mut results: Vec<Value> = Vec::with_capacity(target_user_ids.len());
+    for uid in target_user_ids {
+        if !member_ids.is_empty() && !member_ids.contains(&uid) {
+            results.push(json!({
+                "userId": uid,
+                "outcome": "Failed",
+                "appliedSteps": [],
+                "leftOutChannels": [],
+                "keptChannels": [],
+                "changedRuleCount": 0,
+                "message": "This person is not a member of this project.",
+            }));
+            continue;
+        }
+
+        let readiness = state
+            .oncall_store
+            .get_user_readiness(&project_id, &uid)
+            .await?;
+        let mut usable_by_channel: HashMap<String, Vec<String>> = HashMap::new();
+        let mut verified_method_keys: HashSet<(String, String)> = HashSet::new();
+        if let Some(profile) = readiness {
+            for m in profile.methods {
+                if !(m.is_verified || m.is_usable_unverified) {
+                    continue;
+                }
+                let Some(ch) = canonical_page_channel(&m.method_type) else {
+                    continue;
+                };
+                if ch == "Custom Channel" {
+                    continue;
+                }
+                let mid = m.method_id.to_lowercase();
+                if verified_method_keys.insert((ch.to_string(), mid.clone())) {
+                    usable_by_channel
+                        .entry(ch.to_string())
+                        .or_default()
+                        .push(mid);
+                }
+            }
+        }
+
+        let mut mapped_steps: Vec<PagingLadderSaveStep> = Vec::new();
+        let mut applied_steps_json: Vec<Value> = Vec::new();
+        let mut left_out_channels: Vec<String> = Vec::new();
+
+        for dstep in &default_steps {
+            let Some(ch) = canonical_page_channel(&dstep.method_type) else {
+                continue;
+            };
+            let methods = usable_by_channel.get(ch).cloned().unwrap_or_default();
+            if methods.is_empty() {
+                if !left_out_channels.iter().any(|c| c == ch) {
+                    left_out_channels.push(ch.to_string());
+                }
+                continue;
+            }
+            applied_steps_json.push(json!({
+                "channel": ch,
+                "notifyAfterMinutes": dstep.start_after_minutes,
+            }));
+            for mid in methods {
+                mapped_steps.push(PagingLadderSaveStep {
+                    start_after_minutes: dstep.start_after_minutes,
+                    method_type: ch.to_string(),
+                    method_id: Some(mid),
+                    push_notification_level: None,
+                    repeat_every_minutes: None,
+                });
+            }
+        }
+
+        if applied_steps_json.is_empty() {
+            results.push(json!({
+                "userId": uid,
+                "outcome": "Skipped",
+                "appliedSteps": [],
+                "leftOutChannels": left_out_channels,
+                "keptChannels": [],
+                "changedRuleCount": 0,
+                "message": PAGING_LADDER_DEFAULT_SKIPPED_MESSAGE,
+            }));
+            continue;
+        }
+
+        // Preserve custom channels always, and preserve the member's own non-default channels
+        // while any default channel is left out (`getPagingLadderFromDefault`).
+        let current_steps = state
+            .oncall_store
+            .get_user_paging_ladder(&project_id, &uid)
+            .await?;
+        let mut kept_steps: Vec<PagingLadderSaveStep> = Vec::new();
+        let mut kept_channels: Vec<String> = Vec::new();
+        for cur in current_steps {
+            let Some(ch) = canonical_page_channel(&cur.method_type) else {
+                continue;
+            };
+            let keep = if ch == "Custom Channel" {
+                true
+            } else if !left_out_channels.is_empty() && !default_channels.contains(ch) {
+                cur.method_id.as_deref().is_none_or(|mid| {
+                    verified_method_keys.contains(&(ch.to_string(), mid.to_lowercase()))
+                })
+            } else {
+                false
+            };
+            if keep {
+                if !kept_channels.iter().any(|c| c == ch) {
+                    kept_channels.push(ch.to_string());
+                }
+                kept_steps.push(PagingLadderSaveStep {
+                    start_after_minutes: cur.start_after_minutes,
+                    method_type: ch.to_string(),
+                    method_id: cur.method_id,
+                    push_notification_level: None,
+                    repeat_every_minutes: None,
+                });
+            }
+        }
+
+        mapped_steps.extend(kept_steps);
+        let save_res = state
+            .oncall_store
+            .apply_user_paging_ladder(&project_id, &uid, &mapped_steps, &[])
+            .await?;
+
+        state
+            .record_audit_event(AuditEvent {
+                table_name: "UserNotificationRule".to_string(),
+                operation: "update".to_string(),
+                record_id: uid.clone(),
+                tenant_id: Some(project_id.clone()),
+                user_id: props.user_id.clone(),
+                actor_type: actor_type.to_string(),
+                actor_id: actor_id.clone(),
+                api_key_name: None,
+                mcp_client_name: None,
+                workflow_name: None,
+            })
+            .await;
+
+        let mut sentences =
+            vec!["Applied the default ladder to their rules for every severity.".to_string()];
+        if !left_out_channels.is_empty() {
+            let pronoun = if left_out_channels.len() == 1 {
+                "it"
+            } else {
+                "them"
+            };
+            sentences.push(format!(
+                "Left out {}: they have not verified {pronoun} yet.",
+                describe_channels_sentence(&left_out_channels)
+            ));
+        }
+        let kept_own: Vec<String> = kept_channels
+            .iter()
+            .filter(|c| c.as_str() != "Custom Channel")
+            .cloned()
+            .collect();
+        if !kept_own.is_empty() {
+            sentences.push(format!(
+                "Kept their own {} steps meanwhile.",
+                describe_channels_sentence(&kept_own)
+            ));
+        }
+
+        results.push(json!({
+            "userId": uid,
+            "outcome": "Applied",
+            "appliedSteps": applied_steps_json,
+            "leftOutChannels": left_out_channels,
+            "keptChannels": kept_channels,
+            "changedRuleCount": save_res.changed_rule_count(),
+            "message": sentences.join(" "),
+        }));
+    }
+
+    Ok(json_no_cache(&json!({ "results": results })))
 }
 
 async fn paging_ladder_apply(
@@ -4033,14 +5323,114 @@ async fn paging_ladder_apply(
         ));
     }
 
-    state
+    let mut save_steps: Vec<PagingLadderSaveStep> = Vec::with_capacity(body.steps.len());
+    for raw_step in body.steps {
+        let raw_channel = raw_step
+            .method_column
+            .as_deref()
+            .or(raw_step.method_type.as_deref())
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Each step must name a methodColumn or methodType.".to_string(),
+                )
+            })?;
+        let channel = canonical_page_channel(raw_channel).ok_or_else(|| {
+            DomainError::BadData(format!("{raw_channel} is not a way OneUptime pages."))
+        })?;
+        let wait = raw_step.notify_after_minutes.unwrap_or(0);
+        if wait > MAX_PAGING_LADDER_WAIT_MINUTES {
+            return Err(DomainError::BadData(
+                "A step's wait must be a whole number of minutes from 0 to 1440 (a day)."
+                    .to_string(),
+            ));
+        }
+        if let Some(ref level) = raw_step.push_notification_level {
+            if !matches!(level.as_str(), "Critical" | "Standard") {
+                return Err(DomainError::BadData(
+                    "A push step must sound as a Critical alert or a Standard notification."
+                        .to_string(),
+                ));
+            }
+        }
+        if let Some(repeat) = raw_step.repeat_every_minutes {
+            if !VALID_REPEAT_MINUTES.contains(&repeat) {
+                return Err(DomainError::BadData(
+                    "A push step repeats every 1, 2, 3, 5, 10, 15 or 30 minutes, or not at all."
+                        .to_string(),
+                ));
+            }
+            if repeat > 0 && channel != "Push" {
+                return Err(DomainError::BadData(
+                    "Only a push step can repeat until acknowledged.".to_string(),
+                ));
+            }
+        }
+        let method_id = match raw_step.method_id.as_deref() {
+            Some(mid) if !mid.trim().is_empty() => {
+                Some(parse_uuid(mid, "Each step's methodId must be a valid ID.")?)
+            }
+            _ => None,
+        };
+        save_steps.push(PagingLadderSaveStep {
+            start_after_minutes: wait,
+            method_type: channel.to_string(),
+            method_id,
+            push_notification_level: if channel == "Push" {
+                raw_step.push_notification_level
+            } else {
+                None
+            },
+            repeat_every_minutes: if channel == "Push" {
+                raw_step.repeat_every_minutes
+            } else {
+                None
+            },
+        });
+    }
+
+    let mut keep_cards: Vec<PagingLadderKeepCard> = Vec::with_capacity(body.keep_cards.len());
+    for card in body.keep_cards {
+        let sev_id = parse_uuid(
+            &card.severity_id,
+            "Each keepCards entry needs a valid severityId.",
+        )?;
+        keep_cards.push(PagingLadderKeepCard {
+            rule_type: card.rule_type,
+            severity_id: sev_id,
+        });
+    }
+
+    let save_res = state
         .oncall_store
-        .set_user_paging_ladder(&project_id, &target_uid, body.steps.clone())
+        .apply_user_paging_ladder(&project_id, &target_uid, &save_steps, &keep_cards)
         .await?;
+    let (actor_type, actor_id) = props.actor_attribution();
+    state
+        .record_audit_event(AuditEvent {
+            table_name: "UserNotificationRule".to_string(),
+            operation: "update".to_string(),
+            record_id: target_uid.clone(),
+            tenant_id: Some(project_id.clone()),
+            user_id: props.user_id.clone(),
+            actor_type: actor_type.to_string(),
+            actor_id,
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+        })
+        .await;
+    let plain_steps: Vec<PagingLadderStep> = save_steps
+        .iter()
+        .map(PagingLadderSaveStep::to_plain)
+        .collect();
     Ok(json_no_cache(&json!({
+        "createdCount": save_res.created_count,
+        "updatedCount": save_res.updated_count,
+        "deletedCount": save_res.deleted_count,
+        "unchangedCount": save_res.unchanged_count,
         "applied": true,
         "userId": target_uid,
-        "steps": body.steps,
+        "steps": plain_steps,
     })))
 }
 
@@ -4070,12 +5460,31 @@ async fn holiday_calendar_read_now(
         .ok_or_else(|| DomainError::NotFound(HOLIDAY_CALENDAR_NOT_FOUND.to_string()))?;
 
     // `HolidayCalendarRefresher.readNow`: a calendar with a link, not read a moment ago.
-    if cal
+    let has_host = cal
         .calendar_host
         .as_deref()
-        .is_none_or(|host| host.trim().is_empty())
-    {
-        return Err(DomainError::BadData(HOLIDAY_CALENDAR_NO_LINK.to_string()));
+        .is_some_and(|host| !host.trim().is_empty());
+    if !has_host {
+        let derived = cal
+            .calendar_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .and_then(|raw| {
+                let normalized = raw
+                    .strip_prefix("webcal://")
+                    .or_else(|| raw.strip_prefix("WEBCAL://"))
+                    .map(|rest| format!("https://{rest}"))
+                    .unwrap_or_else(|| raw.to_string());
+                url::Url::parse(&normalized)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+            });
+        if let Some(host) = derived {
+            cal.calendar_host = Some(host);
+        } else {
+            return Err(DomainError::BadData(HOLIDAY_CALENDAR_NO_LINK.to_string()));
+        }
     }
     let now = state.clock.now();
     if cal
@@ -4085,10 +5494,10 @@ async fn holiday_calendar_read_now(
         return Err(DomainError::BadData(HOLIDAY_READ_TOO_SOON.to_string()));
     }
 
-    // `readCalendar`: what the read found is written on the calendar - a failed read too,
-    // read again in an hour (`HOLIDAY_CALENDAR_RETRY_AFTER_FAILURE_IN_MINUTES`) - and the
-    // answer is the calendar's status either way. A failure is kept in the dispatcher's
-    // words, with no status: it reports neither Node's error code nor the link's status.
+    // `readCalendar`: write structured ExternalCalendarReadError + HTTP status on failure,
+    // and mark attached schedules for roster refresh when linked holidays change (#14417).
+    let prev_holidays = cal.holidays.clone();
+    let mut holidays_changed = false;
     cal.last_read_attempt_at = Some(now);
     match state
         .notification_dispatcher
@@ -4096,6 +5505,7 @@ async fn holiday_calendar_read_now(
         .await
     {
         Ok((holidays, _)) => {
+            holidays_changed = holidays != prev_holidays;
             cal.holidays = holidays;
             cal.last_read_at = Some(now);
             cal.last_read_error = None;
@@ -4103,8 +5513,9 @@ async fn holiday_calendar_read_now(
             cal.next_read_at = Some(now + Duration::hours(24));
         }
         Err(err) => {
-            cal.last_read_error = Some(err.to_string());
-            cal.last_read_http_status = None;
+            let (code, http_status) = parse_calendar_read_error(&err);
+            cal.last_read_error = Some(code.as_str().to_string());
+            cal.last_read_http_status = http_status;
             cal.next_read_at = Some(now + Duration::minutes(60));
         }
     }
@@ -4112,6 +5523,12 @@ async fn holiday_calendar_read_now(
         .oncall_store
         .upsert_holiday_calendar(cal.clone())
         .await?;
+    if holidays_changed {
+        let _ = state
+            .oncall_store
+            .mark_schedules_for_holiday_calendar_refresh(&cal.id)
+            .await;
+    }
     Ok(json_no_cache(&json!({
         "_id": cal.id,
         "name": cal.name,

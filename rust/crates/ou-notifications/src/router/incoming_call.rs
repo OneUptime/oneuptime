@@ -6,6 +6,9 @@
 //! `IncomingCallPolicyEscalationRule`, `UserIncomingCallNumber`/`UserCall`, and records
 //! `IncomingCallLog` + `IncomingCallLogItem` in PostgreSQL.
 
+use crate::email_log::EmailAbout;
+use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
+use crate::email_templates::EmailEnvelope;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -14,17 +17,23 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use serde::Deserialize;
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::alt_callbacks::{
+    parse_telephony_provider_kind, verify_telnyx_webhook_signature, verify_vonage_webhook_jwt,
+    AltProviderCallbackSecrets,
+};
 use super::call_keypad::verify_any_twilio_auth_token;
-use super::stores::NotificationDataStore;
-use super::{parse_form_params, twilio_webhook_urls, NotificationRouterState};
+use super::stores::{NotificationDataStore, ProjectCallSmsConfigRecord};
+use super::{header_str, parse_form_params, twilio_webhook_urls, NotificationRouterState};
 use crate::voice_sms::{
-    get_call_voice_for_language, to_spoken_text, CatalogCallVoice, CALL_VOICES,
+    get_call_voice_for_language, to_spoken_text, verify_plivo_v3_signature,
+    verify_sip_voice_gateway_signature, CatalogCallVoice, TelephonyProviderKind, CALL_VOICES,
 };
 
 /// Default greeting spoken before dialing the first responder.
@@ -210,6 +219,28 @@ pub trait IncomingCallStore: Send + Sync + fmt::Debug {
     /// Reads the Twilio auth token for a `ProjectCallSMSConfig` row.
     async fn find_twilio_auth_token(&self, config_id: &str) -> Result<Option<String>, DbError>;
 
+    /// Reads the full `ProjectCallSMSConfig` row (including Telnyx/Vonage/Plivo/SIP provider
+    /// type & secrets) for multi-provider webhook signature verification (`#14417` Finding 3).
+    async fn find_call_sms_config(
+        &self,
+        _config_id: &str,
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+        Ok(None)
+    }
+
+    /// Notifies incoming-call policy owners (`IncomingCallPolicyOwnerUser` /
+    /// `IncomingCallPolicyOwnerTeam` / fallback project owners) when an incoming call goes
+    /// unanswered (`#14417` Finding 3).
+    async fn notify_missed_call(
+        &self,
+        _mail_service: Option<&Arc<MailService>>,
+        _public_base_url: &str,
+        _policy: &IncomingCallPolicyRecord,
+        _call_log: &IncomingCallLogRecord,
+        _reason: &str,
+    ) {
+    }
+
     /// Lists all escalation rules of `policy_id` ordered by `(order ASC, createdAt ASC)`.
     async fn list_escalation_rules(
         &self,
@@ -274,6 +305,169 @@ impl fmt::Debug for PgIncomingCallStore {
 impl PgIncomingCallStore {
     pub fn new(pool: PgPool, data_store: Arc<dyn NotificationDataStore>) -> Self {
         Self { pool, data_store }
+    }
+
+    async fn resolve_schedule_candidate_users(
+        &self,
+        proj_uuid: Uuid,
+        sched_uuid: Uuid,
+    ) -> Result<Vec<Uuid>, DbError> {
+        // 1. Read the schedule's current on-roster responder (`currentUserIdOnRoster`).
+        let roster_user: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT "currentUserIdOnRoster"
+            FROM "OnCallDutyPolicySchedule"
+            WHERE "_id" = $1
+              AND "projectId" = $2
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(sched_uuid)
+        .bind(proj_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?
+        .flatten();
+
+        let base_user = match roster_user {
+            Some(uid) => Some(uid),
+            None => {
+                // Fallback for freshly-created schedules before the first roster tick:
+                // pick the first active layer's first layer user.
+                sqlx::query_scalar::<_, Uuid>(
+                    r#"
+                    SELECT lu."userId"
+                    FROM "OnCallDutyPolicyScheduleLayer" l
+                    INNER JOIN "OnCallDutyPolicyScheduleLayerUser" lu
+                      ON lu."onCallDutyPolicyScheduleLayerId" = l."_id"
+                     AND lu."deletedAt" IS NULL
+                    WHERE l."onCallDutyPolicyScheduleId" = $1
+                      AND l."projectId" = $2
+                      AND l."deletedAt" IS NULL
+                      AND l."startsAt" <= NOW()
+                    ORDER BY l."order" ASC, lu."order" ASC, lu."createdAt" ASC
+                    LIMIT 1
+                    "#,
+                )
+                .bind(sched_uuid)
+                .bind(proj_uuid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?
+            }
+        };
+
+        let Some(base_uid) = base_user else {
+            return Ok(Vec::new());
+        };
+
+        // 2. Check active `OnCallDutyPolicyUserOverride` covering `base_uid` at `NOW()`.
+        //    If a substitute user (`routeAlertsToUserId`) is set, try the substitute first
+        //    and fall back to `base_uid` if the substitute is not an active member with a phone.
+        //    If `routeAlertsToUserId` is NULL (skip/OOO override), skip `base_uid`.
+        let override_row: Option<(Option<Uuid>,)> = sqlx::query_as(
+            r#"
+            SELECT "routeAlertsToUserId"
+            FROM "OnCallDutyPolicyUserOverride"
+            WHERE "projectId" = $1
+              AND "overrideUserId" = $2
+              AND "startsAt" <= NOW()
+              AND "endsAt" > NOW()
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(proj_uuid)
+        .bind(base_uid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        match override_row {
+            Some((Some(substitute_uid),)) => Ok(vec![substitute_uid, base_uid]),
+            Some((None,)) => Ok(Vec::new()),
+            None => Ok(vec![base_uid]),
+        }
+    }
+
+    async fn lookup_verified_responder(
+        &self,
+        proj_uuid: Uuid,
+        user_uuid: Uuid,
+    ) -> Result<Option<IncomingCallResponder>, DbError> {
+        let is_member: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "TeamMember"
+                WHERE "projectId" = $1
+                  AND "userId" = $2
+                  AND "hasAcceptedInvitation" = TRUE
+                  AND "deletedAt" IS NULL
+            )
+            "#,
+        )
+        .bind(proj_uuid)
+        .bind(user_uuid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        if !is_member {
+            return Ok(None);
+        }
+
+        let incoming_phone: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT "phone"
+            FROM "UserIncomingCallNumber"
+            WHERE "userId" = $1
+              AND "projectId" = $2
+              AND "isVerified" = TRUE
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(proj_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?
+        .flatten();
+
+        if let Some(phone) = incoming_phone.filter(|p| !p.trim().is_empty()) {
+            return Ok(Some(IncomingCallResponder {
+                user_id: user_uuid.to_string(),
+                phone_number: phone,
+            }));
+        }
+
+        let call_phone: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT "phone"
+            FROM "UserCall"
+            WHERE "userId" = $1
+              AND "projectId" = $2
+              AND "isVerified" = TRUE
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(proj_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?
+        .flatten();
+
+        Ok(call_phone
+            .filter(|p| !p.trim().is_empty())
+            .map(|phone| IncomingCallResponder {
+                user_id: user_uuid.to_string(),
+                phone_number: phone,
+            }))
     }
 }
 
@@ -423,6 +617,131 @@ impl IncomingCallStore for PgIncomingCallStore {
         Ok(cfg.and_then(|c| c.twilio_auth_token))
     }
 
+    async fn find_call_sms_config(
+        &self,
+        config_id: &str,
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+        self.data_store.find_call_sms_config(config_id).await
+    }
+
+    async fn notify_missed_call(
+        &self,
+        mail_service: Option<&Arc<MailService>>,
+        public_base_url: &str,
+        policy: &IncomingCallPolicyRecord,
+        call_log: &IncomingCallLogRecord,
+        reason: &str,
+    ) {
+        let Some(mail) = mail_service else {
+            return;
+        };
+        let (Ok(proj_uuid), Ok(policy_uuid)) =
+            (parse_uuid(&policy.project_id), parse_uuid(&policy.id))
+        else {
+            return;
+        };
+        let policy_name: String = sqlx::query_scalar(
+            r#"SELECT "name" FROM "IncomingCallPolicy" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(policy_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Incoming Call Policy".to_owned());
+
+        let mut recipients: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT DISTINCT u."_id", u."email"
+               FROM "User" u
+               WHERE u."deletedAt" IS NULL
+                 AND u."email" IS NOT NULL
+                 AND BTRIM(u."email") <> ''
+                 AND (
+                     u."_id" IN (
+                         SELECT "userId" FROM "IncomingCallPolicyOwnerUser"
+                         WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
+                     )
+                     OR u."_id" IN (
+                         SELECT tm."userId"
+                         FROM "IncomingCallPolicyOwnerTeam" ot
+                         INNER JOIN "TeamMember" tm ON tm."teamId" = ot."teamId"
+                         WHERE ot."incomingCallPolicyId" = $1
+                           AND ot."deletedAt" IS NULL
+                           AND tm."deletedAt" IS NULL
+                           AND tm."hasAcceptedInvitation" = TRUE
+                     )
+                 )"#,
+        )
+        .bind(policy_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        if recipients.is_empty() {
+            recipients = sqlx::query_as(
+                r#"SELECT DISTINCT u."_id", u."email"
+                   FROM "TeamMember" tm
+                   INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
+                   INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
+                   WHERE tm."projectId" = $1
+                     AND tm."deletedAt" IS NULL
+                     AND tm."hasAcceptedInvitation" = TRUE
+                     AND tp."permission" = 'ProjectOwner'
+                     AND u."email" IS NOT NULL
+                     AND BTRIM(u."email") <> ''"#,
+            )
+            .bind(proj_uuid)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+        }
+
+        let caller = call_log.caller_phone_number.as_deref().unwrap_or("unknown");
+        let routed = call_log.routing_phone_number.as_deref().unwrap_or("");
+        let log_url = format!(
+            "{}/dashboard/{}/on-call-duty/incoming-call-policies/{}/logs",
+            public_base_url.trim_end_matches('/'),
+            policy.project_id,
+            policy.id
+        );
+        let subject = format!("Missed incoming call on {policy_name}");
+        let mut vars = Map::new();
+        vars.insert("subject".to_owned(), json!(subject));
+        vars.insert(
+            "message".to_owned(),
+            json!(format!(
+                "<p>An incoming call from <strong>{}</strong> to <strong>{}</strong> on policy <strong>{}</strong> went unanswered.</p><p>Reason: {}</p><p><a href=\"{}\">View call logs</a></p>",
+                escape_html(caller),
+                escape_html(routed),
+                escape_html(&policy_name),
+                escape_html(reason),
+                escape_html(&log_url),
+            )),
+        );
+        for (uid, to_email) in recipients {
+            let email = OutgoingEmail {
+                to_email,
+                envelope: EmailEnvelope {
+                    subject: subject.clone(),
+                    is_subject_literal: true,
+                    template_type: Some("SimpleMessage.hbs".to_owned()),
+                    vars: vars.clone(),
+                    ..EmailEnvelope::default()
+                },
+                ..OutgoingEmail::default()
+            };
+            let opts = EmailSendOptions {
+                project_id: Some(policy.project_id.clone()),
+                about: EmailAbout {
+                    user_id: Some(uid.to_string()),
+                    ..EmailAbout::default()
+                },
+                ..EmailSendOptions::default()
+            };
+            let _ = mail.send(&email, &opts).await;
+        }
+    }
+
     async fn list_escalation_rules(
         &self,
         policy_id: &str,
@@ -462,91 +781,33 @@ impl IncomingCallStore for PgIncomingCallStore {
         project_id: &str,
         rule: &IncomingCallEscalationRuleRecord,
     ) -> Result<Option<IncomingCallResponder>, DbError> {
-        let Some(user_id_str) = rule.user_id.as_deref() else {
-            return Ok(None);
-        };
         let Ok(proj_uuid) = parse_uuid(project_id) else {
             return Ok(None);
         };
-        let Ok(user_uuid) = parse_uuid(user_id_str) else {
+
+        // Determine candidate user(s): direct `userId`, or currently on-call user from
+        // `onCallDutyPolicyScheduleId` (honoring active overrides, `#14417` Finding 3).
+        let candidate_user_ids: Vec<Uuid> = if let Some(user_id_str) = rule.user_id.as_deref() {
+            match parse_uuid(user_id_str) {
+                Ok(u) => vec![u],
+                Err(_) => return Ok(None),
+            }
+        } else if let Some(sched_id_str) = rule.on_call_duty_policy_schedule_id.as_deref() {
+            let Ok(sched_uuid) = parse_uuid(sched_id_str) else {
+                return Ok(None);
+            };
+            self.resolve_schedule_candidate_users(proj_uuid, sched_uuid)
+                .await?
+        } else {
             return Ok(None);
         };
 
-        // Ensure the responder is an active project member (`TeamMember` accepted invitation).
-        let is_member: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM "TeamMember"
-                WHERE "projectId" = $1
-                  AND "userId" = $2
-                  AND "hasAcceptedInvitation" = TRUE
-                  AND "deletedAt" IS NULL
-            )
-            "#,
-        )
-        .bind(proj_uuid)
-        .bind(user_uuid)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        if !is_member {
-            return Ok(None);
+        for user_uuid in candidate_user_ids {
+            if let Some(responder) = self.lookup_verified_responder(proj_uuid, user_uuid).await? {
+                return Ok(Some(responder));
+            }
         }
-
-        // 1. Prefer verified `UserIncomingCallNumber`.
-        let incoming_phone: Option<String> = sqlx::query_scalar(
-            r#"
-            SELECT "phone"
-            FROM "UserIncomingCallNumber"
-            WHERE "userId" = $1
-              AND "projectId" = $2
-              AND "isVerified" = TRUE
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
-            LIMIT 1
-            "#,
-        )
-        .bind(user_uuid)
-        .bind(proj_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?
-        .flatten();
-
-        if let Some(phone) = incoming_phone.filter(|p| !p.trim().is_empty()) {
-            return Ok(Some(IncomingCallResponder {
-                user_id: user_uuid.to_string(),
-                phone_number: phone,
-            }));
-        }
-
-        // 2. Fallback to verified `UserCall` (issue #11675).
-        let call_phone: Option<String> = sqlx::query_scalar(
-            r#"
-            SELECT "phone"
-            FROM "UserCall"
-            WHERE "userId" = $1
-              AND "projectId" = $2
-              AND "isVerified" = TRUE
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
-            LIMIT 1
-            "#,
-        )
-        .bind(user_uuid)
-        .bind(proj_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?
-        .flatten();
-
-        Ok(call_phone
-            .filter(|p| !p.trim().is_empty())
-            .map(|phone| IncomingCallResponder {
-                user_id: user_uuid.to_string(),
-                phone_number: phone,
-            }))
+        Ok(None)
     }
 
     async fn create_call_log(
@@ -948,6 +1209,325 @@ fn dial_status_callback_url(public_base: &str, call_log_id: &str, item_id: &str)
     )
 }
 
+/// Extracted incoming call webhook fields normalized across Twilio/Plivo (form-encoded),
+/// Telnyx (JSON `data.payload`), and Vonage (JSON or form).
+#[derive(Debug, Clone, Default)]
+pub struct IncomingCallWebhookFields {
+    pub called_phone: Option<String>,
+    pub caller_phone: Option<String>,
+    pub provider_call_id: Option<String>,
+    pub dial_call_status: Option<String>,
+    pub call_status: Option<String>,
+    pub dial_duration_secs: Option<i32>,
+}
+
+/// Parses incoming-call webhook fields from either URL-encoded form parameters (Twilio, Plivo)
+/// or JSON payloads (Telnyx Call Control, Vonage Voice, SIP Voice Gateway).
+pub fn extract_incoming_call_fields(
+    body: &[u8],
+    params: &BTreeMap<String, Vec<String>>,
+) -> IncomingCallWebhookFields {
+    let mut fields = IncomingCallWebhookFields {
+        called_phone: first_param(params, &["To", "Called", "to"]).map(str::to_owned),
+        caller_phone: first_param(params, &["From", "Caller", "from"]).map(str::to_owned),
+        provider_call_id: first_param(
+            params,
+            &["CallSid", "callSid", "call_control_id", "CallUUID", "uuid"],
+        )
+        .map(str::to_owned),
+        dial_call_status: first_param(
+            params,
+            &[
+                "DialCallStatus",
+                "dialCallStatus",
+                "DialBLegStatus",
+                "status",
+            ],
+        )
+        .map(str::to_owned),
+        call_status: first_param(
+            params,
+            &["CallStatus", "callStatus", "CallStatus", "status"],
+        )
+        .map(str::to_owned),
+        dial_duration_secs: first_param(
+            params,
+            &[
+                "DialCallDuration",
+                "dialCallDuration",
+                "DialBLegDuration",
+                "duration",
+            ],
+        )
+        .and_then(|s| s.parse::<i32>().ok()),
+    };
+
+    if fields.called_phone.is_none() || fields.provider_call_id.is_none() {
+        if let Ok(json_val) = serde_json::from_slice::<Value>(body) {
+            // Telnyx Call Control nests fields under `data.payload`; Vonage & SIP place them at top level.
+            let payload = json_val
+                .get("data")
+                .and_then(|d| d.get("payload"))
+                .unwrap_or(&json_val);
+            let read_str = |obj: &Value, keys: &[&str]| -> Option<String> {
+                keys.iter().find_map(|k| {
+                    obj.get(*k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+            };
+            if fields.called_phone.is_none() {
+                fields.called_phone = read_str(payload, &["to", "To", "called", "destination"]);
+            }
+            if fields.caller_phone.is_none() {
+                fields.caller_phone = read_str(payload, &["from", "From", "caller"]);
+            }
+            if fields.provider_call_id.is_none() {
+                fields.provider_call_id = read_str(
+                    payload,
+                    &[
+                        "call_control_id",
+                        "call_leg_id",
+                        "uuid",
+                        "conversation_uuid",
+                        "call_id",
+                        "CallSid",
+                    ],
+                );
+            }
+            if fields.dial_call_status.is_none() {
+                fields.dial_call_status = read_str(
+                    payload,
+                    &["dial_call_status", "hangup_cause", "status", "state"],
+                );
+            }
+            if fields.call_status.is_none() {
+                fields.call_status = read_str(payload, &["status", "state"])
+                    .or_else(|| read_str(&json_val, &["status"]));
+            }
+            if fields.dial_duration_secs.is_none() {
+                fields.dial_duration_secs = payload.get("duration").and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n as i32)
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i32>().ok()))
+                });
+            }
+        }
+    }
+
+    fields
+}
+
+fn collect_config_secret(cfg: &ProjectCallSmsConfigRecord, keys: &[&str]) -> Option<String> {
+    let sec_map = cfg
+        .provider_secrets
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let cfg_map = cfg
+        .provider_config
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for map in [&sec_map, &cfg_map] {
+        for key in keys {
+            if let Some(s) = map
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Outcome of verifying an incoming-call webhook across Twilio, Telnyx, Vonage, Plivo, and SIP
+/// Voice Gateway (`#14417` Finding 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingCallAuthOutcome {
+    /// Request signature matched a configured credential.
+    Verified,
+    /// No provider credentials were configured for this policy / installation.
+    NotConfigured,
+    /// Credentials were configured, but the request signature was missing or invalid.
+    Forbidden,
+}
+
+/// Verifies an incoming-call webhook signature using the provisioning `ProjectCallSMSConfig`
+/// (if present) plus server-level Twilio and alternative provider secrets.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_incoming_call_webhook(
+    provider_config: Option<&ProjectCallSmsConfigRecord>,
+    twilio_tokens: &[String],
+    alt_secrets: &AltProviderCallbackSecrets,
+    headers: &HeaderMap,
+    urls: &[String],
+    params: &BTreeMap<String, Vec<String>>,
+    raw_body: &[u8],
+    now_epoch_secs: i64,
+) -> IncomingCallAuthOutcome {
+    let provider_kind = provider_config
+        .and_then(|c| c.provider_type.as_deref())
+        .and_then(parse_telephony_provider_kind);
+
+    let mut telnyx_keys: Vec<String> = alt_secrets.telnyx_public_keys.clone();
+    let mut vonage_secrets: Vec<String> = alt_secrets.vonage_signature_secrets.clone();
+    let mut plivo_tokens: Vec<String> = alt_secrets.plivo_auth_tokens.clone();
+    let mut sip_secrets: Vec<String> = alt_secrets.sip_gateway_secrets.clone();
+
+    if let Some(cfg) = provider_config {
+        if let Some(k) = collect_config_secret(
+            cfg,
+            &[
+                "telnyxPublicKey",
+                "publicKey",
+                "webhookPublicKey",
+                "telnyx_public_key",
+            ],
+        ) {
+            telnyx_keys.insert(0, k);
+        }
+        if let Some(s) = collect_config_secret(
+            cfg,
+            &[
+                "vonageSignatureSecret",
+                "signatureSecret",
+                "webhookSecret",
+                "vonage_signature_secret",
+            ],
+        ) {
+            vonage_secrets.insert(0, s);
+        }
+        if let Some(t) = collect_config_secret(cfg, &["plivoAuthToken", "authToken", "auth_token"])
+        {
+            plivo_tokens.insert(0, t);
+        }
+        if let Some(s) = collect_config_secret(
+            cfg,
+            &[
+                "sipWebhookSecret",
+                "webhookSecret",
+                "sharedSecret",
+                "secret",
+            ],
+        ) {
+            sip_secrets.insert(0, s);
+        }
+    }
+
+    // 1. Check Telnyx Ed25519 signature when Telnyx header or Telnyx provider is active.
+    let telnyx_sig = header_str(headers, "telnyx-signature-ed25519");
+    let telnyx_ts = header_str(headers, "telnyx-timestamp");
+    if (provider_kind == Some(TelephonyProviderKind::Telnyx) || telnyx_sig.is_some())
+        && !telnyx_keys.is_empty()
+    {
+        if telnyx_keys.iter().any(|k| {
+            verify_telnyx_webhook_signature(k, telnyx_ts, telnyx_sig, raw_body, now_epoch_secs)
+        }) {
+            return IncomingCallAuthOutcome::Verified;
+        }
+        if provider_kind == Some(TelephonyProviderKind::Telnyx) {
+            return IncomingCallAuthOutcome::Forbidden;
+        }
+    }
+
+    // 2. Check Vonage HS256 Bearer JWT when Authorization header or Vonage provider is active.
+    let auth_hdr = header_str(headers, "authorization");
+    if (provider_kind == Some(TelephonyProviderKind::Vonage) || auth_hdr.is_some())
+        && !vonage_secrets.is_empty()
+    {
+        let body_opt = (!raw_body.is_empty()).then_some(raw_body);
+        if vonage_secrets.iter().any(|sec| {
+            verify_vonage_webhook_jwt(auth_hdr, sec, body_opt, now_epoch_secs)
+                || verify_vonage_webhook_jwt(auth_hdr, sec, None, now_epoch_secs)
+        }) {
+            return IncomingCallAuthOutcome::Verified;
+        }
+        if provider_kind == Some(TelephonyProviderKind::Vonage) {
+            return IncomingCallAuthOutcome::Forbidden;
+        }
+    }
+
+    // 3. Check Plivo V3 signature when Plivo header or Plivo provider is active.
+    let plivo_sig = header_str(headers, "x-plivo-signature-v3");
+    let plivo_nonce = header_str(headers, "x-plivo-signature-v3-nonce");
+    if (provider_kind == Some(TelephonyProviderKind::Plivo) || plivo_sig.is_some())
+        && !plivo_tokens.is_empty()
+    {
+        if let (Some(sig), Some(nonce)) = (plivo_sig, plivo_nonce) {
+            if plivo_tokens.iter().any(|tok| {
+                urls.iter()
+                    .any(|url| verify_plivo_v3_signature(tok, url, params, nonce, sig))
+            }) {
+                return IncomingCallAuthOutcome::Verified;
+            }
+        }
+        if provider_kind == Some(TelephonyProviderKind::Plivo) {
+            return IncomingCallAuthOutcome::Forbidden;
+        }
+    }
+
+    // 4. Check SIP Voice Gateway HMAC signature when header or provider is active.
+    let sip_sig = header_str(headers, "x-oneuptime-signature");
+    if (provider_kind == Some(TelephonyProviderKind::SipVoiceGateway) || sip_sig.is_some())
+        && !sip_secrets.is_empty()
+    {
+        if let (Some(sig), Ok(raw_body_str)) = (sip_sig, std::str::from_utf8(raw_body)) {
+            if sip_secrets
+                .iter()
+                .any(|sec| verify_sip_voice_gateway_signature(raw_body_str, sig, sec))
+            {
+                return IncomingCallAuthOutcome::Verified;
+            }
+        }
+        if provider_kind == Some(TelephonyProviderKind::SipVoiceGateway) {
+            return IncomingCallAuthOutcome::Forbidden;
+        }
+    }
+
+    // 5. Default: Twilio HMAC-SHA1 signature.
+    if !twilio_tokens.is_empty() {
+        if verify_any_twilio_auth_token(twilio_tokens, headers, urls, params) {
+            return IncomingCallAuthOutcome::Verified;
+        }
+        return IncomingCallAuthOutcome::Forbidden;
+    }
+
+    // If any alternative secret was configured for the matched provider but did not verify,
+    // deny rather than claiming misconfiguration.
+    if !telnyx_keys.is_empty()
+        || !vonage_secrets.is_empty()
+        || !plivo_tokens.is_empty()
+        || !sip_secrets.is_empty()
+    {
+        return IncomingCallAuthOutcome::Forbidden;
+    }
+
+    IncomingCallAuthOutcome::NotConfigured
+}
+
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// `POST /incoming-call/voice` — handles a new incoming phone call routed by policy.
 pub(crate) async fn handle_incoming_call_voice(
     State(state): State<Arc<NotificationRouterState>>,
@@ -956,15 +1536,12 @@ pub(crate) async fn handle_incoming_call_voice(
     body: Bytes,
 ) -> Response {
     let params = parse_form_params(&body);
-    let Some(called_phone) = first_param(&params, &["To", "Called", "to"]) else {
+    let fields = extract_incoming_call_fields(&body, &params);
+    let Some(called_phone) = fields.called_phone.as_deref() else {
         return plain_status(StatusCode::BAD_REQUEST, "Bad Request");
     };
-    let caller_phone = first_param(&params, &["From", "Caller", "from"])
-        .unwrap_or("unknown")
-        .to_owned();
-    let provider_call_id = first_param(&params, &["CallSid", "callSid", "call_control_id"])
-        .unwrap_or("")
-        .to_owned();
+    let caller_phone = fields.caller_phone.unwrap_or_else(|| "unknown".to_owned());
+    let provider_call_id = fields.provider_call_id.unwrap_or_default();
 
     let Some(store) = &state.incoming_call_store else {
         return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
@@ -979,15 +1556,36 @@ pub(crate) async fn handle_incoming_call_voice(
         }
     };
 
-    // Verify Twilio webhook signature using the config that provisioned this number.
+    // Load provisioning config (for Twilio, Telnyx, Vonage, Plivo, or SIP Voice Gateway auth).
     let mut auth_tokens = Vec::new();
+    let mut provider_config: Option<ProjectCallSmsConfigRecord> = None;
     if let Some(cfg_id) = config_id.as_deref() {
-        match store.find_twilio_auth_token(cfg_id).await {
-            Ok(Some(tok)) if !tok.is_empty() => auth_tokens.push(tok),
-            Ok(_) => {}
+        match store.find_call_sms_config(cfg_id).await {
+            Ok(Some(cfg)) => {
+                if let Some(ref tok) = cfg.twilio_auth_token {
+                    if !tok.is_empty() {
+                        auth_tokens.push(tok.clone());
+                    }
+                }
+                provider_config = Some(cfg);
+            }
+            Ok(None) => {}
             Err(e) => {
-                tracing::error!("Failed to load Twilio config for incoming call: {e}");
+                tracing::error!("Failed to load call/SMS config for incoming call: {e}");
                 return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+            }
+        }
+        if auth_tokens.is_empty() {
+            match store.find_twilio_auth_token(cfg_id).await {
+                Ok(Some(tok)) if !tok.is_empty() => auth_tokens.push(tok),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::error!("Failed to load Twilio config for incoming call: {e}");
+                    return plain_status(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Internal Server Error",
+                    );
+                }
             }
         }
     }
@@ -1000,13 +1598,25 @@ pub(crate) async fn handle_incoming_call_voice(
             auth_tokens.push(server_tok.to_owned());
         }
     }
-    if auth_tokens.is_empty() {
-        return plain_status(StatusCode::BAD_REQUEST, "Policy not configured correctly");
-    }
 
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    if !verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return plain_status(StatusCode::FORBIDDEN, "Forbidden");
+    match verify_incoming_call_webhook(
+        provider_config.as_ref(),
+        &auth_tokens,
+        &state.alt_callback_secrets,
+        &headers,
+        &urls,
+        &params,
+        &body,
+        Utc::now().timestamp(),
+    ) {
+        IncomingCallAuthOutcome::Verified => {}
+        IncomingCallAuthOutcome::NotConfigured => {
+            return plain_status(StatusCode::BAD_REQUEST, "Policy not configured correctly");
+        }
+        IncomingCallAuthOutcome::Forbidden => {
+            return plain_status(StatusCode::FORBIDDEN, "Forbidden");
+        }
     }
 
     let call_log = match store
@@ -1065,6 +1675,15 @@ pub(crate) async fn handle_incoming_call_voice(
                     ended_at: Some(Utc::now()),
                     ..IncomingCallLogPatch::default()
                 },
+            )
+            .await;
+        store
+            .notify_missed_call(
+                state.mail_service.as_ref(),
+                &state.twilio_public_base_url,
+                &policy,
+                &call_log,
+                "No on-call engineer was available to answer.",
             )
             .await;
         let msg = policy
@@ -1227,10 +1846,21 @@ async fn handle_incoming_call_dial_status_inner(
     };
 
     let mut auth_tokens = Vec::new();
+    let mut provider_config: Option<ProjectCallSmsConfigRecord> = None;
     if let Some(cfg_id) = config_id.as_deref() {
-        if let Ok(Some(tok)) = store.find_twilio_auth_token(cfg_id).await {
-            if !tok.is_empty() {
-                auth_tokens.push(tok);
+        if let Ok(Some(cfg)) = store.find_call_sms_config(cfg_id).await {
+            if let Some(ref tok) = cfg.twilio_auth_token {
+                if !tok.is_empty() {
+                    auth_tokens.push(tok.clone());
+                }
+            }
+            provider_config = Some(cfg);
+        }
+        if auth_tokens.is_empty() {
+            if let Ok(Some(tok)) = store.find_twilio_auth_token(cfg_id).await {
+                if !tok.is_empty() {
+                    auth_tokens.push(tok);
+                }
             }
         }
     }
@@ -1243,14 +1873,26 @@ async fn handle_incoming_call_dial_status_inner(
             auth_tokens.push(server_tok.to_owned());
         }
     }
-    if auth_tokens.is_empty() {
-        return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
-    }
 
     let params = parse_form_params(&body);
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    if !verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return plain_status(StatusCode::FORBIDDEN, "Forbidden");
+    match verify_incoming_call_webhook(
+        provider_config.as_ref(),
+        &auth_tokens,
+        &state.alt_callback_secrets,
+        &headers,
+        &urls,
+        &params,
+        &body,
+        Utc::now().timestamp(),
+    ) {
+        IncomingCallAuthOutcome::Verified => {}
+        IncomingCallAuthOutcome::NotConfigured => {
+            return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
+        }
+        IncomingCallAuthOutcome::Forbidden => {
+            return plain_status(StatusCode::FORBIDDEN, "Forbidden");
+        }
     }
 
     let item = match store.find_call_log_item_by_id(call_log_item_id).await {
@@ -1274,15 +1916,13 @@ async fn handle_incoming_call_dial_status_inner(
         return xml_response(generate_hangup_twiml(None, None));
     }
 
-    let dial_call_status = first_param(&params, &["DialCallStatus", "dialCallStatus"])
-        .unwrap_or("")
+    let fields = extract_incoming_call_fields(&body, &params);
+    let dial_call_status = fields
+        .dial_call_status
+        .unwrap_or_default()
         .to_ascii_lowercase();
-    let call_status = first_param(&params, &["CallStatus", "callStatus"])
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let dial_duration_secs = first_param(&params, &["DialCallDuration", "dialCallDuration"])
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(0);
+    let call_status = fields.call_status.unwrap_or_default().to_ascii_lowercase();
+    let dial_duration_secs = fields.dial_duration_secs.unwrap_or(0);
 
     let is_answered = matches!(dial_call_status.as_str(), "completed" | "answered");
     let caller_hung_up = !is_answered && matches!(call_status.as_str(), "completed" | "canceled");
@@ -1416,6 +2056,15 @@ async fn handle_incoming_call_dial_status_inner(
             },
         )
         .await;
+    store
+        .notify_missed_call(
+            state.mail_service.as_ref(),
+            &state.twilio_public_base_url,
+            &policy,
+            &call_log,
+            "Every escalation rule went unanswered.",
+        )
+        .await;
     let no_answer_msg = policy
         .no_answer_message
         .as_deref()
@@ -1468,4 +2117,123 @@ async fn dial_next_responder(
         &callback_url,
         policy.greeting_language.as_deref(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::hmac;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+
+    #[test]
+    fn extracts_telnyx_and_vonage_json_incoming_call_fields() {
+        let telnyx_body = br#"{"data":{"event_type":"call.initiated","payload":{"to":"+14155550100","from":"+14155550199","call_control_id":"v3:abc123"}}}"#;
+        let fields = extract_incoming_call_fields(telnyx_body, &BTreeMap::new());
+        assert_eq!(fields.called_phone.as_deref(), Some("+14155550100"));
+        assert_eq!(fields.caller_phone.as_deref(), Some("+14155550199"));
+        assert_eq!(fields.provider_call_id.as_deref(), Some("v3:abc123"));
+
+        let vonage_body = br#"{"to":"14155550200","from":"14155550299","uuid":"vonage-call-1","status":"answered","duration":"42"}"#;
+        let vfields = extract_incoming_call_fields(vonage_body, &BTreeMap::new());
+        assert_eq!(vfields.called_phone.as_deref(), Some("14155550200"));
+        assert_eq!(vfields.caller_phone.as_deref(), Some("14155550299"));
+        assert_eq!(vfields.provider_call_id.as_deref(), Some("vonage-call-1"));
+        assert_eq!(vfields.dial_duration_secs, Some(42));
+    }
+
+    #[test]
+    fn verifies_telnyx_ed25519_and_vonage_hs256_incoming_call_webhooks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Telnyx Ed25519
+        let seed = [7u8; 32];
+        let kp = Ed25519KeyPair::from_seed_unchecked(&seed)?;
+        let pub_b64 = STANDARD.encode(kp.public_key().as_ref());
+        let body = br#"{"data":{"payload":{"to":"+14155550100"}}}"#;
+        let ts = "1700000000";
+        let mut msg = format!("{ts}|").into_bytes();
+        msg.extend_from_slice(body);
+        let sig = kp.sign(&msg);
+        let mut headers = HeaderMap::new();
+        headers.insert("telnyx-timestamp", ts.parse()?);
+        headers.insert(
+            "telnyx-signature-ed25519",
+            STANDARD.encode(sig.as_ref()).parse()?,
+        );
+        let cfg = ProjectCallSmsConfigRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            provider_type: Some("Telnyx".to_owned()),
+            twilio_account_sid: None,
+            twilio_auth_token: None,
+            twilio_primary_phone_number: None,
+            twilio_call_voice: None,
+            provider_config: None,
+            provider_secrets: Some(json!({ "telnyxPublicKey": pub_b64 }).to_string()),
+        };
+        assert_eq!(
+            verify_incoming_call_webhook(
+                Some(&cfg),
+                &[],
+                &AltProviderCallbackSecrets::default(),
+                &headers,
+                &[],
+                &BTreeMap::new(),
+                body,
+                1_700_000_010,
+            ),
+            IncomingCallAuthOutcome::Verified
+        );
+        // Tampered body must be forbidden
+        assert_eq!(
+            verify_incoming_call_webhook(
+                Some(&cfg),
+                &[],
+                &AltProviderCallbackSecrets::default(),
+                &headers,
+                &[],
+                &BTreeMap::new(),
+                b"{}",
+                1_700_000_010,
+            ),
+            IncomingCallAuthOutcome::Forbidden
+        );
+
+        // 2. Vonage HS256 Bearer JWT
+        let secret = "vonage-super-secret";
+        let hdr_b64 = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let pay_b64 = URL_SAFE_NO_PAD.encode(r#"{"exp":1700003600}"#);
+        let signing_input = format!("{hdr_b64}.{pay_b64}");
+        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+        let jwt_sig = URL_SAFE_NO_PAD.encode(hmac::sign(&key, signing_input.as_bytes()).as_ref());
+        let jwt = format!("Bearer {signing_input}.{jwt_sig}");
+        let mut v_headers = HeaderMap::new();
+        v_headers.insert("authorization", jwt.parse()?);
+        let v_cfg = ProjectCallSmsConfigRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            provider_type: Some("Vonage".to_owned()),
+            twilio_account_sid: None,
+            twilio_auth_token: None,
+            twilio_primary_phone_number: None,
+            twilio_call_voice: None,
+            provider_config: None,
+            provider_secrets: Some(json!({ "vonageSignatureSecret": secret }).to_string()),
+        };
+        assert_eq!(
+            verify_incoming_call_webhook(
+                Some(&v_cfg),
+                &[],
+                &AltProviderCallbackSecrets::default(),
+                &v_headers,
+                &[],
+                &BTreeMap::new(),
+                b"{}",
+                1_700_000_010,
+            ),
+            IncomingCallAuthOutcome::Verified
+        );
+        Ok(())
+    }
 }

@@ -18,7 +18,10 @@ use super::{
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::group_record_in_postgres;
 use crate::record_locks::{RecordLockGuard, RecordLocks};
-use crate::record_on_call::schedule_on_call_policies_for_record;
+use crate::record_on_call::{
+    on_record_state_changed, reevaluate_waiting_runs_on_record_change,
+    schedule_on_call_policies_for_record,
+};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
 };
@@ -59,7 +62,10 @@ pub(super) fn register(
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
             record.names().timeline_table,
-            Arc::new(TimelineHooks { record }),
+            Arc::new(TimelineHooks {
+                record,
+                postgres: deps.postgres.clone(),
+            }),
         )?;
     }
     for episode in [EpisodeRecord::Incident, EpisodeRecord::Alert] {
@@ -70,7 +76,10 @@ pub(super) fn register(
         registry.register(episode.names().table, Arc::new(hooks))?;
         registry.register(
             episode.names().timeline_table,
-            Arc::new(EpisodeTimelineHooks { episode }),
+            Arc::new(EpisodeTimelineHooks {
+                episode,
+                postgres: deps.postgres.clone(),
+            }),
         )?;
     }
     registry.register(
@@ -707,6 +716,39 @@ impl ModelHooks for RecordHooks {
             self.before_incident_update(ctx, &mut update_by).await?;
         }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let data = &on_update.update_by.data;
+        let affects_rules = data.contains_key("incidentSeverityId")
+            || data.contains_key("alertSeverityId")
+            || data.contains_key("title")
+            || data.contains_key("description")
+            || data.contains_key("labels");
+        if affects_rules {
+            if let (Some(ref pool), Some(tenant)) = (
+                &self.postgres,
+                on_update.update_by.props.tenant_id.as_deref(),
+            ) {
+                if let Ok(proj_uuid) = Uuid::parse_str(tenant) {
+                    let kind = match self.record {
+                        Record::Incident => TriggeredRecordKind::Incident,
+                        Record::Alert => TriggeredRecordKind::Alert,
+                    };
+                    for &rec_id in updated_ids {
+                        let _ =
+                            reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
+                                .await;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Node's `onCreateSuccess`, in its chain's order, each step logged and gone on from as
@@ -2155,6 +2197,7 @@ fn timeline_starts_at(at: Option<&Value>) -> Value {
 #[derive(Debug)]
 struct TimelineHooks {
     record: Record,
+    postgres: Option<PgPool>,
 }
 
 /// What a timeline row's create carries from before its write to after: the rows either side
@@ -2343,12 +2386,36 @@ impl ModelHooks for TimelineHooks {
         }
         if !is_set(&created, "endsAt") {
             let [state_column, _] = names.timeline_state_keys;
-            let record = object([("_id", json!(id_of(&created, names.record_column)))]);
-            let state = object([(names.state_keys[0], json!(id_of(&created, state_column)))]);
+            let rec_id_str = id_of(&created, names.record_column);
+            let state_id_str = id_of(&created, state_column);
+            let proj_id_str = id_of(&created, "projectId");
+            let record = object([("_id", json!(&rec_id_str))]);
+            let state = object([(names.state_keys[0], json!(&state_id_str))]);
             let props = follow_on_props(&on_create.create_by.props);
             ctx.service
                 .update_one_by(table(names.table)?, record, state, &props)
                 .await?;
+            if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
+                &self.postgres,
+                Uuid::parse_str(&proj_id_str),
+                Uuid::parse_str(&rec_id_str),
+                Uuid::parse_str(&state_id_str),
+            ) {
+                let kind = match self.record {
+                    Record::Incident => TriggeredRecordKind::Incident,
+                    Record::Alert => TriggeredRecordKind::Alert,
+                };
+                let _ = on_record_state_changed(
+                    pool,
+                    kind,
+                    proj_uuid,
+                    rec_uuid,
+                    names.state_table,
+                    state_uuid,
+                    Utc::now(),
+                )
+                .await;
+            }
         }
         drop(held);
         Ok(created)
@@ -2669,6 +2736,39 @@ impl ModelHooks for EpisodeHooks {
 
         Ok(created)
     }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let data = &on_update.update_by.data;
+        let affects_rules = data.contains_key("incidentSeverityId")
+            || data.contains_key("alertSeverityId")
+            || data.contains_key("title")
+            || data.contains_key("description")
+            || data.contains_key("labels");
+        if affects_rules {
+            if let (Some(ref pool), Some(tenant)) = (
+                &self.postgres,
+                on_update.update_by.props.tenant_id.as_deref(),
+            ) {
+                if let Ok(proj_uuid) = Uuid::parse_str(tenant) {
+                    let kind = match self.episode {
+                        EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
+                        EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
+                    };
+                    for &rec_id in updated_ids {
+                        let _ =
+                            reevaluate_waiting_runs_on_record_change(pool, kind, proj_uuid, rec_id)
+                                .await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Inserts an episode's initial state timeline row unless its timeline already holds that state.
@@ -2751,6 +2851,7 @@ async fn episode_first_state(
 #[derive(Debug)]
 struct EpisodeTimelineHooks {
     episode: EpisodeRecord,
+    postgres: Option<PgPool>,
 }
 
 #[async_trait]
@@ -2922,11 +3023,32 @@ impl ModelHooks for EpisodeTimelineHooks {
             ctx.service
                 .update_one_by(
                     table(names.table)?,
-                    object([("_id", json!(episode_id))]),
+                    object([("_id", json!(&episode_id))]),
                     update,
                     &props,
                 )
                 .await?;
+            if let (Some(ref pool), Ok(proj_uuid), Ok(ep_uuid), Ok(state_uuid)) = (
+                &self.postgres,
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&episode_id),
+                Uuid::parse_str(&state_id),
+            ) {
+                let kind = match self.episode {
+                    EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
+                    EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
+                };
+                let _ = on_record_state_changed(
+                    pool,
+                    kind,
+                    proj_uuid,
+                    ep_uuid,
+                    names.state_table,
+                    state_uuid,
+                    Utc::now(),
+                )
+                .await;
+            }
         }
 
         drop(held);

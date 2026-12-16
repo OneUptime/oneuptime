@@ -245,6 +245,9 @@ async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::
             .upsert_project(ProjectRecord::new(project, name))
             .await?;
     }
+    for (_, user, project, _) in roles {
+        people.add(project, user).await?;
+    }
     clock.set(t0());
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
@@ -1011,7 +1014,10 @@ async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> Test
             "/on-call-test-page/fire-drill/start",
             json!({ "monitorId": INCIDENT, "onCallDutyPolicyIds": [POLICY] }),
         ),
-        ("/paging-ladder/apply-default", json!({})),
+        (
+            "/paging-ladder/apply-default",
+            json!({ "userIds": [MEMBER] }),
+        ),
         ("/paging-ladder/apply", ladder.clone()),
     ];
     for (uri, body) in writes {
@@ -1656,20 +1662,22 @@ async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestRes
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["pages"][0]["executionLogId"], json!(run.id));
     assert_eq!(
-        body,
-        json!({ "pages": [{
-            "executionLogId": run.id,
-            "preview": {
-                "outcome": "NextRulePaged",
-                "isPreview": true,
-                "isDirectPage": false,
-                "rule": { "order": 2, "name": "Level 2" },
-                "ruleCount": 2,
-                "levelChoices": [{ "escalationRuleId": RULE_2, "order": 2, "name": "Level 2" }],
-            },
-        }] })
+        body["pages"][0]["preview"],
+        json!({
+            "outcome": "NextRulePaged",
+            "isPreview": true,
+            "isDirectPage": false,
+            "policyName": "Primary",
+            "rule": { "order": 2, "name": "Level 2" },
+            "ruleCount": 2,
+            "levelChoices": [{ "escalationRuleId": RULE_2, "order": 2, "name": "Level 2" }],
+        })
     );
+    assert!(body["pages"][0]["sentence"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
     let (status, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
     let answer = &body["answers"][0];
@@ -1682,10 +1690,12 @@ async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestRes
             "outcome": "NextRulePaged",
             "isPreview": false,
             "isDirectPage": false,
+            "policyName": "Primary",
             "rule": { "order": 2, "name": "Level 2" },
             "ruleCount": 2,
         })
     );
+    assert!(answer["sentence"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(answer["advance"]["executedRuleId"], RULE_2);
     assert_eq!(answer["advance"]["pagedUserIds"], json!([THIRD]));
     let member_page = w
@@ -1910,6 +1920,7 @@ async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> Test
             "outcome": "PolicyStartedAgain",
             "isPreview": true,
             "isDirectPage": false,
+            "policyName": "Primary",
             "rule": { "order": 1, "name": "Level 1" },
             "ruleCount": 2,
         })
@@ -1943,6 +1954,7 @@ async fn passing_on_the_last_level_of_a_policy_that_does_not_repeat_ends_the_run
             "outcome": "PagingStopped",
             "isPreview": true,
             "isDirectPage": false,
+            "policyName": "Primary",
             "ruleCount": 1,
         })
     );
@@ -2160,7 +2172,13 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        json!({ "canAddForSelf": false, "canAddForOthers": true, "userId": null })
+        json!({
+            "global": true,
+            "onCallDutyPolicyIds": [],
+            "canAddForSelf": false,
+            "canAddForOthers": true,
+            "userId": null,
+        })
     );
     let (status, body) = w
         .post(
@@ -2172,7 +2190,13 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        json!({ "canAddForSelf": true, "canAddForOthers": false, "userId": MEMBER })
+        json!({
+            "global": false,
+            "onCallDutyPolicyIds": [],
+            "canAddForSelf": true,
+            "canAddForOthers": false,
+            "userId": MEMBER,
+        })
     );
     Ok(())
 }
@@ -3237,7 +3261,8 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["lastReadAt"], json!(t0()));
     assert_eq!(body["lastReadAttemptAt"], json!(later));
-    assert_eq!(body["lastReadError"], "The link answered 404.");
+    assert_eq!(body["lastReadError"], "NotFound");
+    assert_eq!(body["lastReadHttpStatus"], 404);
     assert_eq!(body["nextReadAt"], json!(later + Duration::minutes(60)));
     let stored = w
         .store
@@ -4137,17 +4162,30 @@ async fn on_duty_lists_only_the_policies_that_page_the_caller() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["evaluatedAt"], json!(t0()));
     assert_eq!(
-        body,
-        json!({
-            "onCallDutyPolicies": [{
-                "policyId": POLICY,
-                "policyName": "Primary",
-                "escalationRuleIds": [RULE_1],
-            }],
-            "evaluatedAt": t0(),
-        })
+        body["onCallDutyPolicies"],
+        json!([{
+            "projectId": PROJ,
+            "policyId": POLICY,
+            "policyName": "Primary",
+            "escalationRuleIds": [RULE_1],
+        }])
     );
+    assert_eq!(
+        body["escalationRulesByUser"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        body["escalationRulesByUser"][0]["onCallDutyPolicy"]["_id"],
+        POLICY
+    );
+    assert_eq!(
+        body["escalationRulesByUser"][0]["onCallDutyPolicy"]["name"],
+        "Primary"
+    );
+    assert!(body["escalationRulesByTeam"].is_array());
+    assert!(body["escalationRulesBySchedule"].is_array());
     Ok(())
 }
 
@@ -4332,34 +4370,29 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     assert_eq!(body["monitorId"], MONITOR);
     assert_eq!(body["monitorName"], "Checkout API");
     assert_eq!(body["eventKey"], DRILL_KEY);
+    assert!(body["cost"]["isPaid"].is_boolean());
+    let policies = body["policies"].as_array().ok_or("policies array")?;
+    assert_eq!(policies.len(), 4);
+    assert_eq!(policies[0]["policyId"], POLICY);
+    assert_eq!(policies[0]["policyName"], "Primary");
+    assert_eq!(policies[0]["mayTest"], true);
+    assert_eq!(policies[0]["firstLevelUserIds"], json!([MEMBER]));
+    assert_eq!(policies[0]["walkLevels"], json!([]));
+    assert_eq!(policies[0]["preview"]["kind"], "Policy");
+    assert_eq!(policies[0]["preview"]["people"][0]["userId"], MEMBER);
     assert_eq!(
-        body["policies"],
-        json!([
-            {
-                "policyId": POLICY,
-                "policyName": "Primary",
-                "mayTest": true,
-                "firstLevelUserIds": [MEMBER],
-                "walkLevels": [],
-            },
-            {
-                "policyId": FOREIGN_POLICY,
-                "policyName": "",
-                "mayTest": false,
-            },
-            {
-                "policyId": empty,
-                "policyName": "Empty",
-                "mayTest": true,
-                "firstLevelUserIds": [],
-                "walkLevels": [],
-            },
-            {
-                "policyId": MISSING,
-                "policyName": "",
-                "mayTest": false,
-            },
-        ])
+        policies[1],
+        json!({ "policyId": FOREIGN_POLICY, "policyName": "", "mayTest": false })
+    );
+    assert_eq!(policies[2]["policyId"], empty);
+    assert_eq!(policies[2]["policyName"], "Empty");
+    assert_eq!(policies[2]["mayTest"], true);
+    assert_eq!(policies[2]["firstLevelUserIds"], json!([]));
+    assert_eq!(policies[2]["walkLevels"], json!([]));
+    assert_eq!(policies[2]["preview"]["levelCount"], 0);
+    assert_eq!(
+        policies[3],
+        json!({ "policyId": MISSING, "policyName": "", "mayTest": false })
     );
     Ok(())
 }
@@ -5012,6 +5045,43 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
 async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult {
     let w = world().await?;
     w.people.add_methods(PROJ, MEMBER, &["Call"]).await?;
+    w.people.add_methods(PROJ, ADMIN, &["Email"]).await?;
+    w.readiness(MEMBER).await?;
+    w.readiness(THIRD).await?;
+    // Seed caller's own ladder to verify apply-default NEVER overwrites the admin's own rules!
+    let admin_own = vec![PagingLadderStep {
+        start_after_minutes: 0,
+        method_type: "Email".to_string(),
+        method_id: None,
+    }];
+    w.store
+        .set_user_paging_ladder(PROJ, ADMIN, admin_own.clone())
+        .await?;
+
+    // Non-admin member cannot apply default ladder to members (422).
+    let (status, _) = w
+        .post(
+            "/paging-ladder/apply-default",
+            Who::Member,
+            json!({ "userIds": [MEMBER] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Missing default ladder refuses cleanly without touching caller's rules.
+    let (status, _) = w
+        .post(
+            "/paging-ladder/apply-default",
+            Who::Admin,
+            json!({ "userIds": [MEMBER] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        w.store.get_user_paging_ladder(PROJ, ADMIN).await?,
+        admin_own
+    );
+
     let steps = vec![PagingLadderStep {
         start_after_minutes: 0,
         method_type: "Call".to_string(),
@@ -5020,12 +5090,36 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
     w.store
         .set_default_paging_ladder(PROJ, steps.clone())
         .await?;
+    // Update MEMBER's readiness profile with a verified Call method and THIRD with Email only.
+    if let Some(mut p) = w.store.get_user_readiness(PROJ, MEMBER).await? {
+        p.methods
+            .push(ou_domain_incidents::state::ReadinessMethodRecord {
+                method_id: "77777777-7777-4777-8777-777777777701".to_string(),
+                method_type: "Call".to_string(),
+                masked_identifier: "+1***1234".to_string(),
+                is_verified: true,
+                is_added_by_admin: false,
+                is_usable_unverified: false,
+                is_undelivered: false,
+            });
+        w.store.upsert_user_readiness(p).await?;
+    }
     let (status, body) = w
-        .post("/paging-ladder/apply-default", Who::Member, json!({}))
+        .post(
+            "/paging-ladder/apply-default",
+            Who::Admin,
+            json!({ "userIds": [MEMBER, THIRD] }),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["steps"], json!(steps));
-    assert_eq!(w.store.get_user_paging_ladder(PROJ, MEMBER).await?, steps);
+    assert_eq!(body["results"][0]["userId"], MEMBER);
+    assert_eq!(body["results"][0]["outcome"], "Applied");
+    assert_eq!(body["results"][1]["userId"], THIRD);
+    assert_eq!(body["results"][1]["outcome"], "Skipped");
+    assert_eq!(
+        w.store.get_user_paging_ladder(PROJ, ADMIN).await?,
+        admin_own
+    );
 
     let (status, body) = w
         .post("/paging-ladder/apply", Who::Member, json!({ "steps": [] }))

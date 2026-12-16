@@ -3890,16 +3890,19 @@ async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
     ] {
         let (status, body) = w.get(&format!("{uri}{query}"), &monitor_viewer).await?;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["monitorId"], MON_1);
+        assert_eq!(body["monitorName"], "Checkout API");
+        assert_eq!(body["refreshed"], refreshed);
         assert_eq!(
-            body,
-            json!({
-                "monitorId": MON_1,
-                "monitorName": "Checkout API",
-                "refreshed": refreshed,
-                "policies": [{ "policyId": POLICY_1, "policyName": "Policy 61", "levelCount": 2 }],
-                "statusPageIds": [SP_1],
-            })
+            body["policies"],
+            json!([{ "policyId": POLICY_1, "policyName": "Policy 61", "levelCount": 2 }])
         );
+        assert_eq!(body["statusPageIds"], json!([SP_1]));
+        // Full Dashboard WhoIsToldResult contract (`isWhoIsToldResult`):
+        assert!(body["criteria"].is_array());
+        assert!(body["breaks"].is_array());
+        assert!(body["channels"].is_object());
+        assert!(body["checkedAt"].is_string());
     }
     Ok(())
 }
@@ -3930,22 +3933,23 @@ async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> Tes
 
     let group_reader = w.sign_in(MEMBER, &["ProjectUser", "ReadMonitorGroup"])?;
     let (status, body) = w.get(&uri, &group_reader).await?;
-    assert_eq!(
-        (status, body),
-        (
-            StatusCode::OK,
-            json!({ "monitorGroupId": GROUP_1, "monitors": [] })
-        )
-    );
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["monitorGroupId"], GROUP_1);
+    assert_eq!(body["monitorCount"], 0);
+    assert_eq!(body["monitors"], json!([]));
+    assert!(body["checkedAt"].is_string());
+
     let (status, body) = w.get(&format!("{uri}?refresh=true"), &w.owner()?).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body,
-        json!({
-            "monitorGroupId": GROUP_1,
-            "monitors": [{ "monitorId": MON_1, "monitorName": "Checkout API", "onCallPolicyIds": [POLICY_1], "statusPageIds": [SP_1] }],
-        })
-    );
+    assert_eq!(body["monitorGroupId"], GROUP_1);
+    assert_eq!(body["monitorCount"], 1);
+    assert_eq!(body["readableMonitorCount"], 1);
+    assert!(body["checkedAt"].is_string());
+    assert_eq!(body["monitors"][0]["monitorId"], MON_1);
+    assert_eq!(body["monitors"][0]["monitorName"], "Checkout API");
+    assert_eq!(body["monitors"][0]["onCallPolicyIds"], json!([POLICY_1]));
+    assert_eq!(body["monitors"][0]["statusPageIds"], json!([SP_1]));
+    assert!(body["monitors"][0]["breaks"].is_array());
     Ok(())
 }
 
@@ -3972,10 +3976,19 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
         }
         body
     };
-    let told = (
-        StatusCode::OK,
-        json!({ "monitorType": "API", "name": "Checkout", "policies": [{ "policyId": POLICY_1, "policyName": "Policy 61" }] }),
-    );
+    let assert_draft_ok = |(status, body): (StatusCode, Value)| {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["monitorType"], "API");
+        assert_eq!(body["name"], "Checkout");
+        assert_eq!(
+            body["policies"],
+            json!([{ "policyId": POLICY_1, "policyName": "Policy 61", "levelCount": 1 }])
+        );
+        assert!(body["criteria"].is_array());
+        assert!(body["breaks"].is_array());
+        assert!(body["channels"].is_object());
+        assert!(body["checkedAt"].is_string());
+    };
 
     for monitor_type in [json!("api"), json!(""), json!(7), Value::Null] {
         let answer = w
@@ -4028,10 +4041,9 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
     // A saved monitor: read as the caller reads it.
     let monitor_viewer = w.sign_in(MEMBER, &["ProjectUser", "MonitorViewer"])?;
     let saved = draft(&[("monitorId", json!(MON_1.to_uppercase()))]);
-    assert_eq!(
+    assert_draft_ok(
         w.post("/who-is-told/draft", &monitor_viewer, saved.clone())
             .await?,
-        told
     );
     let incident_viewer = w.sign_in(LIMITED, &["ProjectUser", "IncidentViewer"])?;
     assert_refused(
@@ -4053,7 +4065,7 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
         draft(&[("monitorId", Value::Null)]),
         draft(&[("monitorId", json!(""))]),
     ] {
-        assert_eq!(w.post("/who-is-told/draft", &owner, unsaved).await?, told);
+        assert_draft_ok(w.post("/who-is-told/draft", &owner, unsaved).await?);
     }
     assert_refused(
         &w.post("/who-is-told/draft", &monitor_viewer, draft(&[])).await?,

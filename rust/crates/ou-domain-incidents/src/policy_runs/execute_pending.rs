@@ -24,8 +24,10 @@ use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, Ru
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 /// Catalog job name (`OnCallDutyPolicyExecutionLog:ExecutePendingExecutions`).
@@ -37,6 +39,35 @@ const PAGE_SIZE: i64 = 100;
 
 /// Freshness window for another worker's active `LevelInFlight` heartbeat.
 const IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES: i64 = 2;
+
+/// Unanswered test pages (policy or direct-person) end cleanly after 15 minutes (`#14414` F4i).
+const TEST_PAGE_TIMEOUT_MINUTES: i64 = 15;
+
+/// Max transient step retries before ending a run in `Error` (`#14414` Finding 2).
+const MAX_RUN_STEP_TRIES: u32 = 10;
+
+/// TTL for per-run retry backoff entries in Valkey.
+const RUN_FAILURE_BACKOFF_TTL: StdDuration = StdDuration::from_secs(24 * 60 * 60);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RunStepFailureBackoff {
+    failed_tries: u32,
+    retry_at_ms: i64,
+    last_error: String,
+}
+
+fn run_failure_key(run_id: Uuid) -> String {
+    format!("OnCallPolicyRunStepFailure:{run_id}")
+}
+
+fn run_step_backoff_minutes(failed_tries: u32) -> i64 {
+    match failed_tries {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 4,
+        _ => 5,
+    }
+}
 
 /// Status message when a run stops because its policy was archived.
 pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str = "On-call policy is archived. Execution stopped.";
@@ -94,6 +125,7 @@ struct PendingRunRow {
     id: Uuid,
     project_id: Uuid,
     status: String,
+    created_at: DateTime<Utc>,
     paging_starts_at: Option<DateTime<Utc>>,
     on_call_duty_policy_id: Option<Uuid>,
     policy_is_archived: bool,
@@ -264,7 +296,7 @@ async fn fetch_pending_page(
     after: Option<Uuid>,
 ) -> Result<Vec<PendingRunRow>, DomainError> {
     let rows = sqlx::query(
-        r#"SELECT e."_id", e."projectId", e."status", e."pagingStartsAt",
+        r#"SELECT e."_id", e."projectId", e."status", e."createdAt", e."pagingStartsAt",
                   e."onCallDutyPolicyId",
                   COALESCE(p."isArchived", false) AS policy_is_archived,
                   e."lastExecutedEscalationRuleId",
@@ -318,6 +350,7 @@ async fn fetch_pending_page(
             id: row.try_get("_id").map_err(pg_failed)?,
             project_id: row.try_get("projectId").map_err(pg_failed)?,
             status: row.try_get("status").map_err(pg_failed)?,
+            created_at: row.try_get("createdAt").map_err(pg_failed)?,
             paging_starts_at: row.try_get("pagingStartsAt").map_err(pg_failed)?,
             on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").map_err(pg_failed)?,
             policy_is_archived: row.try_get("policy_is_archived").map_err(pg_failed)?,
@@ -429,13 +462,14 @@ async fn process_pending_run(
                     }
                 }
                 Ok(RecordLifecycleState::Resolved) => {
-                    let msg = if run.status == "Waiting" {
+                    // Canonical `OnCallPolicyRunLine` sentences (`#14414` Finding 4j).
+                    let msg = if ended_only_by_answer {
+                        format!("Execution completed because {} is resolved.", kind.noun())
+                    } else {
                         format!(
-                            "Execution completed without paging because {} is acknowledged or resolved.",
+                            "Execution completed because {} is acknowledged or resolved.",
                             kind.noun()
                         )
-                    } else {
-                        format!("Execution stopped because the {} is resolved.", kind.noun())
                     };
                     let ai_update = if run.status == "Waiting" && is_ai_held {
                         AiHoldOutcomeUpdate::Set(
@@ -450,17 +484,10 @@ async fn process_pending_run(
                     }
                 }
                 Ok(RecordLifecycleState::Acknowledged) if !ended_only_by_answer => {
-                    let msg = if run.status == "Waiting" {
-                        format!(
-                            "Execution completed without paging because {} is acknowledged or resolved.",
-                            kind.noun()
-                        )
-                    } else {
-                        format!(
-                            "Execution stopped because the {} is already acknowledged.",
-                            kind.noun()
-                        )
-                    };
+                    let msg = format!(
+                        "Execution completed because {} is acknowledged or resolved.",
+                        kind.noun()
+                    );
                     let ai_update = if run.status == "Waiting" && is_ai_held {
                         AiHoldOutcomeUpdate::Set(
                             classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
@@ -487,10 +514,30 @@ async fn process_pending_run(
         }
     }
 
+    // 2b. Unanswered test pages (both policy and direct-person test pages where
+    //     `onCallDutyPolicyId IS NULL`) end cleanly after 15 minutes (`#14414` Finding 4i).
+    if run.is_test_page && (now - run.created_at) >= Duration::minutes(TEST_PAGE_TIMEOUT_MINUTES) {
+        let msg = "Test ended: nobody acknowledged it within 15 minutes.";
+        if finish_handled_run(deps, run, msg, AiHoldOutcomeUpdate::Keep, summary).await {
+            return;
+        }
+    }
+
     // Direct page with no policy has no escalation levels to walk.
     if run.on_call_duty_policy_id.is_none() {
         summary.skipped += 1;
         return;
+    }
+
+    // Respect per-run transient step retry backoff (`onRunStepFailed`, `#14414` Finding 2).
+    let fk = run_failure_key(run.id);
+    if let Ok(Some(raw)) = deps.cache.get(&fk).await {
+        if let Ok(backoff) = serde_json::from_str::<RunStepFailureBackoff>(&raw) {
+            if now.timestamp_millis() < backoff.retry_at_ms {
+                summary.skipped += 1;
+                return;
+            }
+        }
     }
 
     // 3. Handle `Waiting` and due `Scheduled` runs.
@@ -657,6 +704,7 @@ async fn record_advance_outcome(
         Ok(outcome) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
             forget_started_feed(deps.cache, &run_id_str).await;
+            let _ = deps.cache.delete(&run_failure_key(run_id)).await;
             if outcome.claimed {
                 let _ = refresh_on_call_policy_run_message_now(
                     deps.pool,
@@ -679,15 +727,64 @@ async fn record_advance_outcome(
             }
         }
         Err(err) => {
-            tracing::error!(
-                run_id = %run_id,
-                error = %err,
-                "Failed to advance pending on-call policy execution; marking level stopped for retry"
-            );
-            let mut stopped = in_flight.clone();
-            stopped.stopped = true;
-            stopped.heartbeat_at = now;
-            keep_level_in_flight(deps.cache, &run_id_str, &stopped).await;
+            let err_str = err.to_string();
+            let fk = run_failure_key(run_id);
+            let prev = deps
+                .cache
+                .get(&fk)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<RunStepFailureBackoff>(&s).ok());
+            let tries = prev
+                .as_ref()
+                .map_or(1, |p| p.failed_tries.saturating_add(1));
+            if tries >= MAX_RUN_STEP_TRIES {
+                let final_msg: String =
+                    format!("On-call policy execution failed after {tries} attempts: {err_str}")
+                        .chars()
+                        .take(500)
+                        .collect();
+                let _ = sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                       SET "status" = 'Error',
+                           "statusMessage" = $2,
+                           "pagingStartsAt" = NULL,
+                           "version" = "version" + 1,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1
+                         AND "status" IN ('Scheduled', 'Started', 'Executing', 'Waiting')
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(run_id)
+                .bind(&final_msg)
+                .execute(deps.pool)
+                .await;
+                forget_level_in_flight(deps.cache, &run_id_str).await;
+                let _ = deps.cache.delete(&fk).await;
+            } else {
+                tracing::error!(
+                    run_id = %run_id,
+                    failed_tries = tries,
+                    error = %err_str,
+                    "Failed to advance pending on-call policy execution; backing off for retry"
+                );
+                let mut stopped = in_flight.clone();
+                stopped.stopped = true;
+                stopped.heartbeat_at = now;
+                keep_level_in_flight(deps.cache, &run_id_str, &stopped).await;
+                let backoff = RunStepFailureBackoff {
+                    failed_tries: tries,
+                    retry_at_ms: now.timestamp_millis() + run_step_backoff_minutes(tries) * 60_000,
+                    last_error: err_str.chars().take(300).collect(),
+                };
+                if let Ok(serialized) = serde_json::to_string(&backoff) {
+                    let _ = deps
+                        .cache
+                        .set(&fk, serialized, RUN_FAILURE_BACKOFF_TTL)
+                        .await;
+                }
+            }
             summary.failed += 1;
         }
     }
