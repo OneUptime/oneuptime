@@ -85,7 +85,6 @@ Each signup sends its contact a message at once, a confirmation email, an SMS, a
 | What is limited | Limit |
 | --- | --- |
 | Signups from one network | 60 in 15 minutes |
-| Signups and management links by SMS from one network, together | 10 in 15 minutes |
 | Management links asked for from one network | 30 in 15 minutes |
 | Signups of one email address, phone number, Slack or Microsoft Teams channel, or webhook, on all status pages together | 10 in an hour |
 | Management links for one email address or phone number on all status pages together, or for one Slack or Microsoft Teams workspace name on one status page | 5 in an hour |
@@ -98,7 +97,7 @@ Each limit per network also counts the addresses of one IPv6 /64 together, at te
 
 **What your team sends counts too.** Nothing limits how fast your team adds subscribers, on the dashboard, in bulk, through the API or by a workflow. But the message an added subscriber is sent, the email asking it to confirm or the message saying it is subscribed, counts toward that contact's 10 signups in an hour, and past them that add is refused with `429`. A subscriber added without a message is never counted: **Subscribe them now** for an email address, or **Send a welcome message** turned off for the other channels. If the rate limiter cannot be reached, your team's adds go on uncounted.
 
-Asking for a password reset link on the status page's sign-in page is limited the same way, and counted whether or not the address is a private user of the page: 5 reset emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes. Asking for a sign-in link on the sign-in page is limited too, and counted whether or not the address is a private user of the page: 10 emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes. An invitation, to a private status page or to a project, is counted per address in the project that sends it: 10 from one project to one address in an hour, both kinds together, and 50 to one address from all projects together.
+Asking for a password reset link on the status page's sign-in page is limited the same way, and counted whether or not the address is a private user of the page: 5 reset emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes. Asking for a sign-in link on the sign-in page is limited too, and counted whether or not the address is a private user of the page: 10 emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes.
 
 On a self-hosted installation, these environment variables of the OneUptime app change the limits:
 
@@ -107,7 +106,6 @@ On a self-hosted installation, these environment variables of the OneUptime app 
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | The window of the limits per network, in seconds. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | The window of the limits per contact, in seconds. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Signups from one address per window. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Signups and management links by SMS from one address per window, together. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Management links asked for from one address per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Signups of one contact per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Management links for one contact per window. |
@@ -115,8 +113,6 @@ On a self-hosted installation, these environment variables of the OneUptime app 
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Private user password reset emails to one address per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Private user sign-in links asked for from one address per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Private user sign-in link emails to one address per window. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitations from one project to one address per window, to its private status pages and teams together. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitations to one address per window, from all projects together. |
 
 On Docker Compose, set them in `config.env` and run `npm start` again. The Helm chart's values do not pass them on: add them to the environment of the `app` container yourself, with `app.extraEnv`, or the chart-wide `extraEnv`. `TRUSTED_PROXY_HOPS` decides which address the limits per network count.
 

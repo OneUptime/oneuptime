@@ -85,7 +85,6 @@ Elke aanmelding stuurt haar contact meteen een bericht, een bevestigingsmail, ee
 | Wat beperkt is | Limiet |
 | --- | --- |
 | Aanmeldingen vanaf één netwerk | 60 in 15 minuten |
-| Aanmeldingen en beheerlinks via SMS vanaf één netwerk, samen | 10 in 15 minuten |
 | Beheerlinks die vanaf één netwerk worden aangevraagd | 30 in 15 minuten |
 | Aanmeldingen van één e-mailadres, telefoonnummer, Slack- of Microsoft Teams-kanaal of webhook, op alle statuspagina's samen | 10 in een uur |
 | Beheerlinks voor één e-mailadres of telefoonnummer op alle statuspagina's samen, of voor één Slack- of Microsoft Teams-werkruimtenaam op één statuspagina | 5 in een uur |
@@ -98,7 +97,7 @@ Elke limiet per netwerk telt ook de adressen van één IPv6 /64 samen, met tien 
 
 **Wat uw team verstuurt, telt ook.** Niets beperkt hoe snel uw team abonnees toevoegt, in het dashboard, in bulk, via de API of met een workflow. Maar het bericht dat een toegevoegde abonnee krijgt, de e-mail die om bevestiging vraagt of het bericht dat zegt dat die geabonneerd is, telt mee voor de 10 aanmeldingen per uur van dat contact, en daarboven wordt die toevoeging met `429` geweigerd. Een abonnee die zonder bericht wordt toegevoegd, wordt nooit geteld: **Nu abonneren** voor een e-mailadres, of **Een welkomstbericht sturen** uitgeschakeld voor de andere kanalen. Als de rate limiter niet bereikbaar is, gaan de toevoegingen van uw team ongeteld door.
 
-Op de aanmeldpagina van de statuspagina een link vragen om het wachtwoord opnieuw in te stellen is op dezelfde manier beperkt, en wordt geteld of het adres nu van een privégebruiker van de pagina is of niet: 5 resetmails naar één adres in een uur, op alle statuspagina's samen, en 30 vanaf één netwerk in 15 minuten. Een uitnodiging, voor een privéstatuspagina of voor een project, wordt per adres geteld in het project dat haar verstuurt: 10 vanuit één project naar één adres in een uur, beide soorten samen, en 50 naar één adres vanuit alle projecten samen. Een inloglink aanvragen op de aanmeldpagina is ook beperkt, en wordt geteld of het adres nu van een privégebruiker van de pagina is of niet: 10 mails naar één adres in een uur, op alle statuspagina's samen, en 30 vanaf één netwerk in 15 minuten.
+Op de aanmeldpagina van de statuspagina een link vragen om het wachtwoord opnieuw in te stellen is op dezelfde manier beperkt, en wordt geteld of het adres nu van een privégebruiker van de pagina is of niet: 5 resetmails naar één adres in een uur, op alle statuspagina's samen, en 30 vanaf één netwerk in 15 minuten. Een inloglink aanvragen op de aanmeldpagina is ook beperkt, en wordt geteld of het adres nu van een privégebruiker van de pagina is of niet: 10 mails naar één adres in een uur, op alle statuspagina's samen, en 30 vanaf één netwerk in 15 minuten.
 
 Op een zelf gehoste installatie wijzigen deze omgevingsvariabelen van de OneUptime-app de limieten:
 
@@ -107,7 +106,6 @@ Op een zelf gehoste installatie wijzigen deze omgevingsvariabelen van de OneUpti
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | Het venster van de limieten per netwerk, in seconden. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | Het venster van de limieten per contact, in seconden. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Aanmeldingen vanaf één adres per venster. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Aanmeldingen en beheerlinks via SMS vanaf één adres per venster, samen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Beheerlinks die vanaf één adres per venster worden aangevraagd. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Aanmeldingen van één contact per venster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Beheerlinks voor één contact per venster. |
@@ -115,8 +113,6 @@ Op een zelf gehoste installatie wijzigen deze omgevingsvariabelen van de OneUpti
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Resetmails van privégebruikers naar één adres per venster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Inloglinks van privégebruikers die vanaf één adres per venster worden aangevraagd. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Inloglinkmails van privégebruikers naar één adres per venster. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Uitnodigingen vanuit één project naar één adres per venster, voor zijn privéstatuspagina's en teams samen. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Uitnodigingen naar één adres per venster, vanuit alle projecten samen. |
 
 Stel ze bij Docker Compose in `config.env` in en voer `npm start` opnieuw uit. De waarden van de Helm-chart geven ze niet door: voeg ze zelf toe aan de omgeving van de container `app`, met `app.extraEnv`, of de chartbrede `extraEnv`. `TRUSTED_PROXY_HOPS` bepaalt welk adres de limieten per netwerk tellen.
 

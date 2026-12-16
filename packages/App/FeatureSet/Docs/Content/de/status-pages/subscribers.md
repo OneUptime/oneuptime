@@ -85,7 +85,6 @@ Jede Anmeldung schickt ihrem Kontakt sofort eine Nachricht, eine Bestätigungs-E
 | Was begrenzt ist | Grenze |
 | --- | --- |
 | Anmeldungen aus einem Netzwerk | 60 in 15 Minuten |
-| Anmeldungen und Verwaltungslinks per SMS aus einem Netzwerk, zusammen | 10 in 15 Minuten |
 | Verwaltungslinks, die aus einem Netzwerk angefordert werden | 30 in 15 Minuten |
 | Anmeldungen einer E-Mail-Adresse, einer Telefonnummer, eines Slack- oder Microsoft-Teams-Kanals oder eines Webhooks, auf allen Statusseiten zusammen | 10 in einer Stunde |
 | Verwaltungslinks für eine E-Mail-Adresse oder Telefonnummer auf allen Statusseiten zusammen, oder für einen Slack- oder Microsoft-Teams-Arbeitsbereichsnamen auf einer Statusseite | 5 in einer Stunde |
@@ -98,7 +97,7 @@ Jede Grenze pro Netzwerk zählt außerdem die Adressen eines IPv6-/64 zusammen, 
 
 **Auch was Ihr Team sendet, zählt.** Nichts begrenzt, wie schnell Ihr Team Abonnenten hinzufügt, im Dashboard, in großen Mengen, über die API oder per Workflow. Aber die Nachricht, die ein hinzugefügter Abonnent erhält, die E-Mail mit der Bitte um Bestätigung oder die Nachricht, dass er abonniert ist, zählt zu den 10 Anmeldungen dieses Kontakts in einer Stunde, und darüber hinaus wird das Hinzufügen mit `429` abgelehnt. Ein Abonnent, der ohne Nachricht hinzugefügt wird, wird nie gezählt: **Jetzt abonnieren** für eine E-Mail-Adresse, oder **Willkommensnachricht senden** ausgeschaltet für die anderen Kanäle. Ist die Ratenbegrenzung nicht erreichbar, gehen die Hinzufügungen Ihres Teams ungezählt weiter.
 
-Das Anfordern eines Links zum Zurücksetzen des Passworts auf der Anmeldeseite der Statusseite ist genauso begrenzt und wird gezählt, ob die Adresse zu einem privaten Benutzer der Seite gehört oder nicht: 5 Rücksetz-E-Mails an eine Adresse in einer Stunde, auf allen Statusseiten zusammen, und 30 aus einem Netzwerk in 15 Minuten. Eine Einladung, zu einer privaten Statusseite oder zu einem Projekt, wird pro Adresse in dem Projekt gezählt, das sie sendet: 10 aus einem Projekt an eine Adresse in einer Stunde, beide Arten zusammen, und 50 an eine Adresse aus allen Projekten zusammen. Das Anfordern eines Anmeldelinks auf der Anmeldeseite ist ebenfalls begrenzt und wird gezählt, ob die Adresse zu einem privaten Benutzer der Seite gehört oder nicht: 10 E-Mails an eine Adresse in einer Stunde, auf allen Statusseiten zusammen, und 30 aus einem Netzwerk in 15 Minuten.
+Das Anfordern eines Links zum Zurücksetzen des Passworts auf der Anmeldeseite der Statusseite ist genauso begrenzt und wird gezählt, ob die Adresse zu einem privaten Benutzer der Seite gehört oder nicht: 5 Rücksetz-E-Mails an eine Adresse in einer Stunde, auf allen Statusseiten zusammen, und 30 aus einem Netzwerk in 15 Minuten. Das Anfordern eines Anmeldelinks auf der Anmeldeseite ist ebenfalls begrenzt und wird gezählt, ob die Adresse zu einem privaten Benutzer der Seite gehört oder nicht: 10 E-Mails an eine Adresse in einer Stunde, auf allen Statusseiten zusammen, und 30 aus einem Netzwerk in 15 Minuten.
 
 Auf einer selbst gehosteten Installation ändern diese Umgebungsvariablen der OneUptime-App die Grenzen:
 
@@ -107,7 +106,6 @@ Auf einer selbst gehosteten Installation ändern diese Umgebungsvariablen der On
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | Das Zeitfenster der Grenzen pro Netzwerk, in Sekunden. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | Das Zeitfenster der Grenzen pro Kontakt, in Sekunden. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Anmeldungen von einer Adresse pro Zeitfenster. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Anmeldungen und Verwaltungslinks per SMS von einer Adresse pro Zeitfenster, zusammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Verwaltungslinks, die von einer Adresse pro Zeitfenster angefordert werden. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Anmeldungen eines Kontakts pro Zeitfenster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Verwaltungslinks für einen Kontakt pro Zeitfenster. |
@@ -115,8 +113,6 @@ Auf einer selbst gehosteten Installation ändern diese Umgebungsvariablen der On
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Rücksetz-E-Mails privater Benutzer an eine Adresse pro Zeitfenster. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Anmeldelinks privater Benutzer, die von einer Adresse pro Zeitfenster angefordert werden. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Anmeldelink-E-Mails privater Benutzer an eine Adresse pro Zeitfenster. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Einladungen aus einem Projekt an eine Adresse pro Zeitfenster, zu seinen privaten Statusseiten und in seine Teams zusammen. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Einladungen an eine Adresse pro Zeitfenster, aus allen Projekten zusammen. |
 
 Bei Docker Compose setzen Sie sie in `config.env` und führen `npm start` erneut aus. Die Werte des Helm-Charts reichen sie nicht weiter: Fügen Sie sie selbst der Umgebung des Containers `app` hinzu, mit `app.extraEnv` oder dem chartweiten `extraEnv`. `TRUSTED_PROXY_HOPS` entscheidet, welche Adresse die Grenzen pro Netzwerk zählen.
 

@@ -101,14 +101,12 @@ DNS 更改最多可能需要 48 小时才能传播，但通常在几小时内完
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ inboundEmail:
 
 | 变量 | Helm 值 | 说明 | 必需 | 默认值 |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | 入站邮件提供商。只有 SendGrid 一种。 | 否 | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | 为入站邮件配置的子域名。设置之前，入站邮件处于关闭状态。 | 是 | 空 |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Webhook URL 最后一段 `/incoming-email/sendgrid/YOUR_SECRET` 必须与之匹配的密钥。只要它为空或是占位符，每封邮件都会被拒绝。 | 是 | 空 |
 

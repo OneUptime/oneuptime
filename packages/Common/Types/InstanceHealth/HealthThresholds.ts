@@ -118,32 +118,16 @@ export const QUEUE_WAIT_FIX_AFTER_MS: number = 60 * MINUTE_MS;
 export const QUEUE_BACKLOG_COUNT_LIMIT: number = 1000;
 
 /*
- * How long a telemetry batch's body waits in Valkey for its job
- * (TelemetryBodyStore; TELEMETRY_BODY_TTL_SECONDS overrides it). A
- * Telemetry job that waited longer finds its body gone, and the batch is
- * lost (TelemetryIngestLossReason.BodyExpired): from there the Telemetry
- * queue's finding says telemetry is being lost, not only that the workers
- * are behind.
+ * How long a telemetry batch's body waited in Valkey for its job
+ * (TelemetryBodyStore of the Node.js release). A Telemetry job that waited
+ * longer found its body gone, and the batch was lost
+ * (TelemetryIngestLossReason.BodyExpired): from there the Telemetry queue's
+ * finding says telemetry is being lost, not only that the workers are
+ * behind. The Rust server decodes telemetry while it answers the request
+ * and stages no body, so nothing sets another lifetime any more
+ * (TELEMETRY_BODY_TTL_SECONDS is retired, #14400).
  */
 export const TELEMETRY_BODY_LIFETIME_SECONDS: number = 6 * 60 * 60;
-
-/*
- * The body lifetime this install sets (TELEMETRY_BODY_TTL_SECONDS), read
- * as TelemetryBodyStore reads it: a whole number of seconds, 1 or more,
- * else TELEMETRY_BODY_LIFETIME_SECONDS.
- */
-const WHOLE_NUMBER: RegExp = /^-?\d+$/;
-
-export function readTelemetryBodyLifetimeSeconds(
-  env: Record<string, string | undefined>,
-): number {
-  const raw: string = (env["TELEMETRY_BODY_TTL_SECONDS"] || "").trim();
-  const seconds: number = WHOLE_NUMBER.test(raw) ? Number(raw) : NaN;
-
-  return Number.isSafeInteger(seconds) && seconds >= 1
-    ? seconds
-    : TELEMETRY_BODY_LIFETIME_SECONDS;
-}
 
 const isFiniteNumber: (value: unknown) => value is number = (
   value: unknown,

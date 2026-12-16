@@ -85,7 +85,6 @@ Chaque inscription envoie aussitôt un message à son contact, un e-mail de conf
 | Ce qui est limité | Limite |
 | --- | --- |
 | Inscriptions depuis un réseau | 60 en 15 minutes |
-| Inscriptions et liens de gestion par SMS depuis un réseau, ensemble | 10 en 15 minutes |
 | Liens de gestion demandés depuis un réseau | 30 en 15 minutes |
 | Inscriptions d'une adresse e-mail, d'un numéro de téléphone, d'un canal Slack ou Microsoft Teams, ou d'un webhook, sur toutes les pages de statut ensemble | 10 en une heure |
 | Liens de gestion pour une adresse e-mail ou un numéro de téléphone sur toutes les pages de statut ensemble, ou pour un nom d'espace de travail Slack ou Microsoft Teams sur une page de statut | 5 en une heure |
@@ -98,7 +97,7 @@ Chaque limite par réseau compte aussi ensemble les adresses d'un même IPv6 /64
 
 **Ce que votre équipe envoie compte aussi.** Rien ne limite la vitesse à laquelle votre équipe ajoute des abonnés, dans le tableau de bord, en masse, via l'API ou par un flux de travail. Mais le message qu'un abonné ajouté reçoit, l'e-mail qui lui demande de confirmer ou le message qui dit qu'il est abonné, compte dans les 10 inscriptions par heure de ce contact, et au-delà cet ajout est refusé avec `429`. Un abonné ajouté sans message n'est jamais compté : **Les abonner maintenant** pour une adresse e-mail, ou **Envoyer un message de bienvenue** désactivé pour les autres canaux. Si le limiteur de débit est injoignable, les ajouts de votre équipe continuent sans être comptés.
 
-Demander un lien de réinitialisation du mot de passe sur la page de connexion de la page de statut est limité de la même façon, et compté que l'adresse soit ou non celle d'un utilisateur privé de la page : 5 e-mails de réinitialisation vers une adresse en une heure, sur toutes les pages de statut ensemble, et 30 depuis un réseau en 15 minutes. Une invitation, à une page de statut privée ou à un projet, est comptée par adresse dans le projet qui l'envoie : 10 d'un projet vers une adresse en une heure, les deux types ensemble, et 50 vers une adresse depuis tous les projets ensemble. Demander un lien de connexion sur la page de connexion est limité aussi, et compté que l'adresse soit ou non celle d'un utilisateur privé de la page : 10 e-mails vers une adresse en une heure, sur toutes les pages de statut ensemble, et 30 depuis un réseau en 15 minutes.
+Demander un lien de réinitialisation du mot de passe sur la page de connexion de la page de statut est limité de la même façon, et compté que l'adresse soit ou non celle d'un utilisateur privé de la page : 5 e-mails de réinitialisation vers une adresse en une heure, sur toutes les pages de statut ensemble, et 30 depuis un réseau en 15 minutes. Demander un lien de connexion sur la page de connexion est limité aussi, et compté que l'adresse soit ou non celle d'un utilisateur privé de la page : 10 e-mails vers une adresse en une heure, sur toutes les pages de statut ensemble, et 30 depuis un réseau en 15 minutes.
 
 Sur une installation auto-hébergée, ces variables d'environnement de l'application OneUptime changent les limites :
 
@@ -107,7 +106,6 @@ Sur une installation auto-hébergée, ces variables d'environnement de l'applica
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | La fenêtre des limites par réseau, en secondes. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | La fenêtre des limites par contact, en secondes. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Inscriptions depuis une adresse par fenêtre. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Inscriptions et liens de gestion par SMS depuis une adresse par fenêtre, ensemble. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Liens de gestion demandés depuis une adresse par fenêtre. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Inscriptions d'un contact par fenêtre. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Liens de gestion pour un contact par fenêtre. |
@@ -115,8 +113,6 @@ Sur une installation auto-hébergée, ces variables d'environnement de l'applica
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | E-mails de réinitialisation de mot de passe d'utilisateurs privés vers une adresse par fenêtre. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Liens de connexion d'utilisateurs privés demandés depuis une adresse par fenêtre. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | E-mails de lien de connexion d'utilisateurs privés vers une adresse par fenêtre. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitations d'un projet vers une adresse par fenêtre, à ses pages de statut privées et à ses équipes ensemble. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitations vers une adresse par fenêtre, depuis tous les projets ensemble. |
 
 Sur Docker Compose, définissez-les dans `config.env` et exécutez de nouveau `npm start`. Les valeurs du chart Helm ne les transmettent pas : ajoutez-les vous-même à l'environnement du conteneur `app`, avec `app.extraEnv`, ou le `extraEnv` global du chart. `TRUSTED_PROXY_HOPS` décide quelle adresse comptent les limites par réseau.
 

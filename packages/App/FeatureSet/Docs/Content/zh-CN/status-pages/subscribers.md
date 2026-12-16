@@ -85,7 +85,6 @@ flowchart TB
 | 限制对象 | 限制 |
 | --- | --- |
 | 来自一个网络的注册 | 15 分钟内 60 次 |
-| 来自一个网络的短信注册和短信管理链接，合计 | 15 分钟内 10 次 |
 | 从一个网络请求的管理链接 | 15 分钟内 30 次 |
 | 一个电子邮件地址、电话号码、Slack 或 Microsoft Teams 频道或 Webhook 的注册，所有状态页合计 | 1 小时内 10 次 |
 | 一个电子邮件地址或电话号码的管理链接（所有状态页合计），或一个状态页上一个 Slack 或 Microsoft Teams 工作区名称的管理链接 | 1 小时内 5 次 |
@@ -98,7 +97,7 @@ flowchart TB
 
 **你的团队发送的内容也计数。** 你的团队添加订阅者的速度不受限制，无论是在仪表板上、批量、通过 API 还是通过工作流。但被添加的订阅者收到的消息，也就是请其确认的邮件或告知其已订阅的消息，会计入该联系方式每小时 10 次注册，超过之后，该次添加会以 `429` 被拒绝。不带消息添加的订阅者从不计数：电子邮件地址选 **立即订阅**，其他渠道关闭 **发送欢迎消息**。如果无法连接到速率限制器，你的团队的添加会不计数地继续。
 
-在状态页的登录页面上请求重置密码链接也受到同样的限制，并且无论该地址是否属于该页面的私有用户都会计数：发往一个地址的重置邮件在所有状态页合计 1 小时内最多 5 封，来自一个网络的在 15 分钟内最多 30 封。邀请在发出它的项目内按地址计数，无论是邀请加入私有状态页还是项目：从一个项目发往一个地址的邀请两种合计 1 小时内最多 10 封，所有项目合计发往一个地址的邀请 1 小时内最多 50 封。在登录页面上请求登录链接也受到限制，无论该地址是否属于页面的私有用户都会计数：发往一个地址的邮件在所有状态页合计 1 小时内最多 10 封，来自一个网络的在 15 分钟内最多 30 封。
+在状态页的登录页面上请求重置密码链接也受到同样的限制，并且无论该地址是否属于该页面的私有用户都会计数：发往一个地址的重置邮件在所有状态页合计 1 小时内最多 5 封，来自一个网络的在 15 分钟内最多 30 封。在登录页面上请求登录链接也受到限制，无论该地址是否属于页面的私有用户都会计数：发往一个地址的邮件在所有状态页合计 1 小时内最多 10 封，来自一个网络的在 15 分钟内最多 30 封。
 
 在自托管安装中，OneUptime 应用的以下环境变量用于更改限制：
 
@@ -107,7 +106,6 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | 按网络限制的时间窗口，以秒为单位。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | 按联系方式限制的时间窗口，以秒为单位。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | 每个窗口内来自一个地址的注册数。 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | 每个窗口内来自一个地址的短信注册和短信管理链接合计。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | 每个窗口内从一个地址请求的管理链接数。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | 每个窗口内一个联系方式的注册数。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | 每个窗口内一个联系方式的管理链接数。 |
@@ -115,8 +113,6 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | 每个窗口内发往一个地址的私有用户密码重置邮件数。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | 每个窗口内从一个地址请求的私有用户登录链接数。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | 每个窗口内发往一个地址的私有用户登录链接邮件数。 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 每个窗口内从一个项目发往一个地址的邀请数，该项目的私有状态页和团队合计。 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 每个窗口内发往一个地址的邀请数，所有项目合计。 |
 
 在 Docker Compose 上，请在 `config.env` 中设置它们，然后再次运行 `npm start`。Helm chart 的值不会传递它们：请自行将它们添加到 `app` 容器的环境中，使用 `app.extraEnv` 或 chart 级别的 `extraEnv`。 `TRUSTED_PROXY_HOPS` 决定按网络的限制计算的是哪个地址。
 

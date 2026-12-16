@@ -148,6 +148,11 @@ pub struct MigrateOptions {
     /// Let an upgrade skip a major version (`--allow-major-skip`, or
     /// `ONEUPTIME_ALLOW_MAJOR_SKIP`).
     pub allow_major_skip: bool,
+    /// Run by the server at its start (`RUN_DATABASE_MIGRATIONS_ON_BOOT`), not
+    /// by `oneuptime migrate`: the server signs with the installation's own
+    /// key, so it knows the setup token even when ENCRYPTION_SECRET is not
+    /// the operator's own, and writes the link that creates the first account.
+    pub in_server: bool,
 }
 
 /// What one run reads.
@@ -158,6 +163,7 @@ struct Run<'a> {
     setup: &'a SetupConfig,
     version: &'a str,
     allow_major_skip: bool,
+    in_server: bool,
     recorder: &'a RunRecorder,
     /// The backup an upgrade takes before this release's own schema
     /// migrations (#12908).
@@ -236,6 +242,7 @@ async fn run_migrate_with(
         setup: &setup,
         version: &version,
         allow_major_skip,
+        in_server: options.in_server,
         recorder: &recorder,
         backup: &backup,
         schema_migrations,
@@ -500,6 +507,7 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
 
     // The startup migrations.
     recorder.enter_phase(RunPhase::StartupMigration).await;
+    let setup_token = known_setup_token(pool, run.env, setup, run.in_server).await;
     let startup = run_startup_migrations(
         pool,
         &StartupStep {
@@ -507,6 +515,7 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
             version: run.version,
             lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
             election: valkey.as_ref().map(|valkey| valkey as &dyn DistributedLock),
+            setup_token: setup_token.as_deref(),
         },
     )
     .await;
@@ -563,6 +572,7 @@ async fn plan(run: &Run<'_>) -> Result<Value, String> {
             version: run.version,
             lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
             election: None,
+            setup_token: None,
         },
     )
     .await;
@@ -923,6 +933,92 @@ pub async fn check_encryption_key_at_boot(env: &EnvSource) -> Result<String, Key
     }
 }
 
+/// The startup migrations at the start of a process that runs the workers
+/// but not the migrations (`RUN_DATABASE_MIGRATIONS_ON_BOOT=false`: the
+/// chart's app and worker pods, the scale overlay's workers), as Node's
+/// `WorkersFeatureSet.init` ran them at every start of every process with the
+/// workers, a migrate job or not: they apply the settings they read (the
+/// global LLM provider, the bundled global Runner, the first admin) and, on a
+/// server with no account yet, write the link that creates the first one.
+/// Under the advisory lock `oneuptime migrate` takes for them, waiting as
+/// long as it waits, so replicas run them one at a time and each finds the
+/// work done. A migration that fails is recorded for OneUptime Health, and the
+/// others still run; what it did, as JSON.
+pub async fn run_startup_migrations_at_boot(env: &EnvSource) -> Result<String, String> {
+    let config = DatastoreConfig::from_env(env);
+    let setup = SetupConfig::from_env(env);
+    let version = env.app_version();
+    let pool = PgPoolOptions::new()
+        // The lock's own connection, and one for the migrations.
+        .max_connections(2)
+        .acquire_timeout(Duration::from_millis(
+            config.postgres.connect_timeout_ms.max(1),
+        ))
+        .connect_with(postgres_options(&config.postgres))
+        .await
+        .map_err(|err| {
+            format!("could not connect to PostgreSQL to run the startup migrations: {err}")
+        })?;
+    let report = match connect_valkey(env).await {
+        Ok(valkey) => {
+            let setup_token = known_setup_token(&pool, env, &setup, true).await;
+            let report = run_startup_migrations(
+                &pool,
+                &StartupStep {
+                    config: &setup,
+                    version: &version,
+                    lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
+                    election: valkey.as_ref().map(|valkey| valkey as &dyn DistributedLock),
+                    setup_token: setup_token.as_deref(),
+                },
+            )
+            .await;
+            Ok(json!({ "startupMigrations": report }).to_string())
+        }
+        Err(err) => Err(err),
+    };
+    pool.close().await;
+    report
+}
+
+/// The server's setup token, when this process knows it (Node's
+/// `FirstAdminSetupToken.isKnown`), and only while the server has no
+/// account: the one time the link that holds it is written. From the
+/// environment (ONEUPTIME_SETUP_TOKEN, or ENCRYPTION_SECRET when it is the
+/// operator's own), or else, in the server (`in_server`), from the
+/// installation's own key, which the server's sign-up takes it by;
+/// `oneuptime migrate` loads no such key, and does not know the token then.
+async fn known_setup_token(
+    pool: &PgPool,
+    env: &EnvSource,
+    setup: &SetupConfig,
+    in_server: bool,
+) -> Option<String> {
+    if setup.first_admin.billing_enabled {
+        return None;
+    }
+    // The first admin's startup migration reads it again, and says what fails.
+    if !matches!(
+        ou_setup::first_admin::is_awaiting_first_account(pool).await,
+        Ok(true)
+    ) {
+        return None;
+    }
+    if let Some(token) = ou_app::identity::setup_token_from_env(env) {
+        return Some(token);
+    }
+    if !in_server {
+        return None;
+    }
+    match ou_app::keys::token_signing_key(pool, env).await {
+        Ok(key) => Some(ou_app::identity::setup_token(env, &key)),
+        Err(err) => {
+            tracing::warn!("The link that creates the first account cannot be written: {err}");
+            None
+        }
+    }
+}
+
 /// The Valkey the server's sign-ups take their locks on (`REDIS_*` or
 /// `VALKEY_*`), as Migrate.ts connects to it; none when the server has
 /// none set, as then no sign-up runs meanwhile.
@@ -1076,11 +1172,13 @@ mod tests {
     const DRY: MigrateOptions = MigrateOptions {
         dry_run: true,
         allow_major_skip: false,
+        in_server: false,
     };
 
     const WET: MigrateOptions = MigrateOptions {
         dry_run: false,
         allow_major_skip: false,
+        in_server: false,
     };
 
     #[test]
@@ -2260,6 +2358,148 @@ mod tests {
             ],
         )?;
         assert!(check_encryption_key_at_boot(&allowed).await.is_ok());
+        Ok(())
+    }
+
+    /// How many rows `table` holds.
+    async fn count(pool: &PgPool, table: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM public.\"{table}\""
+        )))
+        .fetch_one(pool)
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_process_that_does_not_migrate_runs_the_startup_migrations_at_its_start() -> TestResult
+    {
+        ou_testkit::trace_everything();
+        let fixture = node_fixture()?;
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        // The settings of the Node release's first run: a global LLM provider, the bundled
+        // global Runner and a first admin.
+        let env = node_env(&pg, &ch, &fixture, 0, "18.8.0", &[])?;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(pg.url())
+            .await?;
+        assert_eq!(count(&pool, "User").await?, 0);
+
+        // Two replicas start at once: the lock has them run one after the other, and the
+        // second finds the work done.
+        let (first, second) = tokio::join!(
+            run_startup_migrations_at_boot(&env),
+            run_startup_migrations_at_boot(&env)
+        );
+        for report in [first?, second?] {
+            let report: Value = serde_json::from_str(&report)?;
+            let names: Vec<&str> = report["startupMigrations"]["migrations"]
+                .as_array()
+                .ok_or("no migrations")?
+                .iter()
+                .filter_map(|migration| {
+                    assert!(migration.get("error").is_none(), "{migration}");
+                    migration["name"].as_str()
+                })
+                .collect();
+            assert_eq!(names, ou_setup::startup::STARTUP_MIGRATIONS);
+        }
+        let node = &fixture["runs"][0]["rows"];
+        for (table, rows_of) in [
+            ("LlmProvider", "llmProviders"),
+            ("Runner", "runners"),
+            ("User", "users"),
+        ] {
+            let left = node[rows_of].as_array().map_or(0, Vec::len);
+            assert_eq!(count(&pool, table).await?, i64::try_from(left)?, "{table}");
+        }
+        assert_eq!(count(&pool, "User").await?, 1);
+        assert_eq!(count(&pool, "MigrationFailure").await?, 0);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_setup_link_holds_the_token_the_servers_sign_up_takes() -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(pg.url())
+            .await?;
+        let token = |env: EnvSource, in_server: bool| {
+            let pool = pool.clone();
+            async move {
+                let setup = SetupConfig::from_env(&env);
+                known_setup_token(&pool, &env, &setup, in_server).await
+            }
+        };
+
+        // ENCRYPTION_SECRET as the repository ships it: the server signs with the
+        // installation's own key, which only the server loads.
+        let shipped = test_env(&pg, &ch, &[("ENCRYPTION_SECRET", "secret")])?;
+        assert_eq!(token(shipped.clone(), false).await, None);
+        let in_server = token(shipped.clone(), true).await.ok_or("no token")?;
+        let installation_key = ou_app::keys::token_signing_key(&pool, &shipped).await?;
+        assert_eq!(
+            in_server,
+            ou_app::identity::setup_token(&shipped, &installation_key)
+        );
+        assert_eq!(in_server.len(), 32);
+        assert!(in_server.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+        // An ENCRYPTION_SECRET of the operator's own: a migrate job knows the token too.
+        let own = test_env(
+            &pg,
+            &ch,
+            &[("ENCRYPTION_SECRET", "an-own-secret-of-this-test")],
+        )?;
+        let own_key = ou_app::keys::token_signing_key(&pool, &own).await?;
+        for in_server in [false, true] {
+            assert_eq!(
+                token(own.clone(), in_server).await,
+                Some(ou_app::identity::setup_token(&own, &own_key))
+            );
+        }
+
+        // ONEUPTIME_SETUP_TOKEN, trimmed, wins; one the repository ships is no token.
+        let configured = test_env(
+            &pg,
+            &ch,
+            &[
+                ("ENCRYPTION_SECRET", "secret"),
+                ("ONEUPTIME_SETUP_TOKEN", "  a-setup-token-of-our-own  "),
+            ],
+        )?;
+        assert_eq!(
+            token(configured, false).await.as_deref(),
+            Some("a-setup-token-of-our-own")
+        );
+        let placeholder = test_env(
+            &pg,
+            &ch,
+            &[
+                ("ENCRYPTION_SECRET", "secret"),
+                (
+                    "ONEUPTIME_SETUP_TOKEN",
+                    "please-change-this-to-random-value",
+                ),
+            ],
+        )?;
+        assert_eq!(token(placeholder, false).await, None);
+
+        // OneUptime's cloud makes nobody an admin from a link.
+        let cloud = test_env(&pg, &ch, &[("BILLING_ENABLED", "true")])?;
+        assert_eq!(token(cloud, true).await, None);
+
+        // Once the server has an account, the link is not written again.
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "slug", "version") VALUES (uuid_generate_v4(), 'someone@fixture.example', 'someone', 1)"#,
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(token(shipped, true).await, None);
+        pool.close().await;
         Ok(())
     }
 }
